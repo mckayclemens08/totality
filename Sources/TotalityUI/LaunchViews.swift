@@ -54,13 +54,25 @@ public struct LaunchView: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var lit = false
+    private let logo: Image?
 
-    public init() {}
+    public init(logo: Image? = nil) {
+        self.logo = logo
+    }
 
     public var body: some View {
         let theme = Theme.current
         VStack(spacing: Space.s4) {
-            BrandMark()
+            if let logo {
+                logo
+                    .renderingMode(.original)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: Metric.launchMark, height: Metric.launchMark)
+                    .clipShape(RoundedRectangle(cornerRadius: Metric.launchMark * 0.26, style: .continuous))
+            } else {
+                BrandMark()
+            }
             Text("Totality")
                 .font(Typeface.title)
                 .foregroundStyle(theme.textPrimary.color)

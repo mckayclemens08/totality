@@ -139,7 +139,7 @@ struct RootView: View {
                 screens
             }
             if launching {
-                LaunchView()
+                LaunchView(logo: Image("LaunchLogo"))
                     .transition(.opacity)
                     .zIndex(1)
             }
