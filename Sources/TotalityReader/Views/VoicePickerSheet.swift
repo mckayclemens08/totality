@@ -200,6 +200,10 @@ final class VoicePreviewPlayer {
         activeVoiceID = option.id
 
         if option.isNatural {
+            #if targetEnvironment(simulator)
+            activeVoiceID = nil
+            status = "Michael requires a real iPhone (Apple Neural Engine); Simulator uses system voices."
+            #else
             if #available(iOS 18, macOS 15, *),
                let pack = Bundle.main.url(forResource: "Voice", withExtension: nil),
                let directory = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
@@ -224,6 +228,7 @@ final class VoicePreviewPlayer {
                 activeVoiceID = nil
                 status = "Michael's voice pack isn't included in this build."
             }
+            #endif
             return
         }
 

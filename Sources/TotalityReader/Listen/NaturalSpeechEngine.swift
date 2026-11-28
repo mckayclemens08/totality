@@ -1,6 +1,5 @@
 import AVFoundation
 import FluidAudio
-import os
 
 /// Turns text into audio samples. Nothing here leaves the device: only the model is ever downloaded.
 protocol VoiceSynthesizer: Sendable {
@@ -480,34 +479,18 @@ final class KokoroSynthesizer: VoiceSynthesizer {
 @MainActor
 final class EngineVoiceOutput: VoiceOutput {
     private static let sampleRate = 24_000.0
-    private static let log = Logger(subsystem: "app.totality.client", category: "listen")
 
     private let engine = AVAudioEngine()
     private let player = AVAudioPlayerNode()
     private let pace = AVAudioUnitTimePitch()
     private let format = AVAudioFormat(standardFormatWithSampleRate: EngineVoiceOutput.sampleRate, channels: 1)
     private var total = 0
-    private var nodesAttached = false
-    private var graphSignature: (rate: Double, channels: AVAudioChannelCount, stretch: Bool)?
-    private var sessionConfigured = false
-    private nonisolated(unsafe) var configObserver: NSObjectProtocol?
 
     init() {
-        configObserver = NotificationCenter.default.addObserver(
-            forName: .AVAudioEngineConfigurationChange,
-            object: engine,
-            queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor in
-                self?.graphSignature = nil
-            }
-        }
-    }
-
-    deinit {
-        if let configObserver {
-            NotificationCenter.default.removeObserver(configObserver)
-        }
+        engine.attach(player)
+        engine.attach(pace)
+        engine.connect(player, to: pace, format: format)
+        engine.connect(pace, to: engine.mainMixerNode, format: format)
     }
 
     var playedFraction: Double {
@@ -517,112 +500,26 @@ final class EngineVoiceOutput: VoiceOutput {
         return Double(played.sampleTime) / Double(total)
     }
 
-    private func configureGraph(format targetFormat: AVAudioFormat, timeStretch: Bool) {
-        if !nodesAttached {
-            engine.attach(player)
-            engine.attach(pace)
-            nodesAttached = true
-        }
-        let wanted = (rate: targetFormat.sampleRate, channels: targetFormat.channelCount, stretch: timeStretch)
-        if let current = graphSignature, current.rate == wanted.rate, current.channels == wanted.channels, current.stretch == wanted.stretch {
-            return
-        }
-        if engine.isRunning { engine.stop() }
-        engine.disconnectNodeInput(pace)
-        engine.disconnectNodeOutput(pace)
-        engine.disconnectNodeOutput(player)
-        if timeStretch {
-            engine.connect(player, to: pace, format: targetFormat)
-            engine.connect(pace, to: engine.mainMixerNode, format: targetFormat)
-        } else {
-            engine.connect(player, to: engine.mainMixerNode, format: targetFormat)
-        }
-        graphSignature = wanted
-    }
-
-    private static func resample(_ buffer: AVAudioPCMBuffer, from sourceFormat: AVAudioFormat, to targetFormat: AVAudioFormat) -> AVAudioPCMBuffer {
-        guard sourceFormat.sampleRate != targetFormat.sampleRate || sourceFormat.channelCount != targetFormat.channelCount || sourceFormat.commonFormat != targetFormat.commonFormat,
-              let converter = AVAudioConverter(from: sourceFormat, to: targetFormat)
-        else { return buffer }
-        let ratio = targetFormat.sampleRate / sourceFormat.sampleRate
-        let outFrames = max(AVAudioFrameCount(1), AVAudioFrameCount((Double(buffer.frameLength) * ratio).rounded(.up)) + 64)
-        guard let output = AVAudioPCMBuffer(pcmFormat: targetFormat, frameCapacity: outFrames) else { return buffer }
-        final class Feed: @unchecked Sendable {
-            var consumed = false
-            let source: AVAudioPCMBuffer
-            init(_ source: AVAudioPCMBuffer) { self.source = source }
-        }
-        let feed = Feed(buffer)
-        var error: NSError?
-        let status = converter.convert(to: output, error: &error) { _, outStatus in
-            if feed.consumed {
-                outStatus.pointee = .endOfStream
-                return nil
-            }
-            feed.consumed = true
-            outStatus.pointee = .haveData
-            return feed.source
-        }
-        guard error == nil, status != .error, output.frameLength > 0 else { return buffer }
-        return output
-    }
-
     func play(_ samples: [Float], rate: Double, onDone: @escaping @MainActor @Sendable () -> Void) throws {
-        guard let format, let sourceBuffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(samples.count)),
-              let channel = sourceBuffer.floatChannelData?[0]
+        guard let format, let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(samples.count)),
+              let channel = buffer.floatChannelData?[0]
         else { throw AudioOutputError.noBuffer }
-        sourceBuffer.frameLength = sourceBuffer.frameCapacity
-        var peak: Float = 0
-        var sumSq: Double = 0
-        var crossings = 0
-        var nonFinite = 0
-        var prev: Float = 0
-        for index in samples.indices {
-            let raw = samples[index]
-            if !raw.isFinite {
-                nonFinite += 1
-                channel[index] = 0
-                continue
-            }
-            let clamped = min(1, max(-1, raw))
-            channel[index] = clamped
-            let mag = abs(clamped)
-            if mag > peak { peak = mag }
-            sumSq += Double(clamped) * Double(clamped)
-            if index > 0, (prev >= 0 && clamped < 0) || (prev < 0 && clamped >= 0) {
-                crossings += 1
-            }
-            prev = clamped
+        buffer.frameLength = buffer.frameCapacity
+        samples.withUnsafeBufferPointer { source in
+            if let base = source.baseAddress { channel.update(from: base, count: samples.count) }
         }
-        let rms = samples.isEmpty ? 0 : sqrt(sumSq / Double(samples.count))
-        let zcr = samples.count > 1 ? Double(crossings) / Double(samples.count - 1) : 0
-
         #if os(iOS)
-        // Activate audio session before wiring and starting the graph so CoreAudio settles at native rate once.
-        let session = AVAudioSession.sharedInstance()
-        if !sessionConfigured {
-            try session.setCategory(.playback, mode: .spokenAudio)
-            sessionConfigured = true
-        }
-        try session.setActive(true)
+        // Without this, the ring switch silences Listen.
+        try AVAudioSession.sharedInstance().setCategory(.playback, mode: .spokenAudio)
+        try AVAudioSession.sharedInstance().setActive(true)
         #endif
-        let mixerFormat = engine.mainMixerNode.outputFormat(forBus: 0)
-        let targetFormat = (mixerFormat.sampleRate > 0 && mixerFormat.channelCount > 0) ? mixerFormat : format
-        let playbackBuffer = Self.resample(sourceBuffer, from: format, to: targetFormat)
-        let useStretch = abs(rate - 1) > 0.001
-        configureGraph(format: playbackBuffer.format, timeStretch: useStretch)
-        if useStretch {
-            pace.bypass = false
-            pace.rate = Float(rate)
-        }
-        if !engine.isRunning {
-            engine.prepare()
-            try engine.start()
-        }
-        Self.log.info("EngineVoiceOutput play: samples=\(samples.count, privacy: .public) nonFinite=\(nonFinite, privacy: .public) peak=\(peak, privacy: .public) rms=\(rms, privacy: .public) zcr=\(zcr, privacy: .public) srcRate=\(format.sampleRate, privacy: .public) playRate=\(playbackBuffer.format.sampleRate, privacy: .public) ch=\(playbackBuffer.format.channelCount, privacy: .public) outFrames=\(playbackBuffer.frameLength, privacy: .public)")
-        total = Int(playbackBuffer.frameLength)
+        if !engine.isRunning { try engine.start() }
+        total = samples.count
+        pace.rate = Float(rate)
+        // At normal speed the audio is left exactly as the model made it.
+        pace.bypass = rate == 1
         // Sendable, so the closure isn't taken for main-actor code: the audio queue calls it.
-        player.scheduleBuffer(playbackBuffer, completionCallbackType: .dataPlayedBack) { @Sendable _ in
+        player.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { @Sendable _ in
             Task { @MainActor in onDone() }
         }
         player.play()
@@ -640,7 +537,7 @@ final class EngineVoiceOutput: VoiceOutput {
         total = 0
         player.stop()
         // Otherwise the end of what it was holding plays at the start of the next sentence.
-        if nodesAttached { pace.reset() }
+        pace.reset()
     }
 
     private enum AudioOutputError: Error {

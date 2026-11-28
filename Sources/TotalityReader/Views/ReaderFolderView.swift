@@ -255,7 +255,7 @@ struct ReaderFolderView: View {
     }
 
     private var quickSwitcherButton: some View {
-        HeaderButton("Quick Switcher", systemImage: "bolt.magnifyingglass") { switching = true }
+        HeaderButton("Quick Switcher", systemImage: "bolt") { switching = true }
             .keyboardShortcut("p", modifiers: .command)
             .disabled(isTop ? !path.isEmpty : path.last != folder.map(ReaderRoute.folder))
     }

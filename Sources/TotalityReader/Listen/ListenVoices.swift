@@ -14,8 +14,12 @@ public struct ListenVoiceOption: Identifiable, Equatable, Sendable {
     public let language: String
 
     public static var isNaturalSupported: Bool {
+        #if targetEnvironment(simulator)
+        return false
+        #else
         if #available(iOS 18, macOS 15, *) { return true }
         return false
+        #endif
     }
 
     public static var isNaturalPackBundled: Bool {
@@ -157,6 +161,7 @@ public final class ListenVoices: SpeechEngine {
 
     public convenience init() {
         var natural: NaturalSpeechEngine?
+        #if !targetEnvironment(simulator)
         if #available(iOS 18, macOS 15, *), let pack = Bundle.main.url(forResource: "Voice", withExtension: nil),
            let directory = Self.voiceDirectory() {
             natural = NaturalSpeechEngine(
@@ -164,6 +169,7 @@ public final class ListenVoices: SpeechEngine {
                 output: EngineVoiceOutput()
             )
         }
+        #endif
         self.init(system: SystemSpeechEngine(), natural: natural, store: .shared)
     }
 
