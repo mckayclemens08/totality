@@ -26,6 +26,9 @@ public final class AIModel {
     @ObservationIgnored private let clock: @Sendable () -> Date
     @ObservationIgnored private var currentTask: Task<Void, Never>?
     @ObservationIgnored private var downloadTask: Task<Void, Never>?
+    @ObservationIgnored private var downloadID: UUID?
+    @ObservationIgnored private var turnID: UUID?
+    @ObservationIgnored private var approving: Set<UUID> = []
 
     public init(
         vault: AIVault,
@@ -98,6 +101,7 @@ public final class AIModel {
         messages = await vault.messages() ?? []
         localModelStatus = modelStore.status()
         phase = .ready
+        if await modelStore.hasActiveDownload() { startDownload() }
     }
 
     public func close() async {
@@ -159,33 +163,41 @@ public final class AIModel {
     // MARK: Local model setup
 
     public func downloadLocalModel() async {
-        guard downloadTask == nil else { return }
-        localModelStatus = .downloading(progress: 0.01)
+        startDownload()
+        await downloadTask?.value
+    }
+
+    private func startDownload() {
+        guard downloadTask == nil, !localModelStatus.isReady else { return }
+        let id = UUID()
+        downloadID = id
+        localModelStatus = .downloading(progress: 0)
         let store = modelStore
         let task = Task { @MainActor [weak self] in
             do {
                 let status = try await store.prepareLocalEngine { [weak self] progress in
                     Task { @MainActor [weak self] in
-                        guard let self, self.downloadTask != nil else { return }
+                        guard let self, self.downloadID == id else { return }
                         self.localModelStatus = .downloading(progress: progress)
                     }
                 }
-                guard let self else { return }
+                guard let self, self.downloadID == id else { return }
                 self.localModelStatus = status
             } catch is CancellationError {
-                guard let self else { return }
+                guard let self, self.downloadID == id else { return }
                 self.localModelStatus = store.status()
             } catch {
-                guard let self else { return }
+                guard let self, self.downloadID == id else { return }
                 self.localModelStatus = .failed(error.localizedDescription)
             }
+            self?.downloadID = nil
             self?.downloadTask = nil
         }
         downloadTask = task
-        await task.value
     }
 
     public func cancelModelDownload() {
+        downloadID = nil
         downloadTask?.cancel()
         downloadTask = nil
         localModelStatus = modelStore.status()
@@ -204,39 +216,57 @@ public final class AIModel {
     // MARK: Asking and approving
 
     public func ask(_ rawQuestion: String, about: AIContextItem? = nil) async {
+        await ask(rawQuestion, about: about, summaryOnly: false)
+    }
+
+    public func summarize(_ item: AIContextItem?) async {
+        await ask(item == nil ? "Summarize the information I can see." : "Summarize this.",
+                  about: item, summaryOnly: true)
+    }
+
+    private func ask(_ rawQuestion: String, about: AIContextItem?, summaryOnly: Bool) async {
         let question = rawQuestion.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !question.isEmpty else { return }
         if phase == .idle { await load() }
         stopThinking()
+        let id = UUID()
+        turnID = id
         missingGrant = nil
         let now = clock()
         let aboutLabel = about.map { "\($0.title)\($0.detail.isEmpty ? "" : " · \($0.detail)")" }
         messages.append(AIMessage(role: .user, text: question, date: now, aboutLabel: aboutLabel))
-        try? await vault.saveMessages(messages)
         phase = .thinking
+        try? await vault.saveMessages(messages)
+        guard turnID == id else { return }
 
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
-            await self.runTurn(question: question, about: about)
+            await self.runTurn(question: question, about: about, summaryOnly: summaryOnly, id: id)
         }
         currentTask = task
         await task.value
     }
 
     public func stopThinking() {
+        turnID = nil
         currentTask?.cancel()
         currentTask = nil
         if phase == .thinking { phase = .ready }
     }
 
-    private func runTurn(question: String, about: AIContextItem?) async {
+    private func runTurn(question: String, about: AIContextItem?, summaryOnly: Bool, id: UUID) async {
         defer {
-            currentTask = nil
-            if phase == .thinking { phase = .ready }
+            if turnID == id {
+                turnID = nil
+                currentTask = nil
+                if phase == .thinking { phase = .ready }
+            }
         }
         let now = clock()
-        let readSet = grantedReadModules
-        let proposeSet = grantedProposeModules
+        let scope = summaryOnly ? about.map { Set([$0.module]) } : nil
+        let granted = grantedReadModules
+        let readSet = scope.map { granted.intersection($0) } ?? granted
+        let proposeSet = summaryOnly ? [] : grantedProposeModules
         var context: [ModuleID: [AIContextItem]] = [:]
 
         if let bridge {
@@ -261,18 +291,24 @@ public final class AIModel {
         try? await vault.saveGrants(orderedGrants)
         guard !Task.isCancelled else { return }
 
+        var focused = about
+        if let about, !about.id.hasSuffix(".home"), about.body.isEmpty,
+           let fetched = context[about.module]?.first(where: { $0.id == about.id }) {
+            focused = fetched
+        }
         do {
             let reply = try await engine.answer(
                 question: question,
-                about: about,
+                about: focused,
                 grantedRead: readSet,
                 grantedPropose: proposeSet,
                 context: context,
                 now: now
             )
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, turnID == id else { return }
             missingGrant = reply.missingPermission
-            if let proposal = reply.proposal {
+            let allowedProposal = reply.proposal.flatMap { proposeSet.contains($0.module) ? $0 : nil }
+            if let proposal = allowedProposal {
                 let moduleName = grants[proposal.module]?.name ?? proposal.module.rawValue.capitalized
                 await appendActivity(AIActivityEntry(
                     id: proposal.id,
@@ -285,12 +321,13 @@ public final class AIModel {
                     outcome: .info
                 ))
             }
+            guard turnID == id else { return }
             messages.append(AIMessage(
                 role: .assistant,
                 text: reply.answer,
                 date: now,
                 sourcesRead: reply.readSummary,
-                proposal: reply.proposal
+                proposal: allowedProposal
             ))
             try? await vault.saveMessages(messages)
         } catch {
@@ -302,18 +339,26 @@ public final class AIModel {
     public func approve(messageID: UUID, editedBody: String? = nil) async {
         guard let index = messages.firstIndex(where: { $0.id == messageID }),
               var proposal = messages[index].proposal,
-              proposal.status == .pending else { return }
+              proposal.status == .pending, !approving.contains(proposal.id) else { return }
+        guard grantedProposeModules.contains(proposal.module) else {
+            notice = "Allow proposals for this module before approving this action."
+            return
+        }
         guard let bridge else {
             notice = "That module isn't ready right now."
             return
         }
         let body = (editedBody ?? proposal.body).trimmingCharacters(in: .whitespacesAndNewlines)
         proposal.body = body
+        approving.insert(proposal.id)
+        defer { approving.remove(proposal.id) }
         do {
             let resultText = try await bridge.execute(proposal, editedBody: body)
             proposal.status = .approved
-            messages[index].proposal = proposal
-            try? await vault.saveMessages(messages)
+            if let currentIndex = messages.firstIndex(where: { $0.id == messageID }) {
+                messages[currentIndex].proposal = proposal
+                try? await vault.saveMessages(messages)
+            }
             updateActivity(id: proposal.id, result: resultText, outcome: .ok)
             try? await vault.saveActivity(activity)
         } catch {
@@ -324,7 +369,7 @@ public final class AIModel {
     public func decline(messageID: UUID) async {
         guard let index = messages.firstIndex(where: { $0.id == messageID }),
               var proposal = messages[index].proposal,
-              proposal.status == .pending else { return }
+              proposal.status == .pending, !approving.contains(proposal.id) else { return }
         proposal.status = .declined
         messages[index].proposal = proposal
         try? await vault.saveMessages(messages)

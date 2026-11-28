@@ -7,7 +7,9 @@ public struct AIHomeView: View {
     @Bindable private var model: AIModel
     private let initialAbout: AIContextItem?
     private let onClose: (() -> Void)?
+    private let autoSummarize: Bool
 
+    @State private var didSummarize = false
     @State private var prompt = ""
     @State private var showingAccess = false
     @State private var showingActivity = false
@@ -15,10 +17,11 @@ public struct AIHomeView: View {
     @State private var editingProposalID: UUID?
     @State private var editedBody = ""
 
-    public init(model: AIModel, about: AIContextItem? = nil, onClose: (() -> Void)? = nil) {
+    public init(model: AIModel, about: AIContextItem? = nil, autoSummarize: Bool = false, onClose: (() -> Void)? = nil) {
         self.model = model
         self.initialAbout = about
         self.onClose = onClose
+        self.autoSummarize = autoSummarize
     }
 
     public var body: some View {
@@ -76,7 +79,12 @@ public struct AIHomeView: View {
             }
         }
         .edgeSwipeBack(onClose)
-        .task { await model.load() }
+        .task {
+            await model.load()
+            guard autoSummarize, !didSummarize else { return }
+            didSummarize = true
+            await model.summarize(initialAbout)
+        }
     }
 
     private var header: some View {
@@ -208,21 +216,20 @@ public struct AIHomeView: View {
             }
         } else {
             VStack(alignment: .leading, spacing: Space.s3) {
-                ForEach(message.sourcesRead) { usage in
-                    HStack(spacing: Space.s2) {
-                        Image(systemName: "checkmark.circle")
-                            .foregroundStyle(theme.success.color)
-                            .accessibilityHidden(true)
-                        Text(usage.label)
-                            .font(Typeface.caption)
-                            .foregroundStyle(theme.textSecondary.color)
-                    }
-                }
                 Text(message.text)
                     .font(Typeface.body)
                     .foregroundStyle(theme.textPrimary.color)
                     .fixedSize(horizontal: false, vertical: true)
                     .itemCard()
+                if !message.sourcesRead.isEmpty {
+                    DisclosureGroup("Sources") {
+                        ForEach(message.sourcesRead) { usage in
+                            Text(usage.label).font(Typeface.caption)
+                        }
+                    }
+                    .font(Typeface.caption)
+                    .foregroundStyle(theme.textSecondary.color)
+                }
                 if let proposal = message.proposal {
                     proposalCard(messageID: message.id, proposal: proposal)
                 }
@@ -379,8 +386,11 @@ public struct AIHomeView: View {
                         .foregroundStyle(theme.textSecondary.color)
                         .monospacedDigit()
                     Spacer(minLength: 0)
-                    HeaderPill("Cancel") { model.cancelModelDownload() }
+                    HeaderPill("Pause") { model.cancelModelDownload() }
                 }
+                Text("You can leave this screen. On iPhone the download can continue in the background.")
+                    .font(Typeface.caption)
+                    .foregroundStyle(theme.textSecondary.color)
             case .failed(let message):
                 Text("Couldn't download local model")
                     .font(Typeface.headline)

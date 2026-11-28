@@ -712,7 +712,7 @@ struct RootView: View {
             }
             .sheet(item: Binding(get: { isTop ? askTarget : nil }, set: { askTarget = $0 })) { target in
                 if let ai {
-                    AIHomeView(model: ai, about: target.context.map(AIContextItem.init)) { askTarget = nil }
+                    AIHomeView(model: ai, about: target.context.map(AIContextItem.init), autoSummarize: true) { askTarget = nil }
                         .presentationBackground(Theme.current.bg.color)
                 } else {
                     contentMessage { askTarget = nil }

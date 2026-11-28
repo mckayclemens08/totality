@@ -125,10 +125,13 @@ public struct AIModelView: View {
                         .foregroundStyle(theme.textSecondary.color)
                         .monospacedDigit()
                     Spacer(minLength: 0)
-                    HeaderPill("Cancel") {
+                    HeaderPill("Pause") {
                         model.cancelModelDownload()
                     }
                 }
+                Text("You can leave this screen. On iPhone the download can continue in the background.")
+                    .font(Typeface.caption)
+                    .foregroundStyle(theme.textSecondary.color)
             }
         case .failed(let message):
             VStack(alignment: .leading, spacing: Space.s2) {

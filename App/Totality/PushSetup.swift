@@ -1,5 +1,6 @@
 #if os(iOS)
 import SwiftUI
+import TotalityAI
 import TotalityCore
 import TotalityMail
 import TotalityTasks
@@ -105,6 +106,15 @@ final class PushAppDelegate: NSObject, UIApplicationDelegate {
     }
 
     func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) {}
+
+    func application(
+        _ application: UIApplication, handleEventsForBackgroundURLSession identifier: String,
+        completionHandler: @escaping @Sendable () -> Void
+    ) {
+        if !LocalOpenModelStore.handleBackgroundEvents(identifier: identifier, completion: completionHandler) {
+            completionHandler()
+        }
+    }
 
     func application(
         _ application: UIApplication, didReceiveRemoteNotification userInfo: [AnyHashable: Any]
