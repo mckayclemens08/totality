@@ -1,6 +1,9 @@
 import Foundation
 import Observation
 import TotalityCore
+#if os(iOS) && canImport(MediaPlayer)
+import MediaPlayer
+#endif
 
 public struct ListenTrack: Identifiable, Sendable, Equatable {
     public let id: UUID
@@ -55,9 +58,15 @@ public final class ListenController {
     /// Shared audio-focus coordinator so playing Music cleanly pauses Listen and vice-versa.
     public weak var audioFocus: AudioTransportCoordinator? {
         didSet {
+            guard oldValue !== audioFocus else { return }
+            oldValue?.releaseFocus(for: .reader)
             audioFocus?.registerPauseHandler(for: .reader) { [weak self] in
-                self?.pauseFromCoordinator()
+                self?.pause()
             }
+            audioFocus?.register(.togglePlayPause, for: .reader) { [weak self] in self?.togglePause() }
+            audioFocus?.register(.skipForward, for: .reader) { [weak self] in self?.skipForward() }
+            audioFocus?.register(.skipBackward, for: .reader) { [weak self] in self?.skip(by: -1) }
+            audioFocus?.register(.stop, for: .reader) { [weak self] in self?.stop() }
         }
     }
 
@@ -70,7 +79,11 @@ public final class ListenController {
     public init(engine: any SpeechEngine) {
         self.engine = engine
         engine.onFinish = { [weak self] in self?.sentenceFinished() }
-        engine.onWord = { [weak self] in self?.spoken = $0 }
+        engine.onWord = { [weak self] offset in
+            guard let self, self.current != nil, !self.isPaused else { return }
+            self.spoken = offset
+            self.publishSummary(updateSystem: false)
+        }
         engine.onStatus = { [weak self] in self?.status = $0 }
     }
 
@@ -83,6 +96,8 @@ public final class ListenController {
     /// Whatever was playing stops, its place saved, and the queue stays, as when one track replaces another.
     public func open(_ id: UUID, title: String) -> Opening {
         if current != nil {
+            gap?.cancel()
+            gap = nil
             engine.stop()
             engine.prepare(nil)
             reportPosition()
@@ -90,6 +105,7 @@ public final class ListenController {
             sentence = 0
             isPaused = false
             restartOnResume = false
+            audioFocus?.releaseFocus(for: .reader)
         }
         let opening = Opening(id: id, title: title)
         self.opening = opening
@@ -121,37 +137,55 @@ public final class ListenController {
         opening = nil
         current = track
         sentence = track.script.index(at: track.startOffset)
-        audioFocus?.claimFocus(for: .reader, summary: NowPlayingSummary(
-            module: .reader,
-            title: track.title,
-            subtitle: "Listen",
-            badge: .readerListen,
-            isPlaying: true,
-            progress: progress
-        ))
+        audioFocus?.claimFocus(for: .reader)
         speakCurrent()
     }
 
     public func enqueue(_ track: ListenTrack) {
-        if current == nil, opening == nil { play(track) } else { queue.append(track) }
+        if current == nil, opening == nil {
+            play(track)
+        } else {
+            queue.append(track)
+            publishSummary()
+        }
     }
 
     public func togglePause() {
         guard current != nil else { return }
         if !isPaused {
-            // Paused in the gap where something was skipped: play starts the sentence.
-            if gap != nil {
-                gap?.cancel()
-                gap = nil
-                restartOnResume = true
-            }
-            engine.pause()
-            isPaused = true
-        } else if restartOnResume {
+            pause()
+            return
+        }
+        audioFocus?.claimFocus(for: .reader)
+        if restartOnResume {
             speakCurrent()
         } else {
-            engine.resume()
             isPaused = false
+            engine.resume()
+            publishSummary()
+        }
+    }
+
+    private func pause() {
+        guard current != nil, !isPaused else { return }
+        // Paused in the gap where something was skipped: play starts the sentence.
+        if gap != nil {
+            gap?.cancel()
+            gap = nil
+            restartOnResume = true
+        }
+        isPaused = true
+        engine.pause()
+        publishSummary()
+    }
+
+    private func skipForward() {
+        guard let current else { return }
+        if sentence + 1 < current.script.sentences.count {
+            skip(by: 1)
+        } else if !queue.isEmpty {
+            reportPosition()
+            play(queue.removeFirst())
         }
     }
 
@@ -162,6 +196,7 @@ public final class ListenController {
     /// Reads from a sentence, playing if it was paused, because that's what tapping one asks for.
     public func jump(to index: Int) {
         guard let track = current else { return }
+        audioFocus?.claimFocus(for: .reader)
         sentence = min(max(0, index), track.script.sentences.count - 1)
         speakCurrent()
     }
@@ -186,16 +221,14 @@ public final class ListenController {
         audioFocus?.releaseFocus(for: .reader)
     }
 
-    private func pauseFromCoordinator() {
-        guard current != nil, !isPaused else { return }
-        togglePause()
-    }
-
     /// Drops an item that no longer exists, so its text does not stay in memory or keep playing.
     public func remove(_ id: UUID) {
         queue.removeAll { $0.id == id }
         if opening?.id == id { opening = nil }
-        guard current?.id == id else { return }
+        guard current?.id == id else {
+            publishSummary()
+            return
+        }
         gap?.cancel()
         gap = nil
         engine.stop()
@@ -204,7 +237,7 @@ public final class ListenController {
         sentence = 0
         isPaused = false
         restartOnResume = false
-        if !queue.isEmpty { play(queue.removeFirst()) }
+        advanceQueue()
     }
 
     // A setting only reaches the engine with a new utterance, so the sentence restarts.
@@ -225,6 +258,7 @@ public final class ListenController {
         engine.speak(track.script.sentences[sentence].text, speed: speed)
         let next = sentence + 1 < track.script.sentences.count ? track.script.sentences[sentence + 1].text : nil
         engine.prepare(next)
+        publishSummary()
     }
 
     private func reportPosition() {
@@ -234,6 +268,11 @@ public final class ListenController {
 
     private func sentenceFinished() {
         guard let track = current else { return }
+        if isPaused {
+            // An utterance can finish while a pause is taking effect.
+            restartOnResume = true
+            return
+        }
         if sentence + 1 < track.script.sentences.count {
             sentence += 1
             guard track.script.sentences[sentence].pauseBefore else {
@@ -243,6 +282,7 @@ public final class ListenController {
             // A heading or running head was skipped here, so a short silence takes its place.
             spoken = 0
             reportPosition()
+            publishSummary()
             gap = Task { [weak self] in
                 try? await Task.sleep(for: Self.skippedPause)
                 guard !Task.isCancelled, let self, self.gap != nil else { return }
@@ -254,6 +294,35 @@ public final class ListenController {
         onPosition?(track.id, 0)
         current = nil
         sentence = 0
-        if !queue.isEmpty { play(queue.removeFirst()) }
+        advanceQueue()
+    }
+
+    private func advanceQueue() {
+        if queue.isEmpty {
+            engine.prepare(nil)
+            audioFocus?.releaseFocus(for: .reader)
+        } else {
+            play(queue.removeFirst())
+        }
+    }
+
+    private func publishSummary(updateSystem: Bool = true) {
+        guard let track = current, let audioFocus, audioFocus.activeModule == .reader else { return }
+        let subtitle = "Sentence \(sentence + 1) of \(track.script.sentences.count)"
+        audioFocus.updateSummary(NowPlayingSummary(
+            module: .reader, title: track.title, subtitle: subtitle, badge: .readerListen,
+            isPlaying: !isPaused, progress: progress, itemID: track.id,
+            canSkipForward: sentence + 1 < track.script.sentences.count || !queue.isEmpty,
+            canSkipBackward: sentence > 0
+        ))
+        #if os(iOS) && canImport(MediaPlayer)
+        if updateSystem {
+            MPNowPlayingInfoCenter.default().nowPlayingInfo = [
+                MPMediaItemPropertyTitle: track.title,
+                MPMediaItemPropertyAlbumTitle: subtitle,
+                MPNowPlayingInfoPropertyPlaybackRate: isPaused ? 0 : speed
+            ]
+        }
+        #endif
     }
 }

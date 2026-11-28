@@ -185,6 +185,7 @@ enum ContentSetup {
     /// `mailRefresh` brings the signed-in account's mailbox up to date, for Mail's registry entry, and
     /// `refresh` brings any other module up to date through its own `Refresher`.
     static func makeModels(
+        audioFocus: AudioTransportCoordinator,
         mailRefresh: @escaping @Sendable () async -> Void, refresh: @escaping @Sendable (ModuleID) async -> Void
     ) throws -> (
         reader: ReaderModel, calendar: CalendarModel, web: WebModel, tasks: TasksModel, areas: [any SyncArea],
@@ -200,7 +201,6 @@ enum ContentSetup {
         let taskVault = TaskVault(store: stores.tasks, rootKey: rootKey)
         let devices = SystemCalendarSource()
         let google = GoogleCalendars(accounts: googleAccounts(), store: stores.googleCalendar, rootKey: rootKey)
-        let audioFocus = AudioTransportCoordinator()
         let home = HomeChoicesBook(store: stores.home, rootKey: rootKey)
         let listen = ListenController(engine: ListenVoices())
         listen.audioFocus = audioFocus
@@ -260,6 +260,18 @@ enum ContentSetup {
             providers: musicProviders,
             audioFocus: audioFocus
         )
+        audioFocus.register(.skipForward, for: .player) { [weak music, weak audioFocus] in
+            Task { @MainActor in
+                guard audioFocus?.activeModule == .player else { return }
+                await music?.skipNext()
+            }
+        }
+        audioFocus.register(.skipBackward, for: .player) { [weak music, weak audioFocus] in
+            Task { @MainActor in
+                guard audioFocus?.activeModule == .player else { return }
+                await music?.skipPrevious()
+            }
+        }
         let news = NewsModel(library: NewsLibrary(store: stores.news, rootKey: rootKey))
         let registry = try ModuleRegistry(handlers: [
             ReaderModule(vault: readerVault, refresh: { await refresh(.reader) }),
