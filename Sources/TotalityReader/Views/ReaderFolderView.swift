@@ -463,6 +463,7 @@ struct ReaderFolderView: View {
         List {
             if let front = continueEntry {
                 ContinueCard(entry: front, model: model).modifier(CardRow())
+                    .contextMenu { shelfActions(for: front) }
             }
             if folder == nil {
                 journalLink
@@ -485,7 +486,10 @@ struct ReaderFolderView: View {
             }
             if isTop && !shelfFiles.isEmpty {
                 sectionHeading("On your shelf").listRowBackground(Color.clear).listRowSeparator(.hidden)
-                ForEach(shelfFiles) { entry in shelfFile(entry).modifier(CardRow()) }
+                ForEach(shelfFiles) { entry in
+                    shelfFile(entry).modifier(CardRow())
+                        .contextMenu { shelfActions(for: entry) }
+                }
                 if !isEmptyFolder {
                     sectionHeading("Library").listRowBackground(Color.clear).listRowSeparator(.hidden)
                 }
@@ -597,6 +601,7 @@ struct ReaderFolderView: View {
             VStack(alignment: .leading, spacing: Space.s3) {
                 if let front = continueEntry {
                     ContinueCard(entry: front, model: model).itemCard()
+                        .contextMenu { shelfActions(for: front) }
                 }
                 if folder == nil {
                     journalLink.itemCard()
@@ -615,7 +620,10 @@ struct ReaderFolderView: View {
                 }
                 if isTop && !shelfFiles.isEmpty {
                     sectionHeading("On your shelf")
-                    ForEach(shelfFiles) { entry in shelfFile(entry).itemCard().buttonStyle(.plain) }
+                    ForEach(shelfFiles) { entry in
+                        shelfFile(entry).itemCard().buttonStyle(.plain)
+                            .contextMenu { shelfActions(for: entry) }
+                    }
                     if !isEmptyFolder { sectionHeading("Library") }
                 }
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: Space.s8 * 2 + Space.s5), spacing: Space.s4)], spacing: Space.s4) {
@@ -643,6 +651,10 @@ struct ReaderFolderView: View {
         }
         .listRowBackground(Color.clear)
         .listRowSeparator(.hidden)
+    }
+
+    @ViewBuilder private func shelfActions(for entry: ShelfEntry) -> some View {
+        if let item = entry.localItem { actions(for: item) }
     }
 
     @ViewBuilder private func actions(for entry: ReaderItem) -> some View {

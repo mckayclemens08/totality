@@ -489,12 +489,19 @@ struct PDFFollow {
     let onScroll: () -> Void
 }
 
+/// PDF pages retain their own colors, including in Graphite.
+var pdfHighlightTheme: Theme {
+    let theme = Theme.current
+    return theme == .graphite ? .light : theme
+}
+
 /// A PDF's links are the file's own, so they pass the same check as a doc's before anything opens.
 @MainActor
 private final class PDFLinks: NSObject, @preconcurrency PDFViewDelegate {
     var open: OpenURLAction?
     private var follow: PDFFollow?
     private var shown: ReadAlongHighlight?
+    private var shownTheme: Theme?
     private var sentence: [PDFSelection] = []
     private let scrollWatch = ScrollWatch()
     var onPage: ((Int) -> Void)?
@@ -532,7 +539,10 @@ private final class PDFLinks: NSObject, @preconcurrency PDFViewDelegate {
         self.follow = follow
         scrollWatch.onScroll = { [weak self] in self?.follow?.onScroll() }
         scrollWatch.watch(view)
-        guard follow?.highlight != shown || follow?.isFollowing != wasFollowing else { return }
+        let palette = pdfHighlightTheme
+        let changedTheme = shownTheme != palette
+        guard follow?.highlight != shown || follow?.isFollowing != wasFollowing || changedTheme else { return }
+        shownTheme = palette
         let moved = follow?.highlight?.sentence != shown?.sentence
         shown = follow?.highlight
         guard let follow, let highlight = follow.highlight else {
@@ -540,8 +550,8 @@ private final class PDFLinks: NSObject, @preconcurrency PDFViewDelegate {
             view.highlightedSelections = nil
             return
         }
-        if moved { sentence = selections(follow.map, highlight.range, in: view, color: Theme.current.highlight) }
-        let word = highlight.word.map { selections(follow.map, $0, in: view, color: Theme.current.highlightStrong) } ?? []
+        if moved || changedTheme { sentence = selections(follow.map, highlight.range, in: view, color: palette.highlight) }
+        let word = highlight.word.map { selections(follow.map, $0, in: view, color: palette.highlightStrong) } ?? []
         view.highlightedSelections = sentence + word
         if follow.isFollowing, moved || !wasFollowing, let first = sentence.first, !isOnScreen(first, in: view) {
             view.go(to: first)

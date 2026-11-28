@@ -389,11 +389,12 @@ import TotalityCore
         #expect(ListenTrack(id: UUID(), title: "Empty", text: "  ") == nil)
     }
 
-    @Test func speedsAreWithinTheSystemRange() {
-        for speed in ListenController.speeds + [100] {
-            let rate = SystemSpeechEngine.rate(forSpeed: speed)
-            #expect(rate > 0 && rate <= 1)
+    @Test func systemPlaybackPreservesUserSpeedMultipliers() {
+        for speed in ListenController.speeds {
+            #expect(SystemSpeechEngine.playbackRate(for: speed) == speed)
         }
+        #expect(SystemSpeechEngine.playbackRate(for: 100) == 2)
+        #expect(SystemSpeechEngine.playbackRate(for: .nan) == 1)
     }
 
     /// Runs the real synthesizer silently, when TOTALITY_SPEECH_TEST is set. It proves the adapter

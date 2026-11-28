@@ -187,8 +187,9 @@ private struct LargePDFPage: View {
     /// The sentence being read, and its word, wherever they fall on this page.
     private var marks: [Mark] {
         guard let follow, let highlight = follow.highlight else { return [] }
-        let sentence = rects(follow.map, highlight.range).map { Mark(rect: $0, color: Theme.current.highlight.color) }
-        let word = highlight.word.map { rects(follow.map, $0).map { Mark(rect: $0, color: Theme.current.highlightStrong.color) } } ?? []
+        let palette = pdfHighlightTheme
+        let sentence = rects(follow.map, highlight.range).map { Mark(rect: $0, color: palette.highlight.color) }
+        let word = highlight.word.map { rects(follow.map, $0).map { Mark(rect: $0, color: palette.highlightStrong.color) } } ?? []
         return sentence + word
     }
 

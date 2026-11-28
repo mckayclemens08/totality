@@ -483,12 +483,17 @@ final class EngineVoiceOutput: VoiceOutput {
     private let engine = AVAudioEngine()
     private let player = AVAudioPlayerNode()
     private let pace = AVAudioUnitTimePitch()
-    private let format = AVAudioFormat(standardFormatWithSampleRate: EngineVoiceOutput.sampleRate, channels: 1)
+    private var sampleRate = EngineVoiceOutput.sampleRate
     private var total = 0
 
     init() {
         engine.attach(player)
         engine.attach(pace)
+        connect(at: sampleRate)
+    }
+
+    private func connect(at sampleRate: Double) {
+        let format = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 1)
         engine.connect(player, to: pace, format: format)
         engine.connect(pace, to: engine.mainMixerNode, format: format)
     }
@@ -501,7 +506,15 @@ final class EngineVoiceOutput: VoiceOutput {
     }
 
     func play(_ samples: [Float], rate: Double, onDone: @escaping @MainActor @Sendable () -> Void) throws {
-        guard let format, let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(samples.count)),
+        try play(samples, sampleRate: Self.sampleRate, rate: rate, onDone: onDone)
+    }
+
+    func play(
+        _ samples: [Float], sampleRate: Double, rate: Double,
+        onDone: @escaping @MainActor @Sendable () -> Void
+    ) throws {
+        guard let format = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 1),
+              let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(samples.count)),
               let channel = buffer.floatChannelData?[0]
         else { throw AudioOutputError.noBuffer }
         buffer.frameLength = buffer.frameCapacity
@@ -513,6 +526,13 @@ final class EngineVoiceOutput: VoiceOutput {
         try AVAudioSession.sharedInstance().setCategory(.playback, mode: .spokenAudio)
         try AVAudioSession.sharedInstance().setActive(true)
         #endif
+        if sampleRate != self.sampleRate {
+            engine.stop()
+            engine.disconnectNodeOutput(player)
+            engine.disconnectNodeOutput(pace)
+            connect(at: sampleRate)
+            self.sampleRate = sampleRate
+        }
         if !engine.isRunning { try engine.start() }
         total = samples.count
         pace.rate = Float(rate)
