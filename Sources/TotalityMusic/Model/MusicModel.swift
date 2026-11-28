@@ -318,13 +318,12 @@ public final class MusicModel {
                 notice = error.localizedDescription
             }
         case .spotify:
-            #if os(iOS)
-            if let uri = URL(string: track.sourceID) {
-                await UIApplication.shared.open(uri)
+            do {
+                try await providers.playSpotifyTrack(uri: track.sourceID)
+                player.pause()
+            } catch {
+                notice = error.localizedDescription
             }
-            #else
-            notice = "Open \(track.title) on your paired Spotify app."
-            #endif
         case .youTubeMusic:
             player.pause()
             activeYouTubeTrack = track

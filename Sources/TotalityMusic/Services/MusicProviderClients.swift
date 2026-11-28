@@ -204,9 +204,7 @@ public struct MusicProviderManager: Sendable {
     }
 
     public func fetchSpotifySavedTracks(limit: Int = 40) async throws -> [MusicTrack] {
-        guard let token = loadToken(from: spotifyStore, name: "spotify.oauth") else {
-            throw MusicProviderError.notConnected("Spotify")
-        }
+        let token = try await spotifyPlaybackToken()
         var req = URLRequest(url: URL(string: "https://api.spotify.com/v1/me/tracks?limit=\(limit)")!)
         req.setValue("Bearer \(token.accessToken)", forHTTPHeaderField: "Authorization")
         let (data, response) = try await URLSession.shared.data(for: req)
@@ -232,6 +230,65 @@ public struct MusicProviderManager: Sendable {
                 sourceID: uri
             )
         }
+    }
+
+    public func playSpotifyTrack(uri: String) async throws {
+        guard uri.hasPrefix("spotify:track:") else {
+            throw MusicProviderError.apiError("This Spotify track is unavailable.")
+        }
+        let token = try await spotifyPlaybackToken()
+        var request = URLRequest(url: URL(string: "https://api.spotify.com/v1/me/player/play")!)
+        request.httpMethod = "PUT"
+        request.setValue("Bearer \(token.accessToken)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONEncoder().encode(["uris": [uri]])
+        let (_, response) = try await URLSession.shared.data(for: request)
+        switch (response as? HTTPURLResponse)?.statusCode {
+        case let code? where (200..<300).contains(code): return
+        case 401: throw MusicProviderError.apiError("Reconnect Spotify in Music settings.")
+        case 403: throw MusicProviderError.apiError("Playback requires Spotify Premium and permission to control playback.")
+        case 404: throw MusicProviderError.apiError("Start Spotify on a device, then tap the track again in Totality.")
+        case 429: throw MusicProviderError.apiError("Spotify is receiving too many requests. Try again shortly.")
+        default: throw MusicProviderError.apiError("Spotify couldn't start playback.")
+        }
+    }
+
+    private func spotifyPlaybackToken() async throws -> OAuthTokenBundle {
+        guard let token = loadToken(from: spotifyStore, name: "spotify.oauth") else {
+            throw MusicProviderError.notConnected("Spotify")
+        }
+        guard token.expiresAt.timeIntervalSinceNow <= 30 else { return token }
+        guard let clientID = spotifyClientID, let refresh = token.refreshToken else {
+            throw MusicProviderError.apiError("Reconnect Spotify in Music settings.")
+        }
+        var request = URLRequest(url: URL(string: "https://accounts.spotify.com/api/token")!)
+        request.httpMethod = "POST"
+        request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+        var body = URLComponents()
+        body.queryItems = [
+            URLQueryItem(name: "grant_type", value: "refresh_token"),
+            URLQueryItem(name: "refresh_token", value: refresh),
+            URLQueryItem(name: "client_id", value: clientID),
+        ]
+        request.httpBody = body.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B").data(using: .utf8)
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let access = json["access_token"] as? String else {
+            throw MusicProviderError.apiError("Spotify couldn't refresh access. Try again or reconnect Spotify.")
+        }
+        let updated = OAuthTokenBundle(
+            accessToken: access,
+            refreshToken: json["refresh_token"] as? String ?? refresh,
+            expiresAt: Date().addingTimeInterval(json["expires_in"] as? Double ?? 3600),
+            accountLabel: token.accountLabel
+        )
+        guard spotifyClientID == clientID,
+              loadToken(from: spotifyStore, name: "spotify.oauth")?.accessToken == token.accessToken else {
+            throw MusicProviderError.apiError("The Spotify connection changed. Try again.")
+        }
+        try saveToken(updated, to: spotifyStore, name: "spotify.oauth")
+        return updated
     }
 
     public func disconnectSpotify() {
