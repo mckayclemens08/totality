@@ -485,12 +485,27 @@ final class EngineVoiceOutput: VoiceOutput {
     private let pace = AVAudioUnitTimePitch()
     private let format = AVAudioFormat(standardFormatWithSampleRate: EngineVoiceOutput.sampleRate, channels: 1)
     private var total = 0
+    private var nodesAttached = false
+    private var connectedForTimeStretch: Bool?
+    private var sessionConfigured = false
+    private nonisolated(unsafe) var configObserver: NSObjectProtocol?
 
     init() {
-        engine.attach(player)
-        engine.attach(pace)
-        engine.connect(player, to: pace, format: format)
-        engine.connect(pace, to: engine.mainMixerNode, format: format)
+        configObserver = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange,
+            object: engine,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.connectedForTimeStretch = nil
+            }
+        }
+    }
+
+    deinit {
+        if let configObserver {
+            NotificationCenter.default.removeObserver(configObserver)
+        }
     }
 
     var playedFraction: Double {
@@ -500,24 +515,58 @@ final class EngineVoiceOutput: VoiceOutput {
         return Double(played.sampleTime) / Double(total)
     }
 
+    private func configureGraph(timeStretch: Bool) {
+        if !nodesAttached {
+            engine.attach(player)
+            engine.attach(pace)
+            nodesAttached = true
+        }
+        guard connectedForTimeStretch != timeStretch else { return }
+        let wasRunning = engine.isRunning
+        if wasRunning { engine.stop() }
+        engine.disconnectNodeInput(pace)
+        engine.disconnectNodeOutput(pace)
+        engine.disconnectNodeOutput(player)
+        if timeStretch {
+            engine.connect(player, to: pace, format: format)
+            // Let the mixer adapt from 24 kHz mono to the hardware's native rate/channel count.
+            engine.connect(pace, to: engine.mainMixerNode, format: nil)
+        } else {
+            // Bypass AVAudioUnitTimePitch entirely at 1x to prevent simulator/CoreAudio rate-mismatch noise.
+            engine.connect(player, to: engine.mainMixerNode, format: format)
+        }
+        connectedForTimeStretch = timeStretch
+    }
+
     func play(_ samples: [Float], rate: Double, onDone: @escaping @MainActor @Sendable () -> Void) throws {
         guard let format, let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(samples.count)),
               let channel = buffer.floatChannelData?[0]
         else { throw AudioOutputError.noBuffer }
         buffer.frameLength = buffer.frameCapacity
-        samples.withUnsafeBufferPointer { source in
-            if let base = source.baseAddress { channel.update(from: base, count: samples.count) }
+        for index in samples.indices {
+            let sample = samples[index]
+            channel[index] = sample.isFinite ? min(1, max(-1, sample)) : 0
         }
         #if os(iOS)
-        // Without this, the ring switch silences Listen.
-        try AVAudioSession.sharedInstance().setCategory(.playback, mode: .spokenAudio)
-        try AVAudioSession.sharedInstance().setActive(true)
+        // Activate audio session before wiring and starting the graph so CoreAudio settles at native rate once.
+        let session = AVAudioSession.sharedInstance()
+        if !sessionConfigured {
+            try session.setCategory(.playback, mode: .spokenAudio)
+            sessionConfigured = true
+        }
+        try session.setActive(true)
         #endif
-        if !engine.isRunning { try engine.start() }
+        let useStretch = abs(rate - 1) > 0.001
+        configureGraph(timeStretch: useStretch)
+        if useStretch {
+            pace.bypass = false
+            pace.rate = Float(rate)
+        }
+        if !engine.isRunning {
+            engine.prepare()
+            try engine.start()
+        }
         total = samples.count
-        pace.rate = Float(rate)
-        // At normal speed the audio is left exactly as the model made it.
-        pace.bypass = rate == 1
         // Sendable, so the closure isn't taken for main-actor code: the audio queue calls it.
         player.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { @Sendable _ in
             Task { @MainActor in onDone() }
@@ -537,7 +586,7 @@ final class EngineVoiceOutput: VoiceOutput {
         total = 0
         player.stop()
         // Otherwise the end of what it was holding plays at the start of the next sentence.
-        pace.reset()
+        if nodesAttached { pace.reset() }
     }
 
     private enum AudioOutputError: Error {

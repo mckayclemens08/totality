@@ -247,7 +247,7 @@ import TotalityCore
         await #expect(throws: ReaderError.notANote) { try await vault.markdown(of: file.id) }
     }
 
-    @Test("A save from the writing editor keeps its Markdown, and a conflict copy does too")
+    @Test("A save from the writing editor keeps its Markdown, and an overlapping save merges inline")
     func savesAndConflicts() async throws {
         let vault = try newVault()
         let note = try await vault.createNote(title: "Essay")
@@ -258,13 +258,15 @@ import TotalityCore
             return
         }
         #expect(try await vault.markdown(of: item.id).text == text)
-        let stale = try await vault.saveNote(note.id, title: "Essay", body: text + " Second.", mime: MarkdownText.mime, basedOn: note.updatedAt)
-        guard case .keptAsCopy(let copy) = stale else {
-            Issue.record("Expected a copy")
+        let stale = try await vault.saveNote(note.id, title: "Essay", body: text + "\n\nSecond *paragraph*.", mime: MarkdownText.mime, basedOn: note.updatedAt, baseBody: "")
+        guard case .merged(let merged, let mergedText) = stale else {
+            Issue.record("Expected inline merge")
             return
         }
-        #expect(try await vault.markdown(of: copy.id).text == text + " Second.")
-        #expect(try await vault.search("draft").count == 2)
+        #expect(merged.id == item.id)
+        #expect(mergedText.contains("Second *paragraph*."))
+        #expect(try await vault.markdown(of: merged.id).text == mergedText)
+        #expect(try await vault.search("paragraph").count == 1)
     }
 
     @Test("Symbols only a skipped pattern would use still read the same")

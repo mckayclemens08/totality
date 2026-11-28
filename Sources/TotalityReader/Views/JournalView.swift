@@ -637,6 +637,11 @@ struct JournalEditor: View {
             case .saved(let kept):
                 current = kept
                 savedRevision = revision
+            case .merged(let merged, _):
+                current = merged
+                savedRevision = revision
+                await open()
+                return
             case .keptAsCopy:
                 // What was typed is safe in a note. The page reads the entry as it is now.
                 savedRevision = revision

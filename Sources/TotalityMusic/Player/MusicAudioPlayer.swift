@@ -49,9 +49,9 @@ public final class MusicAudioPlayer {
     @ObservationIgnored private var streamEndObserver: NSObjectProtocol?
     @ObservationIgnored private var progressTask: Task<Void, Never>?
     @ObservationIgnored private var artworkData: Data?
+    @ObservationIgnored private var engineConfigured = false
 
     public init() {
-        setupEngine()
         registerTransport()
     }
 
@@ -81,10 +81,11 @@ public final class MusicAudioPlayer {
             currentTime = 0
             seekFrameOffset = 0
 
+            ensureEngineSetup()
             engine.disconnectNodeInput(playerNode)
             engine.disconnectNodeOutput(playerNode)
             engine.connect(playerNode, to: pitchNode, format: file.processingFormat)
-            engine.connect(pitchNode, to: engine.mainMixerNode, format: file.processingFormat)
+            engine.connect(pitchNode, to: engine.mainMixerNode, format: nil)
             pitchNode.rate = Float(speed)
             pitchNode.bypass = (speed == 1.0)
 
@@ -163,7 +164,7 @@ public final class MusicAudioPlayer {
 
     public func pause() {
         guard isPlaying else { return }
-        playerNode.pause()
+        if engineConfigured { playerNode.pause() }
         streamPlayer?.pause()
         isPlaying = false
         progressTask?.cancel()
@@ -198,8 +199,10 @@ public final class MusicAudioPlayer {
 
     public func setSpeed(_ newSpeed: Double) {
         speed = newSpeed
-        pitchNode.rate = Float(newSpeed)
-        pitchNode.bypass = (newSpeed == 1.0)
+        if engineConfigured {
+            pitchNode.rate = Float(newSpeed)
+            pitchNode.bypass = (newSpeed == 1.0)
+        }
         if let streamPlayer, isPlaying {
             streamPlayer.rate = Float(newSpeed)
         }
@@ -214,9 +217,11 @@ public final class MusicAudioPlayer {
         generationToken = UUID()
         progressTask?.cancel()
         progressTask = nil
-        playerNode.stop()
-        if engine.isRunning {
-            engine.stop()
+        if engineConfigured {
+            playerNode.stop()
+            if engine.isRunning {
+                engine.stop()
+            }
         }
         audioFile = nil
         streamPlayer?.pause()
@@ -235,7 +240,9 @@ public final class MusicAudioPlayer {
         }
     }
 
-    private func setupEngine() {
+    private func ensureEngineSetup() {
+        guard !engineConfigured else { return }
+        engineConfigured = true
         engine.attach(playerNode)
         engine.attach(pitchNode)
         engine.connect(playerNode, to: pitchNode, format: nil)

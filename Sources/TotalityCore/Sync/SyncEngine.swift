@@ -92,6 +92,7 @@ extension UUID {
 public enum ConflictResolution: Sendable, Equatable {
     case keepLocal
     case keepRemote
+    case keepMerged(SealedObject)
 }
 
 /// A module's sealed storage, as sync reaches it. Everything crosses as ciphertext, so sync never
@@ -410,6 +411,10 @@ public actor SyncEngine {
         case .keepRemote:
             try await area.store(incoming, ifLocalHash: localHash)
             return incoming.hash
+        case .keepMerged(let merged):
+            try await area.store(merged, ifLocalHash: localHash)
+            try await remote.upload(merged, expected: expected, replacingDeleted: false)
+            return merged.hash
         }
     }
 }

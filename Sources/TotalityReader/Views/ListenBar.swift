@@ -41,6 +41,16 @@ struct ListenBar: View {
                         .foregroundStyle(theme.textSecondary.color)
                         .monospacedDigit()
                         .accessibilityLabel("Sentence \(Self.label(forSentence: listen.sentence, of: track.script.sentences.count))")
+                } else if let loadingStatus = Self.status(listen), voiceStore.naturalFailureNotice == nil {
+                    // Keep loading text inline on the header line so the bar never jumps taller then shortens.
+                    HStack(spacing: Space.s1) {
+                        ProgressView()
+                            .controlSize(.mini)
+                        Text(loadingStatus)
+                            .font(Typeface.caption)
+                            .foregroundStyle(theme.textSecondary.color)
+                            .lineLimit(1)
+                    }
                 }
                 Button {
                     sleepTimer.cancel()
@@ -56,7 +66,8 @@ struct ListenBar: View {
                 .accessibilityLabel("Stop listening")
             }
 
-            if let status = Self.status(listen) {
+            if voiceStore.naturalFailureNotice != nil || (listen.current != nil && listen.status != nil),
+               let status = Self.status(listen) {
                 HStack(spacing: Space.s2) {
                     Text(status)
                         .font(Typeface.caption)

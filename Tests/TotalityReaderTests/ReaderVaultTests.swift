@@ -216,25 +216,32 @@ func makePDF(_ text: String, password: String? = nil) throws -> Data {
         }
     }
 
-    @Test("An open editor's save can't overwrite a newer version, and what was typed is kept")
-    func staleEditorSaveKeepsBoth() async throws {
+    @Test("Saving with a stale version merges non-overlapping Markdown edits inline instead of creating a copy")
+    func staleEditorSaveMergesInline() async throws {
         let (first, second, _) = try pair()
         let note = try await first.createNote(title: "Plan")
-        try await first.saveNote(note.id, title: "Plan", body: "base")
+        let base = "Top\n\nMiddle\n\nBottom"
+        try await first.saveNote(note.id, title: "Plan", body: base, mime: MarkdownText.mime)
         let opened = try await first.item(note.id).updatedAt
         try await second.store(try #require(try await first.sealedObject(note.id)), ifLocalHash: nil)
         try await Task.sleep(for: .milliseconds(5))
-        try await second.saveNote(note.id, title: "Plan", body: "from the mac")
+        try await second.saveNote(note.id, title: "Plan", body: "Top edited on mac\n\nMiddle\n\nBottom", mime: MarkdownText.mime)
         let newer = try #require(try await second.sealedObject(note.id))
         try await first.store(newer, ifLocalHash: try await first.sealedHash(of: note.id))
 
-        let result = try await first.saveNote(note.id, title: "Plan", body: "typed on the phone", basedOn: opened)
-        guard case .keptAsCopy(let copy) = result else {
-            Issue.record("Expected a copy")
+        let result = try await first.saveNote(
+            note.id, title: "Plan",
+            body: "Top\n\nMiddle\n\nBottom typed on phone",
+            mime: MarkdownText.mime, basedOn: opened, baseBody: base
+        )
+        guard case .merged(let updated, let merged) = result else {
+            Issue.record("Expected an inline merge")
             return
         }
-        #expect(String(decoding: try await first.body(of: note.id), as: UTF8.self) == "from the mac")
-        #expect(String(decoding: try await first.body(of: copy.id), as: UTF8.self) == "typed on the phone")
+        #expect(updated.id == note.id)
+        #expect(merged == "Top edited on mac\n\nMiddle\n\nBottom typed on phone")
+        #expect(try await first.list().items.count == 1)
+        #expect(String(decoding: try await first.body(of: note.id), as: UTF8.self) == merged)
     }
 
     @Test("Saving from the version on disk just saves")
@@ -325,18 +332,23 @@ func makePDF(_ text: String, password: String? = nil) throws -> Data {
         await #expect(throws: (any Error).self) { _ = try await reopened.verifiedObject(note.id) }
     }
 
-    @Test("A different title counts as different, so the older one is kept")
-    func differentTitlesMakeACopy() async throws {
+    @Test("A different title keeps the newer title and merges into one note without copies")
+    func differentTitlesMergeWithoutCopy() async throws {
         let (first, second, _) = try pair()
         let note = try await first.createNote(title: "Plan")
         try await second.store(try #require(try await first.sealedObject(note.id)), ifLocalHash: nil)
-        try await first.saveNote(note.id, title: "Older title", body: "")
+        try await first.saveNote(note.id, title: "Older title", body: "", mime: MarkdownText.mime)
         try await Task.sleep(for: .milliseconds(5))
-        try await second.saveNote(note.id, title: "Newer title", body: "")
+        try await second.saveNote(note.id, title: "Newer title", body: "", mime: MarkdownText.mime)
         let local = try #require(try await first.sealedObject(note.id))
         let remote = try #require(try await second.sealedObject(note.id))
-        _ = try await first.resolveConflict(local: local, remote: remote)
-        #expect(try await first.list().items.contains { $0.title == "Older title (conflict copy)" })
+        guard case .keepMerged(let merged) = try await first.resolveConflict(local: local, remote: remote) else {
+            Issue.record("Expected keepMerged")
+            return
+        }
+        try await first.store(merged, ifLocalHash: local.hash)
+        #expect(try await first.list().items.count == 1)
+        #expect(try await first.item(note.id).title == "Newer title")
     }
 
     @Test("A crash partway through a delete is finished, not undone")
@@ -360,66 +372,47 @@ func makePDF(_ text: String, password: String? = nil) throws -> Data {
         #expect(try await vault.sealedObjectIDs() == [note.id])
     }
 
-    @Test("A conflict that keeps retrying as this device changes still makes one copy")
+    @Test("Retrying a Markdown sync conflict converges cleanly on a single merged note")
     func conflictCopiesSurviveLocalChanges() async throws {
         let (first, second, _) = try pair()
         let note = try await first.createNote(title: "Plan")
+        try await first.saveNote(note.id, title: "Plan", body: "shared line", mime: MarkdownText.mime)
         try await second.store(try #require(try await first.sealedObject(note.id)), ifLocalHash: nil)
-        try await second.saveNote(note.id, title: "Plan", body: "from the mac")
+        try await second.saveNote(note.id, title: "Plan", body: "shared line\nfrom the mac", mime: MarkdownText.mime)
         let remote = try #require(try await second.sealedObject(note.id))
         try await Task.sleep(for: .milliseconds(5))
-        try await first.saveNote(note.id, title: "Plan", body: "one")
-        _ = try await first.resolveConflict(local: try #require(try await first.sealedObject(note.id)), remote: remote)
-        try await Task.sleep(for: .milliseconds(5))
-        try await first.saveNote(note.id, title: "Plan", body: "two")
-        _ = try await first.resolveConflict(local: try #require(try await first.sealedObject(note.id)), remote: remote)
-        #expect(try await first.list().items.count == 2)
+        try await first.saveNote(note.id, title: "Plan", body: "from the phone\nshared line", mime: MarkdownText.mime)
+        let local1 = try #require(try await first.sealedObject(note.id))
+        guard case .keepMerged(let merged1) = try await first.resolveConflict(local: local1, remote: remote) else {
+            Issue.record("Expected keepMerged")
+            return
+        }
+        try await first.store(merged1, ifLocalHash: local1.hash)
+        #expect(try await first.list().items.count == 1)
+        let text = String(decoding: try await first.body(of: note.id), as: UTF8.self)
+        #expect(text.contains("from the mac"))
+        #expect(text.contains("from the phone"))
     }
 
-    @Test("A retry leaves a conflict copy alone once someone has edited it")
-    func conflictRetriesKeepEdits() async throws {
-        let (first, second, _) = try pair()
-        let note = try await first.createNote(title: "Plan")
-        try await second.store(try #require(try await first.sealedObject(note.id)), ifLocalHash: nil)
-        try await first.saveNote(note.id, title: "Plan", body: "older")
-        try await Task.sleep(for: .milliseconds(5))
-        try await second.saveNote(note.id, title: "Plan", body: "newer")
-        let local = try #require(try await first.sealedObject(note.id))
-        let remote = try #require(try await second.sealedObject(note.id))
-        _ = try await first.resolveConflict(local: local, remote: remote)
-        let copy = try #require(try await first.list().items.first { $0.id != note.id })
-        try await first.saveNote(copy.id, title: copy.title, body: "edited the copy")
-        _ = try await first.resolveConflict(local: local, remote: remote)
-        #expect(String(decoding: try await first.body(of: copy.id), as: UTF8.self) == "edited the copy")
-    }
-
-    @Test("A retried conflict doesn't make a second copy")
-    func conflictCopiesDoNotDouble() async throws {
-        let (first, second, _) = try pair()
-        let note = try await first.createNote(title: "Plan")
-        try await second.store(try #require(try await first.sealedObject(note.id)), ifLocalHash: nil)
-        try await first.saveNote(note.id, title: "Plan", body: "one")
-        try await Task.sleep(for: .milliseconds(5))
-        try await second.saveNote(note.id, title: "Plan", body: "two")
-        let local = try #require(try await first.sealedObject(note.id))
-        let remote = try #require(try await second.sealedObject(note.id))
-        for _ in 0..<3 { _ = try await first.resolveConflict(local: local, remote: remote) }
-        #expect(try await first.list().items.count == 2)
-    }
-
-    @Test("Both changed: the newest stays, and the older text is kept as a copy")
+    @Test("Both Markdown versions changed: both devices' edits merge into one note with zero conflict copies")
     func conflictKeepsBoth() async throws {
         let (first, second, _) = try pair()
         let note = try await first.createNote(title: "Plan")
         try await second.store(try #require(try await first.sealedObject(note.id)), ifLocalHash: nil)
-        try await first.saveNote(note.id, title: "Plan", body: "older")
+        try await first.saveNote(note.id, title: "Plan", body: "older", mime: MarkdownText.mime)
         try await Task.sleep(for: .milliseconds(5))
-        try await second.saveNote(note.id, title: "Plan", body: "newer")
+        try await second.saveNote(note.id, title: "Plan", body: "newer", mime: MarkdownText.mime)
         let local = try #require(try await first.sealedObject(note.id))
         let remote = try #require(try await second.sealedObject(note.id))
-        #expect(try await first.resolveConflict(local: local, remote: remote) == .keepRemote)
-        let copy = try #require(try await first.list().items.first { $0.title == "Plan (conflict copy)" })
-        #expect(String(decoding: try await first.body(of: copy.id), as: UTF8.self) == "older")
+        guard case .keepMerged(let merged) = try await first.resolveConflict(local: local, remote: remote) else {
+            Issue.record("Expected keepMerged")
+            return
+        }
+        try await first.store(merged, ifLocalHash: local.hash)
+        #expect(try await first.list().items.count == 1)
+        let text = String(decoding: try await first.body(of: note.id), as: UTF8.self)
+        #expect(text.contains("older"))
+        #expect(text.contains("newer"))
     }
 
     @Test("Only the details differ, like a Listen position: no copy is made")

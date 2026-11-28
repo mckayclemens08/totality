@@ -49,7 +49,9 @@ public struct TrashedItem: Sendable, Equatable, Identifiable {
 /// How a save from an open note went.
 public enum NoteSave: Sendable, Equatable {
     case saved(ReaderItem)
-    /// The note changed somewhere else first, so what was typed became a copy and nothing was lost.
+    /// The note changed somewhere else while open and both edits merged cleanly inline.
+    case merged(ReaderItem, String)
+    /// The note was removed elsewhere while open, so what was typed stays as a new note.
     case keptAsCopy(ReaderItem)
 }
 
@@ -302,13 +304,43 @@ public actor ReaderVault {
         return updated
     }
 
-    /// For an open note. `basedOn` is the version the editor loaded, so a sync that changed the note
-    /// underneath it can't be overwritten by the older text in the editor.
-    public func saveNote(_ id: UUID, title: String, body: String, mime: String? = nil, basedOn: Date) throws -> NoteSave {
-        if let current = try? item(id), current.updatedAt == basedOn {
+    /// For an open note. `basedOn` is the version the editor loaded: when sync changed the note underneath,
+    /// Markdown notes auto-merge cleanly inline (like Obsidian/Google Docs) rather than creating duplicates.
+    /// If the note was deleted elsewhere, what was typed stays as a restored note with the same title.
+    public func saveNote(
+        _ id: UUID,
+        title: String,
+        body: String,
+        mime: String? = nil,
+        basedOn: Date,
+        baseBody: String? = nil
+    ) throws -> NoteSave {
+        guard let current = try? item(id) else {
+            let copy = try createNote(title: title.isEmpty ? "Untitled" : title, folder: nil)
+            return .keptAsCopy(try saveNote(copy.id, title: copy.title, body: body, mime: mime))
+        }
+        if current.updatedAt == basedOn {
             return .saved(try saveNote(id, title: title, body: body, mime: mime))
         }
-        let copy = try createNote(title: "\(title.isEmpty ? "Untitled" : title) (conflict copy)", folder: try? item(id).folderID)
+        if (mime ?? current.mime) == MarkdownText.mime || current.kind == .note {
+            let remoteText = String(decoding: (try? self.body(of: id)) ?? Data(), as: UTF8.self)
+            let mergedBody: String
+            if let baseBody {
+                mergedBody = MarkdownMerge.threeWay(base: baseBody, local: body, remote: remoteText)
+            } else {
+                mergedBody = MarkdownMerge.twoWay(
+                    olderTitle: current.title,
+                    olderBody: remoteText,
+                    newerTitle: title,
+                    newerBody: body
+                ).body
+            }
+            let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+            let mergedTitle = !trimmed.isEmpty && trimmed != "Untitled" ? title : current.title
+            let saved = try saveNote(id, title: mergedTitle, body: mergedBody, mime: mime)
+            return .merged(saved, mergedBody)
+        }
+        let copy = try createNote(title: title.isEmpty ? "Untitled" : title, folder: current.folderID)
         return .keptAsCopy(try saveNote(copy.id, title: copy.title, body: body, mime: mime))
     }
 
@@ -620,12 +652,25 @@ public actor ReaderVault {
         }
         let body = trashedPieces == nil ? try store.read(bodyName(id) + ".trash") : nil
         if try store.read(metaName(id)) != nil {
-            // It came back another way, so this version stays beside it rather than replacing it.
-            let item = try openedItem(meta, id: id)
-            if item.kind != .folder {
+            // It came back another way, so merge restored Markdown inline (or keep binary beside it).
+            let trashedItem = try openedItem(meta, id: id)
+            if trashedItem.kind == .note, trashedItem.mime == MarkdownText.mime,
+               let liveItem = try? item(id), liveItem.mime == MarkdownText.mime {
+                let trashedData = try trashedPieces.map { try ReaderFile(pieces: try piecesReader($0, id: id, keep: 0)).whole() }
+                    ?? (try body.map { try ContentCipher.open($0, key: rootKey.objectKey(for: id, purpose: .content), objectID: id) } ?? Data())
+                let liveText = String(decoding: (try? self.body(of: id)) ?? Data(), as: UTF8.self)
+                let trashedText = String(decoding: trashedData, as: UTF8.self)
+                let merged = MarkdownMerge.twoWay(
+                    olderTitle: trashedItem.title,
+                    olderBody: trashedText,
+                    newerTitle: liveItem.title,
+                    newerBody: liveText
+                )
+                _ = try saveNote(id, title: merged.title, body: merged.body, mime: MarkdownText.mime)
+            } else if trashedItem.kind != .folder {
                 let file = try trashedPieces.map { ReaderFile(pieces: try piecesReader($0, id: id, keep: 0)) }
                     ?? ReaderFile(data: try body.map { try ContentCipher.open($0, key: rootKey.objectKey(for: id, purpose: .content), objectID: id) } ?? Data())
-                try writeConflictCopy(of: item, file: file, id: UUID())
+                try writeConflictCopy(of: trashedItem, file: file, id: UUID())
             }
         } else {
             if let trashedPieces {
@@ -873,6 +918,37 @@ extension ReaderVault: SyncArea {
         let mineFile = try openedFile(local, keep: 0)
         let theirsFile = try openedFile(remote, keep: 0)
         let same = try mine.kind == .folder || (mine.title == theirs.title && mineFile.sameBytes(as: theirsFile))
+        let lock = journalLock(mine) ?? journalLock(theirs)
+        if !same, lock == nil,
+           (mine.kind == .note || mine.kind == .journal),
+           mine.mime == MarkdownText.mime, theirs.mime == MarkdownText.mime {
+            let olderItem = keepMine ? theirs : mine
+            let newerItem = keepMine ? mine : theirs
+            let olderText = String(decoding: try (keepMine ? theirsFile : mineFile).whole(), as: UTF8.self)
+            let newerText = String(decoding: try (keepMine ? mineFile : theirsFile).whole(), as: UTF8.self)
+            let merged = MarkdownMerge.twoWay(
+                olderTitle: olderItem.title, olderBody: olderText,
+                newerTitle: newerItem.title, newerBody: newerText
+            )
+            let mergedData = Data(merged.body.utf8)
+            var updated = newerItem
+            updated.title = merged.title
+            updated.byteCount = mergedData.count
+            updated.updatedAt = max(mine.updatedAt, theirs.updatedAt).addingTimeInterval(0.001)
+            updated.listenPosition = max(mine.listenPosition, theirs.listenPosition)
+            let id = local.id
+            let sealedMeta = try ContentCipher.seal(
+                JSONEncoder().encode(updated),
+                key: rootKey.objectKey(for: id, purpose: .metadata),
+                objectID: id
+            )
+            let sealedBody = try ContentCipher.seal(
+                mergedData,
+                key: rootKey.objectKey(for: id, purpose: .content),
+                objectID: id
+            )
+            return .keepMerged(SealedObject(id: id, kind: .note, meta: sealedMeta, body: sealedBody))
+        }
         if !same {
             // Named for the version it preserves, so retries can't double it even if this device changes again.
             try writeConflictCopy(
@@ -1209,14 +1285,19 @@ extension ReaderVault {
         let data = Data(body.utf8)
         guard data.count <= Self.maxTextBytes else { throw ReaderError.tooLarge }
         if let current, current.updatedAt != basedOn {
-            let copy = ReaderItem(
-                id: UUID(), kind: .journal, title: "Conflict copy", collection: nil, mime: MarkdownText.mime,
-                byteCount: data.count, createdAt: now, updatedAt: now, listenPosition: 0,
-                journal: JournalStamp(day: stamp.day, zone: stamp.zone, about: stamp.about ?? stamp.day)
-            )
-            try writeBody(data, id: copy.id)
-            try writeMeta(copy)
-            return .keptAsCopy(copy)
+            let remoteText = String(decoding: (try? self.body(of: current.id)) ?? Data(), as: UTF8.self)
+            let merged = MarkdownMerge.twoWay(
+                olderTitle: current.title, olderBody: remoteText,
+                newerTitle: current.title, newerBody: body
+            ).body
+            let mergedData = Data(merged.utf8)
+            guard mergedData.count <= Self.maxTextBytes else { throw ReaderError.tooLarge }
+            var updated = current
+            updated.byteCount = mergedData.count
+            updated.updatedAt = now
+            try writeBody(mergedData, id: updated.id)
+            try writeMeta(updated)
+            return .merged(updated, merged)
         }
         // Nothing written in a day that has no entry yet leaves no entry.
         if current == nil, data.isEmpty { return .saved(draft) }

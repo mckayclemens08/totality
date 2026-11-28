@@ -391,10 +391,10 @@ import TotalityCore
         try await here.store(try #require(try await there.sealedObject(note.id)), ifLocalHash: nil)
         try await here.restore(note.id)
         #expect(try await here.trashed().isEmpty)
-        #expect(String(decoding: try await here.body(of: note.id), as: UTF8.self) == "newer")
-        let copy = try #require(try await here.list().items.first { $0.id != note.id })
-        #expect(copy.title == "Plan (conflict copy)")
-        #expect(String(decoding: try await here.body(of: copy.id), as: UTF8.self) == "older")
+        #expect(try await here.list().items.count == 1)
+        let mergedText = String(decoding: try await here.body(of: note.id), as: UTF8.self)
+        #expect(mergedText.contains("older"))
+        #expect(mergedText.contains("newer"))
     }
 
     @Test("Delete forever really removes it, and leaves the record sync needs")
@@ -488,20 +488,21 @@ import TotalityCore
         #expect(try await vault.trashed().count == 1)
     }
 
-    @Test("A note deleted while open keeps what was typed in the same folder")
+    @Test("A note edited elsewhere while open merges cleanly inside the same folder")
     func keptCopiesStayPut() async throws {
         let vault = try newVault()
         let folder = try await vault.createFolder(title: "Plans")
         let note = try await vault.createNote(title: "Plan", folder: folder.id)
-        try await vault.saveNote(note.id, title: "Plan", body: "edited")
+        try await vault.saveNote(note.id, title: "Plan", body: "edited", mime: MarkdownText.mime)
         let opened = try await vault.item(note.id)
         try await Task.sleep(for: .milliseconds(5))
-        try await vault.saveNote(note.id, title: "Plan", body: "newer")
-        guard case .keptAsCopy(let copy) = try await vault.saveNote(note.id, title: "Plan", body: "stale", basedOn: opened.updatedAt) else {
-            Issue.record("Expected a copy")
+        try await vault.saveNote(note.id, title: "Plan", body: "newer", mime: MarkdownText.mime)
+        guard case .merged(let updated, _) = try await vault.saveNote(note.id, title: "Plan", body: "stale", mime: MarkdownText.mime, basedOn: opened.updatedAt) else {
+            Issue.record("Expected an inline merge")
             return
         }
-        #expect(copy.folderID == folder.id)
+        #expect(updated.folderID == folder.id)
+        #expect(try await vault.list().items.count == 1)
     }
 
     @Test("Two renames of a folder don't make a copy, and neither does a move")

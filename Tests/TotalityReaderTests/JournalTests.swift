@@ -206,16 +206,17 @@ private func utc(_ text: String) -> Date {
         await #expect(throws: ReaderError.notFound) { try await vault.journalNote(under: "2026-11-22", now: added, zone: denver) }
     }
 
-    @Test("A save from an editor that fell behind keeps what was typed as a note under the day")
+    @Test("A save from an editor that fell behind merges both devices cleanly into the open day")
     func staleEditor() async throws {
         let now = at("2099-03-03 10:00", in: denver)
         let first = try await write("Morning.", at: now)
-        _ = try await vault.saveJournal(first, body: "Morning, from the Mac.", basedOn: first.updatedAt, now: now.addingTimeInterval(60))
-        let result = try await vault.saveJournal(first, body: "Morning, from the phone.", basedOn: first.updatedAt, now: now.addingTimeInterval(120))
-        guard case .keptAsCopy(let copy) = result else { Issue.record("Overwrote the newer save"); return }
-        #expect(try await vault.journalText(of: first.id) == "Morning, from the Mac.")
-        #expect(try await vault.journalText(of: copy.id) == "Morning, from the phone.")
-        #expect(copy.journal?.about == "2099-03-03")
+        _ = try await vault.saveJournal(first, body: "Morning.\nFrom the Mac.", basedOn: first.updatedAt, now: now.addingTimeInterval(60))
+        let result = try await vault.saveJournal(first, body: "Morning.\nFrom the phone.", basedOn: first.updatedAt, now: now.addingTimeInterval(120))
+        guard case .merged(let updated, let merged) = result else { Issue.record("Expected inline merge"); return }
+        #expect(updated.id == first.id)
+        #expect(merged.contains("From the Mac."))
+        #expect(merged.contains("From the phone."))
+        #expect(try await vault.journalText(of: first.id) == merged)
     }
 }
 

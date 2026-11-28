@@ -26,6 +26,8 @@ struct NoteEditor: View {
     @State private var saved: Draft?
     /// The version the editor loaded, so a save can tell if the doc moved on underneath it.
     @State private var version: Date?
+    /// Last saved Markdown text on this device, used as the common ancestor for 3-way merge.
+    @State private var savedText: String?
     @State private var isSaving = false
     @State private var failed = false
     /// The read-only copy an older doc was converted from, until the person says the new one is right.
@@ -403,6 +405,7 @@ struct NoteEditor: View {
             docTarget = opened.item.wordTarget
             keptOriginal = opened.item.keptOriginalID
             saved = Draft(title: opened.item.title, revision: editor.revision)
+            savedText = opened.text
             version = opened.item.updatedAt
         } catch {
             failed = true
@@ -432,11 +435,25 @@ struct NoteEditor: View {
         defer { isSaving = false }
         while let saved, let version, draft != saved {
             let current = draft
-            switch await model.saveMarkdown(item.id, title: current.title, text: editor.text, basedOn: version) {
+            let outgoingText = editor.text
+            switch await model.saveMarkdown(item.id, title: current.title, text: outgoingText, basedOn: version, baseText: savedText) {
             case .saved(let item):
                 self.saved = current
+                self.savedText = outgoingText
                 self.version = item.updatedAt
-                await model.recordIndexedNote(item, markdown: editor.text)
+                await model.recordIndexedNote(item, markdown: outgoingText)
+            case .merged(let item, let mergedText):
+                self.version = item.updatedAt
+                self.savedText = mergedText
+                if item.title != title { title = item.title }
+                if mergedText != editor.text {
+                    let library = await loadReferences(sendToPage: false)
+                    editor.load(mergedText, settings: settings.wrappedValue, library: library, docs: model.docTitles)
+                    self.saved = Draft(title: item.title, revision: editor.revision)
+                } else {
+                    self.saved = Draft(title: item.title, revision: current.revision)
+                }
+                await model.recordIndexedNote(item, markdown: mergedText)
             case .keptAsCopy:
                 // The model opens the copy. Matching here stops this editor making another one.
                 self.saved = current

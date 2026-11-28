@@ -202,6 +202,7 @@ public final class ListenController {
     }
 
     public func setSpeed(_ speed: Double) {
+        guard abs(self.speed - speed) > 0.001 else { return }
         self.speed = speed
         settingChanged()
     }

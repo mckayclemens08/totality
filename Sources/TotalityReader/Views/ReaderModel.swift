@@ -388,18 +388,18 @@ public final class ReaderModel {
     }
 
     /// For an open note. Returns the version now saved, or nil if the save failed. If the note changed
-    /// elsewhere, what was typed is kept as a copy, and that copy opens so typing carries on there.
-    public func saveMarkdown(_ id: UUID, title: String, text: String, basedOn: Date) async -> NoteSave? {
-        await saveNote(id, title: title, body: text, mime: MarkdownText.mime, basedOn: basedOn)
+    /// elsewhere, Markdown notes merge cleanly inline; if it was deleted elsewhere, it reopens what you typed.
+    public func saveMarkdown(_ id: UUID, title: String, text: String, basedOn: Date, baseText: String? = nil) async -> NoteSave? {
+        await saveNote(id, title: title, body: text, mime: MarkdownText.mime, basedOn: basedOn, baseBody: baseText)
     }
 
-    public func saveNote(_ id: UUID, title: String, body: String, mime: String? = nil, basedOn: Date) async -> NoteSave? {
+    public func saveNote(_ id: UUID, title: String, body: String, mime: String? = nil, basedOn: Date, baseBody: String? = nil) async -> NoteSave? {
         do {
-            let result = try await vault.saveNote(id, title: title, body: body, mime: mime, basedOn: basedOn)
+            let result = try await vault.saveNote(id, title: title, body: body, mime: mime, basedOn: basedOn, baseBody: baseBody)
             await load()
             await search()
             if case .keptAsCopy(let copy) = result {
-                notice = "This note changed on another device. What you typed is kept as \(copy.displayTitle)."
+                notice = "This note was removed on another device. What you typed was kept as \(copy.displayTitle)."
                 requestedItem = copy.id
             }
             return result
