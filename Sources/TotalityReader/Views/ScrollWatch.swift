@@ -47,9 +47,28 @@ final class ScrollWatch: NSObject {
     #else
     private var monitor: Any?
     private weak var view: NSView?
+    private weak var observedScrollView: NSScrollView?
+    nonisolated(unsafe) private var liveScrollObserver: NSObjectProtocol?
 
     func watch(_ view: NSView) {
         self.view = view
+        let enclosing = view.enclosingScrollView
+        if enclosing !== observedScrollView {
+            if let liveScrollObserver {
+                NotificationCenter.default.removeObserver(liveScrollObserver)
+                self.liveScrollObserver = nil
+            }
+            observedScrollView = enclosing
+            if let enclosing {
+                liveScrollObserver = NotificationCenter.default.addObserver(
+                    forName: NSScrollView.willStartLiveScrollNotification,
+                    object: enclosing,
+                    queue: .main
+                ) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.onScroll() }
+                }
+            }
+        }
         guard monitor == nil else { return }
         monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
             MainActor.assumeIsolated { self?.scrolled(event) }
@@ -65,6 +84,9 @@ final class ScrollWatch: NSObject {
     func stop() {
         if let monitor { NSEvent.removeMonitor(monitor) }
         monitor = nil
+        if let liveScrollObserver { NotificationCenter.default.removeObserver(liveScrollObserver) }
+        liveScrollObserver = nil
+        observedScrollView = nil
     }
     #endif
 }

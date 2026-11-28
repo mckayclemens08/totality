@@ -15,7 +15,31 @@ struct ReadAlongView: View {
     @Binding var chapter: String?
 
     @State private var page: ReadAlongPage?
+    @State private var loadedKey: ScriptKey?
     @State private var isFollowing = true
+    @AppStorage(ListenSkips.readHeadingsKey) private var readHeadings = false
+
+    private struct ScriptKey: Equatable {
+        let itemID: UUID
+        let contentRevision: String
+        let omitHeadings: Bool
+        let activeTrackFingerprint: Int?
+        let savedAt: Date?
+    }
+
+    private var omitHeadings: Bool { !readHeadings }
+
+    private var scriptKey: ScriptKey {
+        let activeFingerprint = model.listen.current?.id == item.id ? model.listen.current?.script.fingerprint : nil
+        let savedAt = model.items.first { $0.id == item.id }?.updatedAt
+        return ScriptKey(
+            itemID: item.id,
+            contentRevision: ReadAlongPage.contentFingerprint(text: text, headings: headings, omitHeadings: omitHeadings),
+            omitHeadings: omitHeadings,
+            activeTrackFingerprint: activeFingerprint,
+            savedAt: savedAt
+        )
+    }
 
     private var highlight: ReadAlongHighlight? {
         guard let page, let current = model.listen.current, current.id == item.id,
@@ -26,9 +50,10 @@ struct ReadAlongView: View {
 
     var body: some View {
         Group {
-            if let page, !page.script.sentences.isEmpty {
+            if let page, loadedKey?.itemID == item.id, !page.script.sentences.isEmpty {
                 pageView(page)
-            } else if page != nil {
+                    .id("\(item.id.uuidString)-\(page.script.fingerprint)")
+            } else if page != nil, loadedKey?.itemID == item.id {
                 ReaderMessage(
                     systemImage: "text.line.first.and.arrowtriangle.forward",
                     title: "Nothing to read along with",
@@ -39,13 +64,26 @@ struct ReadAlongView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .task(id: text) {
+        .task(id: scriptKey) {
+            let key = scriptKey
+            if loadedKey?.itemID != item.id { page = nil }
             let text = text
             let headings = headings
+            let omitHeadings = omitHeadings
             // The script Listen speaks, so what's marked is what's said, skipped parts and all.
-            let script = await model.readAlongScript(of: item.id)
+            let script = await model.readAlongScript(
+                of: item.id,
+                liveText: text,
+                headings: headings,
+                omitHeadings: omitHeadings
+            )
             // Cutting a long book into sentences takes seconds, so it stays off the main thread.
-            page = await Task.detached { ReadAlongPage(text: text, headings: headings, script: script) }.value
+            let built = await Task.detached {
+                ReadAlongPage(text: text, headings: headings, omitHeadings: omitHeadings, script: script)
+            }.value
+            guard !Task.isCancelled else { return }
+            page = built
+            loadedKey = key
         }
     }
 
@@ -92,7 +130,14 @@ struct ReadAlongView: View {
 
     private func go(to sentence: Int, on page: ReadAlongPage) {
         isFollowing = true
-        Task { await model.listen(to: item.id, from: page.script.sentences[sentence].offset, on: page.script) }
+        Task {
+            await model.listenFromReadAlong(
+                to: item.id,
+                title: item.displayTitle,
+                from: page.script.sentences[sentence].offset,
+                on: page.script
+            )
+        }
     }
 
     private func follow(_ highlight: ReadAlongHighlight?, on page: ReadAlongPage, with reader: ScrollViewProxy) {

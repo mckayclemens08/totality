@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// What Listen has reached on the page, in UTF-16 offsets into the document.
@@ -88,11 +89,51 @@ public struct ReadAlongPage: Equatable, Sendable {
 
     public let script: ListenScript
     public let paragraphs: [Paragraph]
+    public let omitHeadings: Bool
+
+    /// Deterministic revision key over the content, heading set, and `omitHeadings` mode so any edit
+    /// or heading-skipping toggle invalidates cached `ReadAlongPage` / `ListenScript` state.
+    public static func contentFingerprint(text: String, headings: Set<String> = [], omitHeadings: Bool = false) -> String {
+        var hasher = SHA256()
+        hasher.update(data: Data(text.utf8))
+        hasher.update(data: Data([0, omitHeadings ? 1 : 0, 0]))
+        for heading in headings.sorted() {
+            hasher.update(data: Data(heading.utf8))
+            hasher.update(data: Data([0]))
+        }
+        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// True when `script` actually belongs to `text`, catching same-length edits (`"cat"` -> `"dog"`).
+    public static func scriptMatches(_ script: ListenScript, text: String) -> Bool {
+        guard script.length == text.utf16.count else { return false }
+        let textUnits = Array(text.utf16)
+        let joinedUnit: UInt16 = 0x2060
+        for sentence in script.sentences {
+            let rawUnits = Array(sentence.raw.utf16)
+            guard sentence.offset >= 0, sentence.offset + rawUnits.count <= textUnits.count else { return false }
+            for (localIndex, rawUnit) in rawUnits.enumerated() {
+                if rawUnit == joinedUnit || isWhitespaceUnit(rawUnit) { continue }
+                if textUnits[sentence.offset + localIndex] != rawUnit { return false }
+            }
+        }
+        return true
+    }
+
+    private static func isWhitespaceUnit(_ unit: UInt16) -> Bool {
+        unit == 0x20 || (unit >= 0x09 && unit <= 0x0D) || unit == 0x00A0 || unit == 0x2028 || unit == 0x2029
+    }
 
     /// `text` must be what Listen reads, so empty lines stay in the count and only leave the page.
-    public init(text: String, headings: Set<String> = [], script: ListenScript? = nil) {
+    public init(text: String, headings: Set<String> = [], omitHeadings: Bool = false, script: ListenScript? = nil) {
+        self.omitHeadings = omitHeadings
         // A script for other words would mark the wrong places, so it's only used when it fits.
-        self.script = script.flatMap { $0.length == text.utf16.count ? $0 : nil } ?? ListenScript(text: text)
+        if let script, Self.scriptMatches(script, text: text) {
+            self.script = script
+        } else {
+            let skipping = omitHeadings ? ListenSkips.headings(in: text, titles: headings.sorted()) : []
+            self.script = ListenScript(text: text, skipping: skipping)
+        }
         var offset = 0
         var paragraphs: [Paragraph] = []
         for line in text.components(separatedBy: "\n") {

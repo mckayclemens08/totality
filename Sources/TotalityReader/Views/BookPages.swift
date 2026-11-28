@@ -24,6 +24,10 @@ final class BookPageController: NSObject {
     /// What the page itself has to read, once it's set out. Zero means nothing to show.
     private(set) var textLength: Int?
     private(set) var scripts = 0
+    private(set) var alignmentCoverage = 1.0
+    private(set) var supportsHighlights = true
+    private(set) var highlightFailed = false
+    private(set) var hasChapterMap = true
     /// Whether the pages turn to follow Listen. A swipe or scroll of the person's own stops it.
     var isFollowing = true
     var scrolls = false {
@@ -51,9 +55,25 @@ final class BookPageController: NSObject {
 
     var chapters: [BookSource.Chapter] { source?.chapters ?? [] }
 
+    func alignmentFailure(readAlong: Bool, hasListenSentences: Bool) -> BookPage.AlignmentFailure? {
+        BookPage.alignmentFailure(
+            isReady: phase == .ready,
+            readAlong: readAlong,
+            textLength: textLength,
+            hasListenSentences: hasListenSentences,
+            hasChapterMap: hasChapterMap,
+            coverage: alignmentCoverage,
+            supportsHighlights: supportsHighlights,
+            highlightFailed: highlightFailed
+        )
+    }
+
     /// Opens the book, at a chapter and how far through it when there's a place to go back to.
     func start(_ source: BookSource, at place: (chapter: Int, progress: Double)? = nil) async {
-        guard webView == nil else { return }
+        if webView != nil {
+            reload(source, at: place)
+            return
+        }
         guard let script = BookPage.script() else {
             phase = .failed("The book page is missing from this build.")
             return
@@ -78,6 +98,14 @@ final class BookPageController: NSObject {
         view.allowsMagnification = false
         #endif
         webView = view
+        reload(source, at: place)
+    }
+
+    func reload(_ source: BookSource, at place: (chapter: Int, progress: Double)? = nil) {
+        self.source = source
+        files.source = source
+        phase = .starting
+        highlightFailed = false
         if let place, source.chapters.indices.contains(place.chapter) {
             show(chapter: place.chapter, progress: place.progress)
         } else {
@@ -116,6 +144,7 @@ final class BookPageController: NSObject {
     func mark(_ highlight: ReadAlongHighlight?) {
         shown = highlight
         guard let highlight else {
+            highlightFailed = false
             Task { _ = await call("totalityBook.clear()", [:]) }
             return
         }
@@ -124,12 +153,35 @@ final class BookPageController: NSObject {
             return
         }
         guard isSetUp else { return }
+        let currentListen = (source?.chapters.indices.contains(chapter) == true) ? source?.chapters[chapter].listen : nil
+        let inChapter = currentListen?.overlaps(highlight.range) ?? false
         let arguments: [String: Any] = [
             "start": highlight.range.lowerBound, "end": highlight.range.upperBound,
             "wordStart": highlight.word?.lowerBound ?? NSNull(), "wordEnd": highlight.word?.upperBound ?? NSNull(),
             "following": isFollowing,
         ]
-        Task { _ = await call("return totalityBook.highlight(start, end, wordStart, wordEnd, following)", arguments) }
+        Task {
+            let reply = await call("return totalityBook.highlight(start, end, wordStart, wordEnd, following)", arguments)
+            if let dict = reply as? [String: Any] {
+                if let supported = dict["supportsHighlights"] as? Bool {
+                    supportsHighlights = supported
+                }
+                let ok = dict["ok"] as? Bool ?? false
+                if inChapter || !hasChapterMap {
+                    highlightFailed = !ok
+                } else {
+                    highlightFailed = false
+                }
+            } else if let ok = reply as? Bool {
+                if inChapter || !hasChapterMap {
+                    highlightFailed = !ok
+                } else {
+                    highlightFailed = false
+                }
+            } else if inChapter || !hasChapterMap {
+                highlightFailed = true
+            }
+        }
     }
 
     func follow() {
@@ -140,6 +192,8 @@ final class BookPageController: NSObject {
     private func setUp(atEnd: Bool) {
         guard let source, source.chapters.indices.contains(chapter), webView != nil else { return }
         let current = source.chapters[chapter]
+        hasChapterMap = current.listen != nil
+        highlightFailed = false
         var options: [String: Any] = [
             "mode": scrolls ? "scroll" : "paged", "scale": BookPage.textScale, "colours": BookPage.colours,
             "pad": Int(Space.s5), "atEnd": atEnd, "progress": openProgress,
@@ -157,6 +211,8 @@ final class BookPageController: NSObject {
                 return
             }
             textLength = reply["textLength"] as? Int ?? 0
+            alignmentCoverage = reply["coverage"] as? Double ?? 0
+            supportsHighlights = reply["supportsHighlights"] as? Bool ?? true
             // With scripts off, WebKit leaves them out of the page, so they're counted in the file itself.
             scripts = max(reply["scripts"] as? Int ?? 0, source.scripts(in: current.path))
             update(page: reply["page"] as? Int, pages: reply["pages"] as? Int)
@@ -354,8 +410,37 @@ struct BookPagesReader: View {
     @State private var script: ListenScript?
     @State private var text: String?
     @State private var problem: String?
+    @AppStorage(BookPage.plainTextKey) private var plainText = false
     @AppStorage(BookPage.scrollKey) private var scrolls = false
+    @AppStorage(ListenSkips.readHeadingsKey) private var readHeadings = false
     @Environment(\.openURL) private var openURL
+
+    private struct LoadKey: Equatable {
+        let itemID: UUID
+        let revision: Date
+    }
+
+    private struct ScriptKey: Equatable {
+        let itemID: UUID
+        let readHeadings: Bool
+        let revision: Date
+        let textLength: Int?
+        let readAlong: Bool
+    }
+
+    private var documentRevision: Date {
+        model.items.first { $0.id == item.id }?.updatedAt ?? item.updatedAt
+    }
+
+    private var scriptKey: ScriptKey {
+        ScriptKey(
+            itemID: item.id,
+            readHeadings: readHeadings,
+            revision: documentRevision,
+            textLength: text?.utf16.count,
+            readAlong: readAlong
+        )
+    }
 
     private var highlight: ReadAlongHighlight? {
         guard readAlong, let script, let current = model.listen.current, current.id == item.id,
@@ -399,12 +484,20 @@ struct BookPagesReader: View {
                         }
                     }
                     .overlay(alignment: .bottom) {
-                        if controller.scripts > 0, let length = controller.textLength, length > 0, length < 500 {
-                            note("This page uses scripts, which the Reader doesn't run, so some of it may be missing.")
-                        } else if readAlong, script?.sentences.isEmpty == true {
-                            note("This file has no words to follow.")
-                        } else if highlight != nil, !controller.isFollowing {
-                            BackToReading { controller.follow() }
+                        VStack(spacing: Space.s2) {
+                            if controller.scripts > 0, let length = controller.textLength, length > 0, length < 500 {
+                                note("This page uses scripts, which the Reader doesn't run, so some of it may be missing.")
+                            } else if readAlong, script?.sentences.isEmpty == true {
+                                note("This file has no words to follow.")
+                            } else if let failure = controller.alignmentFailure(
+                                readAlong: readAlong,
+                                hasListenSentences: script?.sentences.isEmpty == false
+                            ) {
+                                alignmentFallbackBanner(failure)
+                            }
+                            if highlight != nil, !controller.isFollowing {
+                                BackToReading { controller.follow() }
+                            }
                         }
                     }
                     .safeAreaInset(edge: .bottom, spacing: 0) { pageBar }
@@ -433,12 +526,17 @@ struct BookPagesReader: View {
         }
         .onChange(of: highlight) { controller.mark(highlight) }
         .onChange(of: scrolls) { controller.scrolls = scrolls }
-        .task(id: readAlong && text != nil) {
-            guard readAlong, script == nil, text != nil else { return }
-            script = await model.readAlongScript(of: item.id)
+        .task(id: scriptKey) {
+            guard readAlong, text != nil else {
+                if !readAlong { script = nil }
+                return
+            }
+            let built = await model.readAlongScript(of: item.id)
+            guard !Task.isCancelled else { return }
+            script = built
             controller.mark(highlight)
         }
-        .task {
+        .task(id: LoadKey(itemID: item.id, revision: documentRevision)) {
             controller.scrolls = scrolls
             controller.onOpen = { url in openURL(url) }
             controller.onTap = { offset in
@@ -454,7 +552,13 @@ struct BookPagesReader: View {
                 }
                 self.text = source.text.isEmpty ? nil : source.text
                 controller.onPlace = { path, progress, listen in
-                    model.remember(.book(chapter: path, progress: progress), listen: listen, for: item.id)
+                    model.rememberBookPlace(
+                        itemID: item.id,
+                        chapter: path,
+                        progress: progress,
+                        listenOffset: listen,
+                        bookText: source.text
+                    )
                 }
                 await controller.start(source, at: await opening(in: source))
                 // Listen is likely next, and a long book takes seconds to split. The pages show first.
@@ -471,7 +575,19 @@ struct BookPagesReader: View {
     private func opening(in source: BookSource) async -> (chapter: Int, progress: Double)? {
         switch await model.opening(of: item) {
         case .spot(.book(let path, let progress)):
+            if !source.text.isEmpty, let saved = await model.places?.place(of: item.id),
+               let anchor = saved.anchor, anchor.contentHash != ReadingAnchor.hash(source.text) {
+                let resolved = saved.resolve(in: source.text)
+                if let relocated = source.place(of: resolved.offset) {
+                    return relocated
+                }
+            }
             return source.index(of: path).map { ($0, progress) }
+        case .spot(.doc(let scroll, let cursor)):
+            guard !source.text.isEmpty else { return nil }
+            let saved = await model.places?.place(of: item.id)
+                ?? ReadingPlace(spot: .doc(scroll: scroll, cursor: cursor), at: .distantPast)
+            return source.place(of: saved.resolve(in: source.text).offset)
         case .listen(let offset):
             return source.place(of: offset)
         default:
@@ -489,6 +605,35 @@ struct BookPagesReader: View {
             .neumorphic(.raised, in: Capsule())
             .padding(.horizontal, Space.s4)
             .padding(.bottom, Space.s3)
+    }
+
+    private func alignmentFallbackBanner(_ failure: BookPage.AlignmentFailure) -> some View {
+        let theme = Theme.current
+        return HStack(spacing: Space.s3) {
+            Image(systemName: "text.alignleft")
+                .font(Typeface.callout)
+                .foregroundStyle(theme.accent.color)
+                .accessibilityHidden(true)
+            Text(failure.message)
+                .font(Typeface.caption)
+                .foregroundStyle(theme.textSecondary.color)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            Button("Text view") {
+                plainText = true
+            }
+            .buttonStyle(SoftPress())
+            .font(Typeface.callout)
+            .foregroundStyle(theme.accentOn.color)
+            .padding(.horizontal, Space.s3)
+            .padding(.vertical, Space.s2)
+            .background(Capsule().fill(theme.accent.color))
+        }
+        .padding(.horizontal, Space.s4)
+        .padding(.vertical, Space.s3)
+        .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
+        .padding(.horizontal, Space.s4)
+        .padding(.bottom, Space.s3)
     }
 
     /// Where the person is in the book, and buttons to turn the page.
