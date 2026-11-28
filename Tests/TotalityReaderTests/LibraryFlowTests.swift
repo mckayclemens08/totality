@@ -157,10 +157,10 @@ import UniformTypeIdentifiers
         for (path, content) in entries {
             let name = Data(path.utf8)
             let offset = files.count
-            var fields = word(20) + Data(count: 10)
+            var fields = word(20) + Data(count: 12)
             fields += long(content.count) + long(content.count) + word(name.count) + word(0)
             files += long(0x0403_4B50) + fields + name + content
-            directory += long(0x0201_4B50) + word(20) + fields + Data(count: 8) + long(offset) + name
+            directory += long(0x0201_4B50) + word(20) + fields + Data(count: 10) + long(offset) + name
         }
         let end = long(0x0605_4B50) + Data(count: 4) + word(entries.count) + word(entries.count)
         return files + directory + end + long(directory.count) + long(files.count) + word(0)

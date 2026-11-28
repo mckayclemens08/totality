@@ -114,9 +114,9 @@ actor CoverThumbnails {
                 legacyID = attributes["content"]
             case "item":
                 guard let type = attributes["media-type"], type.hasPrefix("image/"),
-                      let href = attributes["href"], let id = attributes["id"]
+                      let href = attributes["href"]
                 else { return }
-                images[id] = href
+                if let id = attributes["id"] { images[id] = href }
                 if attributes["properties"]?.split(whereSeparator: \.isWhitespace).contains("cover-image") == true {
                     coverHref = href
                 }
