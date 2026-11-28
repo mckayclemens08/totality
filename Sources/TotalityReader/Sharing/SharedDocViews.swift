@@ -106,7 +106,7 @@ struct SharedDocsView: View {
                 ForEach(shared.docs) { doc in
                     NavigationLink(value: ReaderRoute.sharedDoc(doc.room)) {
                         VStack(alignment: .leading, spacing: Space.s1) {
-                            Text(doc.isComplete ? doc.displayTitle : "Waiting for doc")
+                            Text(rowTitle(for: doc))
                                 .font(Typeface.headline)
                                 .foregroundStyle(theme.textPrimary.color)
                             Text(shared.detail(of: doc))
@@ -116,6 +116,19 @@ struct SharedDocsView: View {
                         .padding(.vertical, Space.s1)
                     }
                     .modifier(CardRow())
+                    .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                        if !doc.isComplete {
+                            Button("Remove", role: .destructive) {
+                                Task {
+                                    if shared.isOwner(doc.room) {
+                                        _ = await shared.stopSharing(doc.room)
+                                    } else {
+                                        _ = await shared.leave(doc.room)
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
             SharedEncryptedLine(text: "End-to-end encrypted. The server sees who a doc is shared with, never what's in it.")
@@ -128,6 +141,14 @@ struct SharedDocsView: View {
         .navigationTitle("Shared")
         .refreshable { await shared.refresh() }
         .task { await shared.refresh() }
+    }
+
+    private func rowTitle(for doc: SharedDocState) -> String {
+        if doc.isComplete { return doc.displayTitle }
+        if shared.isOwner(doc.room), !shared.hasOtherMembers(doc) {
+            return "Unavailable on this device"
+        }
+        return "Waiting for a copy"
     }
 
 }
@@ -399,8 +420,11 @@ struct SharedPeopleSheet: View {
         .confirmationDialog("Stop sharing \(doc?.displayTitle ?? "this doc")?", isPresented: $confirmStop, titleVisibility: .visible) {
             Button("Stop sharing", role: .destructive) {
                 Task {
-                    // Saved to Reader first, so a failure part way can never lose the doc.
-                    guard let doc, doc.isComplete, await model.keepPrivateCopy(title: doc.title, text: doc.text) != nil else { return }
+                    // Saved to Reader first when readable, so a failure part way can never lose the doc.
+                    // Incomplete/unreadable rooms still stop sharing cleanly so owners aren't stuck with them.
+                    if let doc, doc.isComplete {
+                        guard await model.keepPrivateCopy(title: doc.title, text: doc.text) != nil else { return }
+                    }
                     if await shared.stopSharing(room) != nil {
                         onDone()
                         onGone()
@@ -408,7 +432,9 @@ struct SharedPeopleSheet: View {
                 }
             }
         } message: {
-            Text("It leaves everyone else's Reader, and stays private in yours. What people already saw stays on their devices.")
+            Text(doc?.isComplete == true
+                ? "It leaves everyone else's Reader, and stays private in yours. What people already saw stays on their devices."
+                : "This removes the unopenable shared room from everyone's Shared list.")
         }
     }
 }

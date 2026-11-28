@@ -241,7 +241,7 @@ final class MatrixTaskRooms: SharedRooms {
             }
             // Give the listener a brief moment to settle initial diffs and any in-flight decryption.
             try? await Task.sleep(for: .milliseconds(150))
-            for _ in 0..<10 where Self.hasUnreadable(items.snapshot()) {
+            for _ in 0..<10 where items.snapshot().isEmpty || Self.hasUnreadable(items.snapshot()) {
                 try? await Task.sleep(for: .milliseconds(100))
             }
             var events: [SharedRoomEvent] = []

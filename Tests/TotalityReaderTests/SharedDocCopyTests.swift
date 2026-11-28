@@ -212,4 +212,19 @@ struct SharedDocCopyTwoUserTests {
         #expect(owner.detail(of: try #require(owner.doc(room))) == "With @carter · You're the owner")
         #expect(friend.detail(of: try #require(friend.doc(room))) == "With @mckay · Owner: @mckay · You can edit")
     }
+
+    @Test func anUnreadableSoloRoomDoesNotSayOwnerAndCanStopSharing() async throws {
+        let rooms = server.device(for: "mckay")
+        let room = try await rooms.create(inviting: [:])
+        let owner = SharedDocsModel(rooms: rooms)
+        owner.confirmPause = .zero
+        await owner.refresh()
+        let doc = try #require(owner.doc(room))
+        #expect(!doc.isComplete)
+        #expect(!owner.hasOtherMembers(doc))
+        #expect(owner.detail(of: doc) == "Just you · Can't open on this device")
+        #expect(doc.waitingForCopy.isEmpty)
+        #expect(await owner.stopSharing(room) != nil)
+        #expect(owner.doc(room) == nil)
+    }
 }

@@ -61,10 +61,17 @@ public final class SharedDocsModel {
 
     public func canEdit(_ room: String) -> Bool { role(in: room)?.canEdit == true }
 
+    public func hasOtherMembers(_ doc: SharedDocState) -> Bool {
+        doc.members.contains { $0.username != own }
+    }
+
     /// The line under a doc in the Shared list: who else it's with, then whose it is. "With Carter Nielson ·
     /// You're the owner", or "With Carter Nielson · Owner: Carter · You can edit".
     public func detail(of doc: SharedDocState) -> String {
         let others = doc.members.filter { $0.username != own }.map { name(of: $0.username) }
+        if !doc.isComplete, others.isEmpty {
+            return "Just you · Can't open on this device"
+        }
         var parts = [others.isEmpty ? "Just you" : "With " + Self.list(others)]
         let mine = own.flatMap { doc.member($0)?.role }
         if mine == .owner {
@@ -152,7 +159,7 @@ public final class SharedDocsModel {
             if (try? await sendSnapshot(of: state, rooms: rooms)) == true {
                 state = SharedDocState.build(room: room, history: try await rooms.history(of: room), seed: seeded[room])
             }
-        } else if !state.isComplete, !state.waitingForCopy.contains(own), !asked.contains(room) {
+        } else if !state.isComplete, hasOtherMembers(state), !state.waitingForCopy.contains(own), !asked.contains(room) {
             asked.insert(room)
             if (try? await rooms.post(try SharedDocPost(kind: .askForCopy).encoded(), to: room)) != nil {
                 state = SharedDocState.build(room: room, history: try await rooms.history(of: room), seed: seeded[room])
@@ -272,7 +279,13 @@ public final class SharedDocsModel {
             // Invite at room creation so the room's first posts encrypt for every invitee immediately
             // and handle-only shares go through in one server round-trip.
             let room = try await rooms.create(inviting: invitees)
-            for post in posts { try await rooms.post(post, to: room) }
+            do {
+                for post in posts { try await rooms.post(post, to: room) }
+            } catch {
+                // Leave the empty room if the initial doc posts failed, so no "Waiting" stub lingers.
+                try? await rooms.leave(room)
+                throw error
+            }
             if let me = own {
                 let state = SharedDocState.seeded(
                     room: room, docID: docID, title: trimmedTitle, blocks: blocks, owner: me, invitees: invitees
