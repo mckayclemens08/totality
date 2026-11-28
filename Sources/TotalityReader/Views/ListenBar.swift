@@ -9,16 +9,31 @@ struct ListenBar: View {
 
     @AppStorage(ReaderItemView.readAlongKey) private var readAlong = false
     @AppStorage(ListenSkips.readHeadingsKey) private var readHeadings = false
+    @State private var sleepTimer = ListenSleepTimer()
+    @State private var showsVoices = false
+    @State private var didRestoreSpeed = false
+
+    private let voiceStore = ListenVoiceStore.shared
 
     var body: some View {
         let theme = Theme.current
         VStack(alignment: .leading, spacing: Space.s2) {
-            HStack(alignment: .firstTextBaseline, spacing: Space.s3) {
+            HStack(alignment: .firstTextBaseline, spacing: Space.s2) {
                 Text(listen.current?.title ?? listen.opening?.title ?? "")
                     .font(Typeface.callout)
                     .foregroundStyle(theme.textPrimary.color)
                     .lineLimit(1)
                 Spacer(minLength: 0)
+                if let remaining = sleepTimer.formattedRemaining {
+                    Label(remaining, systemImage: "moon.fill")
+                        .font(Typeface.micro)
+                        .foregroundStyle(theme.accent.color)
+                        .monospacedDigit()
+                        .padding(.horizontal, Space.s2)
+                        .padding(.vertical, Space.s1)
+                        .background(theme.highlight.color, in: Capsule())
+                        .accessibilityLabel("Sleep timer \(remaining)")
+                }
                 if let track = listen.current {
                     // In a long file one sentence is less than a pixel of bar, so this shows it's moving.
                     Text(Self.label(forSentence: listen.sentence, of: track.script.sentences.count))
@@ -27,34 +42,116 @@ struct ListenBar: View {
                         .monospacedDigit()
                         .accessibilityLabel("Sentence \(Self.label(forSentence: listen.sentence, of: track.script.sentences.count))")
                 }
+                Button {
+                    sleepTimer.cancel()
+                    listen.stop()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(Typeface.caption.weight(.semibold))
+                        .foregroundStyle(theme.textSecondary.color)
+                        .frame(width: Space.s6, height: Space.s6)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Stop listening")
             }
+
             if let status = Self.status(listen) {
-                Text(status)
-                    .font(Typeface.caption)
-                    .foregroundStyle(theme.textSecondary.color)
+                HStack(spacing: Space.s2) {
+                    Text(status)
+                        .font(Typeface.caption)
+                        .foregroundStyle(theme.textSecondary.color)
+                    if voiceStore.naturalFailureNotice != nil, !voiceStore.isNaturalStorageFull {
+                        Button("Retry") {
+                            voiceStore.retryNaturalVoice()
+                            if listen.current != nil {
+                                listen.setSpeed(listen.speed)
+                            }
+                        }
+                        .font(Typeface.caption.weight(.semibold))
+                        .foregroundStyle(theme.accent.color)
+                        .buttonStyle(.plain)
+                    }
+                }
             }
+
             ListenProgress(value: listen.progress)
+
+            // Transport row: Chapter skip, Paragraph skip, Sentence skip, Play/Pause.
             HStack(spacing: 0) {
-                control("gobackward", label: "Previous sentence") { listen.skip(by: -1) }
+                if listen.hasChapterBoundaries {
+                    compactControl("backward.end.fill", label: "Previous chapter") {
+                        listen.skipChapter(by: -1)
+                    }
+                }
+                compactControl("backward.fill", label: "Previous paragraph") {
+                    listen.skipParagraph(by: -1)
+                }
+                compactControl("gobackward", label: "Previous sentence") {
+                    listen.skip(by: -1)
+                }
+                Spacer(minLength: 0)
                 control(listen.isPaused ? "play.fill" : "pause.fill", label: listen.isPaused ? "Play" : "Pause") {
                     listen.togglePause()
                 }
-                control("goforward", label: "Next sentence") { listen.skip(by: 1) }
                 Spacer(minLength: 0)
+                compactControl("goforward", label: "Next sentence") {
+                    listen.skip(by: 1)
+                }
+                compactControl("forward.fill", label: "Next paragraph") {
+                    listen.skipParagraph(by: 1)
+                }
+                if listen.hasChapterBoundaries {
+                    compactControl("forward.end.fill", label: "Next chapter") {
+                        listen.skipChapter(by: 1)
+                    }
+                }
+            }
+            .foregroundStyle(theme.textPrimary.color)
+
+            // Secondary row: Read along, Voice picker, Sleep timer, Speed & Headings.
+            HStack(spacing: Space.s2) {
                 readAlongToggle
+                voiceButton
+                sleepTimerMenu
                 Spacer(minLength: 0)
                 speedMenu
-                control("xmark", label: "Stop listening") { listen.stop() }
             }
             .foregroundStyle(theme.textPrimary.color)
         }
         .padding(Space.s4)
         .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.md))
+        .onAppear {
+            if !didRestoreSpeed {
+                didRestoreSpeed = true
+                ListenPreferences.applySavedSpeed(to: listen)
+            }
+        }
+        .onChange(of: listen.sentence) {
+            sleepTimer.observePlayback(listen: listen)
+        }
+        .onChange(of: listen.current?.id) {
+            sleepTimer.observePlayback(listen: listen)
+        }
+        .sheet(isPresented: $showsVoices) {
+            VoicePickerSheet(listen: listen, store: voiceStore)
+        }
     }
 
     private func control(_ systemImage: String, label: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: systemImage).modifier(TapTarget())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+    }
+
+    private func compactControl(_ systemImage: String, label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(Typeface.callout)
+                .frame(minWidth: Space.s6 + Space.s1, minHeight: Space.s7)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label)
@@ -75,17 +172,73 @@ struct ListenBar: View {
         .accessibilityValue(readAlong ? "On" : "Off")
     }
 
+    private var voiceButton: some View {
+        Button {
+            showsVoices = true
+        } label: {
+            Image(systemName: "waveform")
+                .foregroundStyle(Theme.current.textPrimary.color)
+                .modifier(TapTarget())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Voice")
+    }
+
+    private var sleepTimerMenu: some View {
+        let theme = Theme.current
+        return Menu {
+            Section("Sleep timer") {
+                ForEach(ListenSleepTimer.timedMinutes, id: \.self) { minutes in
+                    Button("\(minutes) minutes") {
+                        sleepTimer.start(.minutes(minutes), listen: listen)
+                    }
+                }
+                if listen.hasChapters {
+                    Button("End of chapter") {
+                        sleepTimer.start(.endOfChapter, listen: listen)
+                    }
+                }
+                if sleepTimer.isActive {
+                    Button("Off", role: .destructive) {
+                        sleepTimer.start(.off, listen: listen)
+                    }
+                }
+            }
+        } label: {
+            Image(systemName: sleepTimer.isActive ? "moon.fill" : "moon")
+                .foregroundStyle(sleepTimer.isActive ? theme.accent.color : theme.textPrimary.color)
+                .modifier(TapTarget())
+                .selectionWash(sleepTimer.isActive, in: RoundedRectangle(cornerRadius: Radius.sm))
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .accessibilityLabel("Sleep timer")
+        .accessibilityValue(sleepTimer.formattedRemaining ?? "Off")
+    }
+
     private var speedMenu: some View {
         Menu {
             Section("Speed") {
-                ForEach(ListenController.speeds, id: \.self) { speed in
-                    Button(Self.label(forSpeed: speed)) { listen.setSpeed(speed) }
+                ForEach(ListenPreferences.availableSpeeds, id: \.self) { speed in
+                    Button {
+                        ListenPreferences.saveSpeed(speed)
+                        listen.setSpeed(speed)
+                    } label: {
+                        if abs(listen.speed - speed) < 0.001 {
+                            Label(Self.label(forSpeed: speed), systemImage: "checkmark")
+                        } else {
+                            Text(Self.label(forSpeed: speed))
+                        }
+                    }
                 }
             }
             // Off, chapter and section titles are left out, with a short pause in their place.
             Toggle("Read headings", isOn: $readHeadings)
         } label: {
-            Text(Self.label(forSpeed: listen.speed)).font(Typeface.callout).modifier(TapTarget())
+            Text(Self.label(forSpeed: listen.speed))
+                .font(Typeface.callout)
+                .monospacedDigit()
+                .modifier(TapTarget())
         }
         .menuStyle(.button)
         .buttonStyle(.plain)

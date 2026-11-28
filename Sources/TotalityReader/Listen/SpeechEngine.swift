@@ -29,6 +29,8 @@ public final class SystemSpeechEngine: NSObject, SpeechEngine, AVSpeechSynthesiz
     public var onFinish: (() -> Void)?
     public var onWord: ((Int) -> Void)?
     public var onStatus: ((String?) -> Void)?
+    /// Selected `AVSpeechSynthesisVoice` identifier, or nil for the system default voice.
+    public var voiceIdentifier: String?
     /// Tests set this to zero so they make no sound.
     var volume: Float = 1
 
@@ -47,6 +49,9 @@ public final class SystemSpeechEngine: NSObject, SpeechEngine, AVSpeechSynthesiz
         try? AVAudioSession.sharedInstance().setActive(true)
         #endif
         let utterance = AVSpeechUtterance(string: text)
+        if let voiceIdentifier, let voice = AVSpeechSynthesisVoice(identifier: voiceIdentifier) {
+            utterance.voice = voice
+        }
         utterance.rate = Self.rate(forSpeed: speed)
         utterance.volume = volume
         self.utterance = utterance

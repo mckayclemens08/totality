@@ -36,6 +36,10 @@ public struct ListenScript: Sendable, Equatable {
 
     public let sentences: [Sentence]
     public let length: Int
+    /// Sentence indices where each paragraph begins.
+    public let paragraphStarts: [Int]
+    /// Sentence indices where each chapter or major section heading begins.
+    public let chapterStarts: [Int]
     /// Tells two scripts of a long document apart without comparing every sentence. It only means
     /// something while the app runs, so it's never stored.
     public let fingerprint: Int
@@ -69,17 +73,43 @@ public struct ListenScript: Sendable, Equatable {
         }
         var sentences = ranges.flatMap { Self.pieces(of: flowing, in: $0) }
         let skipped = skipping.filter { !$0.isEmpty }.sorted { $0.lowerBound < $1.lowerBound }
+        var chapterPausedIndices: Set<Int> = []
         if !skipped.isEmpty {
+            let skippedText = text as NSString
+            let skippedShapes = skipped.reduce(into: [String: Int]()) { counts, range in
+                let lower = max(0, min(skippedText.length, range.lowerBound))
+                let upper = max(lower, min(skippedText.length, range.upperBound))
+                let snippet = skippedText.substring(with: NSRange(location: lower, length: upper - lower))
+                let shape = Self.skippedShape(snippet)
+                if !shape.isEmpty { counts[shape, default: 0] += 1 }
+            }
             var next = 0
             for index in sentences.indices {
                 let start = index > 0 ? sentences[index - 1].offset + sentences[index - 1].rawLength : 0
                 while next < skipped.count, skipped[next].upperBound <= start { next += 1 }
-                sentences[index].pauseBefore = next < skipped.count && skipped[next].lowerBound < sentences[index].offset
-                    && skipped[next].lowerBound >= (index > 0 ? start : 0)
+                var matchedHeading = false
+                var sawSkip = false
+                var probe = next
+                while probe < skipped.count, skipped[probe].lowerBound < sentences[index].offset {
+                    if skipped[probe].lowerBound >= (index > 0 ? start : 0) {
+                        sawSkip = true
+                        let lower = max(0, min(skippedText.length, skipped[probe].lowerBound))
+                        let upper = max(lower, min(skippedText.length, skipped[probe].upperBound))
+                        let snippet = skippedText.substring(with: NSRange(location: lower, length: upper - lower))
+                        if Self.isLikelyHeadingSkip(snippet, shapeCounts: skippedShapes) {
+                            matchedHeading = true
+                        }
+                    }
+                    probe += 1
+                }
+                sentences[index].pauseBefore = sawSkip
+                if matchedHeading { chapterPausedIndices.insert(index) }
             }
         }
         self.sentences = sentences
         self.length = text.utf16.count
+        self.paragraphStarts = Self.computeParagraphStarts(sentences: sentences, flowing: flowing, originalText: text)
+        self.chapterStarts = Self.computeChapterStarts(sentences: sentences, flowing: flowing, chapterPaused: chapterPausedIndices)
         var hasher = Hasher()
         hasher.combine(text)
         for range in skipped {
@@ -87,6 +117,83 @@ public struct ListenScript: Sendable, Equatable {
             hasher.combine(range.upperBound)
         }
         self.fingerprint = hasher.finalize()
+    }
+
+    private static func skippedShape(_ text: String) -> String {
+        let normalized = text.split(whereSeparator: \.isWhitespace).joined(separator: " ").lowercased()
+        return String(normalized.map { $0.isNumber ? "#" : $0 })
+    }
+
+    private static func isLikelyHeadingSkip(_ snippet: String, shapeCounts: [String: Int]) -> Bool {
+        let trimmed = snippet.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !ListenSkips.isPageNumber(trimmed) else { return false }
+        let shape = skippedShape(trimmed)
+        // Repeating page furniture (headers/footers) repeats on 3+ pages; real chapter headings are distinct.
+        return (shapeCounts[shape] ?? 0) < 3
+    }
+
+    private static func computeParagraphStarts(sentences: [Sentence], flowing: String, originalText: String) -> [Int] {
+        guard !sentences.isEmpty else { return [] }
+        let units = Array(flowing.utf16)
+        let newline = "\n".utf16.first!
+        let usesBlankLines = originalText.contains("\n\n") || originalText.contains("\r\n\r\n")
+        var starts = [0]
+        for index in 1..<sentences.count {
+            if sentences[index].pauseBefore {
+                starts.append(index)
+                continue
+            }
+            let prevEnd = max(0, min(units.count, sentences[index - 1].offset + sentences[index - 1].rawLength))
+            let curStart = max(prevEnd, min(units.count, sentences[index].offset))
+            var newlineCount = 0
+            for pos in prevEnd..<curStart where units[pos] == newline {
+                newlineCount += 1
+            }
+            if newlineCount >= 2 {
+                starts.append(index)
+            } else if newlineCount == 1 {
+                let prevLineLength = sentences[index - 1].raw.split(separator: "\n").last?.count ?? 0
+                if !usesBlankLines || prevLineLength < 50 {
+                    starts.append(index)
+                }
+            }
+        }
+        return starts
+    }
+
+    private static func computeChapterStarts(sentences: [Sentence], flowing: String, chapterPaused: Set<Int>) -> [Int] {
+        guard !sentences.isEmpty else { return [] }
+        var starts = Set(chapterPaused)
+        let units = Array(flowing.utf16)
+        let newline = "\n".utf16.first!
+        for index in sentences.indices {
+            if starts.contains(index) { continue }
+            let sentence = sentences[index]
+            let prevEnd = index > 0 ? max(0, min(units.count, sentences[index - 1].offset + sentences[index - 1].rawLength)) : 0
+            let curStart = max(prevEnd, min(units.count, sentence.offset))
+            let afterBreak = index == 0 || units[prevEnd..<curStart].contains(newline)
+            let nextOffset = sentence.offset + sentence.rawLength
+            let hasBreakAfter = nextOffset >= units.count || units[nextOffset..<min(units.count, nextOffset + 2)].contains(newline)
+            if afterBreak && hasBreakAfter && isHeadingSentence(sentence.text) {
+                starts.insert(index)
+            }
+        }
+        return starts.sorted()
+    }
+
+    private static func isHeadingSentence(_ text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.count <= 120 else { return false }
+        let lowered = trimmed.lowercased()
+        let prefixes = ["chapter ", "part ", "book ", "section ", "prologue", "epilogue", "introduction", "appendix "]
+        if prefixes.contains(where: { lowered.hasPrefix($0) || lowered == $0.trimmingCharacters(in: .whitespaces) }) {
+            return true
+        }
+        let words = trimmed.split(whereSeparator: \.isWhitespace)
+        if words.count >= 2 && words.count <= 8 && trimmed.contains(where: \.isLetter) && !trimmed.contains(where: \.isLowercase) {
+            return true
+        }
+        return false
     }
 
     /// The text with the skipped parts turned into line breaks, one for each UTF-16 unit, so it's the

@@ -31,6 +31,7 @@ final class WritingEditorController: NSObject {
     /// Goes up each time Command-F is pressed in the page.
     private(set) var findRequests = 0
     private(set) var settings = WritingSettings()
+    private(set) var slash = WritingSlashState()
 
     /// Words added since the doc opened, as they're typed. Deleting doesn't take any back.
     @ObservationIgnored var onWordsWritten: ((Int) -> Void)?
@@ -55,6 +56,7 @@ final class WritingEditorController: NSObject {
     @ObservationIgnored private var options: [String: Any] = [:]
     @ObservationIgnored private var hasText = false
     @ObservationIgnored private var rules: WritingRules
+    @ObservationIgnored private var lastLibraryData: Data?
 
     init(rules: WritingRules = .shared) {
         self.rules = rules
@@ -108,6 +110,8 @@ final class WritingEditorController: NSObject {
         pageRevision = 0
         typedRevision = 0
         countedWords = nil
+        slash = WritingSlashState()
+        lastLibraryData = library
         self.settings = settings
         options = ["placeholder": placeholder, "settings": settings.dictionary, "library": Self.items(library), "docs": docs]
         revision += 1
@@ -163,6 +167,8 @@ final class WritingEditorController: NSObject {
 
     /// The person's references, as CSL JSON, for citations and the bibliography.
     func useLibrary(_ library: Data) {
+        guard library != lastLibraryData else { return }
+        lastLibraryData = library
         let items = Self.items(library)
         options["library"] = items
         run("library", items)
@@ -181,9 +187,23 @@ final class WritingEditorController: NSObject {
     }
 
     func apply(_ settings: WritingSettings) {
+        guard settings != self.settings else { return }
         self.settings = settings
         options["settings"] = settings.dictionary
         run("settings", settings.dictionary)
+    }
+
+    /// Executes a `/` slash command, replacing the `/query` trigger if active.
+    func runSlash(_ command: WritingSlashCommand) {
+        let currentSlash = slash
+        slash = WritingSlashState()
+        let from = currentSlash.active ? currentSlash.from : 0
+        let to = currentSlash.active ? currentSlash.to : 0
+        run("slashCommand", ["id": command.jsID, "from": from, "to": to])
+    }
+
+    func dismissSlash() {
+        slash = WritingSlashState()
     }
 
     // MARK: Find
@@ -246,6 +266,8 @@ final class WritingEditorController: NSObject {
             onWikiLink?(target, heading)
         case .place(let cursor, let scroll):
             onPlace?(cursor, scroll)
+        case .slash(let state):
+            if state != slash { slash = state }
         }
     }
 

@@ -72,8 +72,19 @@ public enum MarkdownText {
                 continue
             }
             var content = line
+            let inQuote = content.hasPrefix(">")
             while content.hasPrefix(">") {
                 content = String(content.dropFirst()).trimmingCharacters(in: .whitespaces)
+            }
+            if inQuote, content.hasPrefix("[!"), let callout = content.firstMatch(of: /^\[!([A-Za-z]+)\][ \t]*(.*)$/) {
+                let rest = String(callout.2).trimmingCharacters(in: .whitespaces)
+                if rest.isEmpty {
+                    endParagraph()
+                    paragraph.append("\(String(callout.1).capitalized):")
+                    endParagraph()
+                    continue
+                }
+                content = "\(String(callout.1).capitalized): \(rest)"
             }
             if let lead = content.first, lead == "-" || lead == "*" || lead == "+" || lead.isNumber,
                let item = content.firstMatch(of: /^(?:[-*+]|\d{1,9}[.)])[ \t]+(?:\[[ xX]\][ \t]+)?/) {

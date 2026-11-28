@@ -42,6 +42,8 @@ struct NoteEditor: View {
     @State private var showsCrossRef = false
     @State private var showsDocLink = false
     @State private var showsBacklinks = false
+    @State private var showsTags = false
+    @State private var showsCommands = false
     @State private var showsVersions = false
     @State private var showsExport = false
     /// The title a followed link named when no doc has it, while the person decides whether to make it.
@@ -50,16 +52,18 @@ struct NoteEditor: View {
     @AppStorage("reader.writing.typewriter") private var typewriter = false
     @AppStorage("reader.writing.smartPunctuation") private var smartPunctuation = true
     @AppStorage("reader.writing.serif") private var serif = false
+    @AppStorage("reader.writing.sourceMode") private var sourceMode = false
     @Environment(\.openURL) private var openURL
 
     private var settings: Binding<WritingSettings> {
         Binding(
-            get: { WritingSettings(focus: focus, typewriter: typewriter, smartPunctuation: smartPunctuation, serif: serif) },
+            get: { WritingSettings(focus: focus, typewriter: typewriter, smartPunctuation: smartPunctuation, serif: serif, sourceMode: sourceMode) },
             set: {
                 focus = $0.focus
                 typewriter = $0.typewriter
                 smartPunctuation = $0.smartPunctuation
                 serif = $0.serif
+                sourceMode = $0.sourceMode
                 editor.apply($0)
             }
         )
@@ -135,8 +139,10 @@ struct NoteEditor: View {
                 }
                 ToolbarItem(placement: .primaryAction) {
                     Menu {
+                        Button("Insert block…", systemImage: "plus.rectangle.on.rectangle") { showsCommands = true }
                         Button("Find and replace", systemImage: "magnifyingglass") { showsFind = true }
                         Button("Linked from", systemImage: "link") { showsBacklinks = true }
+                        Button("Tags", systemImage: "number") { showsTags = true }
                         Button("Export", systemImage: "square.and.arrow.up") { showsExport = true }
                         Button("Version history", systemImage: "clock.arrow.circlepath") {
                             // What's on the page is saved first, so the newest version is what's there now.
@@ -146,6 +152,7 @@ struct NoteEditor: View {
                                 showsVersions = true
                             }
                         }
+                        Toggle("Markdown source", systemImage: "chevron.left.forwardslash.chevron.right", isOn: settings.sourceMode)
                         Toggle("Focus mode", isOn: settings.focus)
                         Toggle("Typewriter scrolling", isOn: settings.typewriter)
                         Button("Writing settings and targets", systemImage: "slider.horizontal.3") { showsSettings = true }
@@ -201,7 +208,15 @@ struct NoteEditor: View {
             )
         }
         .sheet(isPresented: $showsDocLink) {
-            DocLinkPicker(docs: model.items.filter { $0.id != item.id }) { title in editor.run("wikilink", title) }
+            DocLinkPicker(docs: model.items.filter { $0.id != item.id }, folders: model.library.folders) { title in
+                editor.run("wikilink", title)
+            }
+        }
+        .sheet(isPresented: $showsCommands) {
+            WritingCommandSheet { command in executeCommand(command, fromSlash: false) }
+        }
+        .sheet(isPresented: $showsTags) {
+            TagBrowserSheet(model: model, currentItem: item)
         }
         .sheet(isPresented: $showsExport) {
             ExportSheet(
@@ -335,14 +350,46 @@ struct NoteEditor: View {
                 }
         }
         .safeAreaInset(edge: .bottom) {
-            VStack(spacing: Space.s1) {
-                WritingCountsLine(stats: editor.stats, docTarget: docTarget, goals: goals)
-                WritingFormatBar(
-                    controller: editor, onCite: { showsCite = true }, onCrossRef: { showsCrossRef = true },
-                    onDocLink: { showsDocLink = true }
-                )
+            VStack(spacing: Space.s2) {
+                if editor.slash.active {
+                    WritingSlashBar(
+                        query: editor.slash.query,
+                        onSelect: { command in executeCommand(command, fromSlash: true) },
+                        onDismiss: { editor.dismissSlash() }
+                    )
+                }
+                if focus {
+                    HStack {
+                        Spacer(minLength: 0)
+                        Button {
+                            settings.focus.wrappedValue = false
+                        } label: {
+                            Label("Exit focus", systemImage: "arrow.down.right.and.arrow.up.left")
+                                .font(Typeface.caption.weight(.medium))
+                                .foregroundStyle(theme.textSecondary.color)
+                                .padding(.horizontal, Space.s3)
+                                .padding(.vertical, Space.s2)
+                                .neumorphic(.subtle, in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.trailing, Space.s4)
+                        .padding(.bottom, Space.s2)
+                    }
+                } else {
+                    VStack(spacing: Space.s1) {
+                        WritingCountsLine(stats: editor.stats, docTarget: docTarget, goals: goals)
+                        WritingFormatBar(
+                            controller: editor,
+                            sourceMode: settings.sourceMode,
+                            onCommands: { showsCommands = true },
+                            onCite: { showsCite = true },
+                            onCrossRef: { showsCrossRef = true },
+                            onDocLink: { showsDocLink = true }
+                        )
+                    }
+                    .background(theme.bg.color)
+                }
             }
-            .background(theme.bg.color)
         }
     }
 
@@ -389,6 +436,7 @@ struct NoteEditor: View {
             case .saved(let item):
                 self.saved = current
                 self.version = item.updatedAt
+                await model.recordIndexedNote(item, markdown: editor.text)
             case .keptAsCopy:
                 // The model opens the copy. Matching here stops this editor making another one.
                 self.saved = current
@@ -396,6 +444,30 @@ struct NoteEditor: View {
             case nil:
                 return
             }
+        }
+    }
+    private func executeCommand(_ command: WritingSlashCommand, fromSlash: Bool) {
+        if command == .wikilink {
+            if fromSlash { editor.runSlash(.wikilink) }
+            showsDocLink = true
+            return
+        }
+        if fromSlash {
+            editor.runSlash(command)
+            return
+        }
+        switch command {
+        case .h1: editor.run("heading", 1)
+        case .h2: editor.run("heading", 2)
+        case .h3: editor.run("heading", 3)
+        case .bullet: editor.run("bullet")
+        case .numbered: editor.run("numbered")
+        case .task: editor.run("task")
+        case .quote: editor.run("quote")
+        case .callout: editor.run("callout")
+        case .codeBlock: editor.run("codeBlock")
+        case .divider: editor.run("divider")
+        case .wikilink: showsDocLink = true
         }
     }
 }
@@ -436,36 +508,50 @@ struct ConversionNotice: View {
 /// Command-Shift-7, 8 and X, Command-Z and Command-Shift-Z, and Command-F and G for find.
 struct WritingFormatBar: View {
     let controller: WritingEditorController
+    var sourceMode: Binding<Bool> = .constant(false)
+    var onCommands: () -> Void = {}
     var onCite: () -> Void = {}
     var onCrossRef: () -> Void = {}
     var onDocLink: () -> Void = {}
 
     var body: some View {
         let format = controller.format
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: Space.s2) {
-                textButton("H1", label: "Heading", isOn: format.heading == 1) { controller.run("heading", 1) }
-                textButton("H2", label: "Subheading", isOn: format.heading == 2) { controller.run("heading", 2) }
-                textButton("H3", label: "Minor heading", isOn: format.heading == 3) { controller.run("heading", 3) }
-                iconButton("bold", label: "Bold", isOn: format.bold) { controller.run("bold") }
-                iconButton("italic", label: "Italic", isOn: format.italic) { controller.run("italic") }
-                iconButton("list.bullet", label: "Bulleted list", isOn: format.list == "bullet") { controller.run("bullet") }
-                iconButton("list.number", label: "Numbered list", isOn: format.list == "numbered") { controller.run("numbered") }
-                iconButton("checklist", label: "Checklist", isOn: format.list == "task") { controller.run("task") }
-                iconButton("text.quote", label: "Quote", isOn: format.quote) { controller.run("quote") }
-                iconButton("link", label: "Link", isOn: !format.link.isEmpty) { controller.linkRequest = format.link }
-                iconButton("textformat.superscript", label: "Footnote", isOn: false) { controller.run("footnote") }
-                iconButton("quote.opening", label: "Cite", isOn: false, action: onCite)
-                iconButton("arrow.turn.down.right", label: "Cross-reference", isOn: false, action: onCrossRef)
-                iconButton("link.badge.plus", label: "Link to a doc", isOn: false, action: onDocLink)
-                iconButton("arrow.uturn.backward", label: "Undo", isOn: false) { controller.run("undo") }
-                iconButton("arrow.uturn.forward", label: "Redo", isOn: false) { controller.run("redo") }
-                #if os(iOS)
-                iconButton("keyboard.chevron.compact.down", label: "Hide keyboard", isOn: false) { controller.run("blur") }
-                #endif
+        HStack(spacing: Space.s1) {
+            button(label: "Insert block", isOn: false, action: onCommands) {
+                Text("/").font(Typeface.callout.weight(.bold))
             }
-            .padding(.horizontal, Space.s3)
-            .padding(.vertical, Space.s2)
+            .padding(.leading, Space.s3)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: Space.s2) {
+                    textButton("H1", label: "Heading", isOn: format.heading == 1) { controller.run("heading", 1) }
+                    textButton("H2", label: "Subheading", isOn: format.heading == 2) { controller.run("heading", 2) }
+                    textButton("H3", label: "Minor heading", isOn: format.heading == 3) { controller.run("heading", 3) }
+                    iconButton("bold", label: "Bold", isOn: format.bold) { controller.run("bold") }
+                    iconButton("italic", label: "Italic", isOn: format.italic) { controller.run("italic") }
+                    iconButton("list.bullet", label: "Bulleted list", isOn: format.list == "bullet") { controller.run("bullet") }
+                    iconButton("list.number", label: "Numbered list", isOn: format.list == "numbered") { controller.run("numbered") }
+                    iconButton("checklist", label: "Checklist", isOn: format.list == "task") { controller.run("task") }
+                    iconButton("text.quote", label: "Quote", isOn: format.quote) { controller.run("quote") }
+                    iconButton("info.circle", label: "Callout", isOn: false) { controller.run("callout") }
+                    iconButton("chevron.left.forwardslash.chevron.right", label: "Code block", isOn: false) { controller.run("codeBlock") }
+                    iconButton("minus", label: "Divider", isOn: false) { controller.run("divider") }
+                    iconButton("link", label: "Link", isOn: !format.link.isEmpty) { controller.linkRequest = format.link }
+                    iconButton("textformat.superscript", label: "Footnote", isOn: false) { controller.run("footnote") }
+                    iconButton("quote.opening", label: "Cite", isOn: false, action: onCite)
+                    iconButton("arrow.turn.down.right", label: "Cross-reference", isOn: false, action: onCrossRef)
+                    iconButton("link.badge.plus", label: "Link to a doc", isOn: false, action: onDocLink)
+                    iconButton("doc.plaintext", label: "Markdown source", isOn: sourceMode.wrappedValue) {
+                        sourceMode.wrappedValue.toggle()
+                    }
+                    iconButton("arrow.uturn.backward", label: "Undo", isOn: false) { controller.run("undo") }
+                    iconButton("arrow.uturn.forward", label: "Redo", isOn: false) { controller.run("redo") }
+                    #if os(iOS)
+                    iconButton("keyboard.chevron.compact.down", label: "Hide keyboard", isOn: false) { controller.run("blur") }
+                    #endif
+                }
+                .padding(.trailing, Space.s3)
+                .padding(.vertical, Space.s2)
+            }
         }
         .background(Theme.current.bg.color)
         .disabled(controller.phase != .ready)

@@ -125,6 +125,8 @@ enum WritingMessage: Equatable {
     case wiki(target: String, heading: String)
     /// Where the person is: the cursor's place in the text, and how far down the page, from 0 to 1.
     case place(cursor: Int, scroll: Double)
+    /// Active `/` slash-command trigger at the cursor.
+    case slash(WritingSlashState)
 
     /// A doc can be as large as an imported file, and no larger.
     static let maxText = ReaderVault.maxTextBytes
@@ -180,6 +182,15 @@ enum WritingMessage: Equatable {
                   let scroll = (message["scroll"] as? NSNumber)?.doubleValue, scroll.isFinite, (0...1).contains(scroll)
             else { return nil }
             return .place(cursor: cursor, scroll: scroll)
+        case "slash":
+            let active = message["active"] as? Bool ?? false
+            guard active else { return .slash(WritingSlashState()) }
+            let query = message["query"] as? String ?? ""
+            guard query.count <= 24,
+                  let from = message["from"] as? Int, let to = message["to"] as? Int,
+                  from >= 0, to >= from, to <= maxText
+            else { return nil }
+            return .slash(WritingSlashState(active: true, query: query, from: from, to: to))
         default:
             return nil
         }
@@ -318,6 +329,14 @@ struct WritingMatches: Equatable {
     }
 }
 
+/// The active `/` slash-command trigger reported by the writing page.
+struct WritingSlashState: Equatable {
+    var active = false
+    var query = ""
+    var from = 0
+    var to = 0
+}
+
 /// The page's settings, kept on this device. They change how the page looks and behaves, never the text,
 /// except smart punctuation, which changes what's typed from then on.
 struct WritingSettings: Equatable {
@@ -325,9 +344,10 @@ struct WritingSettings: Equatable {
     var typewriter = false
     var smartPunctuation = true
     var serif = false
+    var sourceMode = false
 
     var dictionary: [String: Bool] {
-        ["focus": focus, "typewriter": typewriter, "smartPunctuation": smartPunctuation, "serif": serif]
+        ["focus": focus, "typewriter": typewriter, "smartPunctuation": smartPunctuation, "serif": serif, "source": sourceMode]
     }
 }
 

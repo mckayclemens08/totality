@@ -5,6 +5,7 @@ import TotalityUI
 /// Picks a doc to link to. The link names its title, as `[[Title]]`.
 struct DocLinkPicker: View {
     let docs: [ReaderItem]
+    var folders: [ReaderItem] = []
     let onPick: (String) -> Void
 
     @State private var query = ""
@@ -12,6 +13,10 @@ struct DocLinkPicker: View {
 
     private var linkable: [ReaderItem] {
         docs.filter { $0.kind == .note && WikiLinks.linkable($0.title) }
+    }
+
+    private var duplicateKeys: Set<String> {
+        WikiLinks.duplicateTitleKeys(in: linkable)
     }
 
     private var shown: [ReaderItem] {
@@ -22,6 +27,7 @@ struct DocLinkPicker: View {
 
     var body: some View {
         let theme = Theme.current
+        let duplicates = duplicateKeys
         NavigationStack {
             VStack(spacing: Space.s3) {
                 if linkable.isEmpty {
@@ -37,16 +43,28 @@ struct DocLinkPicker: View {
                         ReaderMessage(systemImage: "magnifyingglass", title: "No matches", detail: "No doc's title matches that.")
                     } else {
                         List(shown) { doc in
+                            let isDuplicate = duplicates.contains(WikiLinks.titleKey(doc.title))
+                            let folderName = WikiLinks.folderLabel(for: doc, folders: folders)
                             Button {
                                 onPick(doc.title)
                                 dismiss()
                             } label: {
                                 VStack(alignment: .leading, spacing: Space.s1) {
-                                    Text(doc.title)
-                                        .font(Typeface.body)
-                                        .foregroundStyle(theme.textPrimary.color)
-                                        .lineLimit(2)
-                                    Text(doc.updatedAt.formatted(date: .abbreviated, time: .omitted))
+                                    HStack(spacing: Space.s2) {
+                                        Text(doc.title)
+                                            .font(Typeface.body)
+                                            .foregroundStyle(theme.textPrimary.color)
+                                            .lineLimit(2)
+                                        if isDuplicate {
+                                            Text(folderName ?? "Root")
+                                                .font(Typeface.micro)
+                                                .foregroundStyle(theme.accent.color)
+                                                .padding(.horizontal, Space.s2)
+                                                .padding(.vertical, Space.s1)
+                                                .background(theme.highlight.color, in: Capsule())
+                                        }
+                                    }
+                                    Text(subtitle(for: doc, folderName: isDuplicate ? nil : folderName))
                                         .font(Typeface.caption)
                                         .foregroundStyle(theme.textSecondary.color)
                                 }
@@ -69,6 +87,12 @@ struct DocLinkPicker: View {
             }
         }
     }
+
+    private func subtitle(for doc: ReaderItem, folderName: String?) -> String {
+        let date = doc.updatedAt.formatted(date: .abbreviated, time: .omitted)
+        guard let folderName, !folderName.isEmpty else { return date }
+        return "\(folderName) · \(date)"
+    }
 }
 
 /// The docs whose links lead to this one, each with the words around its link.
@@ -83,10 +107,16 @@ struct BacklinksSheet: View {
     }
 
     @State private var phase = Phase.loading
+    @State private var showsTags = false
     @Environment(\.dismiss) private var dismiss
+
+    private var duplicateSiblings: [ReaderItem] {
+        model.duplicateTitleSiblings(of: item)
+    }
 
     var body: some View {
         let theme = Theme.current
+        let siblings = duplicateSiblings
         NavigationStack {
             Group {
                 switch phase {
@@ -99,21 +129,58 @@ struct BacklinksSheet: View {
                         title: "Links couldn't be checked",
                         detail: "Some docs didn't open. Try again in a moment."
                     )
-                case .loaded(let links) where links.isEmpty:
+                case .loaded(let links) where links.isEmpty && siblings.isEmpty:
                     ReaderMessage(
                         systemImage: "link",
                         title: "Nothing links here yet",
                         detail: "Type [[\(item.displayTitle)]] in another doc, or use Link to a doc in its format bar, and it shows up here."
                     )
                 case .loaded(let links):
-                    List(links) { link in
-                        Button {
-                            model.linkedItem = link.item.id
-                            dismiss()
-                        } label: {
-                            BacklinkRow(link: link)
+                    List {
+                        if !siblings.isEmpty {
+                            Section {
+                                ForEach(siblings) { sibling in
+                                    Button {
+                                        model.linkedItem = sibling.id
+                                        dismiss()
+                                    } label: {
+                                        VStack(alignment: .leading, spacing: Space.s1) {
+                                            Text(sibling.displayTitle)
+                                                .font(Typeface.callout)
+                                                .foregroundStyle(theme.textPrimary.color)
+                                            Text(disambiguationDetail(for: sibling))
+                                                .font(Typeface.caption)
+                                                .foregroundStyle(theme.textSecondary.color)
+                                        }
+                                    }
+                                    .listRowBackground(theme.surface.color)
+                                }
+                            } header: {
+                                Text("Same-titled docs")
+                            } footer: {
+                                Text("Links resolve to a doc in the same folder first, then the newest.")
+                            }
                         }
-                        .listRowBackground(theme.bg.color)
+                        if links.isEmpty {
+                            Section {
+                                Text("Nothing links to this copy yet.")
+                                    .font(Typeface.callout)
+                                    .foregroundStyle(theme.textSecondary.color)
+                                    .listRowBackground(theme.bg.color)
+                            }
+                        } else {
+                            Section(siblings.isEmpty ? "" : "Linked from") {
+                                ForEach(links) { link in
+                                    Button {
+                                        model.linkedItem = link.item.id
+                                        dismiss()
+                                    } label: {
+                                        BacklinkRow(link: link)
+                                    }
+                                    .listRowBackground(theme.bg.color)
+                                }
+                            }
+                        }
                     }
                     .listStyle(.plain)
                     .scrollContentBackground(.hidden)
@@ -125,18 +192,180 @@ struct BacklinksSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             #endif
             .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Tags", systemImage: "number") { showsTags = true }
+                }
                 ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+            }
+            .sheet(isPresented: $showsTags) {
+                TagBrowserSheet(model: model, currentItem: item)
             }
         }
         .task {
             do {
-                phase = .loaded(try await model.backlinks(to: item.id))
+                phase = .loaded(try await model.indexedBacklinks(to: item.id))
             } catch is CancellationError {
                 // The sheet closed first.
             } catch {
                 phase = .failed
             }
         }
+    }
+
+    private func disambiguationDetail(for sibling: ReaderItem) -> String {
+        let folder = WikiLinks.folderLabel(for: sibling, folders: model.library.folders) ?? "Root"
+        return "\(folder) · updated \(sibling.updatedAt.formatted(date: .abbreviated, time: .omitted))"
+    }
+}
+
+/// Browse every `#tag` across docs and jump to any matching doc.
+struct TagBrowserSheet: View {
+    let model: ReaderModel
+    var currentItem: ReaderItem? = nil
+
+    private enum Phase {
+        case loading
+        case loaded([NoteLinkIndex.TagSummary])
+        case failed
+    }
+
+    @State private var phase = Phase.loading
+    @State private var query = ""
+    @State private var selectedTagKey: String?
+    @Environment(\.dismiss) private var dismiss
+
+    private func filteredTags(_ all: [NoteLinkIndex.TagSummary]) -> [NoteLinkIndex.TagSummary] {
+        let clean = WikiLinks.tagKey(query)
+        guard !clean.isEmpty else { return all }
+        return all.filter { $0.key.contains(clean) }
+    }
+
+    var body: some View {
+        let theme = Theme.current
+        NavigationStack {
+            Group {
+                switch phase {
+                case .loading:
+                    ProgressView("Indexing tags")
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                case .failed:
+                    ReaderMessage(
+                        systemImage: "exclamationmark.triangle",
+                        title: "Tags couldn't be loaded",
+                        detail: "Some docs didn't open. Try again in a moment."
+                    )
+                case .loaded(let all) where all.isEmpty:
+                    ReaderMessage(
+                        systemImage: "number",
+                        title: "No tags yet",
+                        detail: "Write #tags inside any doc, such as #draft or #research, and they appear here."
+                    )
+                case .loaded(let all):
+                    let shown = filteredTags(all)
+                    let active = shown.first { $0.key == selectedTagKey } ?? shown.first
+                    VStack(spacing: Space.s3) {
+                        SearchBox("Filter tags", text: $query)
+                            .padding(.horizontal, Space.s4)
+                        if shown.isEmpty {
+                            ReaderMessage(systemImage: "magnifyingglass", title: "No matching tags", detail: "Try another tag name.")
+                        } else {
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: Space.s2) {
+                                    ForEach(shown) { tag in
+                                        let isSelected = active?.key == tag.key
+                                        Button {
+                                            selectedTagKey = tag.key
+                                        } label: {
+                                            HStack(spacing: Space.s1) {
+                                                Text("#\(tag.displayName)")
+                                                    .font(Typeface.callout.weight(.medium))
+                                                Text("\(tag.count)")
+                                                    .font(Typeface.micro)
+                                                    .foregroundStyle(isSelected ? theme.accent.color : theme.textSecondary.color)
+                                            }
+                                            .foregroundStyle(isSelected ? theme.accent.color : theme.textPrimary.color)
+                                            .padding(.horizontal, Space.s3)
+                                            .padding(.vertical, Space.s2)
+                                            .toggleSurface(isSelected, in: Capsule())
+                                        }
+                                        .buttonStyle(.plain)
+                                        .accessibilityAddTraits(isSelected ? .isSelected : [])
+                                    }
+                                }
+                                .padding(.horizontal, Space.s4)
+                                .padding(.vertical, Space.s1)
+                            }
+                            if let active {
+                                let duplicates = WikiLinks.duplicateTitleKeys(in: active.items)
+                                List(active.items) { doc in
+                                    let isCurrent = doc.id == currentItem?.id
+                                    let folderName = WikiLinks.folderLabel(for: doc, folders: model.library.folders)
+                                    Button {
+                                        if !isCurrent { model.linkedItem = doc.id }
+                                        dismiss()
+                                    } label: {
+                                        VStack(alignment: .leading, spacing: Space.s1) {
+                                            HStack(spacing: Space.s2) {
+                                                Text(doc.displayTitle)
+                                                    .font(Typeface.headline)
+                                                    .foregroundStyle(isCurrent ? theme.accent.color : theme.textPrimary.color)
+                                                if isCurrent {
+                                                    Text("Current")
+                                                        .font(Typeface.micro)
+                                                        .foregroundStyle(theme.accent.color)
+                                                        .padding(.horizontal, Space.s2)
+                                                        .padding(.vertical, Space.s1)
+                                                        .background(theme.highlight.color, in: Capsule())
+                                                } else if duplicates.contains(WikiLinks.titleKey(doc.title)) {
+                                                    Text(folderName ?? "Root")
+                                                        .font(Typeface.micro)
+                                                        .foregroundStyle(theme.textSecondary.color)
+                                                        .padding(.horizontal, Space.s2)
+                                                        .padding(.vertical, Space.s1)
+                                                        .background(theme.surfaceSunken.color, in: Capsule())
+                                                }
+                                            }
+                                            Text(docSubtitle(doc, folderName: folderName))
+                                                .font(Typeface.caption)
+                                                .foregroundStyle(theme.textSecondary.color)
+                                        }
+                                    }
+                                    .listRowBackground(theme.bg.color)
+                                }
+                                .listStyle(.plain)
+                                .scrollContentBackground(.hidden)
+                            }
+                        }
+                    }
+                    .padding(.top, Space.s3)
+                }
+            }
+            .background(theme.bg.color)
+            .navigationTitle("Tags")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+            }
+        }
+        .task {
+            do {
+                let loaded = try await model.allTags()
+                phase = .loaded(loaded)
+                if selectedTagKey == nil { selectedTagKey = loaded.first?.key }
+            } catch is CancellationError {
+                // Sheet closed before loading completed.
+            } catch {
+                phase = .failed
+            }
+        }
+    }
+
+    private func docSubtitle(_ doc: ReaderItem, folderName: String?) -> String {
+        let date = doc.updatedAt.formatted(date: .abbreviated, time: .omitted)
+        guard let folderName, !folderName.isEmpty else { return date }
+        return "\(folderName) · \(date)"
     }
 }
 

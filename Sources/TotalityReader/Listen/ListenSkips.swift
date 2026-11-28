@@ -152,4 +152,235 @@ enum ListenSkips {
         }
         return result
     }
+
+    // MARK: Paragraph and chapter skipping
+
+    /// Target sentence index when skipping backward (`direction < 0`) or forward (`direction > 0`) by paragraph.
+    static func paragraphSkipIndex(in script: ListenScript, from current: Int, direction: Int) -> Int {
+        guard !script.sentences.isEmpty else { return 0 }
+        let clamped = min(max(0, current), script.sentences.count - 1)
+        let starts = script.paragraphStarts.isEmpty ? [0] : script.paragraphStarts
+        if direction >= 0 {
+            return starts.first(where: { $0 > clamped }) ?? (script.sentences.count - 1)
+        }
+        let currentStart = starts.last(where: { $0 <= clamped }) ?? 0
+        if clamped > currentStart {
+            return currentStart
+        }
+        return starts.last(where: { $0 < currentStart }) ?? 0
+    }
+
+    /// Which chapter index (0-based into `script.chapterStarts`) `sentence` sits inside, or nil when the
+    /// document has no chapter markers.
+    static func chapterIndex(in script: ListenScript, at sentence: Int) -> Int? {
+        guard !script.chapterStarts.isEmpty else { return nil }
+        return script.chapterStarts.lastIndex(where: { $0 <= sentence })
+    }
+
+    /// Target sentence index when skipping backward or forward by chapter, or nil when there are no
+    /// chapter boundaries to jump between.
+    static func chapterSkipIndex(in script: ListenScript, from current: Int, direction: Int) -> Int? {
+        let starts = script.chapterStarts
+        guard starts.count >= 2 || (starts.count == 1 && starts[0] > 0) else { return nil }
+        let clamped = min(max(0, current), max(0, script.sentences.count - 1))
+        if direction >= 0 {
+            return starts.first(where: { $0 > clamped }) ?? starts.last
+        }
+        if let currentStart = starts.last(where: { $0 <= clamped }) {
+            if clamped > currentStart {
+                return currentStart
+            }
+            return starts.last(where: { $0 < currentStart }) ?? 0
+        }
+        return 0
+    }
+}
+
+/// Persisted listening preferences stored locally on this device.
+public enum ListenPreferences {
+    public static let speedKey = "reader.listen.speed"
+    public static let availableSpeeds: [Double] = [0.75, 1, 1.25, 1.5, 1.75, 2, 2.5]
+
+    public static func savedSpeed(in defaults: UserDefaults = .standard) -> Double {
+        let raw = defaults.double(forKey: speedKey)
+        guard raw > 0 else { return 1.0 }
+        return min(3.0, max(0.5, raw))
+    }
+
+    public static func saveSpeed(_ speed: Double, to defaults: UserDefaults = .standard) {
+        let clamped = min(3.0, max(0.5, speed))
+        defaults.set(clamped, forKey: speedKey)
+    }
+
+    @MainActor
+    public static func applySavedSpeed(to listen: ListenController, defaults: UserDefaults = .standard) {
+        let saved = savedSpeed(in: defaults)
+        if abs(listen.speed - saved) > 0.001 {
+            listen.setSpeed(saved)
+        }
+    }
+}
+
+extension ListenController {
+    /// True when the active track has at least one chapter marker (including for "End of chapter" sleep timer).
+    public var hasChapters: Bool {
+        guard let track = current else { return false }
+        return !track.script.chapterStarts.isEmpty
+    }
+
+    /// True when chapter skip buttons have distinct chapter boundaries to move between.
+    public var hasChapterBoundaries: Bool {
+        guard let track = current else { return false }
+        let starts = track.script.chapterStarts
+        return starts.count >= 2 || (starts.count == 1 && starts[0] > 0)
+    }
+
+    public var currentChapterIndex: Int? {
+        guard let track = current else { return nil }
+        return ListenSkips.chapterIndex(in: track.script, at: sentence)
+    }
+
+    public func skipParagraph(by direction: Int) {
+        guard let track = current else { return }
+        jump(to: ListenSkips.paragraphSkipIndex(in: track.script, from: sentence, direction: direction))
+    }
+
+    public func skipChapter(by direction: Int) {
+        guard let track = current,
+              let target = ListenSkips.chapterSkipIndex(in: track.script, from: sentence, direction: direction)
+        else { return }
+        jump(to: target)
+    }
+}
+
+/// Countdown and end-of-chapter sleep timer that pauses Listen automatically without interrupting playback state.
+@MainActor
+@Observable
+public final class ListenSleepTimer {
+    public enum Preset: Equatable, Hashable, Sendable {
+        case off
+        case minutes(Int)
+        case endOfChapter
+    }
+
+    public static let timedMinutes: [Int] = [15, 30, 60]
+
+    public private(set) var preset: Preset = .off
+    public private(set) var remainingSeconds: Int = 0
+    @ObservationIgnored private var deadline: Date?
+    @ObservationIgnored private var ticker: Task<Void, Never>?
+    @ObservationIgnored private var startChapter: Int?
+    @ObservationIgnored private var startTrackID: UUID?
+
+    public init() {}
+
+    public var isActive: Bool {
+        preset != .off
+    }
+
+    public var formattedRemaining: String? {
+        switch preset {
+        case .off:
+            return nil
+        case .endOfChapter:
+            return "End of ch."
+        case .minutes:
+            let mins = remainingSeconds / 60
+            let secs = remainingSeconds % 60
+            return "\(mins):\(String(format: "%02d", secs))"
+        }
+    }
+
+    public func start(_ preset: Preset, listen: ListenController, now: Date = Date()) {
+        ticker?.cancel()
+        ticker = nil
+        deadline = nil
+        startChapter = nil
+        startTrackID = nil
+
+        switch preset {
+        case .off:
+            self.preset = .off
+            self.remainingSeconds = 0
+        case .minutes(let minutes):
+            let clamped = max(1, minutes)
+            startTimed(duration: .seconds(clamped * 60), preset: .minutes(clamped), listen: listen, now: now)
+        case .endOfChapter:
+            guard listen.current != nil, listen.hasChapters else {
+                self.preset = .off
+                self.remainingSeconds = 0
+                return
+            }
+            self.preset = .endOfChapter
+            self.remainingSeconds = 0
+            self.startTrackID = listen.current?.id
+            self.startChapter = listen.currentChapterIndex
+        }
+    }
+
+    /// Starts a timed sleep countdown with an arbitrary duration (used in tests for fast deterministic expiry).
+    func start(duration: Duration, listen: ListenController, now: Date = Date()) {
+        ticker?.cancel()
+        ticker = nil
+        let seconds = max(0, Double(duration.components.seconds) + Double(duration.components.attoseconds) / 1e18)
+        let mins = max(1, Int((seconds / 60).rounded(.up)))
+        startTimed(duration: duration, preset: .minutes(mins), listen: listen, now: now)
+    }
+
+    private func startTimed(duration: Duration, preset: Preset, listen: ListenController, now: Date) {
+        let totalSeconds = max(0, Double(duration.components.seconds) + Double(duration.components.attoseconds) / 1e18)
+        self.preset = preset
+        self.remainingSeconds = max(1, Int(totalSeconds.rounded(.up)))
+        let target = now.addingTimeInterval(totalSeconds)
+        self.deadline = target
+        ticker = Task { [weak self, weak listen] in
+            while !Task.isCancelled {
+                let step: Duration = totalSeconds < 1 ? .milliseconds(15) : .seconds(1)
+                try? await Task.sleep(for: step)
+                guard !Task.isCancelled, let self, let listen else { return }
+                self.evaluate(now: Date(), listen: listen)
+            }
+        }
+    }
+
+    /// Checks whether a timed countdown has expired and pauses playback when reached.
+    func evaluate(now: Date, listen: ListenController) {
+        guard case .minutes = preset, let deadline else { return }
+        let left = deadline.timeIntervalSince(now)
+        if left <= 0 {
+            expireAndPause(listen: listen)
+        } else {
+            remainingSeconds = Int(left.rounded(.up))
+        }
+    }
+
+    /// Checks whether playback crossed into a new chapter or finished while `endOfChapter` is armed.
+    public func observePlayback(listen: ListenController) {
+        guard isActive else { return }
+        guard let current = listen.current else {
+            cancel()
+            return
+        }
+        guard preset == .endOfChapter else { return }
+        if current.id != startTrackID || listen.currentChapterIndex != startChapter {
+            expireAndPause(listen: listen)
+        }
+    }
+
+    public func cancel() {
+        ticker?.cancel()
+        ticker = nil
+        deadline = nil
+        startChapter = nil
+        startTrackID = nil
+        preset = .off
+        remainingSeconds = 0
+    }
+
+    private func expireAndPause(listen: ListenController) {
+        cancel()
+        if listen.current != nil, !listen.isPaused {
+            listen.togglePause()
+        }
+    }
 }

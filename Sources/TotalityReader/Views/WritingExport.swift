@@ -2,20 +2,46 @@ import SwiftUI
 import TotalityUI
 import UniformTypeIdentifiers
 
-/// The two kinds of file a doc exports to.
+/// The kinds of file a doc exports to.
 enum ExportFormat: String, CaseIterable, Identifiable {
-    case pdf, word
+    case pdf, word, markdown
 
     var id: String { rawValue }
-    var name: String { self == .pdf ? "PDF" : "Word (.docx)" }
-    var contentType: UTType { self == .pdf ? .pdf : ExportFile.docx }
-    var fileExtension: String { self == .pdf ? "pdf" : "docx" }
+    var name: String {
+        switch self {
+        case .pdf: "PDF"
+        case .word: "Word (.docx)"
+        case .markdown: "Markdown (.md)"
+        }
+    }
+    var contentType: UTType {
+        switch self {
+        case .pdf: .pdf
+        case .word: ExportFile.docx
+        case .markdown: ExportFile.markdown
+        }
+    }
+    var fileExtension: String {
+        switch self {
+        case .pdf: "pdf"
+        case .word: "docx"
+        case .markdown: "md"
+        }
+    }
+}
+
+/// Encodes plain Markdown text as UTF-8 bytes for `.md` export.
+enum MarkdownExporter {
+    static func data(from markdown: String) -> Data {
+        Data(markdown.utf8)
+    }
 }
 
 /// A finished export, handed to the system's save sheet. It's an ordinary file from here on.
 struct ExportFile: FileDocument {
     static let docx = UTType(filenameExtension: "docx") ?? .data
-    static var readableContentTypes: [UTType] { [.pdf, docx] }
+    static let markdown = UTType(filenameExtension: "md") ?? .plainText
+    static var readableContentTypes: [UTType] { [.pdf, docx, markdown] }
 
     let data: Data
 
@@ -75,14 +101,16 @@ struct ExportSheet: View {
                     Picker("Format", selection: $format) {
                         ForEach(ExportFormat.allCases) { Text($0.name).tag($0) }
                     }
-                    Picker("Layout", selection: $template) {
-                        ForEach(ExportTemplate.allCases) { Text($0.name).tag($0) }
-                    }
-                    Picker("Paper", selection: $paper) {
-                        ForEach(PaperSize.allCases) { Text($0.name).tag($0) }
+                    if format != .markdown {
+                        Picker("Layout", selection: $template) {
+                            ForEach(ExportTemplate.allCases) { Text($0.name).tag($0) }
+                        }
+                        Picker("Paper", selection: $paper) {
+                            ForEach(PaperSize.allCases) { Text($0.name).tag($0) }
+                        }
                     }
                 } footer: {
-                    Text(template.detail)
+                    Text(format == .markdown ? "Exports the doc's raw Markdown text as a .md file." : template.detail)
                 }
                 if let first = journalDays.first.flatMap(Self.date), let last = journalDays.last.flatMap(Self.date) {
                     Section {
@@ -120,7 +148,11 @@ struct ExportSheet: View {
                         exportButton
                     }
                 } footer: {
-                    Text("The exported file isn't sealed. It's an ordinary file, and anyone you give it to can read it. Citations, footnotes, images from your Reader and the bibliography go in. Images on the internet are left as their captions.")
+                    Text(
+                        format == .markdown
+                        ? "The exported file isn't sealed. It's a plain Markdown file that any text editor can open."
+                        : "The exported file isn't sealed. It's an ordinary file, and anyone you give it to can read it. Citations, footnotes, images from your Reader and the bibliography go in. Images on the internet are left as their captions."
+                    )
                 }
             }
             .scrollContentBackground(.hidden)
@@ -155,22 +187,36 @@ struct ExportSheet: View {
         } else {
             await currentText()
         }
-        guard let document = await read(text) else {
-            phase = .failed("The doc couldn't be read for export.")
-            return
-        }
-        let images = await model.exportImages(for: document, near: item.folderID)
-        let data: Data? = switch format {
-        case .word: WordExporter.docx(document, template: template, paper: paper, images: images)
-        case .pdf: PDFExporter.pdf(document, template: template, paper: paper, images: images, serif: serif)
+        let data: Data?
+        if format == .markdown {
+            data = MarkdownExporter.data(from: text)
+        } else {
+            guard let document = await read(text) else {
+                phase = .failed("The doc couldn't be read for export.")
+                return
+            }
+            let images = await model.exportImages(for: document, near: item.folderID)
+            data = switch format {
+            case .word: WordExporter.docx(document, template: template, paper: paper, images: images)
+            case .pdf: PDFExporter.pdf(document, template: template, paper: paper, images: images, serif: serif)
+            case .markdown: MarkdownExporter.data(from: text)
+            }
         }
         guard let data else {
-            phase = .failed("The PDF couldn't be made. Try again.")
+            phase = .failed(Self.failureMessage(for: format))
             return
         }
         file = ExportFile(data: data)
         phase = .choosing
         saving = true
+    }
+
+    static func failureMessage(for format: ExportFormat) -> String {
+        switch format {
+        case .pdf: "The PDF couldn't be made. Try again."
+        case .word: "The Word file couldn't be made. Try again."
+        case .markdown: "The Markdown file couldn't be made. Try again."
+        }
     }
 
     private func chapterText() async -> String {
