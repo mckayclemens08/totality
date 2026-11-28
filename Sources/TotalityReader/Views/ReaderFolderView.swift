@@ -250,7 +250,7 @@ struct ReaderFolderView: View {
                         ToolbarGlyph(systemImage: "arrow.up.arrow.down").accessibilityLabel("Sort and view")
                     }
                 }
-            }.withoutSharedBackground()
+            }
         }
     }
 

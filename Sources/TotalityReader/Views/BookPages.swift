@@ -521,7 +521,7 @@ struct BookPagesReader: View {
                     } label: {
                         ToolbarGlyph(systemImage: "list.bullet").accessibilityLabel("Chapters")
                     }
-                }.withoutSharedBackground()
+                }
             }
         }
         .onChange(of: highlight) { controller.mark(highlight) }

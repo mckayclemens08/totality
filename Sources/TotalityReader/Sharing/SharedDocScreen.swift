@@ -54,7 +54,7 @@ struct SharedDocScreen: View {
                     } label: {
                         Label("People", systemImage: "person.2")
                     }
-                }.withoutSharedBackground()
+                }
             }
             .sheet(isPresented: $showsPeople) {
                 SharedPeopleSheet(

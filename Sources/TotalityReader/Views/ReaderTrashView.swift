@@ -56,7 +56,7 @@ struct ReaderTrashView: View {
             if !model.trash.isEmpty {
                 ToolbarItem(placement: .primaryAction) {
                     Button("Empty", role: .destructive) { confirmingEmpty = true }
-                }.withoutSharedBackground()
+                }
             }
         }
         .confirmationDialog("Delete everything here now?", isPresented: $confirmingEmpty, titleVisibility: .visible) {

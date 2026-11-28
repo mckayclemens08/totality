@@ -67,13 +67,13 @@ struct ReaderItemView: View {
                             date: item.updatedAt
                         ))
                     }
-                }.withoutSharedBackground()
+                }
             }
             ToolbarItem(placement: .primaryAction) {
                 ToolbarIcon("Listen", systemImage: "headphones") {
                     Task { await model.startListening(to: item.id) }
                 }
-            }.withoutSharedBackground()
+            }
             ToolbarItem(placement: .primaryAction) {
                 Menu {
                     Button("Add to Listen queue", systemImage: "text.badge.plus") {
@@ -92,7 +92,7 @@ struct ReaderItemView: View {
                     ToolbarGlyph(systemImage: "ellipsis")
                 }
                 .accessibilityLabel("More reading actions")
-            }.withoutSharedBackground()
+            }
         }
     }
 }
@@ -209,7 +209,7 @@ private struct FileReader: View {
                     } label: {
                         ToolbarGlyph(systemImage: "list.bullet").accessibilityLabel("Chapters")
                     }
-                }.withoutSharedBackground()
+                }
             }
         }
         .task(id: item.id) {

@@ -138,7 +138,7 @@ struct NoteEditor: View {
             if !readAlong, saved != nil {
                 ToolbarItem(placement: .primaryAction) {
                     ToolbarIcon("Outline", systemImage: "list.bullet.indent") { showsOutline.toggle() }
-                }.withoutSharedBackground()
+                }
                 ToolbarItem(placement: .primaryAction) {
                     Menu {
                         Button("Insert block…", systemImage: "plus.rectangle.on.rectangle") { showsCommands = true }
@@ -161,7 +161,7 @@ struct NoteEditor: View {
                     } label: {
                         ToolbarGlyph(systemImage: "textformat").accessibilityLabel("Writing tools")
                     }
-                }.withoutSharedBackground()
+                }
             }
         }
         .inspector(isPresented: $showsOutline) {

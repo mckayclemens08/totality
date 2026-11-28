@@ -17,14 +17,11 @@ public struct ToolbarGlyph: View {
         let theme = Theme.current
         // Filled symbols wherever one exists. Ones made only of lines, like + or a chevron, get a heavier
         // weight so they don't read as thin outlines beside the filled ones. Never a `.circle.fill` symbol:
-        // the disc is already the circle, and a dark circle inside it looked heavy (owner, 2026-11-11).
+        // the navigation bar supplies the surrounding surface on newer iOS versions.
         Image(systemName: systemImage)
             .font(Typeface.callout.weight(.semibold))
             .foregroundStyle(isEnabled ? theme.textSecondary.color : theme.textTertiary.color)
             .frame(width: Self.diameter, height: Self.diameter)
-            .background(theme.surface.color, in: Circle())
-            .shadow(color: isEnabled ? theme.shadowDark.color : .clear, radius: Elevation.subtle.offset,
-                    y: Elevation.subtle.offset)
             .contentShape(Circle())
     }
 }
@@ -50,17 +47,5 @@ public struct ToolbarIcon: View {
         .buttonStyle(.plain)
         .disabled(!isEnabled)
         .accessibilityLabel(title)
-    }
-}
-
-public extension ToolbarContent {
-    /// Totality draws the action itself. Keep it out of the system's shared glass group.
-    @ToolbarContentBuilder
-    func withoutSharedBackground() -> some ToolbarContent {
-        if #available(iOS 26, macOS 26, *) {
-            sharedBackgroundVisibility(.hidden)
-        } else {
-            self
-        }
     }
 }

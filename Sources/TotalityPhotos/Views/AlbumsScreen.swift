@@ -164,12 +164,12 @@ struct ScopeScreen: View {
                     } label: {
                         ToolbarGlyph(systemImage: "ellipsis").accessibilityLabel("Album")
                     }
-                }.withoutSharedBackground()
+                }
             }
             if scope == .recentlyDeleted, !model.items(in: scope).isEmpty {
                 ToolbarItem(placement: .primaryAction) {
                     Button("Delete All", role: .destructive) { confirmingEmpty = true }
-                }.withoutSharedBackground()
+                }
             }
         }
         .sheet(isPresented: $sharingAlbum) {

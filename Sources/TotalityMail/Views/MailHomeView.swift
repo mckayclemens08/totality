@@ -284,7 +284,7 @@ public struct MailHomeView: View {
                         }
                     }
                 }
-            }.withoutSharedBackground()
+            }
         }
     }
 

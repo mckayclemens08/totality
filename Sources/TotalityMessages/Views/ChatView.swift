@@ -375,12 +375,12 @@ struct ChatView: View {
         if let startVoiceCall, !model.isGroup, model.otherPerson != nil, model.extraPeople.isEmpty {
             ToolbarItem(placement: .primaryAction) {
                 ToolbarIcon("Voice call", systemImage: "phone") { startVoiceCall(model.chatID) }
-            }.withoutSharedBackground()
+            }
         }
         if let access = model.channelAccess, access.canInvite {
             ToolbarItem(placement: .primaryAction) {
                 ToolbarIcon("Invite followers", systemImage: "person.badge.plus") { invitingToChannel = true }
-            }.withoutSharedBackground()
+            }
         }
         if !model.isGroup, let person = model.otherPerson, MessagesPeople.handle(of: person) != nil {
             ToolbarItem(placement: .principal) {
@@ -443,7 +443,7 @@ struct ChatView: View {
                 ToolbarGlyph(systemImage: "ellipsis")
             }
             .accessibilityLabel("Chat settings")
-        }.withoutSharedBackground()
+        }
     }
 
     private var camera: Bool {
