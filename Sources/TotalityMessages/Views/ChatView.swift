@@ -70,9 +70,9 @@ struct ChatView: View {
     /// Whose profile is open, by Matrix ID.
     @State private var showingPerson: ShownPerson?
 
-    var body: some View {
+    private var conversation: some View {
         let theme = Theme.current
-        VStack(spacing: 0) {
+        return VStack(spacing: 0) {
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(spacing: Space.s2) {
@@ -214,6 +214,10 @@ struct ChatView: View {
         .sheet(isPresented: $editingGroup) {
             GroupDetailsView(chat: model, messages: messages) { editingGroup = false }
         }
+    }
+
+    var body: some View {
+        conversation
         .confirmationDialog(
             "Disappearing messages: \(pendingSetting?.label.lowercased() ?? "")?",
             isPresented: Binding(get: { pendingSetting != nil }, set: { if !$0 { pendingSetting = nil } }),
@@ -553,7 +557,7 @@ struct ComposerBar<Attach: View, Field: View>: View {
     }
 }
 
-@ViewBuilder private func disappearingChoices(_ setting: Disappearing, choose: @escaping (Disappearing) -> Void) -> some View {
+@ViewBuilder private func disappearingChoices(_ setting: Disappearing, choose: @escaping @MainActor (Disappearing) -> Void) -> some View {
     ForEach(Disappearing.allCases) { option in
         Button { choose(option) } label: {
             if option == setting { Label(option.label, systemImage: "checkmark") }
@@ -566,7 +570,7 @@ struct ComposerBar<Attach: View, Field: View>: View {
 /// Changing it asks first (the sheet says what it does), except turning it off.
 struct TimerChip: View {
     let setting: Disappearing
-    let choose: (Disappearing) -> Void
+    let choose: @MainActor (Disappearing) -> Void
 
     var body: some View {
         let theme = Theme.current
