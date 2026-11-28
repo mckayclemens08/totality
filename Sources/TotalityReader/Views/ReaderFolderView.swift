@@ -7,6 +7,7 @@ struct ReaderFolderView: View {
     let folder: UUID?
     let model: ReaderModel
     @Binding var path: [ReaderRoute]
+    @Binding var searching: Bool
     let onClose: (() -> Void)?
 
     // Which way this device likes to look at things. These hold no content.
@@ -23,7 +24,12 @@ struct ReaderFolderView: View {
     @State private var deleting: ReaderItem?
     @State private var linkingDrive = false
     @State private var adding = false
-    @State private var searching = false
+    @State private var switching = false
+    @State private var showingTypography = false
+    @State private var importBatch: UUID?
+    @State private var importStep: LibraryImportStep?
+    @State private var importOutcomes: [LibraryImportOutcome] = []
+    @State private var showsImportDetails = false
     @State private var filter = ReaderFilter.all
 
     private var theme: Theme { .current }
@@ -40,7 +46,7 @@ struct ReaderFolderView: View {
             .pullsToRefresh(with: model.refresher)
             .safeAreaInset(edge: .top, spacing: 0) { RefreshStatusLine(model.refresher) }
             .safeAreaInset(edge: .top, spacing: 0) {
-                if isTop { header }
+                if isTop { header } else { importFeedback.padding(.horizontal, Space.s4) }
             }
             .addButton("Add to the Reader") { adding = true }
             .background(theme.bg.color)
@@ -56,14 +62,14 @@ struct ReaderFolderView: View {
                     name = ""
                     namingFolder = true
                 }
-                Button("Import files") { importing = true }
+                Button("Import files") { importing = true }.disabled(importBatch != nil)
                 if model.drive?.isAvailable == true {
                     Button("Google Drive folders") { linkingDrive = true }
                 }
             }
             .fileImporter(isPresented: $importing, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
                 if case .success(let urls) = result {
-                    Task { await model.importFiles(urls, into: folder) }
+                    startImport(urls)
                 } else if case .failure = result {
                     model.notice = "Those files couldn't be opened."
                 }
@@ -94,6 +100,22 @@ struct ReaderFolderView: View {
             } message: { _ in
                 Text("Everything inside stays in Recently Deleted for 30 days.")
             }
+            .sheet(isPresented: $switching) {
+                QuickSwitcherView(library: model.library) { entry in
+                    switching = false
+                    if entry.kind == .folder {
+                        path = model.library.path(to: entry.id).map { .folder($0.id) }
+                    } else {
+                        path.append(.item(entry))
+                    }
+                } onSearch: { query in
+                    switching = false
+                    searching = true
+                    model.query = query
+                    path = []
+                }
+            }
+            .sheet(isPresented: $showingTypography) { ReadingTypographySheet() }
             .sheet(item: $sharing) { entry in
                 if let shared = model.shared {
                     ShareDocSheet(model: model, shared: shared, target: .item(entry)) { room in
@@ -114,6 +136,85 @@ struct ReaderFolderView: View {
                     Task { await model.move(entry, to: destination) }
                 }
             }
+    }
+
+    private func startImport(_ urls: [URL]) {
+        guard importBatch == nil, !urls.isEmpty else { return }
+        let batch = UUID()
+        importBatch = batch
+        importOutcomes = []
+        Task {
+            await model.importLibraryFiles(urls, into: folder) { step in
+                guard importBatch == batch, step.index == importOutcomes.count else { return }
+                if let previous = importStep, previous.index == step.index,
+                   step.file.fraction < 1, step.file.fraction - previous.file.fraction < 0.01 {
+                    return
+                }
+                importStep = step
+            } completed: { outcome in
+                importOutcomes.append(outcome)
+            }
+            importStep = nil
+            importBatch = nil
+        }
+    }
+
+    @ViewBuilder private var importFeedback: some View {
+        if importBatch != nil || !importOutcomes.isEmpty {
+            VStack(alignment: .leading, spacing: Space.s2) {
+                if importBatch != nil, let step = importStep, step.index == importOutcomes.count {
+                    Text("Importing file \(step.index + 1) of \(step.total)")
+                        .font(Typeface.caption)
+                        .foregroundStyle(theme.textSecondary.color)
+                    ImportBar(progress: step.file)
+                }
+                if !importOutcomes.isEmpty {
+                    HStack(spacing: Space.s2) {
+                        let failed = importOutcomes.filter { $0.failure != nil }.count
+                        HeaderPill("\(importOutcomes.count - failed) added · \(failed) failed", systemImage: "list.bullet") {
+                            showsImportDetails = true
+                        }
+                        Spacer(minLength: 0)
+                        if importBatch == nil {
+                            Button("Dismiss", systemImage: "xmark") { importOutcomes = [] }
+                                .labelStyle(.iconOnly)
+                                .buttonStyle(SoftPress())
+                        }
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.vertical, Space.s2)
+            .background(theme.bg.color)
+            .sheet(isPresented: $showsImportDetails) { importDetails }
+        }
+    }
+
+    private var importDetails: some View {
+        VStack(alignment: .leading, spacing: Space.s3) {
+            HStack {
+                Text("Import results").font(Typeface.title)
+                Spacer()
+                HeaderPill("Done") { showsImportDetails = false }
+            }
+            ScrollView {
+                VStack(alignment: .leading, spacing: Space.s3) {
+                    ForEach(importOutcomes) { outcome in
+                        VStack(alignment: .leading, spacing: Space.s1) {
+                            Text(outcome.name).font(Typeface.headline)
+                            Label(outcome.failure ?? "Added", systemImage: outcome.failure == nil ? "checkmark" : "exclamationmark.triangle")
+                                .font(Typeface.caption)
+                                .foregroundStyle(outcome.failure == nil ? theme.success.color : theme.danger.color)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+            }
+        }
+        .foregroundStyle(theme.textPrimary.color)
+        .padding(Space.s4)
+        .frame(minWidth: Space.s8 * 4, idealWidth: Space.s8 * 7, idealHeight: Space.s8 * 6)
+        .background(theme.bg.color)
     }
 
     private var cleanedName: String {
@@ -143,11 +244,20 @@ struct ReaderFolderView: View {
         if !isTop {
             // In the bar, not the overflow, so iOS doesn't add its own outlined "more" button.
             ToolbarItem(placement: .primaryAction) {
-                Menu { sortChoices } label: {
-                    ToolbarGlyph(systemImage: "arrow.up.arrow.down").accessibilityLabel("Sort and view")
+                HStack(spacing: Space.s2) {
+                    quickSwitcherButton
+                    Menu { sortChoices } label: {
+                        ToolbarGlyph(systemImage: "arrow.up.arrow.down").accessibilityLabel("Sort and view")
+                    }
                 }
             }
         }
+    }
+
+    private var quickSwitcherButton: some View {
+        HeaderButton("Quick Switcher", systemImage: "bolt.magnifyingglass") { switching = true }
+            .keyboardShortcut("p", modifiers: .command)
+            .disabled(isTop ? !path.isEmpty : path.last != folder.map(ReaderRoute.folder))
     }
 
     @ViewBuilder private var sortChoices: some View {
@@ -160,6 +270,7 @@ struct ReaderFolderView: View {
             Label("List", systemImage: "list.bullet").tag(false)
             Label("Grid", systemImage: "square.grid.2x2").tag(true)
         }
+        Button("Reading typography", systemImage: "textformat.size") { showingTypography = true }
     }
 
     /// The top of the Reader: Home, sort, search, the big title, and the filters.
@@ -171,6 +282,7 @@ struct ReaderFolderView: View {
                 }
                 Spacer(minLength: 0)
                 AskTotalityButton(context: AIAskContext(id: "reader.home", module: .reader, title: "Reader"))
+                quickSwitcherButton
                 HeaderMenu("Sort and view", systemImage: "arrow.up.arrow.down") { sortChoices }
                 HeaderButton(searching ? "Close search" : "Search the Reader", systemImage: searching ? "xmark" : "magnifyingglass") {
                     withMotion(Motion.snappy) {
@@ -183,7 +295,8 @@ struct ReaderFolderView: View {
             if searching || model.isSearching {
                 SearchBox("Search titles and text", text: Bindable(model).query)
             }
-            if let importing = model.importing { ImportBar(progress: importing) }
+            importFeedback
+            if importBatch == nil, let importing = model.importing { ImportBar(progress: importing) }
             if !model.isSearching {
                 FilterPills(ReaderFilter.allCases, selection: $filter) { $0.title }
                     .padding(.horizontal, -Space.s2)
@@ -220,7 +333,7 @@ struct ReaderFolderView: View {
                 title: "This folder is gone",
                 detail: "It was deleted or moved. Anything that was inside is at the top of your Reader, or in Recently Deleted."
             )
-        case .ready where isEmptyLibrary:
+        case .ready where isEmptyLibrary && filter == .all:
             VStack(spacing: Space.s3) {
                 journalLink
                     .itemCard()
@@ -301,7 +414,8 @@ struct ReaderFolderView: View {
             } else {
                 List(model.hits) { hit in
                     NavigationLink(value: ReaderRoute.item(hit.item)) {
-                        ReaderRow(item: hit.item, snippet: hit.snippet)
+                        ReaderRow(item: hit.item, snippet: hit.snippet ?? detail(for: hit.item),
+                                  location: model.library.location(of: hit.item), model: model)
                     }
                     .modifier(CardRow())
                 }
@@ -347,6 +461,9 @@ struct ReaderFolderView: View {
 
     private var list: some View {
         List {
+            if let front = continueEntry {
+                ContinueCard(entry: front, model: model).modifier(CardRow())
+            }
             if folder == nil {
                 journalLink
                     .modifier(CardRow())
@@ -355,7 +472,10 @@ struct ReaderFolderView: View {
                     .listRowBackground(Color.clear)
                     .listRowSeparator(.hidden)
             }
-            if folder == nil, let drive = model.drive { DriveLinksSection(drive: drive) }
+            if isTop, let drive = model.drive, !drive.links.isEmpty || !drive.elsewhere.isEmpty {
+                sectionHeading("Google Drive folders").listRowBackground(Color.clear).listRowSeparator(.hidden)
+                DriveLinksSection(drive: drive)
+            }
             if isEmptyFolder {
                 Text(folder == nil ? "Nothing at the top level." : "This folder is empty. Add a doc, or import a file here.")
                     .font(Typeface.body)
@@ -363,18 +483,16 @@ struct ReaderFolderView: View {
                     .listRowBackground(Color.clear)
                     .listRowSeparator(.hidden)
             }
-            if isTop, let front = model.frontOfShelf {
-                ContinueCard(entry: front, model: model)
-                    .modifier(CardRow())
-                Text("On your shelf")
-                    .font(Typeface.callout)
-                    .foregroundStyle(theme.textSecondary.color)
-                    .listRowBackground(Color.clear)
-                    .listRowSeparator(.hidden)
+            if isTop && !shelfFiles.isEmpty {
+                sectionHeading("On your shelf").listRowBackground(Color.clear).listRowSeparator(.hidden)
+                ForEach(shelfFiles) { entry in shelfFile(entry).modifier(CardRow()) }
+                if !isEmptyFolder {
+                    sectionHeading("Library").listRowBackground(Color.clear).listRowSeparator(.hidden)
+                }
             }
             ForEach(contents.folders + contents.items) { entry in
                 NavigationLink(value: route(for: entry)) {
-                    ReaderRow(item: entry, snippet: detail(for: entry))
+                    ReaderRow(item: entry, snippet: detail(for: entry), model: model)
                 }
                 .modifier(CardRow())
                 .swipeActions {
@@ -413,15 +531,15 @@ struct ReaderFolderView: View {
                 } else {
                     filterEmpty("Google Drive isn't set up on this device.")
                 }
-            case .books, .docs:
-                let found = model.items.filter { filter == .books ? $0.isBook : $0.isDoc }
-                    .sorted { model.library.date(of: $0, sortedBy: .opened) > model.library.date(of: $1, sortedBy: .opened) }
+            case .books, .docs, .articles:
+                let found = model.library.matching(filter, sortedBy: sort)
                 if found.isEmpty {
-                    filterEmpty(filter == .books ? "No books yet. Import a PDF or an EPUB with the + button." : "No docs yet. Start one with the + button.")
+                    filterEmpty(filter.emptyMessage)
                 }
                 ForEach(found) { entry in
                     NavigationLink(value: route(for: entry)) {
-                        ReaderRow(item: entry, snippet: detail(for: entry))
+                        ReaderRow(item: entry, snippet: detail(for: entry),
+                                  location: model.library.location(of: entry), model: model)
                     }
                     .modifier(CardRow())
                     .contextMenu { actions(for: entry) }
@@ -441,15 +559,52 @@ struct ReaderFolderView: View {
             .listRowSeparator(.hidden)
     }
 
+    private var continueEntry: ShelfEntry? {
+        guard isTop, let front = model.frontOfShelf, !front.isFolder else { return nil }
+        return front
+    }
+
+    private var shelfFiles: [ShelfEntry] {
+        let front = continueEntry?.id
+        return model.readingShelf.filter { $0.id != front }
+    }
+
+    private func sectionHeading(_ title: String) -> some View {
+        Text(title)
+            .font(Typeface.headline)
+            .foregroundStyle(theme.textPrimary.color)
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    @ViewBuilder private func shelfFile(_ entry: ShelfEntry) -> some View {
+        if let item = entry.localItem {
+            NavigationLink(value: ReaderRoute.item(item)) {
+                ReaderRow(item: item, snippet: item.detail, location: model.library.location(of: item), model: model)
+            }
+        } else {
+            Button { model.requestedItem = entry.id } label: {
+                Label(entry.title, systemImage: entry.systemImage)
+                    .font(Typeface.headline)
+                    .foregroundStyle(theme.textPrimary.color)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .buttonStyle(SoftPress())
+        }
+    }
+
     private var grid: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Space.s3) {
+                if let front = continueEntry {
+                    ContinueCard(entry: front, model: model).itemCard()
+                }
                 if folder == nil {
                     journalLink.itemCard()
                     if let shared = model.shared { sharedLink(shared).itemCard() }
                     status
                 }
-                if folder == nil, let drive = model.drive {
+                if isTop, let drive = model.drive, !drive.links.isEmpty || !drive.elsewhere.isEmpty {
+                    sectionHeading("Google Drive folders")
                     VStack(alignment: .leading, spacing: Space.s2) { DriveLinksSection(drive: drive) }
                         .buttonStyle(.plain)
                 }
@@ -458,10 +613,15 @@ struct ReaderFolderView: View {
                         .font(Typeface.body)
                         .foregroundStyle(theme.textSecondary.color)
                 }
+                if isTop && !shelfFiles.isEmpty {
+                    sectionHeading("On your shelf")
+                    ForEach(shelfFiles) { entry in shelfFile(entry).itemCard().buttonStyle(.plain) }
+                    if !isEmptyFolder { sectionHeading("Library") }
+                }
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: Space.s8 * 2 + Space.s5), spacing: Space.s4)], spacing: Space.s4) {
                     ForEach(contents.folders + contents.items) { entry in
                         NavigationLink(value: route(for: entry)) {
-                            ReaderTile(item: entry, detail: detail(for: entry))
+                            ReaderTile(item: entry, detail: detail(for: entry), model: model)
                         }
                         .buttonStyle(.plain)
                         .contextMenu { actions(for: entry) }
@@ -507,21 +667,6 @@ struct ReaderFolderView: View {
     }
 }
 
-/// The Reader's filters at the top of the library (redesign, 2026-11-17).
-enum ReaderFilter: CaseIterable, Hashable {
-    case all, books, docs, drive, journal
-
-    var title: String {
-        switch self {
-        case .all: "All"
-        case .books: "Books"
-        case .docs: "Docs"
-        case .drive: "Drive"
-        case .journal: "Journal"
-        }
-    }
-}
-
 /// One row of the library as its own raised card, spaced so the shadows show.
 struct CardRow: ViewModifier {
     func body(content: Content) -> some View {
@@ -541,9 +686,10 @@ private struct ContinueCard: View {
     var body: some View {
         let theme = Theme.current
         HStack(alignment: .top, spacing: Space.s4) {
-            ReaderCover(systemImage: entry.systemImage, isAccent: true, width: Space.s8 + Space.s5, height: Space.s8 * 2 - Space.s3)
+            ReaderCover(systemImage: entry.systemImage, isAccent: true, width: Space.s8 + Space.s5,
+                        height: Space.s8 * 2 - Space.s3, toneID: entry.id, item: entry.localItem, model: model)
             VStack(alignment: .leading, spacing: Space.s1) {
-                Text(model.homeIsListening ? "Listening" : "Continue")
+                Text(model.homeIsListening ? "Listening" : "Continue Reading")
                     .font(Typeface.caption.weight(.semibold))
                     .foregroundStyle(theme.accent.color)
                 Text(entry.title)
@@ -594,14 +740,13 @@ private struct FolderDropTarget: ViewModifier {
 struct ReaderTile: View {
     let item: ReaderItem
     let detail: String
+    let model: ReaderModel
 
     var body: some View {
         let theme = Theme.current
         VStack(alignment: .leading, spacing: Space.s2) {
-            Image(systemName: item.systemImage)
-                .font(Typeface.title)
-                .foregroundStyle(item.kind == .folder ? theme.accent.color : theme.textSecondary.color)
-                .accessibilityHidden(true)
+            ReaderCover(systemImage: item.systemImage, isAccent: item.kind == .folder,
+                        toneID: item.kind == .folder ? nil : item.id, item: item, model: model)
             Spacer(minLength: Space.s3)
             Text(item.displayTitle)
                 .font(Typeface.headline)

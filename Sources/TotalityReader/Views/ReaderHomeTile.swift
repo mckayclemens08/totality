@@ -54,7 +54,7 @@ public struct ReaderHomeTile: View {
             TileHeader(model.homeIsListening ? "Listening" : "Reader", systemImage: "book", isTinted: true)
             if let front = model.frontOfShelf {
                 HStack(alignment: .top, spacing: Metric.tileItemGap) {
-                    ShelfMark(entry: front, width: Space.s7 - Space.s1)
+                    ShelfMark(entry: front, model: model, width: Space.s7 - Space.s1)
                     VStack(alignment: .leading, spacing: Space.s1 / 2) {
                         Text(front.title)
                             .font(Typeface.caption.weight(.bold))
@@ -110,12 +110,13 @@ public struct ReaderHomeTile: View {
     private var large: some View {
         let theme = Theme.current
         let front = model.frontOfShelf
-        let rest = Array(model.shelf.filter { $0.id != front?.id }.prefix(Self.mostRows))
+        let rest = Array(model.readingShelf.filter { $0.id != front?.id }.prefix(Self.mostRows))
+        let folders = model.driveFolderShelf.filter { $0.id != front?.id }
         return VStack(alignment: .leading, spacing: Space.s3) {
             TileHeader(header, systemImage: "book", isTinted: true)
             if let front {
                 HStack(alignment: .top, spacing: Space.s3) {
-                    ShelfMark(entry: front, width: Space.s7 + Space.s5)
+                    ShelfMark(entry: front, model: model, width: Space.s7 + Space.s5)
                         .tileLink(front.title) { open(front) }
                     VStack(alignment: .leading, spacing: 0) {
                         Text(front.title)
@@ -132,8 +133,18 @@ public struct ReaderHomeTile: View {
                 }
                 // As much of the shelf as fits, spread to the bottom edge.
                 TileList(rest, spacing: Space.s2) { entry in
-                    ShelfRow(entry: entry)
+                    ShelfRow(entry: entry, model: model)
                         .tileLink(entry.title) { open(entry) }
+                }
+                if !folders.isEmpty {
+                    Text("Google Drive folders")
+                        .font(Typeface.micro)
+                        .foregroundStyle(theme.textSecondary.color)
+                        .accessibilityAddTraits(.isHeader)
+                    TileList(folders, spacing: Space.s2) { entry in
+                        ShelfRow(entry: entry, model: model)
+                            .tileLink(entry.title) { open(entry) }
+                    }
                 }
             } else {
                 empty
@@ -167,30 +178,27 @@ public struct ReaderHomeTile: View {
     }
 }
 
-/// An item's mark: its icon on a cover-shaped card in its own colour, since items carry no cover art.
+/// The cover or fallback mark at a size that fits the home tile.
 private struct ShelfMark: View {
     let entry: ShelfEntry
+    let model: ReaderModel
     let width: CGFloat
 
     var body: some View {
-        Image(systemName: entry.systemImage)
-            .font(.system(size: width / 2.5))
-            .foregroundStyle(Theme.current.accentOn.color)
-            .frame(width: width, height: width * 4 / 3)
-            .background(CoverTone.tone(for: entry.id.uuidString).color,
-                        in: RoundedRectangle(cornerRadius: Radius.sm, style: .continuous))
-            .accessibilityHidden(true)
+        ReaderCover(systemImage: entry.systemImage, isAccent: true, width: width, height: width * 4 / 3,
+                    toneID: entry.id, item: entry.localItem, model: model)
     }
 }
 
 /// One more item on the shelf: its mark, title and what it is.
 private struct ShelfRow: View {
     let entry: ShelfEntry
+    let model: ReaderModel
 
     var body: some View {
         let theme = Theme.current
         HStack(spacing: Metric.tileItemGap) {
-            ShelfMark(entry: entry, width: Space.s5 + Space.s1)
+            ShelfMark(entry: entry, model: model, width: Space.s5 + Space.s1)
             VStack(alignment: .leading, spacing: 0) {
                 Text(entry.title)
                     .font(Typeface.caption.weight(.semibold))

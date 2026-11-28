@@ -28,6 +28,11 @@ public enum ShelfEntry: Identifiable, Equatable {
         }
     }
 
+    var localItem: ReaderItem? {
+        if case .item(let item) = self { return item }
+        return nil
+    }
+
     var systemImage: String {
         switch self {
         case .item(let item): item.systemImage
@@ -52,13 +57,26 @@ extension ReaderModel {
     /// How many entries a shelf ever needs: the tile's front book and its row, or the glance's lines.
     private static let shelfDepth = 6
 
-    /// The library and Drive together, last opened first.
-    public var shelf: [ShelfEntry] {
-        let items = library.lastOpened.prefix(Self.shelfDepth).map { (entry: ShelfEntry.item($0), at: library.date(of: $0, sortedBy: .opened)) }
-        let fromDrive = (drive?.recent ?? []).prefix(Self.shelfDepth).map { recent in
-            (entry: ShelfEntry.drive(recent, needsConnecting: drive?.needsConnecting(recent.account) ?? false), at: recent.openedAt)
+    /// Reading files and Drive locations occupy distinct sections of the shelf.
+    var readingShelf: [ShelfEntry] {
+        let items = library.lastOpened.prefix(Self.shelfDepth).map {
+            (entry: ShelfEntry.item($0), at: library.date(of: $0, sortedBy: .opened))
         }
-        return (items + fromDrive).sorted { $0.at > $1.at }.map(\.entry)
+        let files = driveShelf(folders: false)
+        return (items + files).sorted { $0.at > $1.at }.prefix(Self.shelfDepth).map(\.entry)
+    }
+
+    var driveFolderShelf: [ShelfEntry] {
+        driveShelf(folders: true).map(\.entry)
+    }
+
+    public var shelf: [ShelfEntry] { readingShelf + driveFolderShelf }
+
+    private func driveShelf(folders: Bool) -> [(entry: ShelfEntry, at: Date)] {
+        guard let drive else { return [] }
+        return drive.recent.filter { $0.isFolder == folders }.prefix(Self.shelfDepth).map { recent in
+            (.drive(recent, needsConnecting: drive.needsConnecting(recent.account)), recent.openedAt)
+        }
     }
 
     /// Where a Drive entry on the tile opens. Nil when `id` isn't a Drive entry; an inner nil when it is,
