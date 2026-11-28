@@ -25,6 +25,10 @@ struct RootView: View {
     @State private var open: ModuleID?
     /// A module asked for from search, opened once the search sheet is gone.
     @State private var pendingOpen: ModuleID?
+    @State private var audioFocus = AudioTransportCoordinator()
+    #if os(iOS)
+    @State private var audioModuleAfterDismiss: ModuleID?
+    #endif
     /// Where a module zooms out of: its tile on Home.
     // Only which module was last open, on this device. It holds no content.
     @AppStorage("home.recentModule") private var recentModule = ModuleID.reader
@@ -413,23 +417,57 @@ struct RootView: View {
     @ViewBuilder
     private var screens: some View {
         #if os(iOS)
-        rootSheets(home, isTop: open == nil)
-            .fullScreenCover(item: Binding(get: { open.map(OpenModule.init) }, set: { open = $0?.id })) { item in
-                rootSheets(module(item.id), isTop: true)
+        rootSheets(withMiniPlayer(home, inside: nil), isTop: open == nil)
+            .fullScreenCover(
+                item: Binding(get: { open.map(OpenModule.init) }, set: { open = $0?.id }),
+                onDismiss: {
+                    if let next = audioModuleAfterDismiss {
+                        audioModuleAfterDismiss = nil
+                        bringUp(next)
+                    }
+                }
+            ) { item in
+                rootSheets(withMiniPlayer(module(item.id), inside: item.id), isTop: true)
             }
         #else
         rootSheets(
-            ZStack {
-                if let open {
-                    module(open).transition(.opacity)
-                } else {
-                    home.transition(.opacity)
+            withMiniPlayer(
+                ZStack {
+                    if let open {
+                        module(open).transition(.opacity)
+                    } else {
+                        home.transition(.opacity)
+                    }
                 }
-            }
-            .motion(Motion.smooth, value: open),
+                .motion(Motion.smooth, value: open),
+                inside: open
+            ),
             isTop: true
         )
         #endif
+    }
+
+    private func withMiniPlayer(_ content: some View, inside module: ModuleID?) -> some View {
+        content.safeAreaInset(edge: .bottom, spacing: 0) {
+            if let summary = audioFocus.summary, summary.module != module {
+                ReaderMiniPlayer(transport: audioFocus) { summary in
+                    if summary.module == .reader, let id = summary.itemID {
+                        reader?.requestedItem = id
+                    }
+                    #if os(iOS)
+                    if open != nil {
+                        audioModuleAfterDismiss = summary.module
+                        open = nil
+                        return
+                    }
+                    #endif
+                    bringUp(summary.module)
+                }
+                .padding(.horizontal, Space.s4)
+                .padding(.vertical, Space.s2)
+                .background(Theme.current.bg.color)
+            }
+        }
     }
 
     private var home: some View {
@@ -828,6 +866,7 @@ struct RootView: View {
         }
         do {
             let content = try ContentSetup.makeModels(
+                audioFocus: audioFocus,
                 mailRefresh: { @MainActor [mail] in await mail.current.refresh() },
                 refresh: { [refreshers] module in await refreshers.refresh(module) }
             )

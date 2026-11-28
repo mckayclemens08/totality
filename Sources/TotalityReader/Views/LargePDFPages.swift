@@ -6,12 +6,23 @@ import TotalityUI
 /// comes near the screen and let go when it leaves, so a 1 GB scan never sits in memory. Read along marks
 /// the words from that one page's text, as PDFKit finds them.
 struct LargePDFPages: View {
+    private static let coordinateSpaceName = "largePDFScroll"
+
     let pdf: LargePDF
     let follow: PDFFollow?
     let startPage: Int?
     let onPage: (Int) -> Void
 
     @State private var started = false
+    @State private var pendingStartPage: Int?
+    @State private var currentVisiblePage: Int?
+    @State private var visibleFrames: [Int: CGRect] = [:]
+    @State private var wasFollowing = false
+
+    private struct FollowTarget: Equatable {
+        let sentence: Int?
+        let isFollowing: Bool
+    }
 
     var body: some View {
         GeometryReader { geometry in
@@ -21,25 +32,99 @@ struct LargePDFPages: View {
                         ForEach(0..<pdf.pageCount, id: \.self) { index in
                             LargePDFPage(pdf: pdf, index: index, width: geometry.size.width, follow: follow)
                                 .id(index)
-                                .onAppear { onPage(index) }
+                                .background(
+                                    GeometryReader { pageGeometry in
+                                        Color.clear.preference(
+                                            key: VisiblePDFPageFramesKey.self,
+                                            value: [index: pageGeometry.frame(in: .named(Self.coordinateSpaceName))]
+                                        )
+                                    }
+                                )
                         }
                     }
                     .padding(.vertical, Space.s3)
+                    .background(ScrollWatcher { follow?.onScroll() })
                 }
-                .simultaneousGesture(DragGesture(minimumDistance: Space.s2).onChanged { _ in follow?.onScroll() })
+                .coordinateSpace(name: Self.coordinateSpaceName)
+                .onPreferenceChange(VisiblePDFPageFramesKey.self) { frames in
+                    visibleFrames = frames
+                    updateVisiblePage(from: frames, viewportHeight: geometry.size.height)
+                }
                 .onAppear {
                     guard !started else { return }
                     started = true
-                    if let startPage { proxy.scrollTo(startPage, anchor: .top) }
+                    pendingStartPage = startPage
+                    if let startPage {
+                        currentVisiblePage = startPage
+                        proxy.scrollTo(startPage, anchor: .top)
+                    }
                 }
-                .onChange(of: follow?.highlight?.sentence) {
-                    guard let follow, follow.isFollowing, let highlight = follow.highlight,
-                          let page = follow.map.pieces(of: highlight.range).first?.page
-                    else { return }
-                    withMotion(Motion.smooth) { proxy.scrollTo(page, anchor: .center) }
+                .task(id: FollowTarget(sentence: follow?.highlight?.sentence, isFollowing: follow?.isFollowing ?? false)) {
+                    scrollToFollow(with: proxy, viewportHeight: geometry.size.height, width: geometry.size.width)
                 }
             }
         }
+    }
+
+    private func updateVisiblePage(from frames: [Int: CGRect], viewportHeight: CGFloat) {
+        let mapped = frames.map { (index: $0.key, minY: $0.value.minY, maxY: $0.value.maxY) }
+        guard let page = LargePDF.visiblePage(frames: mapped, viewportHeight: viewportHeight) else { return }
+        if let pending = pendingStartPage {
+            guard page == pending else { return }
+            pendingStartPage = nil
+        }
+        guard page != currentVisiblePage else { return }
+        currentVisiblePage = page
+        onPage(page)
+    }
+
+    private func scrollToFollow(with proxy: ScrollViewProxy, viewportHeight: CGFloat, width: CGFloat) {
+        let isFollowing = follow?.isFollowing ?? false
+        let justToggledOn = isFollowing && !wasFollowing
+        wasFollowing = isFollowing
+        guard let follow, isFollowing, let highlight = follow.highlight,
+              let piece = follow.map.pieces(of: highlight.range).first
+        else { return }
+
+        if !justToggledOn, isPieceVisible(piece, viewportHeight: viewportHeight, width: width) {
+            return
+        }
+        let anchor = followAnchor(for: piece.page, range: piece.range, width: width)
+        withMotion(Motion.smooth) { proxy.scrollTo(piece.page, anchor: anchor) }
+    }
+
+    private func isPieceVisible(_ piece: (page: Int, range: NSRange), viewportHeight: CGFloat, width: CGFloat) -> Bool {
+        guard viewportHeight > 0, let frame = visibleFrames[piece.page] else { return false }
+        if let rect = sentenceRect(on: piece.page, range: piece.range, width: width) {
+            let minY = frame.minY + rect.minY
+            let maxY = frame.minY + rect.maxY
+            return minY >= 0 && maxY <= viewportHeight
+        }
+        return frame.minY >= 0 && frame.maxY <= viewportHeight
+    }
+
+    private func followAnchor(for page: Int, range: NSRange, width: CGFloat) -> UnitPoint {
+        guard width > 0, let rect = sentenceRect(on: page, range: range, width: width) else { return .center }
+        let size = pdf.size(of: page)
+        let pageHeight = width * size.height / max(1, size.width)
+        guard pageHeight > 0 else { return .center }
+        let y = min(max(rect.midY / pageHeight, 0), 1)
+        return UnitPoint(x: 0.5, y: y)
+    }
+
+    private func sentenceRect(on page: Int, range: NSRange, width: CGFloat) -> CGRect? {
+        guard let text = pdf.textPage(page),
+              let selection = text.page.selection(for: range)
+        else { return nil }
+        return pdf.viewRect(selection.bounds(for: text.page), page: page, width: width)
+    }
+}
+
+private struct VisiblePDFPageFramesKey: PreferenceKey {
+    static let defaultValue: [Int: CGRect] = [:]
+
+    static func reduce(value: inout [Int: CGRect], nextValue: () -> [Int: CGRect]) {
+        value.merge(nextValue(), uniquingKeysWith: { _, latest in latest })
     }
 }
 

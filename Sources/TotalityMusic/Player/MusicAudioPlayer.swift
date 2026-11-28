@@ -27,11 +27,14 @@ public final class MusicAudioPlayer {
     @ObservationIgnored public var onTrackFinished: (@MainActor () -> Void)?
     @ObservationIgnored public weak var audioFocus: AudioTransportCoordinator? {
         didSet {
-            audioFocus?.registerPauseHandler(for: .player) { [weak self] in
-                self?.pause()
-            }
+            guard oldValue !== audioFocus else { return }
+            (oldValue ?? standaloneTransport).releaseFocus(for: .player)
+            registerTransport()
         }
     }
+
+    @ObservationIgnored private let standaloneTransport = AudioTransportCoordinator()
+    private var transport: AudioTransportCoordinator { audioFocus ?? standaloneTransport }
 
     @ObservationIgnored private var engine = AVAudioEngine()
     @ObservationIgnored private var playerNode = AVAudioPlayerNode()
@@ -49,7 +52,7 @@ public final class MusicAudioPlayer {
 
     public init() {
         setupEngine()
-        setupRemoteCommands()
+        registerTransport()
     }
 
     public var progress: Double {
@@ -89,7 +92,7 @@ public final class MusicAudioPlayer {
                 try engine.start()
             }
 
-            audioFocus?.claimFocus(for: .player, summary: summary(for: track, playing: true))
+            transport.claimFocus(for: .player, summary: summary(for: track, playing: true))
             scheduleLocalSegment(fromFrame: 0, token: token)
             playerNode.play()
             isPlaying = true
@@ -98,7 +101,7 @@ public final class MusicAudioPlayer {
         } catch {
             errorMessage = "Couldn't play \(track.title): \(error.localizedDescription)"
             isPlaying = false
-            audioFocus?.releaseFocus(for: .player)
+            transport.releaseFocus(for: .player)
         }
     }
 
@@ -117,9 +120,9 @@ public final class MusicAudioPlayer {
 
         let item = AVPlayerItem(url: url)
         let player = AVPlayer(playerItem: item)
-        player.rate = Float(speed)
         streamPlayer = player
-        audioFocus?.claimFocus(for: .player, summary: summary(for: track, playing: true))
+        let token = generationToken
+        transport.claimFocus(for: .player, summary: summary(for: track, playing: true))
 
         streamEndObserver = NotificationCenter.default.addObserver(
             forName: .AVPlayerItemDidPlayToEndTime,
@@ -127,7 +130,8 @@ public final class MusicAudioPlayer {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor in
-                self?.finishCurrentTrack()
+                guard let self, self.generationToken == token else { return }
+                self.finishCurrentTrack()
             }
         }
         player.play()
@@ -138,11 +142,11 @@ public final class MusicAudioPlayer {
     }
 
     public func togglePause() {
-        guard let track = currentTrack else { return }
+        guard let track = currentTrack, streamPlayer != nil || audioFile != nil else { return }
         if isPlaying {
             pause()
         } else {
-            audioFocus?.claimFocus(for: .player, summary: summary(for: track, playing: true))
+            transport.claimFocus(for: .player, summary: summary(for: track, playing: true))
             if let streamPlayer {
                 streamPlayer.play()
                 if speed != 1.0 { streamPlayer.rate = Float(speed) }
@@ -164,9 +168,6 @@ public final class MusicAudioPlayer {
         isPlaying = false
         progressTask?.cancel()
         progressTask = nil
-        if let track = currentTrack {
-            audioFocus?.updateSummary(summary(for: track, playing: false))
-        }
         publishNowPlaying()
     }
 
@@ -230,8 +231,7 @@ public final class MusicAudioPlayer {
             artworkData = nil
             currentTime = 0
             duration = 0
-            audioFocus?.releaseFocus(for: .player)
-            MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+            transport.releaseFocus(for: .player)
         }
     }
 
@@ -269,6 +269,7 @@ public final class MusicAudioPlayer {
         currentTime = duration
         progressTask?.cancel()
         progressTask = nil
+        publishNowPlaying()
         onTrackFinished?()
     }
 
@@ -297,7 +298,7 @@ public final class MusicAudioPlayer {
             currentTime = min(duration, max(0, Double(totalFrames) / fileSampleRate))
         }
         if let track = currentTrack {
-            audioFocus?.updateSummary(summary(for: track, playing: isPlaying))
+            transport.updateSummary(summary(for: track, playing: isPlaying))
         }
     }
 
@@ -308,34 +309,21 @@ public final class MusicAudioPlayer {
             subtitle: track.subtitle,
             badge: track.source.audioBadge,
             isPlaying: playing,
-            progress: progress
+            progress: progress,
+            canSkipForward: true,
+            canSkipBackward: true
         )
     }
 
-    private func setupRemoteCommands() {
-        let commands = MPRemoteCommandCenter.shared()
-        commands.playCommand.addTarget { [weak self] _ in
-            Task { @MainActor in
-                if self?.isPlaying == false { self?.togglePause() }
-            }
-            return .success
-        }
-        commands.pauseCommand.addTarget { [weak self] _ in
-            Task { @MainActor in
-                self?.pause()
-            }
-            return .success
-        }
-        commands.togglePlayPauseCommand.addTarget { [weak self] _ in
-            Task { @MainActor in
-                self?.togglePause()
-            }
-            return .success
-        }
+    private func registerTransport() {
+        transport.registerPauseHandler(for: .player) { [weak self] in self?.pause() }
+        transport.register(.togglePlayPause, for: .player) { [weak self] in self?.togglePause() }
+        transport.register(.stop, for: .player) { [weak self] in self?.stop() }
     }
 
     private func publishNowPlaying() {
-        guard let track = currentTrack else { return }
+        guard let track = currentTrack, transport.activeModule == .player else { return }
+        transport.updateSummary(summary(for: track, playing: isPlaying))
         var info: [String: Any] = [
             MPMediaItemPropertyTitle: track.title,
             MPMediaItemPropertyArtist: track.artist.isEmpty ? track.source.displayName : track.artist,

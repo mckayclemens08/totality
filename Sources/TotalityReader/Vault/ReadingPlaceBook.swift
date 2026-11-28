@@ -40,12 +40,29 @@ public actor ReadingPlaceBook {
     }
 
     func remember(_ spot: ReadingPlace.Spot, listen: Int?, for id: UUID) throws {
+        try remember(spot, listen: listen, anchor: nil, for: id)
+    }
+
+    func remember(_ spot: ReadingPlace.Spot, listen: Int?, anchor: ReadingAnchor?, for id: UUID) throws {
         var places = (try? held.load()) ?? ReadingPlaces()
-        if let kept = places.places[id], kept.spot == spot, kept.listen == listen { return }
-        places.set(ReadingPlace(spot: spot, listen: listen, at: now()), for: id)
+        if let kept = places.places[id], kept.spot == spot, kept.listen == listen, kept.anchor == anchor { return }
+        places.set(ReadingPlace(spot: spot, listen: listen, at: now(), anchor: anchor), for: id)
         try held.write(places)
         if heldSince == nil { heldSince = now() }
         try publish(force: false)
+    }
+
+    /// Upgrades a legacy checkpoint with a passage anchor in the local held store without changing its timestamp.
+    @discardableResult
+    func migrate(_ id: UUID, text: String) throws -> ReadingPlace? {
+        guard let current = place(of: id), current.anchor == nil else { return place(of: id) }
+        let upgraded = current.migrated(for: text)
+        guard upgraded.anchor != nil else { return current }
+        var waiting = (try? held.load()) ?? ReadingPlaces()
+        waiting.set(upgraded, for: id)
+        try held.write(waiting)
+        if heldSince == nil { heldSince = now() }
+        return upgraded
     }
 
     /// Sends held places into the synced record: as the app goes to the background, or once they've waited.

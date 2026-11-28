@@ -29,8 +29,15 @@ public struct ReaderItem: Identifiable, Codable, Sendable, Equatable, Hashable {
     public var journal: JournalStamp? = nil
 
     public var displayTitle: String {
-        title.isEmpty ? "Untitled" : title
+        let clean = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        return clean.isEmpty ? "Untitled" : clean
     }
+
+    var isBook: Bool { kind == .file && (mime == "application/pdf" || mime == ReadableText.epubMime) }
+
+    var isDoc: Bool { kind == .note || (kind == .file && mime == ReadableText.wordMime) }
+
+    var isArticle: Bool { kind == .file && mime.map(HTMLText.mimes.contains) == true }
 
     /// What sorting by type groups on, and what the library shows.
     public var typeName: String {
@@ -42,6 +49,7 @@ public struct ReaderItem: Identifiable, Codable, Sendable, Equatable, Hashable {
         case (_, ReadableText.epubMime): "EPUB"
         case (_, ReadableText.wordMime): "Word"
         case (_, References.mime): "References"
+        case (_, let mime) where mime.map(HTMLText.mimes.contains) == true: "Article"
         default: "File"
         }
     }

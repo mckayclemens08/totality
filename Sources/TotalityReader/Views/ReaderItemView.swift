@@ -14,6 +14,12 @@ struct ReaderItemView: View {
         isOn && listen.current != nil
     }
 
+    /// Only activate Read along for the item that Listen is actually playing, so another item never
+    /// shows an inactive or mismatched read-along view over itself.
+    static func appliesReadAlong(isOn: Bool, listen: ListenController, for itemID: UUID) -> Bool {
+        appliesReadAlong(isOn: isOn, listen: listen) && listen.current?.id == itemID
+    }
+
     let item: ReaderItem
     let model: ReaderModel
 
@@ -25,7 +31,7 @@ struct ReaderItemView: View {
     private var isBook: Bool { item.kind == .file && BookPage.opens(item.mime) }
 
     var body: some View {
-        let along = Self.appliesReadAlong(isOn: readAlong, listen: model.listen)
+        let along = Self.appliesReadAlong(isOn: readAlong, listen: model.listen, for: item.id)
         Group {
             if item.kind == .note {
                 NoteEditor(item: item, model: model, readAlong: along)
@@ -93,6 +99,8 @@ struct ReaderItemView: View {
 
 /// Reading text for EPUB, Word, and plain files, with chapters when there are any.
 private struct FileReader: View {
+    private static let coordinateSpaceName = "fileReaderScroll"
+
     let item: ReaderItem
     let model: ReaderModel
     let readAlong: Bool
@@ -103,6 +111,12 @@ private struct FileReader: View {
     @State private var problem: String?
     @State private var target: Int?
     @State private var chapter: String?
+    @State private var blocks: [FileBlock] = []
+    @State private var totalUTF16Length = 0
+    @State private var restoreBlockID: FileBlockID?
+    @State private var pendingRestoreBlockID: FileBlockID?
+    @State private var currentAnchorBlockID: FileBlockID?
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     private var chapters: [(index: Int, title: String)] {
         (document?.sections ?? []).enumerated().compactMap { index, section in
@@ -116,20 +130,61 @@ private struct FileReader: View {
             if readAlong, let text, let document {
                 ReadAlongView(item: item, model: model, text: text, headings: headings(of: document), chapter: $chapter)
             } else if let document {
-                ScrollViewReader { reader in
-                    ScrollView {
-                        LazyVStack(alignment: .leading, spacing: Space.s5) {
-                            ForEach(document.sections.indices, id: \.self) { index in
-                                SectionText(section: document.sections[index])
-                                    .id(index)
+                GeometryReader { geometry in
+                    ScrollViewReader { reader in
+                        ScrollView {
+                            LazyVStack(alignment: .leading, spacing: Space.s3) {
+                                ForEach(blocks) { block in
+                                    BlockText(block: block)
+                                        .id(block.id)
+                                        .padding(.top, block.isSectionBreak ? (Space.s5 - Space.s3) : 0)
+                                        .background(
+                                            GeometryReader { blockGeo in
+                                                Color.clear.preference(
+                                                    key: VisibleFileBlockFramesKey.self,
+                                                    value: [block.id: blockGeo.frame(in: .named(Self.coordinateSpaceName))]
+                                                )
+                                            }
+                                        )
+                                }
+                            }
+                            .frame(maxWidth: Space.s8 * 10, alignment: .leading)
+                            .padding(Space.s4)
+                            .frame(maxWidth: .infinity)
+                        }
+                        .coordinateSpace(name: Self.coordinateSpaceName)
+                        .onPreferenceChange(VisibleFileBlockFramesKey.self) { frames in
+                            handleVisibleBlocks(frames, document: document)
+                        }
+                        .onAppear {
+                            if let restore = restoreBlockID ?? currentAnchorBlockID {
+                                pendingRestoreBlockID = restore
+                                reader.scrollTo(restore, anchor: .top)
+                                restoreBlockID = nil
                             }
                         }
-                        .frame(maxWidth: Space.s8 * 10, alignment: .leading)
-                        .padding(Space.s4)
-                        .frame(maxWidth: .infinity)
-                    }
-                    .onChange(of: target) {
-                        if let target { reader.scrollTo(target, anchor: .top) }
+                        .onChange(of: restoreBlockID) {
+                            guard let restore = restoreBlockID else { return }
+                            pendingRestoreBlockID = restore
+                            reader.scrollTo(restore, anchor: .top)
+                            restoreBlockID = nil
+                        }
+                        .onChange(of: target) {
+                            guard let target,
+                                  let firstBlock = blocks.first(where: { $0.id.section == target })
+                            else { return }
+                            pendingRestoreBlockID = nil
+                            currentAnchorBlockID = firstBlock.id
+                            reader.scrollTo(firstBlock.id, anchor: .top)
+                            persist(block: firstBlock, document: document)
+                            self.target = nil
+                        }
+                        .onChange(of: geometry.size) {
+                            reanchor(with: reader)
+                        }
+                        .onChange(of: dynamicTypeSize) {
+                            reanchor(with: reader)
+                        }
                     }
                 }
             } else if let problem {
@@ -147,9 +202,9 @@ private struct FileReader: View {
                     Menu {
                         ForEach(chapters, id: \.index) { chapter in
                             Button(chapter.title) {
-                            target = chapter.index
-                            self.chapter = chapter.title
-                        }
+                                target = chapter.index
+                                self.chapter = chapter.title
+                            }
                         }
                     } label: {
                         ToolbarGlyph(systemImage: "list.bullet").accessibilityLabel("Chapters")
@@ -157,18 +212,63 @@ private struct FileReader: View {
                 }
             }
         }
-        .task {
-            do {
-                document = try await model.document(of: item.id)
-                text = try await model.text(of: item.id)
-                // Listen is likely next, and a long book takes seconds to split. The page shows first.
-                Task { await model.prepareListening(to: item.id) }
-            } catch let error as ReaderError {
-                problem = error.message
-            } catch {
-                problem = "It may have been damaged, or it may belong to another key."
-            }
+        .task(id: item.id) {
+            await load()
         }
+    }
+
+    private func load() async {
+        do {
+            let loadedDocument = try await model.document(of: item.id)
+            let loadedText = try await model.text(of: item.id)
+            let builtBlocks = FileBlock.build(from: loadedDocument)
+            let total = loadedDocument.plainText.utf16.count
+            document = loadedDocument
+            text = loadedText
+            blocks = builtBlocks
+            totalUTF16Length = total
+            if let resolved = await model.fileOpening(for: item, document: loadedDocument, listenText: loadedText),
+               let initial = FileBlock.block(at: resolved.offset, in: builtBlocks) {
+                currentAnchorBlockID = initial.id
+                restoreBlockID = initial.id
+            }
+            // Listen is likely next, and a long book takes seconds to split. The page shows first.
+            Task { await model.prepareListening(to: item.id) }
+        } catch let error as ReaderError {
+            problem = error.message
+        } catch {
+            problem = "It may have been damaged, or it may belong to another key."
+        }
+    }
+
+    private func reanchor(with reader: ScrollViewProxy) {
+        guard let anchor = currentAnchorBlockID else { return }
+        pendingRestoreBlockID = anchor
+        reader.scrollTo(anchor, anchor: .top)
+    }
+
+    private func handleVisibleBlocks(_ frames: [FileBlockID: CGRect], document: ReadableDocument) {
+        guard let topID = FileBlock.topVisibleID(in: frames, topInset: Space.s4) else { return }
+        if let pending = pendingRestoreBlockID {
+            guard topID == pending else { return }
+            pendingRestoreBlockID = nil
+        }
+        guard topID != currentAnchorBlockID,
+              let block = blocks.first(where: { $0.id == topID })
+        else { return }
+        currentAnchorBlockID = topID
+        persist(block: block, document: document)
+    }
+
+    private func persist(block: FileBlock, document: ReadableDocument) {
+        let fraction = totalUTF16Length > 0 ? Double(block.utf16Offset) / Double(totalUTF16Length) : 0
+        model.rememberFilePlace(
+            itemID: item.id,
+            document: document,
+            listenText: text,
+            offset: block.utf16Offset,
+            fraction: fraction
+        )
     }
 
     private func headings(of document: ReadableDocument) -> Set<String> {
@@ -176,22 +276,68 @@ private struct FileReader: View {
     }
 }
 
-private struct SectionText: View {
-    let section: ReadableDocument.Section
+private struct FileBlockID: Hashable, Sendable {
+    let section: Int
+    let block: Int
+}
+
+private struct FileBlock: Identifiable, Sendable {
+    let id: FileBlockID
+    let text: String
+    let isHeading: Bool
+    let utf16Offset: Int
+    let isSectionBreak: Bool
+
+    static func build(from document: ReadableDocument) -> [FileBlock] {
+        var result: [FileBlock] = []
+        var offset = 0
+        var hasPreviousBlock = false
+        for (sectionIndex, section) in document.sections.enumerated() {
+            for (blockIndex, block) in section.blocks.enumerated() {
+                result.append(FileBlock(
+                    id: FileBlockID(section: sectionIndex, block: blockIndex),
+                    text: block.text,
+                    isHeading: block.isHeading,
+                    utf16Offset: offset,
+                    isSectionBreak: blockIndex == 0 && hasPreviousBlock
+                ))
+                offset += block.text.utf16.count + 1
+                hasPreviousBlock = true
+            }
+        }
+        return result
+    }
+
+    static func block(at utf16Offset: Int, in blocks: [FileBlock]) -> FileBlock? {
+        blocks.last { $0.utf16Offset <= utf16Offset } ?? blocks.first
+    }
+
+    static func topVisibleID(in frames: [FileBlockID: CGRect], topInset: CGFloat) -> FileBlockID? {
+        let visible = frames.filter { $0.value.maxY > topInset }
+        let atTop = visible.filter { $0.value.minY <= topInset }.max { $0.value.minY < $1.value.minY }
+        return atTop?.key ?? visible.min { $0.value.minY < $1.value.minY }?.key
+    }
+}
+
+private struct VisibleFileBlockFramesKey: PreferenceKey {
+    static let defaultValue: [FileBlockID: CGRect] = [:]
+
+    static func reduce(value: inout [FileBlockID: CGRect], nextValue: () -> [FileBlockID: CGRect]) {
+        value.merge(nextValue(), uniquingKeysWith: { _, latest in latest })
+    }
+}
+
+private struct BlockText: View {
+    let block: FileBlock
 
     var body: some View {
         let theme = Theme.current
-        VStack(alignment: .leading, spacing: Space.s3) {
-            ForEach(section.blocks.indices, id: \.self) { index in
-                let block = section.blocks[index]
-                Text(block.text)
-                    .font(block.isHeading ? Typeface.title : Typeface.body)
-                    .foregroundStyle(theme.textPrimary.color)
-                    .lineSpacing(Space.s1)
-                    .textSelection(.enabled)
-                    .accessibilityAddTraits(block.isHeading ? .isHeader : [])
-            }
-        }
+        Text(block.text)
+            .font(block.isHeading ? Typeface.title : Typeface.body)
+            .foregroundStyle(theme.textPrimary.color)
+            .lineSpacing(Space.s1)
+            .textSelection(.enabled)
+            .accessibilityAddTraits(block.isHeading ? .isHeader : [])
     }
 }
 

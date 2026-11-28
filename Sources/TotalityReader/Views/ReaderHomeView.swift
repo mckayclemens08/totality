@@ -29,6 +29,7 @@ public struct ReaderHomeView: View {
     @Bindable private var model: ReaderModel
     private let onClose: (() -> Void)?
     @State private var path: [ReaderRoute] = []
+    @State private var searching = false
 
     private static let searchPause = Duration.milliseconds(250)
 
@@ -42,12 +43,12 @@ public struct ReaderHomeView: View {
         // stayed behind the bar.
         VStack(spacing: 0) {
             NavigationStack(path: $path) {
-                ReaderFolderView(folder: nil, model: model, path: $path, onClose: onClose)
+                ReaderFolderView(folder: nil, model: model, path: $path, searching: $searching, onClose: onClose)
                     .edgeSwipeBack(onClose)
                     .navigationDestination(for: ReaderRoute.self) { route in
                         switch route {
                         case .folder(let id):
-                            ReaderFolderView(folder: id, model: model, path: $path, onClose: nil)
+                            ReaderFolderView(folder: id, model: model, path: $path, searching: $searching, onClose: nil)
                         case .item(let item) where item.kind == .journal:
                             JournalView(model: model, showing: item.journal?.about ?? item.journal?.day)
                         case .item(let item):
@@ -142,16 +143,11 @@ extension ReaderItem {
         case "PDF": "doc.richtext"
         case "EPUB": "book.closed"
         case "Word": "doc.plaintext"
+        case "Article": "newspaper"
         case "Journal": "text.book.closed"
         default: "doc"
         }
     }
-
-    /// A PDF or an EPUB: what the Books filter shows.
-    var isBook: Bool { typeName == "PDF" || typeName == "EPUB" }
-
-    /// Written here or a Word file: what the Docs filter shows.
-    var isDoc: Bool { kind == .note || typeName == "Word" }
 
     /// The quiet line under a name.
     var detail: String {
@@ -167,11 +163,14 @@ extension ReaderItem {
 struct ReaderRow: View {
     let item: ReaderItem
     let snippet: String?
+    var location: String? = nil
+    var model: ReaderModel? = nil
 
     var body: some View {
         let theme = Theme.current
         HStack(spacing: Space.s3) {
-            ReaderCover(systemImage: item.systemImage, isAccent: item.kind == .folder || item.isBook)
+            ReaderCover(systemImage: item.systemImage, isAccent: item.kind == .folder || item.isBook,
+                        toneID: item.kind == .folder ? nil : item.id, item: item, model: model)
             VStack(alignment: .leading, spacing: Space.s1) {
                 Text(item.displayTitle)
                     .font(Typeface.headline)
@@ -181,6 +180,12 @@ struct ReaderRow: View {
                     .font(Typeface.caption)
                     .foregroundStyle(theme.textSecondary.color)
                     .lineLimit(2)
+                if let location {
+                    Text(location)
+                        .font(Typeface.caption)
+                        .foregroundStyle(theme.textSecondary.color)
+                        .lineLimit(2)
+                }
             }
             Spacer(minLength: 0)
         }
@@ -188,24 +193,45 @@ struct ReaderRow: View {
     }
 }
 
-/// A small upright block standing in for a cover: books and folders in the accent, the rest quiet.
+/// Displays a local cover, or a stable color and icon while it loads and when none is available.
 struct ReaderCover: View {
     let systemImage: String
     let isAccent: Bool
     var width: CGFloat = Space.s6 + Space.s3
     var height: CGFloat = Space.s7 + Space.s2
+    var toneID: UUID? = nil
+    var item: ReaderItem? = nil
+    var model: ReaderModel? = nil
+
+    @State private var thumbnail: CGImage?
+    @State private var loadedID: UUID?
 
     var body: some View {
         let theme = Theme.current
-        Image(systemName: systemImage)
-            .font(Typeface.headline)
-            .foregroundStyle(isAccent ? theme.accentOn.color : theme.accent.color)
-            .frame(width: width, height: height)
-            .background(
-                RoundedRectangle(cornerRadius: Radius.sm, style: .continuous)
-                    .fill(isAccent ? theme.accent.color : theme.highlight.color)
-            )
-            .accessibilityHidden(true)
+        let shape = RoundedRectangle(cornerRadius: Radius.sm, style: .continuous)
+        Group {
+            if let thumbnail, loadedID == item?.id {
+                Image(decorative: thumbnail, scale: 1)
+                    .resizable()
+                    .scaledToFit()
+            } else {
+                Image(systemName: systemImage)
+                    .font(Typeface.headline)
+                    .foregroundStyle(toneID != nil ? Theme.light.accentOn.color : (isAccent ? theme.accentOn.color : theme.accent.color))
+            }
+        }
+        .frame(width: width, height: height)
+        .background(toneID.map { CoverTone.tone(for: $0.uuidString).color }
+                    ?? (isAccent ? theme.accent.color : theme.highlight.color), in: shape)
+        .clipShape(shape)
+        .accessibilityHidden(true)
+        .task(id: item?.id) {
+            guard let model, let item, item.isBook else { return }
+            let image = await CoverThumbnails.shared.image(for: item, in: model.vault)
+            guard !Task.isCancelled else { return }
+            thumbnail = image
+            loadedID = item.id
+        }
     }
 }
 

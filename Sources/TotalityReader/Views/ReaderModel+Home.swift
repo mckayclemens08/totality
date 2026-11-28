@@ -1,4 +1,5 @@
 import Foundation
+import PDFKit
 
 /// The current Listen sentence, with the word being spoken, for the home square.
 public struct ListenLine: Equatable, Sendable {
@@ -92,5 +93,81 @@ extension ReaderModel {
         }
         guard case .item(let item)? = frontOfShelf else { return }
         await startListening(to: item.id)
+    }
+}
+
+struct LibraryImportOutcome: Identifiable {
+    let id: Int
+    let name: String
+    let failure: String?
+}
+
+struct LibraryImportStep: Equatable, Sendable {
+    let index: Int
+    let total: Int
+    let file: ImportProgress
+}
+
+extension ReaderModel {
+    /// Reports every file to the folder that initiated the batch, keeping outcomes out of global alerts.
+    func importLibraryFiles(
+        _ urls: [URL], into folder: UUID?,
+        progress: @escaping @MainActor @Sendable (LibraryImportStep) -> Void,
+        completed: (LibraryImportOutcome) -> Void
+    ) async {
+        for (index, url) in urls.enumerated() {
+            let name = url.lastPathComponent
+            let report: @Sendable (Double) -> LibraryImportStep = { fraction in
+                LibraryImportStep(index: index, total: urls.count, file: ImportProgress(name: name, fraction: fraction))
+            }
+            progress(report(0))
+            let failure: String?
+            do {
+                try await importLibraryFile(url, name: name, into: folder) { fraction in
+                    Task { @MainActor in progress(report(fraction)) }
+                }
+                failure = nil
+            } catch let error as ReaderError {
+                failure = error.message
+            } catch {
+                failure = "The file couldn't be read."
+            }
+            completed(LibraryImportOutcome(id: index, name: name, failure: failure))
+        }
+        await load()
+        if isSearching { await search() }
+    }
+
+    private func importLibraryFile(
+        _ url: URL, name: String, into folder: UUID?, progress: @escaping @Sendable (Double) -> Void
+    ) async throws {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+        guard size <= ReaderVault.maxFileBytes else { throw ReaderError.tooLarge }
+        if let storageLeft, let left = await storageLeft(), size > left { throw ReaderError.storageFull }
+        let item = try await vault.importFile(at: url, filename: name, folder: folder, progress: progress)
+        if item.isArticle || item.mime == "application/pdf",
+           let file = try? await vault.file(of: item.id),
+           let title = await Self.embeddedTitle(in: file, item: item), title != item.title {
+            // The file is already saved if the optional metadata update is interrupted.
+            try? await vault.rename(item.id, to: title)
+        }
+    }
+
+    private nonisolated static func embeddedTitle(in file: ReaderFile, item: ReaderItem) async -> String? {
+        let title: String?
+        if item.isArticle {
+            guard let head = try? file.read(0..<min(file.count, 256 * 1024)) else { return nil }
+            let article = HTMLText.read(head)
+            title = article.title ?? article.document.sections.first?.blocks.first(where: \.isHeading)?.text
+        } else {
+            // Opening PDFKit metadata needs the whole PDF. Larger PDFs still use the range-based
+            // renderer for covers, and keep the name supplied at import.
+            guard file.count <= 8 * 1024 * 1024, let pdf = PDFSource.open(file)?.document, !pdf.isLocked else { return nil }
+            title = pdf.documentAttributes?[PDFDocumentAttribute.titleAttribute] as? String
+        }
+        let clean = title?.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        return clean.flatMap { $0.isEmpty ? nil : String($0.prefix(SafeXML.maxTitleLength)) }
     }
 }

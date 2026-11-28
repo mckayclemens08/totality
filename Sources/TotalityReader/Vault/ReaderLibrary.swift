@@ -15,6 +15,31 @@ public enum ReaderSort: String, CaseIterable, Sendable {
     }
 }
 
+/// The Reader's filters at the top of the library (redesign, 2026-11-17).
+enum ReaderFilter: CaseIterable, Hashable {
+    case all, books, docs, articles, drive, journal
+
+    var title: String {
+        switch self {
+        case .all: "All"
+        case .books: "Books"
+        case .docs: "Docs"
+        case .articles: "Articles"
+        case .drive: "Drive"
+        case .journal: "Journal"
+        }
+    }
+
+    var emptyMessage: String {
+        switch self {
+        case .books: "No books yet. Import a PDF or an EPUB with the + button."
+        case .docs: "No docs yet. Start one with the + button."
+        case .articles: "No articles yet. Import an HTML file with the + button."
+        case .all, .drive, .journal: "Nothing here yet."
+        }
+    }
+}
+
 /// The folder tree, built from what's on the device. Sync can leave odd shapes: a folder deleted
 /// elsewhere, or two folders moved inside each other on different devices. Nothing may vanish because
 /// of that, so anything without a reachable parent shows at the top level.
@@ -118,6 +143,56 @@ public struct ReaderLibrary: Sendable, Equatable {
     public func canMove(_ entry: ReaderItem, to destination: UUID?) -> Bool {
         guard let destination else { return true }
         return destination != entry.id && !path(to: destination).contains { $0.id == entry.id }
+    }
+
+    func matching(_ filter: ReaderFilter, sortedBy sort: ReaderSort) -> [ReaderItem] {
+        let matches: [ReaderItem]
+        switch filter {
+        case .all: matches = items
+        case .books: matches = items.filter(\.isBook)
+        case .docs: matches = items.filter(\.isDoc)
+        case .articles: matches = items.filter(\.isArticle)
+        case .drive, .journal: matches = []
+        }
+        return sorted(matches, by: sort)
+    }
+
+    func location(of entry: ReaderItem) -> String {
+        if entry.kind == .journal { return "Reader › Journal" }
+        return (["Reader"] + path(to: parent(of: entry)).map(\.displayTitle)).joined(separator: " › ")
+    }
+
+    func quickMatches(_ query: String, limit: Int = 30) -> [ReaderItem] {
+        let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let options: String.CompareOptions = [.caseInsensitive, .diacriticInsensitive]
+        let candidates = items + folders
+        let matches = candidates.compactMap { entry -> (entry: ReaderItem, rank: Int, recent: Date)? in
+            let title = entry.displayTitle
+            let rank: Int
+            if query.isEmpty {
+                rank = 0
+            } else if title.compare(query, options: options) == .orderedSame {
+                rank = 0
+            } else if title.range(of: query, options: options.union(.anchored)) != nil {
+                rank = 1
+            } else if title.range(of: query, options: options) != nil {
+                rank = 2
+            } else {
+                return nil
+            }
+            return (entry, rank, date(of: entry, sortedBy: .opened))
+        }
+        return matches.sorted { lhs, rhs in
+            if lhs.rank != rhs.rank { return lhs.rank < rhs.rank }
+            // A new import or edit never outranks an actual open in the switcher.
+            let lhsOpened = opened[lhs.entry.id] ?? .distantPast
+            let rhsOpened = opened[rhs.entry.id] ?? .distantPast
+            if lhsOpened != rhsOpened { return lhsOpened > rhsOpened }
+            if lhs.recent != rhs.recent { return lhs.recent > rhs.recent }
+            let order = lhs.entry.displayTitle.localizedStandardCompare(rhs.entry.displayTitle)
+            if order != .orderedSame { return order == .orderedAscending }
+            return lhs.entry.id.uuidString < rhs.entry.id.uuidString
+        }.prefix(max(0, limit)).map(\.entry)
     }
 
     private func sorted(_ entries: [ReaderItem], by sort: ReaderSort) -> [ReaderItem] {

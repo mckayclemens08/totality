@@ -90,6 +90,7 @@ final class NaturalSpeechEngine: SpeechEngine {
     static let longestOpening = 120
     private var lastOffset: Int?
     private var failuresInARow = 0
+    private var isStorageFull = false
 
     init(synthesizer: any VoiceSynthesizer, output: any VoiceOutput) {
         self.synthesizer = synthesizer
@@ -110,11 +111,29 @@ final class NaturalSpeechEngine: SpeechEngine {
         loading = task
         if warmUpsLeft == nil { warmUpsLeft = synthesizer.warmUpLines }
         Task { [weak self] in
-            guard (try? await task.value) != nil else { return }
-            self?.isReady = true
-            self?.warmNext()
+            do {
+                try await task.value
+                self?.isReady = true
+                self?.warmNext()
+            } catch VoiceLoadError.storageFull {
+                self?.isStorageFull = true
+            } catch {
+                self?.clearTransientLoad()
+            }
         }
         return task
+    }
+
+    private func clearTransientLoad() {
+        guard !isReady, !isStorageFull else { return }
+        loading = nil
+    }
+
+    /// Clears a transient load failure so the voice can be retried cleanly without restarting.
+    func resetTransientFailure() {
+        guard !isReady, !isStorageFull else { return }
+        loading = nil
+        failuresInARow = 0
     }
 
     /// Core ML finishes each model the first time it runs. These lines do that while the voice is idle,
@@ -161,9 +180,11 @@ final class NaturalSpeechEngine: SpeechEngine {
             do {
                 try await load?.value
             } catch VoiceLoadError.storageFull {
+                self?.isStorageFull = true
                 self?.failed(text, notice: "Storage is almost full, so Michael can't run. Free up space, then reopen the app.", turn: current)
                 return
             } catch {
+                self?.clearTransientLoad()
                 self?.failed(text, notice: "Michael's voice didn't load, so this is the system voice.", turn: current)
                 return
             }

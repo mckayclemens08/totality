@@ -80,6 +80,58 @@ final class LargePDF: @unchecked Sendable {
         lock.withLock { document.numberOfPages }
     }
 
+    /// Determines the dominant visible page index from rendered page vertical spans in viewport
+    /// coordinates (`0...viewportHeight`). Chooses the page with maximum visible overlap, breaking ties
+    /// by proximity to the viewport center, and falling back to nearest-to-center if only gaps show.
+    static func visiblePage(
+        frames: [(index: Int, minY: CGFloat, maxY: CGFloat)],
+        viewportHeight: CGFloat
+    ) -> Int? {
+        guard viewportHeight > 0, !frames.isEmpty else { return nil }
+        let center = viewportHeight / 2
+        var bestIndex: Int?
+        var bestOverlap: CGFloat = -1
+        var bestCenterDistance: CGFloat = .greatestFiniteMagnitude
+
+        for frame in frames {
+            let overlap = max(0, min(frame.maxY, viewportHeight) - max(frame.minY, 0))
+            let mid = (frame.minY + frame.maxY) / 2
+            let centerDistance = abs(mid - center)
+            if overlap > bestOverlap
+                || (overlap == bestOverlap && centerDistance < bestCenterDistance)
+                || (overlap == bestOverlap && centerDistance == bestCenterDistance && frame.index < (bestIndex ?? .max)) {
+                bestOverlap = overlap
+                bestCenterDistance = centerDistance
+                bestIndex = frame.index
+            }
+        }
+        return bestIndex
+    }
+
+    /// Computes the visible page index from deterministic page geometry and a vertical scroll offset.
+    static func visiblePage(
+        scrollOffset: CGFloat,
+        viewportHeight: CGFloat,
+        pageSizes: [CGSize],
+        width: CGFloat,
+        spacing: CGFloat,
+        topPadding: CGFloat
+    ) -> Int? {
+        guard viewportHeight > 0, width > 0, !pageSizes.isEmpty else { return nil }
+        var frames: [(index: Int, minY: CGFloat, maxY: CGFloat)] = []
+        frames.reserveCapacity(pageSizes.count)
+        var y = topPadding
+        for (index, size) in pageSizes.enumerated() {
+            let safeWidth = max(1, size.width)
+            let height = width * max(1, size.height) / safeWidth
+            let minY = y - scrollOffset
+            let maxY = minY + height
+            frames.append((index: index, minY: minY, maxY: maxY))
+            y += height + spacing
+        }
+        return visiblePage(frames: frames, viewportHeight: viewportHeight)
+    }
+
     /// How big a page is in points, turned as it's meant to be shown.
     func size(of index: Int) -> CGSize {
         lock.withLock {

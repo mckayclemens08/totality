@@ -16,6 +16,42 @@ enum BookPage {
     static let handlerName = "book"
     static let plainTextKey = "reader.plainText"
     static let scrollKey = "reader.book.scroll"
+    /// Minimum fraction of a chapter's text that `book.js` must align before offering text-view fallback.
+    static let minimumAlignmentCoverage = 0.5
+
+    enum AlignmentFailure: Equatable, Sendable {
+        case highlightsUnavailable
+        case unmappedText
+        case lowCoverage(Double)
+        case highlightMissed
+
+        var message: String {
+            switch self {
+            case .highlightsUnavailable:
+                "Page highlighting isn't available here."
+            case .unmappedText, .lowCoverage, .highlightMissed:
+                "Read-along highlight couldn't line up with this page."
+            }
+        }
+    }
+
+    static func alignmentFailure(
+        isReady: Bool,
+        readAlong: Bool,
+        textLength: Int?,
+        hasListenSentences: Bool,
+        hasChapterMap: Bool,
+        coverage: Double,
+        supportsHighlights: Bool,
+        highlightFailed: Bool
+    ) -> AlignmentFailure? {
+        guard isReady, readAlong, hasListenSentences, (textLength ?? 0) > 0 else { return nil }
+        if !supportsHighlights { return .highlightsUnavailable }
+        if !hasChapterMap { return .unmappedText }
+        if coverage < minimumAlignmentCoverage { return .lowCoverage(coverage) }
+        if highlightFailed { return .highlightMissed }
+        return nil
+    }
 
     /// Read along lives here, out of the book's sight.
     @MainActor static let world = WKContentWorld.world(name: "TotalityBook")

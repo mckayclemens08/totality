@@ -204,13 +204,14 @@ struct WritingSettingsSheet: View {
                 Section {
                     Toggle("Focus mode", isOn: $settings.focus)
                     Toggle("Typewriter scrolling", isOn: $settings.typewriter)
+                    Toggle("Markdown source", isOn: $settings.sourceMode)
                     Toggle("Smart quotes and dashes", isOn: $settings.smartPunctuation)
                     Picker("Font", selection: $settings.serif) {
                         Text("Sans serif").tag(false)
                         Text("Serif").tag(true)
                     }
                 } footer: {
-                    Text("Focus mode fades everything but the paragraph you're writing. Typewriter scrolling keeps that line in the middle of the screen.")
+                    Text("Focus mode fades everything but the paragraph you're writing and hides the toolbars. Markdown source shows raw Markdown syntax instead of live preview.")
                 }
                 if let style {
                     Section {
@@ -277,4 +278,242 @@ enum WritingCredits {
         Credit(name: "Citation Style Language", detail: "The APA, MLA and Chicago author-date styles and the US English locale, by the CSL project and each style's authors, under CC BY-SA 3.0."),
         Credit(name: "CodeMirror", detail: "By Marijn Haverbeke and others. The editor itself, under the MIT License."),
     ]
+}
+
+// MARK: - Slash commands
+
+/// Blocks and links reachable from `/` in the editor or from the compact command sheet.
+enum WritingSlashCommand: String, CaseIterable, Identifiable, Sendable {
+    case h1
+    case h2
+    case h3
+    case bullet
+    case numbered
+    case task
+    case quote
+    case callout
+    case wikilink
+    case codeBlock
+    case divider
+
+    var id: String { rawValue }
+
+    var jsID: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .h1: "Heading 1"
+        case .h2: "Heading 2"
+        case .h3: "Heading 3"
+        case .bullet: "Bullet list"
+        case .numbered: "Numbered list"
+        case .task: "Task checkbox"
+        case .quote: "Blockquote"
+        case .callout: "Callout"
+        case .wikilink: "Wikilink"
+        case .codeBlock: "Code block"
+        case .divider: "Divider"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .h1: "Large heading (#)"
+        case .h2: "Section heading (##)"
+        case .h3: "Subsection heading (###)"
+        case .bullet: "Bulleted item (- )"
+        case .numbered: "Numbered item (1. )"
+        case .task: "To-do checkbox (- [ ])"
+        case .quote: "Quoted passage (> )"
+        case .callout: "Note callout (> [!NOTE])"
+        case .wikilink: "Link to another doc [[Title]]"
+        case .codeBlock: "Fenced code block (```)"
+        case .divider: "Horizontal rule (---)"
+        }
+    }
+
+    var slashToken: String {
+        switch self {
+        case .h1: "/h1"
+        case .h2: "/h2"
+        case .h3: "/h3"
+        case .bullet: "/bullet"
+        case .numbered: "/numbered"
+        case .task: "/task"
+        case .quote: "/quote"
+        case .callout: "/callout"
+        case .wikilink: "/wikilink"
+        case .codeBlock: "/code"
+        case .divider: "/divider"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .h1, .h2, .h3: "textformat.size"
+        case .bullet: "list.bullet"
+        case .numbered: "list.number"
+        case .task: "checklist"
+        case .quote: "text.quote"
+        case .callout: "info.circle"
+        case .wikilink: "link.badge.plus"
+        case .codeBlock: "chevron.left.forwardslash.chevron.right"
+        case .divider: "minus"
+        }
+    }
+
+    private var searchKeywords: [String] {
+        switch self {
+        case .h1: ["h1", "heading 1", "title", "large"]
+        case .h2: ["h2", "heading 2", "subheading", "section"]
+        case .h3: ["h3", "heading 3", "subsection"]
+        case .bullet: ["bullet", "list", "unordered", "ul"]
+        case .numbered: ["numbered", "ordered", "list", "ol", "1."]
+        case .task: ["task", "todo", "checkbox", "checklist", "check"]
+        case .quote: ["quote", "blockquote"]
+        case .callout: ["callout", "note", "admonition", "tip"]
+        case .wikilink: ["wikilink", "link", "doc", "page", "[["]
+        case .codeBlock: ["code", "codeblock", "fence", "pre"]
+        case .divider: ["divider", "hr", "rule", "line", "---"]
+        }
+    }
+
+    static func matching(_ rawQuery: String) -> [WritingSlashCommand] {
+        let trimmed = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let query = trimmed.hasPrefix("/") ? String(trimmed.dropFirst()) : trimmed
+        guard !query.isEmpty else { return allCases }
+        return allCases.filter { command in
+            command.title.lowercased().contains(query)
+                || command.slashToken.dropFirst().contains(query)
+                || command.searchKeywords.contains { $0.contains(query) }
+        }
+    }
+}
+
+/// Compact inline `/` slash-command picker shown above the bottom bar while typing `/` in the doc.
+struct WritingSlashBar: View {
+    let query: String
+    let onSelect: (WritingSlashCommand) -> Void
+    let onDismiss: () -> Void
+
+    var body: some View {
+        let theme = Theme.current
+        let matches = WritingSlashCommand.matching(query)
+        VStack(alignment: .leading, spacing: Space.s2) {
+            HStack(spacing: Space.s2) {
+                Text(query.isEmpty ? "Insert block" : "Matching /\(query)")
+                    .font(Typeface.caption.weight(.semibold))
+                    .foregroundStyle(theme.textSecondary.color)
+                Spacer(minLength: 0)
+                Button("Close", action: onDismiss)
+                    .font(Typeface.caption)
+                    .foregroundStyle(theme.textSecondary.color)
+                    .buttonStyle(.plain)
+            }
+            if matches.isEmpty {
+                Text("No matching commands")
+                    .font(Typeface.caption)
+                    .foregroundStyle(theme.textTertiary.color)
+                    .padding(.vertical, Space.s1)
+            } else {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: Space.s2) {
+                        ForEach(matches) { command in
+                            Button {
+                                onSelect(command)
+                            } label: {
+                                HStack(spacing: Space.s1) {
+                                    Image(systemName: command.systemImage)
+                                        .font(Typeface.caption.weight(.semibold))
+                                        .foregroundStyle(theme.accent.color)
+                                    Text(command.title)
+                                        .font(Typeface.callout)
+                                        .foregroundStyle(theme.textPrimary.color)
+                                }
+                                .padding(.horizontal, Space.s3)
+                                .padding(.vertical, Space.s2)
+                                .neumorphic(.subtle, in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(command.title)
+                        }
+                    }
+                    .padding(.vertical, Space.s1)
+                }
+            }
+        }
+        .padding(.horizontal, Space.s4)
+        .padding(.vertical, Space.s2)
+        .background(theme.surface.color, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
+        .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
+        .padding(.horizontal, Space.s3)
+    }
+}
+
+/// Compact command sheet so all block types, callouts, and links are reachable without horizontal scrolling.
+struct WritingCommandSheet: View {
+    let onSelect: (WritingSlashCommand) -> Void
+
+    @State private var query = ""
+    @Environment(\.dismiss) private var dismiss
+
+    private var commands: [WritingSlashCommand] {
+        WritingSlashCommand.matching(query)
+    }
+
+    var body: some View {
+        let theme = Theme.current
+        NavigationStack {
+            VStack(spacing: Space.s3) {
+                SearchBox("Filter commands", text: $query)
+                    .padding(.horizontal, Space.s4)
+                if commands.isEmpty {
+                    ReaderMessage(systemImage: "magnifyingglass", title: "No matching commands", detail: "Try heading, list, callout, code, wikilink, or divider.")
+                } else {
+                    List(commands) { command in
+                        Button {
+                            dismiss()
+                            onSelect(command)
+                        } label: {
+                            HStack(spacing: Space.s3) {
+                                Image(systemName: command.systemImage)
+                                    .font(Typeface.callout.weight(.semibold))
+                                    .foregroundStyle(theme.accent.color)
+                                    .frame(width: Space.s6, height: Space.s6)
+                                    .background(theme.highlight.color, in: RoundedRectangle(cornerRadius: Radius.sm))
+                                VStack(alignment: .leading, spacing: Space.s1) {
+                                    Text(command.title)
+                                        .font(Typeface.callout.weight(.medium))
+                                        .foregroundStyle(theme.textPrimary.color)
+                                    Text(command.subtitle)
+                                        .font(Typeface.caption)
+                                        .foregroundStyle(theme.textSecondary.color)
+                                }
+                                Spacer(minLength: 0)
+                                Text(command.slashToken)
+                                    .font(Typeface.micro)
+                                    .foregroundStyle(theme.textSecondary.color)
+                                    .padding(.horizontal, Space.s2)
+                                    .padding(.vertical, Space.s1)
+                                    .background(theme.surfaceSunken.color, in: Capsule())
+                            }
+                        }
+                        .listRowBackground(theme.bg.color)
+                    }
+                    .listStyle(.plain)
+                    .scrollContentBackground(.hidden)
+                }
+            }
+            .padding(.top, Space.s3)
+            .background(theme.bg.color)
+            .navigationTitle("Insert")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
 }
