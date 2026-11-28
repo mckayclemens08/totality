@@ -147,7 +147,7 @@ struct ChatView: View {
                 composer
             }
         }
-        .background(theme.bg.color)
+        .background { theme.bg.color.ignoresSafeArea() }
         .navigationTitle(chatTitle)
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)

@@ -1,5 +1,8 @@
 import os
 import SwiftUI
+#if os(iOS)
+import UIKit
+#endif
 import TotalityAccount
 import TotalityAI
 import TotalityCalendar
@@ -28,6 +31,7 @@ struct RootView: View {
     @State private var audioFocus = AudioTransportCoordinator()
     #if os(iOS)
     @State private var audioModuleAfterDismiss: ModuleID?
+    @State private var dockedKeyboard = false
     #endif
     /// Where a module zooms out of: its tile on Home.
     // Only which module was last open, on this device. It holds no content.
@@ -146,6 +150,9 @@ struct RootView: View {
         }
         .motion(Motion.smooth, value: account?.showsSignInPage)
         .task {
+            #if os(iOS)
+            NotificationsSetup.connectMessages(messages)
+            #endif
             connectSharedContent()
             contentKeys.willMove = { await closeContent() }
             contentKeys.didMove = { account?.sync?.resume() }
@@ -264,6 +271,8 @@ struct RootView: View {
             }
         }
         #if os(iOS)
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { updateKeyboard($0) }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in dockedKeyboard = false }
         // A tap on an alert asks for its module; wait until Launch and sign-in settle before presenting over Home.
         .onChange(of: NotificationHub.shared.requestedModule, initial: true) { _, _ in
             openRequestedNotificationIfReady()
@@ -449,7 +458,7 @@ struct RootView: View {
 
     private func withMiniPlayer(_ content: some View, inside module: ModuleID?) -> some View {
         content.safeAreaInset(edge: .bottom, spacing: 0) {
-            if let summary = audioFocus.summary, summary.module != module {
+            if showsMiniPlayer, let summary = audioFocus.summary, summary.module != module {
                 ReaderMiniPlayer(transport: audioFocus) { summary in
                     if summary.module == .reader, let id = summary.itemID {
                         reader?.requestedItem = id
@@ -469,6 +478,27 @@ struct RootView: View {
             }
         }
     }
+
+    private var showsMiniPlayer: Bool {
+        #if os(iOS)
+        !dockedKeyboard
+        #else
+        true
+        #endif
+    }
+
+    #if os(iOS)
+    private func updateKeyboard(_ notification: Notification) {
+        guard let end = notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect,
+              let window = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
+                  .flatMap(\.windows).first(where: \.isKeyWindow) else { return }
+        let frame = window.convert(end, from: window.screen.coordinateSpace)
+        let covered = window.bounds.intersection(frame)
+        dockedKeyboard = !covered.isNull && covered.height > window.safeAreaInsets.bottom
+            && covered.width >= window.bounds.width - 1
+            && frame.maxY >= window.bounds.maxY - 1
+    }
+    #endif
 
     private var home: some View {
         HomeView(
@@ -683,6 +713,7 @@ struct RootView: View {
             .sheet(item: Binding(get: { isTop ? askTarget : nil }, set: { askTarget = $0 })) { target in
                 if let ai {
                     AIHomeView(model: ai, about: target.context.map(AIContextItem.init)) { askTarget = nil }
+                        .presentationBackground(Theme.current.bg.color)
                 } else {
                     contentMessage { askTarget = nil }
                 }

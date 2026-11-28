@@ -22,7 +22,8 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
     private var roomListResult: RoomListEntriesWithDynamicAdaptersResult?
     private var rooms: [Room] = []
     private var summaryRound = 0
-    private var pusherDeviceKey: String?
+    private var pusherRegistration: (key: String, at: Date)?
+    private var registeringPusher = false
     private var isOnline = false
 
     private init(account: String, client: Client, sync: SyncService) throws {
@@ -61,7 +62,7 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
             let sync = try await client.syncService().withOfflineMode().finish()
             await sync.start()
             let service = try MatrixMessagesService(account: account, client: client, sync: sync)
-            latest = service
+            await MainActor.run { Self.latest = service }
             await service.ensureEncryptedPushRules()
             if let device = await MainActor.run(body: { PushSetup.device }) { await service.setPusher(device: device) }
             return service
@@ -71,23 +72,33 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
     }
 
     /// The service signed in most recently, so a push token that arrives later can still set the pusher.
-    nonisolated(unsafe) static weak var latest: MatrixMessagesService?
+    @MainActor static weak var latest: MatrixMessagesService?
     static let pushGateway = "https://usetotality.com/_matrix/push/v1/notify"
 
     /// Registers this phone with the homeserver as a pusher (issue 232), so a new message or Friends post
     /// wakes it through `server/push`. `event_id_only` keeps message text out of the note.
     func setPusher(device: Data) async {
         let hex = PushClient.hex(device)
-        if lock.withLock({ pusherDeviceKey == hex }) { return }
+        let shouldRegister = lock.withLock {
+            guard !registeringPusher else { return false }
+            if let registered = pusherRegistration, registered.key == hex,
+               Date().timeIntervalSince(registered.at) < 60 * 60 { return false }
+            registeringPusher = true
+            return true
+        }
+        guard shouldRegister else { return }
+        defer { lock.withLock { registeringPusher = false } }
         do {
+            // Register with the gateway before Matrix can send it a token to reject.
+            try await PushSetup.shared.registerMatrixDevice(device, for: account)
             try await client.setPusher(
                 identifiers: PusherIdentifiers(pushkey: hex, appId: "app.totality.ios"),
                 kind: .http(data: HttpPusherData(url: Self.pushGateway, format: .eventIdOnly, defaultPayload: nil)),
                 appDisplayName: "Totality", deviceDisplayName: Self.deviceName, profileTag: nil, lang: "en", append: false
             )
-            lock.withLock { pusherDeviceKey = hex }
+            lock.withLock { pusherRegistration = (hex, Date()) }
         } catch {
-            lock.withLock { pusherDeviceKey = nil }
+            lock.withLock { pusherRegistration = nil }
         }
     }
 
@@ -108,8 +119,7 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
     func wakeSync() async {
         let online = lock.withLock { isOnline }
         if !online { await sync.start() }
-        if lock.withLock({ pusherDeviceKey == nil }),
-           let device = await MainActor.run(body: { PushSetup.device }) {
+        if let device = await MainActor.run(body: { PushSetup.device }) {
             await setPusher(device: device)
         }
     }
@@ -120,6 +130,7 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
             return handles
         }
         old.forEach { $0.cancel() }
+        await MainActor.run { if Self.latest === self { Self.latest = nil } }
         await sync.stop()
     }
 
@@ -135,8 +146,7 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
                 // A queue that hit an error while offline stays paused until it's switched back on.
                 Task {
                     await client.enableAllSendQueues(enable: true)
-                    if let self, self.lock.withLock({ self.pusherDeviceKey == nil }),
-                       let device = await MainActor.run(body: { PushSetup.device }) {
+                    if let self, let device = await MainActor.run(body: { PushSetup.device }) {
                         await self.setPusher(device: device)
                     }
                 }
@@ -227,7 +237,11 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
         switch latest {
         case .none, .remoteInvite: (nil, nil, nil)
         case .remote(let timestamp, let sender, let isOwn, _, let content):
-            (preview(content, isOwn: isOwn).map { isOwn ? "You: \($0)" : $0 }, date(timestamp), isOwn ? nil : sender)
+            if let text = preview(content, isOwn: isOwn) {
+                (isOwn ? "You: \(text)" : text, date(timestamp), isOwn ? nil : sender)
+            } else {
+                (nil, date(timestamp), nil)
+            }
         case .local(let timestamp, _, _, let content, _):
             (preview(content).map { "You: \($0)" }, date(timestamp), nil)
         }
@@ -238,7 +252,8 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
         switch like.kind {
         case .message(let message):
             switch message.msgType {
-            case .other(let type, _) where type == "app.totality.voice.v1": return nil
+            // Custom transport events can contain structured data, never preview text.
+            case .other: return nil
             case .image: return "Photo"
             case .video: return "Video"
             case .audio: return "Audio"

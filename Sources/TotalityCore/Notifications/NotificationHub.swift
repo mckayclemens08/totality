@@ -107,7 +107,12 @@ public final class NotificationHub: NSObject {
     private func round() async -> Int {
         let poster = poster ?? SystemAlertPoster.shared
         var posted = 0
-        for source in sources.values.sorted(by: { $0.module.rawValue < $1.module.rawValue }) {
+        let ordered = sources.values.sorted { a, b in
+            if a.module == .messages { return b.module != .messages }
+            if b.module == .messages { return false }
+            return a.module.rawValue < b.module.rawValue
+        }
+        for source in ordered {
             let notes = await source.newNotifications()
             // Fetched even in front, so what's seen there isn't alerted later.
             guard !isInFront() else {
@@ -203,6 +208,11 @@ private final class NotificationCenterBox: @unchecked Sendable {
     }
 }
 
+private struct NotificationResponseBox: @unchecked Sendable {
+    let center: UNUserNotificationCenter
+    let response: UNNotificationResponse
+}
+
 extension NotificationHub: UNUserNotificationCenterDelegate {
     nonisolated public func userNotificationCenter(
         _ center: UNUserNotificationCenter,
@@ -220,11 +230,15 @@ extension NotificationHub: UNUserNotificationCenterDelegate {
     ) {
         let content = response.notification.request.content
         guard content.categoryIdentifier.hasPrefix("totality."), let target = NotificationTarget(userInfo: content.userInfo) else {
-            let selector = #selector(UNUserNotificationCenterDelegate.userNotificationCenter(_:didReceive:withCompletionHandler:))
-            if let fallback, fallback.responds(to: selector) {
-                fallback.userNotificationCenter?(center, didReceive: response, withCompletionHandler: completionHandler)
-            } else {
-                completionHandler()
+            let forwarded = NotificationResponseBox(center: center, response: response)
+            Task { @MainActor in
+                let selector = #selector(UNUserNotificationCenterDelegate.userNotificationCenter(_:didReceive:withCompletionHandler:))
+                if let fallback, fallback.responds(to: selector) {
+                    fallback.userNotificationCenter?(forwarded.center, didReceive: forwarded.response,
+                                                     withCompletionHandler: completionHandler)
+                } else {
+                    completionHandler()
+                }
             }
             return
         }

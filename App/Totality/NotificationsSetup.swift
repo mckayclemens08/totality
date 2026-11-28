@@ -16,12 +16,17 @@ enum NotificationsSetup {
     static func connect(messages: MessagesModel, mail: MailAccountModel) {
         let hub = NotificationHub.shared
         hub.isInFront = { UIApplication.shared.applicationState == .active }
-        let messagesSource = MessagesNotifications(model: messages)
-        messagesSource.primeCursorIfNeeded()
-        hub.register(messagesSource)
+        connectMessages(messages)
         hub.register(MailNotifications(mail: mail))
         AppRefresh.shared.extras["notifications"] = { await NotificationHub.shared.collect() }
         Task { await hub.askPermission() }
+    }
+
+    /// A background wake must reach Messages even while Reader and the rest of Home are opening.
+    static func connectMessages(_ messages: MessagesModel) {
+        let source = MessagesNotifications(model: messages)
+        source.primeCursorIfNeeded()
+        NotificationHub.shared.register(source)
     }
 
     /// Calendar joins so a tap on one of its alerts opens that event. Its alerts are planned on the phone

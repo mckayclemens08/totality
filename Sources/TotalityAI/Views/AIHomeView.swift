@@ -58,7 +58,7 @@ public struct AIHomeView: View {
                 }
                 composerBar
             }
-            .background(theme.bg.color)
+            .background { theme.bg.color.ignoresSafeArea() }
             .navigationBarBackButtonHidden(true)
             .sheet(isPresented: $showingAccess) {
                 AIAccessView(model: model) { showingAccess = false }

@@ -37,25 +37,32 @@ final class PushSetup {
     /// Asks Apple for this phone's push token. iOS answers through the app delegate. Every signed-in phone
     /// registers, for Messages and Social as well as Gmail.
     func start() {
-        guard let signIn = AccountSetup.searchToken else { return }
+        guard AccountSetup.searchToken != nil else { return }
         UIApplication.shared.registerForRemoteNotifications()
-        if let device = Self.device {
-            let push = PushClient(token: signIn)
-            Task { try? await push.register(device: device, sandbox: PushClient.isSandbox) }
-            #if canImport(MatrixRustSDK)
-            Task { await MatrixMessagesService.latest?.setPusher(device: device) }
-            #endif
-        }
+        if let device = Self.device { Task { await refreshDevice(device) } }
     }
 
     func registered(_ device: Data) {
         Self.device = device
-        guard let signIn = AccountSetup.searchToken else { return }
-        let push = PushClient(token: signIn)
-        Task { try? await push.register(device: device, sandbox: PushClient.isSandbox) }
+        Task { await refreshDevice(device) }
+    }
+
+    private func refreshDevice(_ device: Data) async {
         #if canImport(MatrixRustSDK)
-        Task { await MatrixMessagesService.latest?.setPusher(device: device) }
+        if let matrix = MatrixMessagesService.latest {
+            await matrix.setPusher(device: device)
+            return
+        }
         #endif
+        guard let token = AccountSetup.searchToken else { return }
+        try? await PushClient(token: token).register(device: device, sandbox: PushClient.isSandbox)
+    }
+
+    func registerMatrixDevice(_ device: Data, for account: String) async throws {
+        guard let token = AccountSetup.searchToken, await AccountSetup.accountID?() == account,
+              Self.device == device else { throw CancellationError() }
+        try await PushClient(token: token).register(device: device, sandbox: PushClient.isSandbox)
+        guard await AccountSetup.accountID?() == account, Self.device == device else { throw CancellationError() }
     }
 
     /// The watches renew, and notifications are asked for the first time there's something to show.
@@ -71,7 +78,12 @@ final class PushSetup {
     /// One push. iOS gives about 30 seconds, so every module fetches what's new and the hub posts it.
     /// Mail's part fetches from Gmail through `onWake`.
     func woke() async -> UIBackgroundFetchResult {
-        let posted = await NotificationHub.shared.collect()
+        let hub = NotificationHub.shared
+        let deadline = ContinuousClock.now + .seconds(2)
+        while hub.sources[.messages] == nil, ContinuousClock.now < deadline, !Task.isCancelled {
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        let posted = await hub.collect()
         if GmailPushSettings.shared.isOn { await keepWatching?() }
         return posted > 0 ? .newData : .noData
     }
