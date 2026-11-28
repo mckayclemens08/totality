@@ -344,7 +344,10 @@ public struct RestSocialServer: SocialServer {
         let args: [String: Any] = ["p_handle": username, "p_before": before.map(Self.text) ?? NSNull(), "p_limit": SocialPage.size]
         let posts = try await rpc("social_posts_by", args, as: PostRow.self).map(\.post)
         let reposts = (try? await rpc("social_reposts_by", args, as: RepostRow.self))?.compactMap(\.entry) ?? []
-        return await withRepostCounts(Self.merged(posts, reposts, pageSize: SocialPage.size))
+        // An author cannot repost their own posts, so these lists are disjoint. Taking
+        // a full combined page keeps the profile cursor valid even when one list dominates it.
+        let page = (posts + reposts).sorted { $0.feedDate > $1.feedDate }.prefix(SocialPage.size)
+        return await withRepostCounts(Array(page))
     }
 
     public func post(_ id: UUID) async throws -> SocialPost? {

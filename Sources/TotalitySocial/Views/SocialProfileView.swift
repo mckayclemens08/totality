@@ -57,19 +57,36 @@ struct SocialProfileView: View {
     @State private var backgroundFailed = false
     @State private var backgroundRetry = 0
     @State private var confirmingBlock = false
-    /// On your own profile: your posts, or the public posts you saved. Only you see your saves.
-    @State private var showingSaved = false
-    /// The Photos or Audio tab: only posts that carry that kind of media.
-    @State private var mediaTab: PostMedia.Kind?
+    private enum Tab: String, CaseIterable {
+        case posts = "Posts", reposts = "Reposts", photos = "Photos", audio = "Audio", saved = "Saved"
 
-    /// What this profile showed last time while the new page is fetched, or what was just fetched.
+        var symbol: String {
+            switch self {
+            case .posts: "square.and.pencil"
+            case .reposts: "arrow.2.squarepath"
+            case .photos: "photo"
+            case .audio: "mic"
+            case .saved: "bookmark"
+            }
+        }
+
+        func includes(_ post: SocialPost) -> Bool {
+            switch self {
+            case .posts: post.repostedBy == nil
+            case .reposts: post.repostedBy != nil
+            case .photos: post.repostedBy == nil && post.media.contains { $0.kind == .photo }
+            case .audio: post.repostedBy == nil && post.media.contains { $0.kind == .audio }
+            case .saved: true
+            }
+        }
+    }
+
+    @State private var tab = Tab.posts
+    @State private var pagingFailed = false
+
     private var posts: [SocialPost] { postsLoaded ? fetched : (model.cachedPosts(by: username) ?? []) }
     private var hasPosts: Bool { postsLoaded || model.cachedPosts(by: username) != nil }
-
-    private var shownPosts: [SocialPost] {
-        guard let mediaTab else { return posts }
-        return posts.filter { $0.media.contains { $0.kind == mediaTab } }
-    }
+    private var shownPosts: [SocialPost] { posts.filter(tab.includes) }
 
     var body: some View {
         let theme = Theme.current
@@ -87,23 +104,23 @@ struct SocialProfileView: View {
                         navigationRow(profile)
                         header(profile)
                     }
-                    if isMe {
-                        Text("Your profile is public: anyone signed in to Totality can see your photo, background, name, bio and public posts. Edit them from Account.")
-                            .font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
-                    }
-                    HStack(spacing: Space.s2) {
-                        FilterPill("Posts", isSelected: !showingSaved && mediaTab == nil) { showingSaved = false; mediaTab = nil }
-                        FilterPill("Photos", isSelected: !showingSaved && mediaTab == .photo) { showingSaved = false; mediaTab = .photo }
-                        FilterPill("Audio", isSelected: !showingSaved && mediaTab == .audio) { showingSaved = false; mediaTab = .audio }
-                        if isMe {
-                            FilterPill("Saved", isSelected: showingSaved) { showingSaved = true; Task { await model.loadSaved() } }
+                    ScrollView(.horizontal) {
+                        HStack(spacing: Space.s2) {
+                            ForEach(Tab.allCases.filter { $0 != .saved || isMe }, id: \.self) { option in
+                                FilterPill(option.rawValue, isSelected: tab == option) {
+                                    tab = option
+                                    if option == .saved { Task { await model.loadSaved() } }
+                                }
+                            }
                         }
+                        .padding(.vertical, Space.s2)
                     }
+                    .scrollIndicators(.hidden)
                     if profile.isClosed && !isMe {
                         EmptyFeed(systemImage: "lock", title: "This account is private",
                                   detail: profile.requested ? "You asked to follow \(profile.name). Once they accept, you'll see their posts."
                                                             : "Once \(profile.name) accepts your request, you'll see their posts.")
-                    } else if isMe && showingSaved {
+                    } else if tab == .saved {
                         if !model.savedLoaded && model.saved.isEmpty {
                             LoadingGrid()
                         } else if model.saved.isEmpty {
@@ -113,16 +130,24 @@ struct SocialProfileView: View {
                         }
                     } else if !hasPosts {
                         LoadingGrid()
-                    } else if shownPosts.isEmpty, let mediaTab {
-                        EmptyFeed(systemImage: mediaTab == .photo ? "photo" : "mic", title: mediaTab == .photo ? "No photos yet" : "No audio yet",
-                                  detail: isMe ? "Posts with \(mediaTab == .photo ? "photos" : "audio") show here." : "When \(profile.name) posts \(mediaTab == .photo ? "photos" : "audio"), they show here.")
-                    } else if posts.isEmpty {
-                        EmptyFeed(systemImage: "square.and.pencil", title: "No posts yet",
-                                  detail: isMe ? "Your posts show here, whoever you share them with." : "When \(profile.name) posts, it shows here.")
                     } else {
-                        PostGrid(model: model, posts: shownPosts, photos: model.photos, onShow: { post in
-                            if post.id == posts.last?.id { Task { await loadMore() } }
-                        }) { open(.post($0.id)) }
+                        if shownPosts.isEmpty && !hasMore {
+                            EmptyFeed(systemImage: tab.symbol, title: "No \(tab.rawValue.lowercased()) yet",
+                                      detail: isMe ? "Your \(tab.rawValue.lowercased()) show here." : "\(profile.name)’s \(tab.rawValue.lowercased()) show here.")
+                        } else if !shownPosts.isEmpty {
+                            PostGrid(model: model, posts: shownPosts, photos: model.photos, onShow: { post in
+                                if post.id == shownPosts.last?.id && !pagingFailed { Task { await loadMore() } }
+                            }) { open(.post($0.id)) }
+                        }
+                        if hasMore {
+                            if loadingMore {
+                                ProgressView()
+                            } else {
+                                HeaderPill(pagingFailed ? "Try again" : "Load older posts", systemImage: "arrow.down") {
+                                    Task { await loadMore() }
+                                }
+                            }
+                        }
                     }
                 } else if let problem {
                     navigationRow(nil)
@@ -139,8 +164,8 @@ struct SocialProfileView: View {
         .background(theme.bg.color.ignoresSafeArea())
         .hidesNavigationBar()
         .refreshable { await load() }
-        .task { await load() }
-        .task(id: "\(profile?.backgroundKey ?? "")/\(backgroundRetry)") { await loadBackground() }
+        .task(id: username) { await load() }
+        .task(id: "\(username)/\(profile?.backgroundKey ?? "")/\(model.backgroundStore != nil)/\(backgroundRetry)") { await loadBackground() }
         .sheet(isPresented: $editingBackground, onDismiss: { Task { await load() } }) {
             if let store = model.backgroundStore, let profile {
                 ProfileBackgroundEditor(store: store, key: profile.backgroundKey, name: profile.name) {
@@ -280,16 +305,9 @@ struct SocialProfileView: View {
     func header(_ profile: SocialProfile) -> some View {
         let theme = Theme.current
         return VStack(alignment: .leading, spacing: Space.s3) {
-            if profile.backgroundKey != nil {
-                VStack(alignment: .leading, spacing: Space.s2) {
-                    avatar(profile)
-                    identity(profile)
-                }
-            } else {
-                HStack(spacing: Space.s4) {
-                    avatar(profile)
-                    identity(profile)
-                }
+            VStack(alignment: .leading, spacing: Space.s2) {
+                avatar(profile)
+                identity(profile)
             }
             if let bio = profile.bio, !bio.isEmpty {
                 Text(bio).font(Typeface.body).foregroundStyle(profile.backgroundKey == nil ? theme.textPrimary.color : ProfileBackgroundStyle.ink.color)
@@ -309,7 +327,7 @@ struct SocialProfileView: View {
                 if canEditBackground && !backgroundFailed && !typeSize.isAccessibilitySize { changeBackgroundButton }
             }
             .padding(.vertical, Space.s2)
-            if canEditBackground && backgroundFailed {
+            if hasBackground && backgroundFailed {
                 HStack {
                     Text("Background didn’t load").font(Typeface.caption)
                         .foregroundStyle(ProfileBackgroundStyle.ink.color)
@@ -318,36 +336,42 @@ struct SocialProfileView: View {
             } else if canEditBackground && typeSize.isAccessibilitySize {
                 changeBackgroundButton
             }
-            let expands = profile.backgroundKey != nil
-            let layout = typeSize.isAccessibilitySize
-                ? AnyLayout(VStackLayout(alignment: .leading, spacing: Space.s3))
-                : AnyLayout(HStackLayout(spacing: Space.s3))
-            layout {
-                if isMe {
-                    HeaderPill("Close friends · \(model.closeFriends.count)", systemImage: "star.circle", expands: expands) { editingCloseFriends = true }
-                        .disabled(model.privateReason != nil)
-                    if model.backgroundStore != nil, profile.backgroundKey == nil {
-                        HeaderPill("Background", systemImage: "photo.on.rectangle") { editingBackground = true }
-                    }
-                    if model.settings.privateAccount {
-                        HeaderPill("Requests · \(model.followRequests.count)", systemImage: "person.crop.circle.badge.questionmark", expands: expands) { showingRequests = true }
-                    }
-                } else if profile.iFollow {
-                    HeaderPill("Following", systemImage: "checkmark", expands: expands) { confirmingUnfollow = true }.disabled(busy)
-                    messageButton(profile)
-                } else if profile.requested {
-                    HeaderPill("Requested", systemImage: "clock", expands: expands) { Task { await follow(false) } }.disabled(busy)
-                        .accessibilityHint("Takes back your request")
+            Group {
+                if typeSize.isAccessibilitySize {
+                    VStack(alignment: .leading, spacing: Space.s2) { profileActions(profile, expands: hasBackground) }
                 } else {
-                    HeaderPill(profile.privateAccount ? "Request to follow" : profile.followsMe ? "Follow back" : "Follow", isProminent: true, expands: expands) {
-                        Task { await follow(true) }
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: Space.s2) { profileActions(profile, expands: false) }
+                        VStack(alignment: .leading, spacing: Space.s2) { profileActions(profile, expands: hasBackground) }
                     }
-                    .disabled(busy)
-                    messageButton(profile)
                 }
             }
             .frame(maxWidth: .infinity, alignment: isMe ? .leading : .center)
             .padding(.top, Space.s1)
+        }
+    }
+
+    @ViewBuilder private func profileActions(_ profile: SocialProfile, expands: Bool) -> some View {
+        if isMe {
+            HeaderPill("Close friends · \(model.closeFriends.count)", systemImage: "star.circle", expands: expands) { editingCloseFriends = true }
+                .disabled(model.privateReason != nil)
+            if model.settings.privateAccount {
+                HeaderPill("Requests · \(model.followRequests.count)", systemImage: "person.crop.circle.badge.questionmark", expands: expands) { showingRequests = true }
+            }
+            if model.backgroundStore != nil, profile.backgroundKey == nil || backgroundFailed {
+                HeaderPill("Background", systemImage: "photo.on.rectangle", expands: expands) { editingBackground = true }
+            }
+        } else if profile.iFollow {
+            HeaderPill("Following", systemImage: "checkmark", expands: expands) { confirmingUnfollow = true }.disabled(busy)
+            messageButton(profile)
+        } else if profile.requested {
+            HeaderPill("Requested", systemImage: "clock", expands: expands) { Task { await follow(false) } }.disabled(busy)
+                .accessibilityHint("Takes back your request")
+        } else {
+            HeaderPill(profile.privateAccount ? "Request to follow" : profile.followsMe ? "Follow back" : "Follow",
+                       isProminent: true, expands: expands) { Task { await follow(true) } }
+                .disabled(busy)
+            messageButton(profile)
         }
     }
 
@@ -450,6 +474,7 @@ struct SocialProfileView: View {
             profile = try await model.profile(username)
             fetched = try await model.posts(by: username)
             postsLoaded = true
+            pagingFailed = false
             hasMore = model.hasMore(after: fetched)
             model.remember(fetched)
             problem = nil
@@ -469,11 +494,17 @@ struct SocialProfileView: View {
         guard hasMore, !loadingMore, let oldest = fetched.last?.feedDate else { return }
         loadingMore = true
         defer { loadingMore = false }
-        guard let page = try? await model.posts(by: username, before: oldest) else { return }
-        let shown = Set(fetched.map(\.id))
-        fetched += page.filter { !shown.contains($0.id) }
-        hasMore = model.hasMore(after: page)
-        model.remember(page)
+        do {
+            let page = try await model.posts(by: username, before: oldest)
+            guard fetched.last?.feedDate == oldest else { return }
+            let shown = Set(fetched.map(\.id))
+            fetched += page.filter { !shown.contains($0.id) }
+            hasMore = fetched.last?.feedDate != oldest && model.hasMore(after: page)
+            pagingFailed = false
+            model.remember(page)
+        } catch {
+            pagingFailed = true
+        }
     }
 
     private func follow(_ on: Bool) async {

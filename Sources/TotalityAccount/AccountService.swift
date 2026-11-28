@@ -70,9 +70,11 @@ public enum SignOutResult: Equatable, Sendable {
 public struct SupabaseAccountService: AccountService, ProfileBackgroundStore {
     let client: SupabaseClient
     private let deviceStore: any KeyStore
+    private let config: AccountConfig
 
     public init(config: AccountConfig, sessionStore: any KeyStore, deviceStore: any KeyStore) {
         self.deviceStore = deviceStore
+        self.config = config
         client = SupabaseClient(
             supabaseURL: config.url,
             supabaseKey: config.publishableKey,
@@ -273,8 +275,26 @@ public struct SupabaseAccountService: AccountService, ProfileBackgroundStore {
 
     public func backgroundPhoto(_ key: String) async throws -> Data {
         try await mapErrors {
-            let data = try await backgrounds.download(path: key)
-            guard data.count <= ProfileBackgroundPhoto.outputLimit else { throw AccountError.failed }
+            let parts = key.split(separator: "/", omittingEmptySubsequences: false)
+            guard parts.count == 2,
+                  let owner = UUID(uuidString: String(parts[0])),
+                  AvatarKey.isOwned(key, by: owner) else { throw AccountError.failed }
+
+            // The bucket's read policy is limited to an authenticated object download.
+            let base = config.url.appending(path: "storage/v1/object/authenticated/profile-backgrounds")
+            let url = base.appending(path: owner.uuidString.lowercased()).appending(path: String(parts[1]))
+            var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
+            request.setValue("Bearer \(try await accessToken())", forHTTPHeaderField: "Authorization")
+            request.setValue(config.publishableKey, forHTTPHeaderField: "apikey")
+            let (bytes, response) = try await URLSession.shared.bytes(for: request)
+            let limit = ProfileBackgroundPhoto.outputLimit
+            guard (response as? HTTPURLResponse)?.statusCode == 200,
+                  response.expectedContentLength <= Int64(limit) else { throw AccountError.failed }
+            var data = Data()
+            for try await byte in bytes {
+                guard data.count < limit else { throw AccountError.failed }
+                data.append(byte)
+            }
             return data
         }
     }
