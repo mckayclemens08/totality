@@ -146,14 +146,14 @@ struct EventDetailView: View {
             if occurrence != nil {
                 ToolbarItem(placement: .primaryAction) {
                     Button("Edit") { editing = true }
-                }
+                }.withoutSharedBackground()
                 ToolbarItem(placement: .destructiveAction) {
                     ToolbarIcon("Delete", systemImage: "trash.fill") { confirmingDelete = true }
                 }
             } else if google?.canEdit == true {
                 ToolbarItem(placement: .primaryAction) {
                     Button("Edit") { editingGoogle = true }
-                }
+                }.withoutSharedBackground()
                 ToolbarItem(placement: .destructiveAction) {
                     ToolbarIcon("Delete", systemImage: "trash.fill", isEnabled: !model.isSendingToGoogle) { confirmingGoogleDelete = true }
                 }

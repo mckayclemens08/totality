@@ -151,6 +151,8 @@ struct ChatView: View {
         .navigationTitle(chatTitle)
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(theme.bg.color, for: .navigationBar)
+        .toolbarBackground(.visible, for: .navigationBar)
         #endif
         .task {
             // Reply on the home square opens the chat ready to write.
@@ -368,15 +370,13 @@ struct ChatView: View {
     @ToolbarContentBuilder private var chatMenu: some ToolbarContent {
         if let startVoiceCall, !model.isGroup, model.otherPerson != nil, model.extraPeople.isEmpty {
             ToolbarItem(placement: .primaryAction) {
-                Button { startVoiceCall(model.chatID) } label: { Image(systemName: "phone") }
-                    .accessibilityLabel("Voice call")
-            }
+                ToolbarIcon("Voice call", systemImage: "phone") { startVoiceCall(model.chatID) }
+            }.withoutSharedBackground()
         }
         if let access = model.channelAccess, access.canInvite {
             ToolbarItem(placement: .primaryAction) {
-                Button { invitingToChannel = true } label: { Image(systemName: "person.badge.plus") }
-                    .accessibilityLabel("Invite followers")
-            }
+                ToolbarIcon("Invite followers", systemImage: "person.badge.plus") { invitingToChannel = true }
+            }.withoutSharedBackground()
         }
         if !model.isGroup, let person = model.otherPerson, MessagesPeople.handle(of: person) != nil {
             ToolbarItem(placement: .principal) {
@@ -414,19 +414,16 @@ struct ChatView: View {
             }
         }
         ToolbarItem(placement: .primaryAction) {
-            TimerChip(
-                setting: model.disappearing,
-                choose: { setting in
-                    if setting == .off {
-                        Task { await model.setDisappearing(.off) }
-                    } else if setting != model.disappearing {
-                        pendingSetting = setting
+            Menu {
+                Menu("Disappearing messages · \(model.disappearing.label)", systemImage: "timer") {
+                    disappearingChoices(model.disappearing) { setting in
+                        if setting == .off {
+                            Task { await model.setDisappearing(.off) }
+                        } else if setting != model.disappearing {
+                            pendingSetting = setting
+                        }
                     }
                 }
-            )
-        }
-        ToolbarItem(placement: .primaryAction) {
-            Menu {
                 if model.otherPerson != nil {
                     Button("Block \(MessagesUsername.display(model.otherPerson ?? ""))", systemImage: "hand.raised", role: .destructive) {
                         confirmingBlock = true
@@ -442,7 +439,7 @@ struct ChatView: View {
                 ToolbarGlyph(systemImage: "ellipsis")
             }
             .accessibilityLabel("Chat settings")
-        }
+        }.withoutSharedBackground()
     }
 
     private var camera: Bool {
@@ -556,7 +553,16 @@ struct ComposerBar<Attach: View, Field: View>: View {
     }
 }
 
-/// The chat's disappearing timer, always in the header: what it's set to, and one tap to change it.
+@ViewBuilder private func disappearingChoices(_ setting: Disappearing, choose: @escaping (Disappearing) -> Void) -> some View {
+    ForEach(Disappearing.allCases) { option in
+        Button { choose(option) } label: {
+            if option == setting { Label(option.label, systemImage: "checkmark") }
+            else { Text(option.label) }
+        }
+    }
+}
+
+/// The chat's disappearing timer in Chat Info, with its current setting.
 /// Changing it asks first (the sheet says what it does), except turning it off.
 struct TimerChip: View {
     let setting: Disappearing
@@ -567,17 +573,7 @@ struct TimerChip: View {
         let on = setting != .off
         Menu {
             Section("Disappearing messages") {
-                ForEach(Disappearing.allCases) { option in
-                    Button {
-                        choose(option)
-                    } label: {
-                        if option == setting {
-                            Label(option.label, systemImage: "checkmark")
-                        } else {
-                            Text(option.label)
-                        }
-                    }
-                }
+                disappearingChoices(setting, choose: choose)
             }
         } label: {
             HStack(spacing: Space.s1) {

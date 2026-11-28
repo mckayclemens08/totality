@@ -396,6 +396,42 @@ private final class VoiceTimelineListener: TimelineListener {
     }
 }
 
+struct VoiceCallsTile: View {
+    let calls: VoiceCalls
+    let chats: [ChatSummary]
+    let ready: Bool
+    let size: TileSize
+
+    var body: some View {
+        let theme = Theme.current
+        VStack(alignment: .leading, spacing: Space.s2) {
+            TileHeader("Calls", systemImage: "phone.fill", isTinted: true)
+            if let call = calls.call {
+                Spacer(minLength: 0)
+                PersonFace(photo: nil, name: call.chat.title, diameter: Space.s7)
+                Text(call.chat.title).font(Typeface.tileRow.weight(.semibold)).lineLimit(1)
+                Text(call.phase.rawValue).font(Typeface.tileDetail).foregroundStyle(theme.textSecondary.color).lineLimit(1)
+            } else if ready, !chats.isEmpty {
+                Spacer(minLength: 0)
+                HStack(spacing: Space.s2) {
+                    ForEach(chats.prefix(size == .small ? 2 : 4)) { chat in
+                        TileFace(photo: nil, name: chat.title, diameter: Space.s6)
+                    }
+                }
+            } else {
+                Spacer(minLength: 0)
+                Text(ready ? "No conversations yet" : "Connect Messages")
+                    .font(Typeface.tileDetail)
+                    .foregroundStyle(theme.textSecondary.color)
+            }
+            Spacer(minLength: 0)
+        }
+        .foregroundStyle(theme.textPrimary.color)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .tilePadding()
+    }
+}
+
 struct VoiceCallsHome: View {
     let calls: VoiceCalls
     let chats: [ChatSummary]
@@ -403,29 +439,45 @@ struct VoiceCallsHome: View {
     let close: () -> Void
 
     var body: some View {
+        let theme = Theme.current
         ScrollView {
-            VStack(alignment: .leading, spacing: Space.s4) {
+            LazyVStack(alignment: .leading, spacing: Space.s4) {
                 HStack {
                     HeaderButton("Back", systemImage: "chevron.left", action: close)
                     ScreenTitle("Calls")
                     Spacer()
                     AskTotalityButton(context: AIAskContext(id: "calls.home", module: .calls, title: "Calls"))
                 }
-                if let notice = calls.notice { Text(notice).font(Typeface.callout) }
-                if !ready || chats.isEmpty {
-                    Text(ready ? "Accept a one-to-one conversation in Messages to make a voice call." :
-                        "Connect Messages to make a voice call.")
-                        .font(Typeface.body)
-                        .foregroundStyle(Theme.current.textSecondary.color)
+                if let notice = calls.notice {
+                    Label(notice, systemImage: "info.circle")
+                        .font(Typeface.callout)
+                        .foregroundStyle(theme.textSecondary.color)
                 }
-                ForEach(chats) { chat in
-                    HStack {
-                        Text(chat.title).font(Typeface.body).lineLimit(1)
-                        Spacer()
-                        HeaderPill("Call \(chat.title)", systemImage: "phone", iconOnly: true) {
-                            Task { await calls.dial(chat) }
+                if !ready || chats.isEmpty {
+                    VStack(alignment: .leading, spacing: Space.s2) {
+                        Image(systemName: "phone").font(Typeface.title).foregroundStyle(theme.accent.color)
+                        Text(ready ? "No conversations yet" : "Connect Messages").font(Typeface.headline)
+                        Text(ready ? "Accept a one-to-one conversation in Messages to make a call."
+                             : "Sign in to Messages to make a voice call.")
+                            .font(Typeface.callout).foregroundStyle(theme.textSecondary.color)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(Space.s4)
+                    .itemCard()
+                } else {
+                    ForEach(chats) { chat in
+                        HStack(spacing: Space.s3) {
+                            PersonFace(photo: nil, name: chat.title, diameter: Space.s7)
+                            Text(chat.title).font(Typeface.headline).lineLimit(2)
+                            Spacer(minLength: 0)
+                            HeaderPill("Call \(chat.title)", systemImage: "phone", iconOnly: true) {
+                                Task { await calls.dial(chat) }
+                            }
+                            .disabled(calls.call != nil)
                         }
-                        .disabled(!ready || calls.call != nil)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(Space.s3)
+                        .itemCard()
                     }
                 }
             }
@@ -459,29 +511,64 @@ private struct VoiceCallSheet: View {
     let calls: VoiceCalls
 
     var body: some View {
+        let theme = Theme.current
         if let call = calls.call {
-            VStack(spacing: Space.s4) {
-                ScreenTitle(call.chat.title, subtitle: call.phase.rawValue)
-                if let notice = calls.notice { Text(notice).font(Typeface.callout) }
-                if call.phase == .incoming {
-                    HeaderPill("Answer", systemImage: "phone", isProminent: true) { Task { await calls.answer() } }
-                }
-                if call.phase == .connected {
-                    HStack {
-                        HeaderPill(calls.muted ? "Unmute" : "Mute", systemImage: calls.muted ? "mic.slash" : "mic") {
-                            calls.toggleMute()
+            ScrollView {
+                VStack(spacing: Space.s5) {
+                    PersonFace(photo: nil, name: call.chat.title, diameter: Space.s8 * 2)
+                        .accessibilityHidden(true)
+                    VStack(spacing: Space.s2) {
+                        Text(call.chat.title)
+                            .font(Typeface.title)
+                            .multilineTextAlignment(.center)
+                            .accessibilityAddTraits(.isHeader)
+                        Label(call.phase.rawValue, systemImage: call.phase == .connected ? "waveform" : "phone")
+                            .font(Typeface.callout)
+                            .foregroundStyle(theme.textSecondary.color)
+                    }
+                    if let notice = calls.notice { Text(notice).font(Typeface.callout) }
+                    if call.phase == .connected {
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: Space.s3) { audioControls }
+                            VStack(spacing: Space.s2) { audioControls }
                         }
-                        HeaderPill("Speaker", systemImage: calls.speaker ? "speaker.wave.2.fill" : "speaker.wave.2",
-                                   isProminent: calls.speaker) { calls.toggleSpeaker() }
+                    }
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: Space.s3) { callActions(incoming: call.phase == .incoming) }
+                        VStack(spacing: Space.s2) { callActions(incoming: call.phase == .incoming) }
                     }
                 }
-                HeaderPill(call.phase == .incoming ? "Decline" : "End call", systemImage: "phone.down") {
-                    Task { await calls.hangUp() }
-                }
+                .frame(maxWidth: .infinity)
+                .padding(Space.s6)
             }
-            .padding(Space.s4)
+            .foregroundStyle(theme.textPrimary.color)
+            .background { theme.bg.color.ignoresSafeArea() }
             .interactiveDismissDisabled()
         }
+    }
+
+    @ViewBuilder private var audioControls: some View {
+        HeaderPill(calls.muted ? "Unmute" : "Mute", systemImage: calls.muted ? "mic.slash" : "mic",
+                   isProminent: calls.muted) { calls.toggleMute() }
+        HeaderPill("Speaker", systemImage: calls.speaker ? "speaker.wave.2.fill" : "speaker.wave.2",
+                   isProminent: calls.speaker) { calls.toggleSpeaker() }
+    }
+
+    @ViewBuilder private func callActions(incoming: Bool) -> some View {
+        if incoming {
+            HeaderPill("Answer", systemImage: "phone.fill", isProminent: true) { Task { await calls.answer() } }
+        }
+        Button(role: .destructive) {
+            Task { await calls.hangUp() }
+        } label: {
+            Label(incoming ? "Decline" : "End call", systemImage: "phone.down.fill")
+                .font(Typeface.callout.weight(.semibold))
+                .foregroundStyle(Theme.current.danger.color)
+                .padding(.horizontal, Space.s4)
+                .frame(minHeight: Metric.headerButton)
+                .neumorphic(.subtle, in: Capsule())
+        }
+        .buttonStyle(SoftPress())
     }
 }
 #endif

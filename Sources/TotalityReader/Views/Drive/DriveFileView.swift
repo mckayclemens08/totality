@@ -77,7 +77,7 @@ struct DriveFileView: View {
                     } label: {
                         ToolbarGlyph(systemImage: "ellipsis").accessibilityLabel("Drive file actions")
                     }
-                }
+                }.withoutSharedBackground()
             }
         }
         .sheet(isPresented: $editing) {

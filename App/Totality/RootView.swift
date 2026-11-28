@@ -773,6 +773,10 @@ struct RootView: View {
         case .weather:
             guard let weather, weather.phase == .ready else { return nil }
             return AnyView(WeatherHomeTile(model: weather, size: size) { bringUp(.weather) })
+        #if os(iOS) && canImport(MatrixRustSDK) && canImport(WebRTC)
+        case .calls:
+            return AnyView(VoiceCallsTile(calls: voiceCalls, chats: voiceChats, ready: voiceService != nil, size: size))
+        #endif
         case .contacts:
             guard let contacts, contacts.phase == .ready else { return nil }
             return AnyView(ContactsHomeTile(model: contacts, size: size) { bringUp(.contacts) })

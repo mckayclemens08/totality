@@ -90,13 +90,15 @@ public struct ContactsHomeTile: View {
             .buttonStyle(SoftPress())
         } else {
             VStack(alignment: .leading, spacing: Space.s2) {
-                TileHeader("Contacts", systemImage: "person.crop.circle")
+                TileHeader("Contacts", systemImage: "person.crop.circle", isTinted: true)
                 Spacer(minLength: 0)
                 LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: Space.s2) {
                     ForEach(people) { card in
-                        Button { open(card) } label: { PersonFace(photo: card.photo, name: card.shownName, diameter: Space.s6 + Space.s2) }
-                            .buttonStyle(SoftPress())
-                            .accessibilityLabel(card.shownName)
+                        Button { open(card) } label: {
+                            PersonFace(photo: card.photo, name: card.shownName, diameter: Space.s6 + Space.s2)
+                        }
+                        .buttonStyle(SoftPress())
+                        .accessibilityLabel(card.shownName)
                     }
                 }
                 Spacer(minLength: 0)
@@ -108,29 +110,32 @@ public struct ContactsHomeTile: View {
 
     private var medium: some View {
         let theme = Theme.current
-        return HStack(alignment: .top, spacing: Space.s2) {
-            ForEach(people) { card in
-                VStack(spacing: Space.s1) {
-                    Button { open(card) } label: { PersonFace(photo: card.photo, name: card.shownName, diameter: Space.s7) }
-                        .buttonStyle(SoftPress())
-                        .accessibilityLabel(card.shownName)
-                    Text(card.shortName)
-                        .font(Typeface.tileLabel)
-                        .foregroundStyle(theme.textPrimary.color)
-                        .lineLimit(1)
-                    HStack(spacing: Space.s1) {
-                        if let handle = card.username, model.onMessage != nil {
-                            SmallAction("Message \(card.shortName)", systemImage: "message") { model.onMessage?(handle) }
-                        }
-                        if let phone = card.phoneNumbers.first {
-                            SmallAction("Call \(card.shortName)", systemImage: "phone") { call(phone) }
+        return VStack(alignment: .leading, spacing: Space.s2) {
+            TileHeader("Contacts", systemImage: "person.crop.circle", isTinted: true)
+            HStack(alignment: .top, spacing: Space.s2) {
+                ForEach(people) { card in
+                    VStack(spacing: Space.s1) {
+                        Button { open(card) } label: { PersonFace(photo: card.photo, name: card.shownName, diameter: Space.s6 + Space.s1) }
+                            .buttonStyle(SoftPress())
+                            .accessibilityLabel(card.shownName)
+                        Text(card.shortName)
+                            .font(Typeface.tileLabel)
+                            .foregroundStyle(theme.textPrimary.color)
+                            .lineLimit(1)
+                        HStack(spacing: Space.s1) {
+                            if let handle = card.username, model.onMessage != nil {
+                                SmallAction("Message \(card.shortName)", systemImage: "message") { model.onMessage?(handle) }
+                            }
+                            if let phone = card.phoneNumbers.first {
+                                SmallAction("Call \(card.shortName)", systemImage: "phone") { call(phone) }
+                            }
                         }
                     }
+                    .frame(maxWidth: .infinity)
                 }
-                .frame(maxWidth: .infinity)
             }
         }
-        .frame(maxHeight: .infinity)
+        .frame(maxHeight: .infinity, alignment: .topLeading)
     }
 
     // MARK: Large

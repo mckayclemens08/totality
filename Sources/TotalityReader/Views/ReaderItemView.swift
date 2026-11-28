@@ -45,6 +45,8 @@ struct ReaderItemView: View {
         }
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(Theme.current.bg.color, for: .navigationBar)
+        .toolbarBackground(.visible, for: .navigationBar)
         #endif
         .task(id: item.id) {
             // Listen pressed on the home tile for something that had to open first.
@@ -65,34 +67,32 @@ struct ReaderItemView: View {
                             date: item.updatedAt
                         ))
                     }
-                }
-            }
-            if model.taskMaker != nil {
-                ToolbarItem(placement: .secondaryAction) {
-                    Button("Add to Tasks", systemImage: "checkmark.circle") { model.addToTasks(item, quote: nil) }
-                }
+                }.withoutSharedBackground()
             }
             ToolbarItem(placement: .primaryAction) {
                 ToolbarIcon("Listen", systemImage: "headphones") {
                     Task { await model.startListening(to: item.id) }
                 }
-            }
+            }.withoutSharedBackground()
             ToolbarItem(placement: .primaryAction) {
-                ToolbarIcon("Add to Listen queue", systemImage: "text.badge.plus") {
-                    Task { await model.addToQueue(item.id) }
-                }
-            }
-            if isBook {
-                ToolbarItem(placement: .primaryAction) {
-                    Menu {
-                        Toggle("Plain text", isOn: $plainText)
-                        Toggle("Scroll instead of pages", isOn: $scrolls)
-                            .disabled(plainText)
-                    } label: {
-                        ToolbarGlyph(systemImage: "textformat").accessibilityLabel("Reading options")
+                Menu {
+                    Button("Add to Listen queue", systemImage: "text.badge.plus") {
+                        Task { await model.addToQueue(item.id) }
                     }
+                    if model.taskMaker != nil {
+                        Button("Add to Tasks", systemImage: "checkmark.circle") { model.addToTasks(item, quote: nil) }
+                    }
+                    if isBook {
+                        Section("Reading options") {
+                            Toggle("Plain text", isOn: $plainText)
+                            Toggle("Scroll instead of pages", isOn: $scrolls).disabled(plainText)
+                        }
+                    }
+                } label: {
+                    ToolbarGlyph(systemImage: "ellipsis")
                 }
-            }
+                .accessibilityLabel("More reading actions")
+            }.withoutSharedBackground()
         }
     }
 }
@@ -209,7 +209,7 @@ private struct FileReader: View {
                     } label: {
                         ToolbarGlyph(systemImage: "list.bullet").accessibilityLabel("Chapters")
                     }
-                }
+                }.withoutSharedBackground()
             }
         }
         .task(id: item.id) {

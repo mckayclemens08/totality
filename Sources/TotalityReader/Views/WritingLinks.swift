@@ -534,7 +534,7 @@ private struct VersionView: View {
             ToolbarItem(placement: .primaryAction) {
                 Button("Restore") { confirming = true }
                     .disabled(text == nil || restoring)
-            }
+            }.withoutSharedBackground()
         }
         .confirmationDialog("Restore this version?", isPresented: $confirming, titleVisibility: .visible) {
             Button("Restore") {

@@ -1,7 +1,6 @@
 import SwiftUI
 
-/// The look of every toolbar icon: a filled dark-grey glyph on a small raised disc. The owner chose it on
-/// 2026-11-10 over thin outlined accent icons. Use it as a menu's label too, so menus match buttons.
+/// A compact toolbar control. Use this for menu labels so they match neighboring buttons.
 public struct ToolbarGlyph: View {
     /// Big enough to hit, small enough that a row of them stays a row.
     public static let diameter: CGFloat = Space.s6 + Space.s1
@@ -23,7 +22,9 @@ public struct ToolbarGlyph: View {
             .font(Typeface.callout.weight(.semibold))
             .foregroundStyle(isEnabled ? theme.textSecondary.color : theme.textTertiary.color)
             .frame(width: Self.diameter, height: Self.diameter)
-            .neumorphic(isEnabled ? .subtle : .flat, in: Circle())
+            .background(theme.surface.color, in: Circle())
+            .shadow(color: isEnabled ? theme.shadowDark.color : .clear, radius: Elevation.subtle.offset,
+                    y: Elevation.subtle.offset)
             .contentShape(Circle())
     }
 }
@@ -49,5 +50,17 @@ public struct ToolbarIcon: View {
         .buttonStyle(.plain)
         .disabled(!isEnabled)
         .accessibilityLabel(title)
+    }
+}
+
+public extension ToolbarContent {
+    /// Totality draws the action itself. Keep it out of the system's shared glass group.
+    @ToolbarContentBuilder
+    func withoutSharedBackground() -> some ToolbarContent {
+        if #available(iOS 26, macOS 26, *) {
+            sharedBackgroundVisibility(.hidden)
+        } else {
+            self
+        }
     }
 }

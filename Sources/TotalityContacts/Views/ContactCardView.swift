@@ -62,7 +62,7 @@ struct ContactCardView: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Done", action: onClose) }
                 if let card = model.card(id), !card.isDeleted {
-                    ToolbarItem(placement: .primaryAction) { menu(card) }
+                    ToolbarItem(placement: .primaryAction) { menu(card) }.withoutSharedBackground()
                     ToolbarItem(placement: .confirmationAction) { Button("Edit") { editing = true } }
                 }
             }

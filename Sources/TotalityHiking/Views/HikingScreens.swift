@@ -270,7 +270,7 @@ struct HikeDetailView: View {
                         Image(systemName: "ellipsis.circle")
                     }
                     .accessibilityLabel("More")
-                }
+                }.withoutSharedBackground()
             }
             .sheet(isPresented: $exporting) {
                 GPXExportView(model: model, hike: current) { exporting = false }
