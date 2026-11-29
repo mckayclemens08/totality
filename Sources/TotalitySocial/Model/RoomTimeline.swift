@@ -328,7 +328,20 @@ public final class PrivatePosts {
                          date: Date) async throws -> (id: UUID, room: String) {
         let room = try await ownRoom(audience)
         let id = UUID()
-        try await rooms.post(RoomMessage.post(id: id, title: title, body: body, tags: tags, date: date, media: media).encoded, to: room)
+        let message = RoomMessage.post(id: id, title: title, body: body, tags: tags, date: date, media: media).encoded
+        do {
+            try await rooms.post(message, to: room)
+        } catch SharedRoomError.deliveryUnknown {
+            guard !Task.isCancelled, let me = timelines[room]?.owner,
+                  let history = try? await rooms.history(of: room), history.isEncrypted
+            else { throw SharedRoomError.deliveryUnknown }
+            let confirmed = history.events.contains {
+                guard case .post(let eventID, let sender, _, let body) = $0 else { return false }
+                // Matrix event IDs begin with $, unlike a local echo’s transaction ID.
+                return eventID.hasPrefix("$") && sender == me && body == message
+            }
+            guard confirmed else { throw SharedRoomError.deliveryUnknown }
+        }
         return (id, room)
     }
 
