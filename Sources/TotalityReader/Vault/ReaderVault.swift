@@ -7,7 +7,8 @@ public struct ReaderListing: Sendable, Equatable {
     /// When this device last opened each item or folder.
     public let opened: [UUID: Date]
     /// Items whose metadata would not decrypt. The UI says so instead of hiding them.
-    public let unreadable: Int
+    let unreadableIDs: Set<UUID>
+    public var unreadable: Int { unreadableIDs.count }
 }
 
 public struct ReaderSearchHit: Sendable, Equatable, Identifiable {
@@ -184,25 +185,25 @@ public actor ReaderVault {
     }
 
     public func list() throws -> ReaderListing {
-        let (all, unreadable) = try everything()
+        let (all, unreadableIDs) = try everything()
         // The journal has a page of its own and never mixes with the library.
         let sorted = all.filter { $0.kind != .journal }.sorted { $0.updatedAt > $1.updatedAt }
         return ReaderListing(
             items: sorted.filter { $0.kind != .folder }, folders: sorted.filter { $0.kind == .folder },
-            opened: try openedDates(), unreadable: unreadable
+            opened: try openedDates(), unreadableIDs: unreadableIDs
         )
     }
 
-    /// Every item that opens, the journal's too, and how many didn't.
-    private func everything() throws -> ([ReaderItem], Int) {
+    /// Every item that opens, the journal's too, and the IDs that did not open.
+    private func everything() throws -> ([ReaderItem], Set<UUID>) {
         var items: [ReaderItem] = []
-        var unreadable = 0
+        var unreadable = Set<UUID>()
         for name in try store.names() where name.hasSuffix(".meta") {
             guard let id = UUID(uuidString: String(name.dropLast(".meta".count))) else { continue }
             do {
                 items.append(try item(id))
             } catch is CryptoError, is DecodingError {
-                unreadable += 1
+                unreadable.insert(id)
             }
         }
         return (items, unreadable)

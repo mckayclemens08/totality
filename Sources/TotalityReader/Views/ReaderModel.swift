@@ -165,7 +165,10 @@ public final class ReaderModel {
             let listing = try await vault.list()
             let loadedTrash = try await vault.trashed()
             let wasTrashed = Set(trash.map(\.item.id))
-            library = ReaderLibrary(items: listing.items, folders: listing.folders, opened: listing.opened)
+            let retainedItems = library.items.filter { listing.unreadableIDs.contains($0.id) }
+            let retainedFolders = library.folders.filter { listing.unreadableIDs.contains($0.id) }
+            let items = listing.items + retainedItems
+            library = ReaderLibrary(items: items, folders: listing.folders + retainedFolders, opened: listing.opened)
             if let id = prepared?.id, !listing.items.contains(where: { $0.id == id }) { forgetPrepared(id) }
             trash = loadedTrash
             unreadable = listing.unreadable
