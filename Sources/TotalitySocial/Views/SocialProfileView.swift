@@ -335,7 +335,7 @@ struct SocialProfileView: View {
             .padding(.vertical, Space.s2)
             if hasBackground && backgroundFailed {
                 HStack {
-                    Text("Background didn’t load").font(Typeface.caption)
+                    Text("Couldn’t load cover photo").font(Typeface.caption)
                         .foregroundStyle(ProfileBackgroundStyle.ink.color)
                     HeaderPill("Try again") { backgroundRetry += 1 }
                 }
@@ -387,9 +387,9 @@ struct SocialProfileView: View {
     private func identity(_ profile: SocialProfile) -> some View {
         let theme = Theme.current
         return VStack(alignment: .leading, spacing: Space.s1) {
-            Text(profile.name).font(Typeface.title)
+            Text(profile.name).font(Typeface.display)
                 .foregroundStyle(!showsBackground ? theme.textPrimary.color : ProfileBackgroundStyle.ink.color)
-            Text(Handle.display(profile.username)).font(Typeface.callout)
+            Text(Handle.display(profile.username)).font(Typeface.caption)
                 .foregroundStyle(!showsBackground ? theme.textSecondary.color : ProfileBackgroundStyle.secondaryInk.color)
             if profile.followsMe && !isMe {
                 Text(profile.iFollow ? "Friends" : "Follows you").font(Typeface.micro)
