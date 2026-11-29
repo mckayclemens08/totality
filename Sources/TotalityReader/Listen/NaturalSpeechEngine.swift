@@ -196,12 +196,14 @@ final class NaturalSpeechEngine: SpeechEngine {
                 self?.failed(text, notice: "Michael's voice didn't load, so this is the system voice.", turn: current)
                 return
             }
+            guard !Task.isCancelled else { return }
             self?.isReady = true
             let interval = Self.timing.beginInterval("Reader sentence audio preparation")
             defer { Self.timing.endInterval("Reader sentence audio preparation", interval) }
             do {
                 if let split {
                     let opening = try await synthesizer.speech(for: split.opening)
+                    guard !Task.isCancelled else { return }
                     // Only now, so the rest can't hold up the opening.
                     let rest = Rest(
                         text: split.rest, shift: split.shift, speed: speed,
