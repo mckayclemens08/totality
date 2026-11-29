@@ -144,6 +144,18 @@ import TotalityCore
         #expect(model.following.count == 1)
     }
 
+    @Test func acknowledgedPostOpensBeforeRefreshingFollowing() async throws {
+        let world = FakeSocialWorld()
+        let model = SocialModel(server: world.person("maya"))
+        await model.load()
+
+        let receipt = try #require(await model.submitPost(.everyone, title: "Tram", body: "Leaving at noon.", attachments: []))
+
+        #expect(model.post(receipt.id)?.body == "Leaving at noon.")
+        #expect(world.posts[receipt.id]?.post.id == receipt.id)
+        #expect(model.following.isEmpty)
+    }
+
     @Test func anEmptyPostIsCaughtOnTheDevice() async {
         let world = FakeSocialWorld()
         let model = SocialModel(server: world.person("maya"))

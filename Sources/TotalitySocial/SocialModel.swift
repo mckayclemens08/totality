@@ -308,15 +308,15 @@ public final class SocialModel {
 
     /// Returns the acknowledged post so the composer can open it immediately.
     func submitPost(_ audience: Audience, title: String, body: String, attachments: [Attachment]) async -> SocialPost? {
-        guard let me else {
-            notice = "Sign in again to post."
-            return nil
-        }
         let date = Date()
         let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanBody = body.trimmingCharacters(in: .whitespacesAndNewlines)
         if let problem = PostLimits.problem(title: cleanTitle, body: cleanBody, hasMedia: !attachments.isEmpty) {
             notice = problem
+            return nil
+        }
+        guard let me else {
+            notice = "Sign in again to post."
             return nil
         }
         let tags = PostTags.find(in: cleanTitle + " " + cleanBody)
