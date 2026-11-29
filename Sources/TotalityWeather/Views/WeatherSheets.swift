@@ -381,6 +381,32 @@ struct PlacesMapSheet: View {
                 Text("The map isn't available here.")
                 #endif
             }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if pins.isEmpty {
+                    Text("Add a place or turn on your current location to see a forecast on the map.")
+                        .font(Typeface.callout)
+                        .foregroundStyle(theme.textSecondary.color)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(Space.s4)
+                        .background(theme.bg.color)
+                } else {
+                    Menu {
+                        ForEach(pins) { pin in
+                            Button("\(pin.name) · \(pin.label)") {
+                                model.selected = pin.key
+                                onDone()
+                            }
+                        }
+                    } label: {
+                        Label("Choose a forecast", systemImage: "list.bullet")
+                            .font(Typeface.callout.weight(.semibold))
+                            .foregroundStyle(theme.textPrimary.color)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(Space.s4)
+                            .background(theme.bg.color)
+                    }
+                }
+            }
             .navigationTitle("Map")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)

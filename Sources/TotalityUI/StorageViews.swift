@@ -13,12 +13,12 @@ public struct StorageSection: View {
     public var body: some View {
         let theme = Theme.current
         VStack(alignment: .leading, spacing: Space.s4) {
-            Text("Storage")
+            Text("Cloud storage")
                 .font(Typeface.headline)
                 .foregroundStyle(theme.textPrimary.color)
-            StorageBar(title: "Photos and files", meter: model.sealed)
+            StorageBar(title: "Photos and files quota", meter: model.sealed)
             if let mailbox = model.mailbox {
-                StorageBar(title: "Mailbox", meter: mailbox)
+                StorageBar(title: "Mailbox quota", meter: mailbox)
             }
             if !model.parts.isEmpty {
                 StorageBreakdown(parts: model.parts)
@@ -134,6 +134,9 @@ struct StorageBreakdown: View {
     var body: some View {
         let theme = Theme.current
         VStack(alignment: .leading, spacing: Space.s2) {
+            Text("On this device")
+                .font(Typeface.headline)
+                .foregroundStyle(theme.textPrimary.color)
             ForEach(parts) { part in
                 HStack {
                     Text(part.name)
@@ -146,7 +149,7 @@ struct StorageBreakdown: View {
                         .foregroundStyle(theme.textSecondary.color)
                 }
             }
-            Text("On this device's count. The server holds everything sealed, so it can't tell what's what.")
+            Text("Removing downloaded files or mail frees space on this device. Cloud quotas are shown separately above.")
                 .font(Typeface.caption)
                 .foregroundStyle(theme.textSecondary.color)
                 .fixedSize(horizontal: false, vertical: true)
