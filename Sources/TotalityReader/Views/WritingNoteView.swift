@@ -316,7 +316,6 @@ struct NoteEditor: View {
         .onChange(of: saved != nil) {
             if saved != nil && model.requestedArticleEditor == item.id {
                 model.requestedArticleEditor = nil
-                articleDraft = item.article
                 showsArticle = true
             }
         }
@@ -351,7 +350,6 @@ struct NoteEditor: View {
                         Task {
                             await editor.flush()
                             await save()
-                            if articleDraft == nil { articleDraft = item.article }
                             showsArticle = true
                         }
                     }
@@ -360,6 +358,12 @@ struct NoteEditor: View {
                 }
                 .padding(.horizontal, Space.s4)
                 .padding(.top, Space.s2)
+            }
+            if articleDraft != nil {
+                Label("Article draft", systemImage: "newspaper")
+                    .font(Typeface.caption.weight(.semibold))
+                    .foregroundStyle(theme.textSecondary.color)
+                    .padding(.horizontal, Space.s4)
             }
             TextField("Title", text: $title)
                 .font(Typeface.title)
@@ -439,6 +443,7 @@ struct NoteEditor: View {
             let opened = try await model.loadMarkdown(item.id)
             editor.load(opened.text, settings: settings.wrappedValue, docs: model.docTitles)
             title = opened.item.title
+            articleDraft = opened.item.article
             docTarget = opened.item.wordTarget
             keptOriginal = opened.item.keptOriginalID
             saved = Draft(title: opened.item.title, revision: editor.revision)
