@@ -109,7 +109,11 @@ final class NaturalSpeechEngine: SpeechEngine {
         guard !isReady else { return nil }
         if let loading { return loading }
         let synthesizer = self.synthesizer
-        let task = Task { try await synthesizer.prepare() }
+        let task = Task {
+            let interval = Self.timing.beginInterval("Reader voice initialization")
+            defer { Self.timing.endInterval("Reader voice initialization", interval) }
+            try await synthesizer.prepare()
+        }
         loading = task
         if warmUpsLeft == nil { warmUpsLeft = synthesizer.warmUpLines }
         Task { [weak self] in
@@ -193,6 +197,8 @@ final class NaturalSpeechEngine: SpeechEngine {
                 return
             }
             self?.isReady = true
+            let interval = Self.timing.beginInterval("Reader sentence audio preparation")
+            defer { Self.timing.endInterval("Reader sentence audio preparation", interval) }
             do {
                 if let split {
                     let opening = try await synthesizer.speech(for: split.opening)

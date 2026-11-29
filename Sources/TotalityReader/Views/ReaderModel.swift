@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import os
 import TotalityCore
 
 /// What the Reader screens show. All work happens in the vault.
@@ -11,6 +12,7 @@ public final class ReaderModel {
     }
 
     private static let glanceTitles = 5
+    private static let playbackTiming = OSSignposter(subsystem: "app.totality", category: "Playback")
 
     public private(set) var phase = Phase.loading
     public private(set) var library = ReaderLibrary()
@@ -614,6 +616,8 @@ public final class ReaderModel {
         if prepared?.id != id || prepared?.readHeadings != readHeadings {
             let vault = self.vault
             prepared = (id, readHeadings, Task {
+                let interval = Self.playbackTiming.beginInterval("Reader book preparation")
+                defer { Self.playbackTiming.endInterval("Reader book preparation", interval) }
                 do {
                     let text = try await vault.text(of: id)
                     let mime = try await vault.item(id).mime
