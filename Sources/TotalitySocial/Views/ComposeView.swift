@@ -287,7 +287,7 @@ struct ComposeView: View {
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
             HStack(spacing: Space.s5) {
-                RoundIcon("arrow.counterclockwise", label: "Start over") { capture.discard() }
+                RoundIcon("arrow.counterclockwise", label: "Discard recording") { capture.discard() }
                     .disabled(capture.clip == nil && !recording)
                 Button {
                     if recording { capture.stop() } else { Task { await capture.start() } }
@@ -362,11 +362,21 @@ private struct ListenBack: View {
     @State private var player = ClipPlayer()
 
     var body: some View {
-        RoundIcon(player.playing ? "pause.fill" : "play.fill", label: player.playing ? "Pause" : "Listen back") {
-            if let clip { player.toggle(clip.data) }
+        VStack(spacing: Space.s1) {
+            RoundIcon(player.playing ? "pause.fill" : "play.fill", label: player.playing ? "Pause preview" : "Play preview") {
+                if let clip { player.toggle(clip.data) }
+            }
+            .disabled(clip == nil)
+            if let problem = player.problem {
+                Text(problem).font(Typeface.micro).foregroundStyle(Theme.current.danger.color)
+            } else if player.length > 0 {
+                Text("\(ClipTime.text(player.position)) / \(ClipTime.text(player.length))")
+                    .font(Typeface.micro.monospacedDigit())
+                    .foregroundStyle(Theme.current.textSecondary.color)
+            }
         }
-        .disabled(clip == nil)
         .onChange(of: clip?.id) { player.stop() }
+        .onDisappear { player.stop() }
     }
 }
 
