@@ -25,6 +25,11 @@ public struct MusicHomeView: View {
     @State private var newPlaylistName = ""
     @State private var pendingTrackForPlaylist: MusicTrack?
     @State private var selectedPlaylist: MusicPlaylist?
+    @State private var submittedSpotifySearch: String?
+    @State private var spotifySearchAttempt = 0
+    @State private var spotifySearchResults: [MusicTrack] = []
+    @State private var spotifySearchError: String?
+    @State private var loadingSpotifySearch = false
     @State private var selectedSpotifyPlaylist: SpotifyPlaylist?
     @State private var spotifyPlaylists: [SpotifyPlaylist] = []
     @State private var spotifyPlaylistIssue: String?
@@ -197,6 +202,11 @@ public struct MusicHomeView: View {
             }
         }
 
+        if model.selectedSourceFilter == nil || model.selectedSourceFilter == .spotify,
+           model.connections.contains(where: { $0.provider == .spotify && $0.isConnected }) {
+            spotifySearchContent(theme: theme)
+        }
+
         if model.isImporting || model.isSyncing {
             HStack(spacing: Space.s3) {
                 ProgressView()
@@ -238,6 +248,72 @@ public struct MusicHomeView: View {
                 }
             }
         }
+    }
+
+    @ViewBuilder
+    private func spotifySearchContent(theme: Theme) -> some View {
+        let query = model.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !query.isEmpty {
+            VStack(alignment: .leading, spacing: Space.s2) {
+                HeaderPill("Search Spotify", systemImage: "magnifyingglass") {
+                    submittedSpotifySearch = query
+                    spotifySearchAttempt += 1
+                }
+                .disabled(loadingSpotifySearch && submittedSpotifySearch == query)
+                if submittedSpotifySearch == query {
+                    if loadingSpotifySearch {
+                        ProgressView()
+                    } else if let spotifySearchError {
+                        Text(spotifySearchError).foregroundStyle(theme.textSecondary.color)
+                    } else if spotifySearchResults.isEmpty {
+                        Text("No Spotify tracks found.").foregroundStyle(theme.textSecondary.color)
+                    }
+                    ForEach(spotifySearchResults) { track in
+                        Button {
+                            Task { await model.play(track, in: spotifySearchResults) }
+                        } label: {
+                            HStack(spacing: Space.s2) {
+                                Image(systemName: "play.circle")
+                                    .foregroundStyle(theme.accent.color)
+                                VStack(alignment: .leading, spacing: Space.s1) {
+                                    Text(track.title).font(Typeface.headline)
+                                    Text(track.subtitle).font(Typeface.caption)
+                                        .foregroundStyle(theme.textSecondary.color)
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .itemCard()
+                        }
+                        .buttonStyle(SoftPress())
+                    }
+                }
+            }
+            .task(id: spotifySearchAttempt) {
+                guard let submittedSpotifySearch, submittedSpotifySearch == query else { return }
+                await loadSpotifySearch(query)
+            }
+            .onChange(of: query) {
+                submittedSpotifySearch = nil
+                spotifySearchResults = []
+                spotifySearchError = nil
+                loadingSpotifySearch = false
+            }
+        }
+    }
+
+    private func loadSpotifySearch(_ query: String) async {
+        loadingSpotifySearch = true
+        spotifySearchError = nil
+        spotifySearchResults = []
+        do {
+            let results = try await model.providers.searchSpotifyTracks(query)
+            guard !Task.isCancelled, submittedSpotifySearch == query else { return }
+            spotifySearchResults = results
+        } catch {
+            guard !Task.isCancelled, submittedSpotifySearch == query else { return }
+            spotifySearchError = error.localizedDescription
+        }
+        loadingSpotifySearch = false
     }
 
     private func trackRow(_ track: MusicTrack, theme: Theme) -> some View {

@@ -231,6 +231,28 @@ public struct MusicProviderManager: Sendable {
         }
     }
 
+    func searchSpotifyTracks(_ query: String) async throws -> [MusicTrack] {
+        let token = try await spotifyPlaybackToken()
+        var components = URLComponents(string: "https://api.spotify.com/v1/search")!
+        components.queryItems = [
+            URLQueryItem(name: "q", value: query),
+            URLQueryItem(name: "type", value: "track"),
+            URLQueryItem(name: "limit", value: "10"),
+        ]
+        // Spotify expects form-style query decoding, so a literal plus must stay escaped.
+        components.percentEncodedQuery = components.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+        var request = URLRequest(url: components.url!)
+        request.setValue("Bearer \(token.accessToken)", forHTTPHeaderField: "Authorization")
+        let (data, response) = try await spotifyRequest(request)
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let tracks = json["tracks"] as? [String: Any],
+              let items = tracks["items"] as? [[String: Any]] else {
+            throw MusicProviderError.apiError("Spotify search is unavailable right now.")
+        }
+        return items.compactMap(spotifyTrack)
+    }
+
     public func fetchSpotifyPlaylists() async throws -> [SpotifyPlaylist] {
         try await spotifyCollection(path: "me/playlists") { item in
             guard let id = item["id"] as? String, let name = item["name"] as? String else { return nil }

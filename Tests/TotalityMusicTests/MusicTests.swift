@@ -184,6 +184,12 @@ struct MusicTests {
                 }
             case "/v1/playlists/First/items":
                 json = #"{"items":[{"item":{"uri":"spotify:track:one","name":"One"}},{"track":{"uri":"spotify:track:two","name":"Two"}}],"next":null}"#
+            case "/v1/search":
+                #expect(url.absoluteString.contains("%2B"))
+                #expect(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ==
+                        [URLQueryItem(name: "q", value: "AC+DC"), URLQueryItem(name: "type", value: "track"),
+                         URLQueryItem(name: "limit", value: "10")])
+                json = #"{"tracks":{"items":[{"uri":"spotify:track:found","name":"Found"}]}}"#
             case "/v1/me/player/play":
                 #expect(request.httpMethod == "PUT")
                 #expect(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ==
@@ -207,6 +213,8 @@ struct MusicTests {
         let tracks = try await provider.fetchSpotifyPlaylistTracks(first)
         #expect(tracks.map(\.title) == ["One", "Two"])
         try await provider.startSpotifyPlayback(uris: tracks.map(\.sourceID), deviceID: "embedded-device")
+        let matches = try await provider.searchSpotifyTracks("AC+DC")
+        #expect(matches.map(\.sourceID) == ["spotify:track:found"])
     }
 
     @Test func legacyOpenSubsonicTrackLooksUpAndDecodesCoverArt() async throws {
