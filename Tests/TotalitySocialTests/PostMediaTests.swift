@@ -163,6 +163,20 @@ func path() -> String { folder + "/" + UUID().uuidString.lowercased() }
         #expect(maya.notice != nil)
     }
 
+    @Test func aMissingReceiptKeepsThePublishedAttachments() async throws {
+        world.omitPublicPostReceipt = true
+        let maya = SocialModel(server: world.person("maya"))
+        await maya.load()
+        let photo = try Attachment.photo(sampleJPEG(width: 400, height: 300))
+
+        #expect(await maya.submitPost(.everyone, title: "", body: "Trailhead", attachments: [photo]) == nil)
+
+        let post = try #require(world.posts.values.first?.post)
+        let attached = try #require(post.photos.first)
+        #expect(world.files[attached.path] == photo.data)
+        #expect(maya.notice == SocialError.missingPostReceipt.message)
+    }
+
     @Test func deletingAPostRemovesItsFiles() async throws {
         let maya = SocialModel(server: world.person("maya"))
         await maya.load()
