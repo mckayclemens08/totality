@@ -134,9 +134,7 @@ struct DayTimelineView: View {
     private func hourName(_ hour: Int) -> String {
         let day = model.selectedDay.start(in: model.display)
         guard let date = model.display.date(bySettingHour: hour, minute: 0, second: 0, of: day) else { return "" }
-        var style = Date.FormatStyle.dateTime.hour()
-        style.timeZone = model.display.timeZone
-        return date.formatted(style)
+        return model.written(date, .dateTime.hour())
     }
 }
 
@@ -206,7 +204,7 @@ private struct DayColumn: View {
                             }
                             .offset(y: position(TimelineLayout.minute(of: context.date, on: day, in: model.display)))
                             .accessibilityLabel("Current time")
-                            .accessibilityValue(context.date.formatted(.dateTime.hour().minute()))
+                            .accessibilityValue(model.written(context.date, .dateTime.hour().minute()))
                     }
                     .allowsHitTesting(false)
                 }
