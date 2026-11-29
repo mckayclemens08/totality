@@ -231,7 +231,7 @@ public struct WebHomeView: View {
         )
     }
 
-    private static let prompt = "Search or enter address"
+    private static let prompt = "Search or enter a URL"
 
     private var addressBar: some View {
         let theme = Theme.current
@@ -252,6 +252,12 @@ public struct WebHomeView: View {
                         .font(Typeface.caption)
                         .foregroundStyle(theme.textSecondary.color)
                         .accessibilityLabel("Not secure")
+                }
+                if page == nil && !tab.isPrivate {
+                    Image(systemName: "magnifyingglass")
+                        .font(Typeface.callout)
+                        .foregroundStyle(theme.textSecondary.color)
+                        .accessibilityHidden(true)
                 }
                 TextField(Self.prompt, text: $typed)
                     .font(Typeface.body)
@@ -298,7 +304,9 @@ public struct WebHomeView: View {
                     .accessibilityLabel(page.isLoading ? "Stop" : "Reload")
                 }
             }
-            .raisedField()
+            .padding(.horizontal, Space.s3)
+            .frame(minHeight: 44)
+            .background(theme.surface.color, in: .rect(cornerRadius: Radius.sm))
             AskTotalityButton(context: currentAskContext)
         }
         .padding(.horizontal, Space.s3)
