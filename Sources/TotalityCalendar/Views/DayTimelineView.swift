@@ -196,8 +196,17 @@ private struct DayColumn: View {
                         Rectangle()
                             .fill(theme.accent.color)
                             .frame(height: Space.hairline * 2)
+                            .overlay(alignment: .leading) {
+                                Text("Now")
+                                    .font(Typeface.micro.weight(.semibold))
+                                    .foregroundStyle(theme.textPrimary.color)
+                                    .padding(.horizontal, Space.s1)
+                                    .padding(.vertical, Space.s1 / 2)
+                                    .background(theme.bg.color, in: Capsule())
+                            }
                             .offset(y: position(TimelineLayout.minute(of: context.date, on: day, in: model.display)))
-                            .accessibilityHidden(true)
+                            .accessibilityLabel("Current time")
+                            .accessibilityValue(context.date.formatted(.dateTime.hour().minute()))
                     }
                     .allowsHitTesting(false)
                 }
