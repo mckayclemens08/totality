@@ -1,4 +1,5 @@
 import SwiftUI
+import TotalityCore
 import TotalityUI
 
 /// Sign in or create an account with a username and password, and the private Account page once you have.
@@ -6,12 +7,17 @@ import TotalityUI
 public struct AccountView: View {
     private let model: AccountModel
     private let activity: AccountActivity?
+    private let onOpenActivity: ((ModuleID) -> Void)?
     private let onClose: () -> Void
     @State private var creating = false
 
-    public init(model: AccountModel, activity: AccountActivity? = nil, onClose: @escaping () -> Void) {
+    public init(
+        model: AccountModel, activity: AccountActivity? = nil,
+        onOpenActivity: ((ModuleID) -> Void)? = nil, onClose: @escaping () -> Void
+    ) {
         self.model = model
         self.activity = activity
+        self.onOpenActivity = onOpenActivity
         self.onClose = onClose
     }
 
@@ -91,7 +97,7 @@ public struct AccountView: View {
             }
             SignInForm(model: model, creating: $creating)
         case .signedIn:
-            AccountPage(model: model, activity: activity)
+            AccountPage(model: model, activity: activity, onOpenActivity: onOpenActivity)
         }
     }
 }

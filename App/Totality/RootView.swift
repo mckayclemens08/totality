@@ -98,6 +98,7 @@ struct RootView: View {
     @State private var account: AccountModel?
     @State private var activity = AccountActivity()
     @State private var showingAccount = false
+    @State private var moduleAfterAccount: ModuleID?
     @State private var showingSearch = false
     /// Someone's profile, opened from their link.
     @State private var linkedProfile: LinkedProfile?
@@ -711,9 +712,16 @@ struct RootView: View {
             Binding(get: { isTop && value.wrappedValue }, set: { value.wrappedValue = $0 })
         }
         return content
-            .sheet(isPresented: gate($showingAccount)) {
+            .sheet(isPresented: gate($showingAccount), onDismiss: {
+                guard let module = moduleAfterAccount else { return }
+                moduleAfterAccount = nil
+                bringUp(module)
+            }) {
                 if let account {
-                    AccountView(model: account, activity: activity) { showingAccount = false }
+                    AccountView(model: account, activity: activity, onOpenActivity: { module in
+                        moduleAfterAccount = module
+                        showingAccount = false
+                    }) { showingAccount = false }
                 } else {
                     ModuleMessage(
                         systemImage: "person.crop.circle.badge.exclamationmark",

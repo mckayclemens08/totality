@@ -10,6 +10,7 @@ import TotalityUI
 struct AccountPage: View {
     let model: AccountModel
     let activity: AccountActivity?
+    let onOpenActivity: ((ModuleID) -> Void)?
 
     var body: some View {
         let theme = Theme.current
@@ -23,8 +24,8 @@ struct AccountPage: View {
                 .buttonStyle(SoftPress())
 
             if let activity {
-                AccountActivityCard(activity: activity, metric: .reading)
-                AccountActivityCard(activity: activity, metric: .music)
+                AccountActivityCard(activity: activity, metric: .reading, onOpenActivity: onOpenActivity)
+                AccountActivityCard(activity: activity, metric: .music, onOpenActivity: onOpenActivity)
             }
 
             SettingsGroup("Look") {

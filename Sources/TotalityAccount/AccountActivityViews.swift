@@ -1,5 +1,6 @@
 import Charts
 import SwiftUI
+import TotalityCore
 import TotalityUI
 
 enum ActivityMetric {
@@ -10,6 +11,8 @@ enum ActivityMetric {
     var firstUse: String {
         self == .reading ? "Time you spend reading will appear here." : "Time you spend listening to music will appear here."
     }
+    var module: ModuleID { self == .reading ? .reader : .music }
+    var openTitle: String { self == .reading ? "Open Reader" : "Open Music" }
     var icon: String { self == .reading ? "book" : "waveform" }
     var tint: Color { self == .reading ? Theme.current.accent.color : Theme.current.success.color }
 
@@ -75,6 +78,7 @@ private func activityDuration(_ seconds: Double) -> String {
 struct AccountActivityCard: View {
     let activity: AccountActivity
     let metric: ActivityMetric
+    let onOpenActivity: ((ModuleID) -> Void)?
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
@@ -82,7 +86,7 @@ struct AccountActivityCard: View {
         let bars = activityBars(.week, metric, activity).bars
         let total = bars.reduce(0) { $0 + $1.seconds }
         NavigationLink {
-            AccountActivityDetail(activity: activity, metric: metric)
+            AccountActivityDetail(activity: activity, metric: metric, onOpenActivity: onOpenActivity)
         } label: {
             VStack(alignment: .leading, spacing: Space.s3) {
                 HStack {
@@ -128,6 +132,7 @@ struct AccountActivityCard: View {
 private struct AccountActivityDetail: View {
     let activity: AccountActivity
     let metric: ActivityMetric
+    let onOpenActivity: ((ModuleID) -> Void)?
     @State private var range = ActivityRange.week
     @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -176,6 +181,9 @@ private struct AccountActivityDetail: View {
                         }
                     }
                     .frame(height: 220)
+                }
+                if let onOpenActivity {
+                    HeaderPill(metric.openTitle, systemImage: metric.icon) { onOpenActivity(metric.module) }
                 }
                 Text("Activity recorded on this device")
                     .font(Typeface.caption)
