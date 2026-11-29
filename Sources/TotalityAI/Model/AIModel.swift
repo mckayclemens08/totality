@@ -200,6 +200,7 @@ public final class AIModel {
     }
 
     public func removeLocalModel() async {
+        stopThinking()
         cancelModelDownload()
         if let localEngine = engine as? LocalOpenModelEngine {
             await localEngine.unload()

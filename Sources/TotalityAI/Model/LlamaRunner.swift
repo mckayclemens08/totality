@@ -37,8 +37,13 @@ private final class LlamaCancellation: @unchecked Sendable {
     }
 }
 
-private struct SendablePointer: @unchecked Sendable {
+/// A queued inference keeps the weights alive even if the cache is cleared.
+private final class LoadedLlamaModel: @unchecked Sendable {
     let raw: OpaquePointer
+
+    init(raw: OpaquePointer) { self.raw = raw }
+
+    deinit { llama_model_free(raw) }
 }
 
 /// Manages `llama.cpp` model weights and runs C inference on a dedicated serial queue so cooperative
@@ -49,24 +54,17 @@ public actor LlamaRunner {
         llama_backend_init()
     }()
 
-    private nonisolated(unsafe) var model: OpaquePointer?
+    private var model: LoadedLlamaModel?
     private var loadedPath: String?
+    private var loadGeneration = UUID()
     private let queue = DispatchQueue(label: "app.totality.ai.llama", qos: .userInitiated)
 
     public init() {}
 
-    deinit {
-        if let model {
-            llama_model_free(model)
-        }
-    }
-
     public func unload() {
-        if let model {
-            llama_model_free(model)
-        }
         model = nil
         loadedPath = nil
+        loadGeneration = UUID()
     }
 
     public func generate(
@@ -81,20 +79,23 @@ public actor LlamaRunner {
             throw LlamaError.modelNotFound(path)
         }
 
-        let loadedModel = SendablePointer(raw: try await ensureModel(at: path))
+        let loadedModel = try await ensureModel(at: path)
+        try Task.checkCancellation()
         let cancelFlag = LlamaCancellation()
 
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 queue.async {
                     do {
-                        let output = try Self.runInference(
-                            model: loadedModel.raw,
-                            systemPrompt: systemPrompt,
-                            userPrompt: userPrompt,
-                            maxTokens: maxTokens,
-                            cancellation: cancelFlag
-                        )
+                        let output = try withExtendedLifetime(loadedModel) {
+                            try Self.runInference(
+                                model: loadedModel.raw,
+                                systemPrompt: systemPrompt,
+                                userPrompt: userPrompt,
+                                maxTokens: maxTokens,
+                                cancellation: cancelFlag
+                            )
+                        }
                         continuation.resume(returning: output)
                     } catch {
                         continuation.resume(throwing: error)
@@ -106,12 +107,13 @@ public actor LlamaRunner {
         }
     }
 
-    private func ensureModel(at path: String) async throws -> OpaquePointer {
+    private func ensureModel(at path: String) async throws -> LoadedLlamaModel {
         if let model, loadedPath == path {
             return model
         }
         unload()
-        let loaded = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<SendablePointer, Error>) in
+        let generation = loadGeneration
+        let loaded = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<LoadedLlamaModel, Error>) in
             queue.async {
                 var params = llama_model_default_params()
                 #if targetEnvironment(simulator)
@@ -120,15 +122,16 @@ public actor LlamaRunner {
                 params.n_gpu_layers = 99
                 #endif
                 if let ptr = llama_model_load_from_file(path, params) {
-                    continuation.resume(returning: SendablePointer(raw: ptr))
+                    continuation.resume(returning: LoadedLlamaModel(raw: ptr))
                 } else {
                     continuation.resume(throwing: LlamaError.loadFailed)
                 }
             }
         }
-        self.model = loaded.raw
-        self.loadedPath = path
-        return loaded.raw
+        guard generation == loadGeneration else { throw CancellationError() }
+        model = loaded
+        loadedPath = path
+        return loaded
     }
 
     private static func runInference(
