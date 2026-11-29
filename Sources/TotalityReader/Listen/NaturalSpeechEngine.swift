@@ -491,11 +491,43 @@ final class KokoroSynthesizer: VoiceSynthesizer {
     }
 }
 
+#if os(iOS)
+private final class ReaderAudioSessionTrace {
+    private static let timing = OSSignposter(subsystem: "app.totality", category: "Playback")
+    private let observers: [NSObjectProtocol]
+
+    init() {
+        let center = NotificationCenter.default
+        observers = [
+            center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: nil) { notification in
+                let type = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
+                if type == AVAudioSession.InterruptionType.began.rawValue {
+                    Self.timing.emitEvent("Reader audio interruption began")
+                } else if type == AVAudioSession.InterruptionType.ended.rawValue {
+                    Self.timing.emitEvent("Reader audio interruption ended")
+                }
+            },
+            center.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: nil) { notification in
+                let reason = notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt ?? 0
+                Self.timing.emitEvent("Reader audio route changed", "\(reason)")
+            },
+        ]
+    }
+
+    deinit {
+        for observer in observers { NotificationCenter.default.removeObserver(observer) }
+    }
+}
+#endif
+
 /// Plays Kokoro's 24 kHz mono audio, faster or slower without changing the pitch.
 @MainActor
 final class EngineVoiceOutput: VoiceOutput {
     private static let sampleRate = 24_000.0
 
+    #if os(iOS)
+    private let sessionTrace = ReaderAudioSessionTrace()
+    #endif
     private let engine = AVAudioEngine()
     private let player = AVAudioPlayerNode()
     private let pace = AVAudioUnitTimePitch()
