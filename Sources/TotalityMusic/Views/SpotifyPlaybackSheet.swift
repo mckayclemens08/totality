@@ -198,6 +198,8 @@ private final class SpotifyPlaybackBridge: NSObject, WKScriptMessageHandler, WKN
                     }
                 }
             }
+        case "start_timeout": updateProblem("Spotify didn’t confirm playback. Try again or open the selection in Spotify.")
+        case "disconnected": updateProblem("Spotify disconnected this playback device.")
         case "playing": updatePlaying(body["value"] == "true")
         case "clear": updateProblem(nil)
         case "premium": updateProblem("Spotify Premium is required for in-app playback.")
@@ -253,7 +255,7 @@ private final class SpotifyPlaybackBridge: NSObject, WKScriptMessageHandler, WKN
       const previous = document.getElementById('previous');
       const next = document.getElementById('next');
       const seek = document.getElementById('seek');
-      let player, device, state, tokenCallbacks = [];
+      let player, device, state, startTimer, tokenCallbacks = [];
       function supplyToken(token) {
         const callbacks = tokenCallbacks;
         tokenCallbacks = [];
@@ -276,7 +278,9 @@ private final class SpotifyPlaybackBridge: NSObject, WKScriptMessageHandler, WKN
           device = null;
           updateState(null);
           play.disabled = true;
+          clearTimeout(startTimer);
           status.value = 'Spotify player disconnected';
+          notify('disconnected');
         });
         player.addListener('player_state_changed', updateState);
         player.addListener('initialization_error', () => notify('unsupported'));
@@ -298,13 +302,25 @@ private final class SpotifyPlaybackBridge: NSObject, WKScriptMessageHandler, WKN
         next.disabled = !value || value.disallows?.skipping_next === true;
         seek.disabled = !value || value.disallows?.seeking === true;
         if (!value) return;
+        clearTimeout(startTimer);
+        play.disabled = !device;
         status.value = value.track_window.current_track.name;
         seek.max = value.duration || 1;
         if (document.activeElement !== seek) seek.value = value.position;
       }
       function finishStart(accepted) {
-        play.disabled = !device;
-        if (!state) status.value = accepted ? 'Starting playback…' : 'Playback could not start';
+        clearTimeout(startTimer);
+        play.disabled = !device || (accepted && !state);
+        if (state || !device) return;
+        status.value = accepted ? 'Starting playback…' : 'Playback could not start';
+        if (accepted) {
+          startTimer = setTimeout(() => {
+            if (state || !device) return;
+            play.disabled = false;
+            status.value = 'Waiting for Spotify timed out';
+            notify('start_timeout');
+          }, 8000);
+        }
       }
       play.onclick = async () => {
         try {
