@@ -71,6 +71,17 @@ private func freshDefaults() -> UserDefaults {
 }
 
 @MainActor
+@Test func localStorageShowsWithoutACloudQuota() async {
+    let server = Server(StorageQuota(used: 1, limit: 10))
+    server.answer(.failure(SealedStoreError.offline))
+    let photos = StoragePart(name: "Photos", bytes: 100)
+    let model = StorageModel(sources: server.sources(parts: [photos]), defaults: freshDefaults())
+    await model.refresh()
+    #expect(model.sealed.quota == nil)
+    #expect(model.parts.map(\.bytes) == [100])
+}
+
+@MainActor
 @Test func noMailboxMeansNoMailboxBar() async {
     let server = Server(StorageQuota(used: 1, limit: 10))
     var sources = server.sources()

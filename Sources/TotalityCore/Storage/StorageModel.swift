@@ -193,14 +193,14 @@ public final class StorageModel {
             guard let readMailbox else { return nil }
             return await Self.attempt(readMailbox)
         }()
-        let (sealedResult, mailboxResult) = await (sealedRead, mailboxRead)
         let found = await sources.parts()
-        // The account may have changed while this was out.
+        // Publish on-device bytes as soon as they are available, even if quota requests are slow.
+        guard await sources.account() == current, current == account else { return }
+        parts = found.filter { $0.bytes > 0 }
+        let (sealedResult, mailboxResult) = await (sealedRead, mailboxRead)
         guard await sources.account() == current, current == account else { return }
         sealed = settle(sealedResult, name: "sealed", was: sealed)
         if let mailboxResult { mailbox = settle(mailboxResult, name: "mailbox", was: mailbox ?? .loading) }
-        // The breakdown is of the bar above it, so it waits until that bar has a number.
-        parts = sealed.quota == nil ? [] : found.filter { $0.bytes > 0 }
     }
 
     private nonisolated static func attempt(_ read: @Sendable () async throws -> StorageQuota) async -> Result<StorageQuota, Error> {
