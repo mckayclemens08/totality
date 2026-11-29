@@ -340,9 +340,21 @@ private final class SpotifyPlaybackBridge: NSObject, WKScriptMessageHandler, WKN
       previous.onclick = () => player.previousTrack().catch(() => notify('playback'));
       next.onclick = () => player.nextTrack().catch(() => notify('playback'));
       seek.onchange = () => player.seek(Number(seek.value)).catch(() => notify('playback'));
-      setInterval(() => {
-        if (state && !state.paused && document.activeElement !== seek) {
-          seek.value = Math.min(Number(seek.value) + 1000, Number(seek.max));
+      let readingPosition = false;
+      setInterval(async () => {
+        const current = state;
+        if (!current || current.paused || readingPosition || document.activeElement === seek) return;
+        readingPosition = true;
+        try {
+          const reported = await player.getCurrentState();
+          if (state === current && reported && document.activeElement !== seek &&
+              reported.track_window.current_track.uri === current.track_window.current_track.uri) {
+            seek.value = reported.position;
+          }
+        } catch {
+          // Keep the last confirmed position until the player can report again.
+        } finally {
+          readingPosition = false;
         }
       }, 1000);
     </script>
