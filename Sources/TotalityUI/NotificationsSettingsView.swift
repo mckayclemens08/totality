@@ -32,7 +32,7 @@ public struct NotificationsSettingsView: View {
                     .font(Typeface.caption)
                     .foregroundStyle(theme.textSecondary.color)
 
-                if permission == .denied {
+                if permission == .denied || permission == .notDetermined {
                     permissionCard
                 }
 
@@ -73,7 +73,7 @@ public struct NotificationsSettingsView: View {
                 }
 
                 #if canImport(UIKit)
-                if permission != .denied {
+                if let permission, permission != .denied, permission != .notDetermined {
                     HeaderPill("iOS notification settings", systemImage: "gearshape", action: openSystemSettings)
                 }
                 #endif
@@ -232,15 +232,27 @@ public struct NotificationsSettingsView: View {
             Text("Notifications are off for Totality")
                 .font(Typeface.headline)
                 .foregroundStyle(theme.textPrimary.color)
-            Text("Nothing here can ring until they're allowed in iOS Settings.")
+            Text("Allow notifications to receive alerts from the modules you enable below.")
                 .font(Typeface.caption)
                 .foregroundStyle(theme.textSecondary.color)
-            #if canImport(UIKit)
-            Button("Open Settings", action: openSystemSettings)
+            Group {
+                if permission == .notDetermined {
+                    Button("Allow notifications") {
+                        Task {
+                            await hub.askPermission()
+                            permission = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
+                            await hub.updateBadge()
+                        }
+                    }
+                } else {
+                    #if canImport(UIKit)
+                    Button("Open Settings", action: openSystemSettings)
+                    #endif
+                }
+            }
             .font(Typeface.callout)
             .foregroundStyle(theme.accent.color)
             .frame(minHeight: Metric.headerButton)
-            #endif
         }
         .padding(Space.s4)
         .frame(maxWidth: .infinity, alignment: .leading)
