@@ -113,16 +113,21 @@ public struct MessagesHomeTile: View {
 
 private struct MessagesTileEmpty: View {
     let hasRequests: Bool
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         let theme = Theme.current
+        let title = hasRequests ? "Message request" : "No chats yet"
         VStack(alignment: .leading, spacing: Space.s1) {
-            Text(hasRequests ? "A message request is waiting" : "No conversations yet")
+            Text(title)
                 .font(Typeface.headline)
                 .foregroundStyle(theme.textPrimary.color)
-            Text(hasRequests ? "Open Messages to see who it's from." : "Start one with someone's username.")
-                .font(Typeface.tileDetail)
-                .foregroundStyle(theme.textSecondary.color)
+                .fixedSize(horizontal: false, vertical: true)
+            if !dynamicTypeSize.isAccessibilitySize {
+                Text(hasRequests ? "Open Messages to see who it's from." : "Start one with someone's username.")
+                    .font(Typeface.tileDetail)
+                    .foregroundStyle(theme.textSecondary.color)
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
     }
