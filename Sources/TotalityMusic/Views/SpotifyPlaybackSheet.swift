@@ -294,6 +294,7 @@ private final class SpotifyPlaybackBridge: NSObject, WKScriptMessageHandler, WKN
         state = value;
         const playing = Boolean(value && !value.paused);
         notify('playing', {value: String(playing)});
+        if (playing) notify('clear');
         play.setAttribute('aria-label', playing ? 'Pause' : 'Play');
         document.getElementById('play-icon').toggleAttribute('hidden', playing);
         document.getElementById('pause-icon').toggleAttribute('hidden', !playing);
