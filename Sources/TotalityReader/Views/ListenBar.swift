@@ -117,11 +117,12 @@ struct ListenBar: View {
             }
             .foregroundStyle(theme.textPrimary.color)
 
-            // Secondary row: Read along, Voice picker, Sleep timer, Speed & Headings.
+            // Secondary row: Read along, Voice picker, Sleep timer, Headings, and Speed.
             HStack(spacing: Space.s2) {
                 readAlongToggle
                 voiceButton
                 sleepTimerMenu
+                headingsButton
                 Spacer(minLength: 0)
                 speedMenu
             }
@@ -226,7 +227,7 @@ struct ListenBar: View {
 
     private var speedMenu: some View {
         Menu {
-            Section("Speed") {
+            Section("Playback speed") {
                 ForEach(ListenPreferences.availableSpeeds, id: \.self) { speed in
                     Button {
                         ListenPreferences.saveSpeed(speed)
@@ -240,8 +241,6 @@ struct ListenBar: View {
                     }
                 }
             }
-            // Off, chapter and section titles are left out, with a short pause in their place.
-            Section("Reading options") { Toggle("Read headings", isOn: $readHeadings) }
         } label: {
             Text(Self.label(forSpeed: listen.speed))
                 .font(Typeface.callout)
@@ -250,8 +249,23 @@ struct ListenBar: View {
         }
         .menuStyle(.button)
         .buttonStyle(.plain)
-        .accessibilityLabel("Speed and headings")
-        .onChange(of: readHeadings) { onReadHeadings() }
+        .accessibilityLabel("Playback speed")
+        .accessibilityValue(Self.label(forSpeed: listen.speed))
+    }
+
+    private var headingsButton: some View {
+        Button {
+            readHeadings.toggle()
+            onReadHeadings()
+        } label: {
+            Image(systemName: "textformat.size")
+                .foregroundStyle(readHeadings ? Theme.current.accent.color : Theme.current.textPrimary.color)
+                .modifier(TapTarget())
+                .selectionWash(readHeadings, in: RoundedRectangle(cornerRadius: Radius.sm))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Read headings")
+        .accessibilityValue(readHeadings ? "On" : "Off")
     }
 
     /// The voice's own word comes first. Before there's a track, the bar says what it's waiting for.
