@@ -364,7 +364,8 @@ public final class SocialModel {
                 guard let privatePosts else { throw SocialError.failed(privateReason ?? "") }
                 if audience == .friends { try await privatePosts.setMembers(Set(try await server.friends()), of: .friends) }
                 let receipt = try await privatePosts.publishWithRoom(
-                    audience, title: title, body: cleanBody, tags: tags, media: media, date: date
+                    audience, title: title, body: cleanBody, tags: tags, media: media, date: date,
+                    submissionID: media.isEmpty ? submissionID : nil
                 )
                 id = receipt.id
                 room = receipt.room

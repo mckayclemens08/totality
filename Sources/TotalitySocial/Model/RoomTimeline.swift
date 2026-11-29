@@ -325,9 +325,9 @@ public final class PrivatePosts {
     }
 
     func publishWithRoom(_ audience: Audience, title: String?, body: String, tags: [String], media: [PostMedia],
-                         date: Date) async throws -> (id: UUID, room: String) {
+                         date: Date, submissionID: UUID? = nil) async throws -> (id: UUID, room: String) {
         let room = try await ownRoom(audience)
-        let id = UUID()
+        let id = submissionID ?? UUID()
         let message = RoomMessage.post(id: id, title: title, body: body, tags: tags, date: date, media: media).encoded
         do {
             try await rooms.post(message, to: room)
@@ -338,7 +338,9 @@ public final class PrivatePosts {
             let confirmed = history.events.contains {
                 guard case .post(let eventID, let sender, _, let body) = $0 else { return false }
                 // Matrix event IDs begin with $, unlike a local echo’s transaction ID.
-                return eventID.hasPrefix("$") && sender == me && body == message
+                guard eventID.hasPrefix("$"), sender == me,
+                      case .post(let postedID, _, _, _, _, _) = RoomMessage(body) else { return false }
+                return postedID == id
             }
             guard confirmed else { throw SharedRoomError.deliveryUnknown }
         }
