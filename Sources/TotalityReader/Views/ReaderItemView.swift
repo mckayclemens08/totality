@@ -396,7 +396,7 @@ private struct PDFReader: View {
                                 .foregroundStyle(theme.textSecondary.color)
                                 .padding(.horizontal, Space.s4)
                                 .padding(.vertical, Space.s3)
-                                .neumorphic(.raised, in: Capsule())
+                                .background(Theme.current.surface.color, in: Capsule())
                                 .padding(.bottom, Space.s3)
                         } else if highlight != nil, !isFollowing {
                             BackToReading { isFollowing = true }

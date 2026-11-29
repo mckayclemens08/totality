@@ -730,12 +730,14 @@ struct ReaderFolderView: View {
     }
 }
 
-/// One row of the library as its own raised card, spaced so the shadows show.
+/// One row of the library on a quiet theme surface.
 struct CardRow: ViewModifier {
     func body(content: Content) -> some View {
         content
-            .itemCard()
-            .listRowInsets(EdgeInsets(top: Space.s2, leading: Space.s4, bottom: Space.s2, trailing: Space.s4))
+            .padding(Space.s3)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Theme.current.surface.color, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
+            .listRowInsets(EdgeInsets(top: Space.s1, leading: Space.s4, bottom: Space.s1, trailing: Space.s4))
             .listRowBackground(Color.clear)
             .listRowSeparator(.hidden)
     }
