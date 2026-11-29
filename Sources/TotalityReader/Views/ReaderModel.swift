@@ -162,21 +162,22 @@ public final class ReaderModel {
             // Sync does this too, but "30 days" has to hold on a device that's offline.
             try? await vault.emptyOldTrash()
             let listing = try await vault.list()
-            library = ReaderLibrary(items: listing.items, folders: listing.folders, opened: listing.opened)
-            // Links and opened files can arrive from another device with the library.
-            await drive?.load()
-            if let id = prepared?.id, !listing.items.contains(where: { $0.id == id }) { forgetPrepared(id) }
+            let loadedTrash = try await vault.trashed()
             let wasTrashed = Set(trash.map(\.item.id))
-            trash = try await vault.trashed()
+            library = ReaderLibrary(items: listing.items, folders: listing.folders, opened: listing.opened)
+            if let id = prepared?.id, !listing.items.contains(where: { $0.id == id }) { forgetPrepared(id) }
+            trash = loadedTrash
+            unreadable = listing.unreadable
+            phase = .ready
             // Only what this device saw leave the trash for good loses its place. An item that simply
             // hasn't arrived here yet keeps its place from another device.
             let kept = Set(listing.items.map(\.id)).union(trash.map(\.item.id))
             await forgetPlaces(wasTrashed.subtracting(kept))
-            unreadable = listing.unreadable
+            // Links and opened files can arrive from another device with the library.
+            await drive?.load()
             await loadJournal()
-            phase = .ready
         } catch {
-            phase = .failed
+            if phase != .ready { phase = .failed }
         }
     }
 
