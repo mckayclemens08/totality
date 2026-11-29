@@ -84,6 +84,8 @@ struct ComposeView: View {
                     }
                 }
                 .padding(Space.s4)
+                // The composer closes on acknowledgment, so keep its fields tied to the draft being sent.
+                .disabled(posting)
             }
             .safeAreaInset(edge: .top, spacing: 0) {
                 ViewThatFits(in: .horizontal) {
@@ -126,6 +128,7 @@ struct ComposeView: View {
                             onClose()
                             write()
                         }
+                        .disabled(posting)
                     }
                 }
             }
