@@ -355,6 +355,7 @@ private struct PDFReader: View {
     @State private var file: ReaderFile?
     @State private var problem: String?
     @State private var along: PDFAlong?
+    @State private var openingMap: PDFPageMap?
     @State private var isFollowing = true
     /// The page to open at, where the person stopped.
     @State private var startPage: Int?
@@ -416,9 +417,15 @@ private struct PDFReader: View {
         .task(id: readAlong && file != nil) {
             guard readAlong, along == nil, let file, let script = await model.readAlongScript(of: item.id) else { return }
             // It takes a while in a long file, so it doesn't hold up the pages. It reads its own copy.
-            along = await Task.detached {
-                PDFAlong(script: script, map: ReadableText.pageMap(file))
-            }.value
+            let map: PDFPageMap
+            if let openingMap {
+                map = openingMap
+            } else {
+                map = await Task.detached { ReadableText.pageMap(file) }.value
+            }
+            guard !Task.isCancelled else { return }
+            along = PDFAlong(script: script, map: map)
+            openingMap = nil
         }
     }
 
@@ -456,10 +463,11 @@ private struct PDFReader: View {
                 problem = ReaderError.passwordProtected.message
                 return
             }
-            let page = await openingPage(await opening, file: file, pages: opened.pageCount)
+            let position = await openingPosition(await opening, file: file, pages: opened.pageCount)
             guard !Task.isCancelled else { return }
             Self.timing.emitEvent("PDF Locator Resolved", id: id)
-            startPage = page
+            startPage = position.page
+            openingMap = position.map
             switch opened {
             case .whole(let whole): document = whole
             case .large(let pdf): large = pdf
@@ -477,18 +485,19 @@ private struct PDFReader: View {
 
 extension PDFReader {
     /// The page where the person stopped, or the one Listen is on when Read along is on and it got further.
-    fileprivate func openingPage(_ opening: ReadingPlaces.Opening?, file: ReaderFile, pages: Int) async -> Int? {
-        let page: Int?
+    private func openingPosition(
+        _ opening: ReadingPlaces.Opening?, file: ReaderFile, pages: Int
+    ) async -> (page: Int?, map: PDFPageMap?) {
         switch opening {
         case .spot(.pdf(let saved)):
-            page = saved
+            return (saved > 0 && saved < pages ? saved : nil, nil)
         case .listen(let offset):
             let map = await Task.detached { ReadableText.pageMap(file) }.value
-            page = map.pages.last { $0.start <= offset }?.index
+            let page = map.pages.last { $0.start <= offset }?.index
+            return (page.flatMap { $0 > 0 && $0 < pages ? $0 : nil }, map)
         default:
-            page = nil
+            return (nil, nil)
         }
-        return page.flatMap { (1..<pages).contains($0) ? $0 : nil }
     }
 }
 
