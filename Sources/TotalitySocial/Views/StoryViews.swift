@@ -419,6 +419,7 @@ final class VideoPick {
     private(set) var prepared: VideoPrep.Prepared?
     private(set) var originalBytes = 0
     @ObservationIgnored private var preparationID = UUID()
+    @ObservationIgnored private var preparation: Task<VideoPrep.Prepared, Error>?
 
     var attachments: [Attachment] { prepared.map { [$0.video, $0.cover] } ?? [] }
 
@@ -444,14 +445,19 @@ final class VideoPick {
     /// Makes the kept part small. Run again after the trim changes.
     func prepare() async {
         guard let source else { return }
+        preparation?.cancel()
         let id = UUID()
         preparationID = id
         state = .preparing
         range = TrimRange.clamped(start: range.start, end: range.end, length: length)
+        let keep = range
+        let work = Task.detached(priority: .userInitiated) { try await VideoPrep.prepare(source, keeping: keep) }
+        preparation = work
+        defer {
+            if preparationID == id { preparation = nil }
+        }
         do {
-            let url = source
-            let keep = range
-            let result = try await Task.detached(priority: .userInitiated) { try await VideoPrep.prepare(url, keeping: keep) }.value
+            let result = try await work.value
             guard preparationID == id else { return }
             prepared = result
             state = .ready
@@ -464,6 +470,8 @@ final class VideoPick {
 
     func discard() {
         preparationID = UUID()
+        preparation?.cancel()
+        preparation = nil
         if let source { try? FileManager.default.removeItem(at: source) }
         source = nil
         prepared = nil
