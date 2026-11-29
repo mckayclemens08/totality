@@ -97,8 +97,7 @@ private func grid(_ model: PhotosModel, size: TileSize) -> some View {
         await model.loadHomePreview()
         #expect(model.phase == .ready)
         let newest = model.newest(4)
-        #expect(newest.count == 2)
-        #expect(newest.allSatisfy(\.isWaiting))
+        #expect(newest.map(\.isWaiting) == [true, true])
         #expect(model.syncRecord == nil)
     }
 
