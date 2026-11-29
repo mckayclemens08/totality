@@ -7,6 +7,7 @@ import TotalityUI
 /// way the library opens them, so the server sees nothing it wouldn't see when Photos opens. Recently
 /// Deleted never shows here.
 public struct PhotosHomeTile: View {
+    @State private var previewTakingLonger = false
     private let model: PhotosModel
     private let size: TileSize
     private let onOpen: @MainActor () -> Void
@@ -31,13 +32,24 @@ public struct PhotosHomeTile: View {
                     front
                 }
             case .loading:
-                status(title: "Opening your photos", loading: true)
+                status(
+                    title: previewTakingLonger ? "Photos are taking longer" : "Opening your photos",
+                    loading: !previewTakingLonger
+                )
             case .unavailable(let title, _):
                 status(title: title, loading: false)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .task(id: ObjectIdentifier(model)) { await model.loadHomePreview() }
+        .task(id: ObjectIdentifier(model)) {
+            previewTakingLonger = false
+            guard model.phase == .loading else { return }
+            do { try await Task.sleep(for: .seconds(4)) } catch { return }
+            if !Task.isCancelled, model.phase == .loading {
+                previewTakingLonger = true
+            }
+        }
     }
 
     @ViewBuilder private func wall(_ items: [PhotoItem]) -> some View {
