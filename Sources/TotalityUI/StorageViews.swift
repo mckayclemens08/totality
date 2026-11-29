@@ -59,6 +59,8 @@ struct StorageBar: View {
         }
         .accessibilityElement(children: .combine)
         .accessibilityLabel(accessibility)
+        .padding(Space.s3)
+        .background(theme.surface.color, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
     }
 
     private var note: (text: String, color: Color)? {
@@ -155,6 +157,6 @@ struct StorageBreakdown: View {
                 .fixedSize(horizontal: false, vertical: true)
         }
         .padding(Space.s3)
-        .neumorphic(.subtle, in: RoundedRectangle(cornerRadius: Radius.md))
+        .background(theme.surface.color, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
     }
 }

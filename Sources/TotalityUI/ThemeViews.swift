@@ -1,8 +1,5 @@
 import SwiftUI
 
-// The theme setting (Social canvas, ThemePicker board). Each row is raised, and the chosen one carries an
-// accent check, never a pressed-in look (issue 132).
-
 extension View {
     /// Follows the theme chosen on this device: Graphite asks the system for dark controls.
     public func followsTheme() -> some View {
@@ -30,17 +27,21 @@ public struct ThemePickerView: View {
     public var body: some View {
         let theme = Theme.current
         ScrollView {
-            VStack(alignment: .leading, spacing: Space.s3) {
-                Text("Tints the whole app. Every theme keeps text easy to read.")
-                    .font(Typeface.caption)
-                    .foregroundStyle(theme.textSecondary.color)
-                    .padding(.bottom, Space.s1)
+            VStack(spacing: 0) {
                 ForEach(ThemeChoice.allCases) { choice in
+                    if choice != ThemeChoice.allCases.first {
+                        Rectangle()
+                            .fill(theme.textSecondary.color.opacity(0.16))
+                            .frame(height: Space.hairline)
+                            .padding(.horizontal, Space.s4)
+                            .accessibilityHidden(true)
+                    }
                     ThemeRow(choice: choice, isChosen: store.choice == choice) {
                         withMotion(Motion.smooth) { store.choice = choice }
                     }
                 }
             }
+            .background(theme.surface.color, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
             .padding(Space.s4)
             .frame(maxWidth: .infinity, alignment: .topLeading)
         }
@@ -73,10 +74,8 @@ private struct ThemeRow: View {
         Button(action: action) {
             HStack(spacing: Space.s3) {
                 let swatch = RoundedRectangle(cornerRadius: Radius.sm, style: .continuous)
-                Color.clear
+                swatch.fill(palette.bg.color)
                     .frame(width: Metric.headerButton, height: Metric.headerButton)
-                    .neumorphic(.subtle, in: swatch)
-                    .overlay { swatch.fill(palette.bg.color) }
                     .overlay(alignment: .bottomTrailing) {
                         Circle()
                             .fill(palette.accent.color)
@@ -107,7 +106,6 @@ private struct ThemeRow: View {
             .padding(.vertical, Space.s3)
             .padding(.horizontal, Space.s4)
             .contentShape(RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
-            .neumorphic(.subtle, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
         }
         .buttonStyle(SoftPress())
         .accessibilityLabel("\(choice.name), \(choice.detail)")
