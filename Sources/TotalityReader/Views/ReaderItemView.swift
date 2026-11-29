@@ -404,7 +404,7 @@ private struct PDFReader: View {
             } else if let problem {
                 ReaderMessage(systemImage: "doc.questionmark", title: "This can't be shown", detail: problem)
             } else {
-                ProgressView()
+                ProgressView("Opening PDF")
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -438,6 +438,7 @@ private struct PDFReader: View {
 
     private func open() async {
         do {
+            async let opening = model.opening(of: item)
             let file = try await model.file(of: item.id)
             guard let opened = PDFSource.open(file) else {
                 problem = ReaderError.notReadable.message
@@ -447,7 +448,9 @@ private struct PDFReader: View {
                 problem = ReaderError.passwordProtected.message
                 return
             }
-            startPage = await openingPage(file: file, pages: opened.pageCount)
+            let page = await openingPage(await opening, file: file, pages: opened.pageCount)
+            guard !Task.isCancelled else { return }
+            startPage = page
             switch opened {
             case .whole(let whole): document = whole
             case .large(let pdf): large = pdf
@@ -465,9 +468,9 @@ private struct PDFReader: View {
 
 extension PDFReader {
     /// The page where the person stopped, or the one Listen is on when Read along is on and it got further.
-    fileprivate func openingPage(file: ReaderFile, pages: Int) async -> Int? {
+    fileprivate func openingPage(_ opening: ReadingPlaces.Opening?, file: ReaderFile, pages: Int) async -> Int? {
         let page: Int?
-        switch await model.opening(of: item) {
+        switch opening {
         case .spot(.pdf(let saved)):
             page = saved
         case .listen(let offset):
