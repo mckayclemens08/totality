@@ -323,8 +323,31 @@ struct ReaderFolderView: View {
             importFeedback
             if importBatch == nil, let importing = model.importing { ImportBar(progress: importing) }
             if !model.isSearching {
-                FilterPills(ReaderFilter.allCases, selection: $filter) { $0.title }
-                    .padding(.horizontal, -Space.s2)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: Space.s2) {
+                        ForEach(ReaderFilter.allCases, id: \.self) { option in
+                            FilterPill(option.title, isSelected: filter == option) { filter = option }
+                        }
+                    }
+                    .fixedSize(horizontal: true, vertical: false)
+
+                    Menu {
+                        Picker("Library filter", selection: $filter) {
+                            ForEach(ReaderFilter.allCases, id: \.self) { option in
+                                Text(option.title).tag(option)
+                            }
+                        }
+                    } label: {
+                        Label(filter.title, systemImage: "line.3.horizontal.decrease.circle")
+                            .font(Typeface.callout.weight(.semibold))
+                            .foregroundStyle(theme.accent.color)
+                            .padding(.horizontal, Space.s3)
+                            .frame(minHeight: Metric.headerButton)
+                            .neumorphic(.subtle, in: Capsule())
+                    }
+                    .accessibilityLabel("Library filter")
+                    .accessibilityValue(filter.title)
+                }
             }
         }
         .padding(.horizontal, Space.s4)
