@@ -98,16 +98,24 @@ public struct NewsHomeView: View {
                 .font(Typeface.caption)
                 .foregroundStyle(Theme.current.textSecondary.color)
             let articles = model.todayStories
-            if let lead = articles.first {
-                story(lead, featured: true)
+            if !articles.isEmpty {
+                let lead = articles.first { article in
+                    let feedHost = article.feedURL?.host?.lowercased()
+                    let storyHost = article.url.host?.lowercased()
+                    return feedHost != "api.weather.gov" && storyHost != "api.weather.gov"
+                }
+                if let lead { story(lead, featured: true) }
                 if articles.contains(where: { $0.throughGDELT == true }) {
                     Link("Some stories via the GDELT Project", destination: URL(string: "https://www.gdeltproject.org/")!)
                         .font(Typeface.caption)
                         .foregroundStyle(Theme.current.accent.color)
                 }
-                if articles.count > 1 {
-                    Text("More stories").font(Typeface.headline).accessibilityAddTraits(.isHeader)
-                    rows(articles.dropFirst())
+                let remaining = articles.filter { $0.id != lead?.id }
+                if !remaining.isEmpty {
+                    if lead != nil {
+                        Text("More stories").font(Typeface.headline).accessibilityAddTraits(.isHeader)
+                    }
+                    rows(remaining)
                 }
             } else if model.loading || model.loadingTopStories {
                 ProgressView().accessibilityLabel("Loading headlines")
