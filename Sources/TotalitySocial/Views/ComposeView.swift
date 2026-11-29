@@ -57,15 +57,21 @@ struct ComposeView: View {
                     case .video: VideoPickSection(pick: video)
                     case .audio: audioSection
                     }
+                    TextField("Title (optional)", text: $title)
+                        .font(Typeface.headline)
+                        .accessibilityLabel("Optional post title")
+                        .padding(.vertical, Space.s2)
+
+                    Rectangle()
+                        .fill(theme.textSecondary.color.opacity(0.16))
+                        .frame(height: Space.hairline)
+                        .accessibilityHidden(true)
+
                     VStack(alignment: .leading, spacing: Space.s2) {
-                        Text("Title").font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
-                        TextField("Optional", text: $title).font(Typeface.headline).raisedField()
-                    }
-                    VStack(alignment: .leading, spacing: Space.s2) {
-                        Text(kind == .text ? "Post" : "Caption").font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
-                        TextField("What's on your mind? Add #tags anywhere.", text: $text, axis: .vertical)
+                        TextField(kind == .text ? "Write a post…" : "Write a caption…", text: $text, axis: .vertical)
+                            .font(Typeface.body)
                             .lineLimit(6...20)
-                            .raisedField(.block)
+                            .accessibilityLabel(kind == .text ? "Post" : "Caption")
                         HStack {
                             if !tags.isEmpty {
                                 Text(tags.map { "#" + $0 }.joined(separator: " ")).foregroundStyle(theme.accent.color)

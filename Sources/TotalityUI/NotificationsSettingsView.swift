@@ -28,7 +28,7 @@ public struct NotificationsSettingsView: View {
         let theme = Theme.current
         ScrollView {
             VStack(alignment: .leading, spacing: Space.s5) {
-                Text("Alerts are written on this iPhone. Totality's server only says \u{201C}look again\u{201D}, never what happened.")
+                Text("Totality creates notification previews on this device.")
                     .font(Typeface.caption)
                     .foregroundStyle(theme.textSecondary.color)
 
@@ -38,7 +38,8 @@ public struct NotificationsSettingsView: View {
 
                 VStack(alignment: .leading, spacing: Space.s3) {
                     Text("Alerts by module")
-                        .font(Typeface.headline)
+                        .font(Typeface.caption)
+                        .foregroundStyle(theme.textSecondary.color)
                         .accessibilityAddTraits(.isHeader)
                     ForEach(modules, id: \.self) { module in
                         moduleCard(module)
@@ -121,6 +122,11 @@ public struct NotificationsSettingsView: View {
             .padding(.horizontal, Space.s4)
             .padding(.vertical, Space.s3)
             if on.wrappedValue {
+                Rectangle()
+                    .fill(theme.textSecondary.color.opacity(0.16))
+                    .frame(height: Space.hairline)
+                    .padding(.horizontal, Space.s4)
+                    .accessibilityHidden(true)
                 ForEach(hub.kinds.filter { $0.module == module }) { kind in
                     toggle(kind.name, detail: kind.detail, isOn: Binding(
                         get: { hub.preferences.isOn(kind) }, set: { hub.preferences.set(kind, on: $0) }
@@ -136,7 +142,7 @@ public struct NotificationsSettingsView: View {
             }
         }
         .padding(.vertical, Space.s1)
-        .neumorphic(.subtle, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
+        .background(Theme.current.surface.color, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
     }
 
     // MARK: Calendar defaults
@@ -266,7 +272,7 @@ public struct NotificationsSettingsView: View {
         }
         .padding(Space.s4)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .neumorphic(.subtle, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
+        .background(Theme.current.surface.color, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
     }
 
     #if canImport(UIKit)
@@ -286,7 +292,7 @@ public struct NotificationsSettingsView: View {
                 .accessibilityAddTraits(.isHeader)
             VStack(alignment: .leading, spacing: 0) { content() }
                 .padding(.vertical, Space.s1)
-                .neumorphic(.subtle, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
+                .background(Theme.current.surface.color, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
         }
     }
 
