@@ -528,11 +528,21 @@ private final class PDFLinks: NSObject, @preconcurrency PDFViewDelegate {
             started = true
             if let start, let page = view.document?.page(at: start) {
                 isRestoringPage = true
-                DispatchQueue.main.async { [weak self, weak view] in
+                let restore = { [weak self, weak view] in
                     defer { self?.isRestoringPage = false }
                     guard let view, let document = view.document, page.document === document else { return }
                     view.go(to: page)
                 }
+                #if canImport(UIKit)
+                if let readerView = view as? ReaderPDFView {
+                    readerView.restoreAfterLayout = restore
+                    readerView.setNeedsLayout()
+                } else {
+                    DispatchQueue.main.async(execute: restore)
+                }
+                #else
+                DispatchQueue.main.async(execute: restore)
+                #endif
             }
         }
         guard watched == nil else { return }
@@ -613,6 +623,15 @@ private final class PDFLinks: NSObject, @preconcurrency PDFViewDelegate {
 /// A PDF view whose selection menu also offers Add to Tasks (step 4).
 final class ReaderPDFView: PDFView {
     var onAddToTasks: ((String) -> Void)?
+    var restoreAfterLayout: (() -> Void)?
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard window != nil, bounds.width > 0, bounds.height > 0, let restoreAfterLayout else { return }
+        self.restoreAfterLayout = nil
+        // PDFKit can otherwise replace a page jump issued while the view is still being laid out.
+        DispatchQueue.main.async(execute: restoreAfterLayout)
+    }
 
     override func buildMenu(with builder: any UIMenuBuilder) {
         super.buildMenu(with: builder)
