@@ -485,6 +485,8 @@ private struct VideoTrimFilmstrip: View {
     let source: URL
     let duration: Double
     let selection: TrimRange
+    let adjust: (Bool, Double) -> Void
+    let commit: () -> Void
     @State private var frames: [CGImage?] = []
     private static let frameCount = 6
 
@@ -514,6 +516,11 @@ private struct VideoTrimFilmstrip: View {
                     Rectangle().fill(.black.opacity(0.48))
                 }
             }
+            .overlay(alignment: .topLeading) {
+                handle(at: start, width: geometry.size.width, leading: true)
+                handle(at: start + width, width: geometry.size.width, leading: false)
+            }
+            .coordinateSpace(name: "video trim strip")
         }
         .frame(height: 52)
         .clipShape(RoundedRectangle(cornerRadius: Radius.sm))
@@ -532,6 +539,24 @@ private struct VideoTrimFilmstrip: View {
             }
             frames = thumbnails
         }
+    }
+    private func handle(at position: CGFloat, width: CGFloat, leading: Bool) -> some View {
+        let theme = Theme.current
+        return RoundedRectangle(cornerRadius: 3)
+            .fill(theme.accent.color)
+            .frame(width: 7, height: 40)
+            .frame(width: 22, height: 52)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0, coordinateSpace: .named("video trim strip"))
+                    .onChanged { value in
+                        guard width > 0 else { return }
+                        let time = duration * min(1, max(0, value.location.x / width))
+                        adjust(leading, time)
+                    }
+                    .onEnded { _ in commit() }
+            )
+            .offset(x: min(max(0, position - 11), max(0, width - 22)))
     }
 }
 
@@ -555,7 +580,17 @@ struct VideoPickSection: View {
                     .overlay(alignment: .topLeading) { VideoChip(text: ClipTime.text(pick.range.length), systemImage: "video").padding(Space.s2) }
             }
             if let source = pick.source, pick.length > 0 {
-                VideoTrimFilmstrip(source: source, duration: pick.length, selection: selectedRange)
+                VideoTrimFilmstrip(
+                    source: source, duration: pick.length, selection: selectedRange,
+                    adjust: { leading, time in
+                        if leading {
+                            start = min(max(time, end - MediaLimits.videoSeconds), max(0, end - 0.31))
+                        } else {
+                            end = max(min(time, start + MediaLimits.videoSeconds), min(pick.length, start + 0.31))
+                        }
+                    },
+                    commit: apply
+                )
                 HeaderPill("Preview selection", systemImage: "play.fill") { previewSelection() }
                     .disabled(selectedRange.length <= 0.3)
                 VStack(alignment: .leading, spacing: Space.s1) {
