@@ -174,21 +174,19 @@ public struct NewsHomeView: View {
         seen.formUnion(local.compactMap { NewsSource.publisher($0.url.absoluteString)?.url })
         let matching = local + model.publisherResults.filter { seen.insert($0.url).inserted }
         return VStack(alignment: .leading, spacing: Space.s3) {
-            HStack(spacing: Space.s2) {
-                TextField("Publisher name or website", text: $publisherQuery).raisedField()
-                    .submitLabel(.search)
-                    .onSubmit { Task { await model.searchPublishers(query) } }
-                    .onChange(of: publisherQuery) { _, _ in model.clearPublisherSearch() }
-                HeaderButton("Search publishers", systemImage: "magnifyingglass") {
-                    Task { await model.searchPublishers(query) }
+            Text("Publisher name search uses Wikidata as you type.")
+                .font(Typeface.caption)
+                .foregroundStyle(Theme.current.textSecondary.color)
+            TextField("Publisher name or website", text: $publisherQuery)
+                .raisedField()
+                .submitLabel(.done)
+                .onChange(of: query) { _, _ in model.clearPublisherSearch() }
+                .task(id: query) {
+                    guard query.count >= 3 else { return }
+                    do { try await Task.sleep(for: .milliseconds(450)) } catch { return }
+                    guard !Task.isCancelled else { return }
+                    await model.searchPublishers(query)
                 }
-                .disabled(query.isEmpty || model.searchingPublishers)
-            }
-            if !query.isEmpty {
-                Text("Search sends the publisher name to Wikidata.")
-                    .font(Typeface.caption)
-                    .foregroundStyle(Theme.current.textSecondary.color)
-            }
             if model.searchingPublishers { ProgressView().accessibilityLabel("Searching publishers") }
             if let notice = model.publisherNotice {
                 Text(notice).foregroundStyle(Theme.current.textSecondary.color)
