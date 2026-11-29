@@ -39,7 +39,7 @@ public protocol SocialServer: Sendable {
     func posts(by username: String, before: Date?) async throws -> [SocialPost]
     func post(_ id: UUID) async throws -> SocialPost?
     func publish(title: String?, body: String, tags: [String], media: [PostMedia]) async throws -> UUID
-    func publishText(title: String?, body: String, tags: [String], submissionID: UUID) async throws -> UUID
+    func publish(title: String?, body: String, tags: [String], media: [PostMedia], submissionID: UUID) async throws -> UUID
     func publishArticle(title: String, subtitle: String, body: String, tags: [String], media: [PostMedia], replacing: UUID?) async throws -> UUID
     func articleSubscription(_ handle: String, subscribe: Bool?) async throws -> Bool
     func unpublishArticle(_ id: UUID) async throws
@@ -100,8 +100,8 @@ public protocol SocialServer: Sendable {
 /// or a write the row rules allow, made with the signed-in person's own token, so the server decides what
 /// they may see. Nothing here logs.
 public extension SocialServer {
-    func publishText(title: String?, body: String, tags: [String], submissionID: UUID) async throws -> UUID {
-        try await publish(title: title, body: body, tags: tags, media: [])
+    func publish(title: String?, body: String, tags: [String], media: [PostMedia], submissionID: UUID) async throws -> UUID {
+        try await publish(title: title, body: body, tags: tags, media: media)
     }
 
     /// A post with text only.
@@ -389,16 +389,17 @@ public struct RestSocialServer: SocialServer {
         return row.id
     }
 
-    public func publishText(title: String?, body: String, tags: [String], submissionID: UUID) async throws -> UUID {
+    public func publish(title: String?, body: String, tags: [String], media: [PostMedia], submissionID: UUID) async throws -> UUID {
+        let items = try JSONSerialization.jsonObject(with: JSONEncoder().encode(media.map(\.forServer)))
         let data: Data
         do {
             data = try await request("rpc/social_submit_post", body: [
                 "p_submission_id": submissionID.uuidString.lowercased(),
-                "p_title": title ?? NSNull(), "p_body": body, "p_tags": tags, "p_media": [],
+                "p_title": title ?? NSNull(), "p_body": body, "p_tags": tags, "p_media": items,
             ], confirmsPost: true)
         } catch SocialError.postSubmissionUnavailable {
             // Legacy server, before the submission endpoint exists. It did not accept the RPC.
-            return try await publish(title: title, body: body, tags: tags, media: [])
+            return try await publish(title: title, body: body, tags: tags, media: media)
         }
         guard let id = try? JSONDecoder().decode(UUID.self, from: data) else {
             throw SocialError.missingPostReceipt

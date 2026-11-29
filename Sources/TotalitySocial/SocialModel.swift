@@ -307,6 +307,8 @@ public final class SocialModel {
         return true
     }
 
+    private var pendingPostMedia: (id: UUID, author: String, media: [PostMedia])?
+
     /// Returns the acknowledged post so the composer can open it immediately.
     func submitPost(_ audience: Audience, title: String, body: String, attachments: [Attachment], submissionID: UUID? = nil) async -> SocialPost? {
         let date = Date()
@@ -321,11 +323,13 @@ public final class SocialModel {
             return nil
         }
         let tags = PostTags.find(in: cleanTitle + " " + cleanBody)
+        let previous = pendingPostMedia.flatMap { $0.id == submissionID && $0.author == me ? $0.media : nil }
+        var media = previous ?? []
         var uploaded: [PostMedia] = []
         do {
             if audience.isEncrypted, privatePosts == nil || privateReason != nil { throw SocialError.failed(privateReason ?? "") }
-            var media: [PostMedia] = []
-            for item in attachments {
+            let filesToUpload = previous == nil ? attachments : []
+            for item in filesToUpload {
                 guard item.data.count <= MediaLimits.most(item.kind) - MediaLimits.sealOverhead else { throw SocialError.refused("That file is too big to post.") }
                 var bytes = item.data
                 var key: String?
@@ -344,8 +348,8 @@ public final class SocialModel {
             switch audience {
             case .everyone:
                 do {
-                    if let submissionID, media.isEmpty {
-                        id = try await server.publishText(title: title, body: cleanBody, tags: tags, submissionID: submissionID)
+                    if let submissionID {
+                        id = try await server.publish(title: title, body: cleanBody, tags: tags, media: media, submissionID: submissionID)
                     } else {
                         id = try await server.publish(title: title, body: cleanBody, tags: tags, media: media)
                     }
@@ -356,6 +360,7 @@ public final class SocialModel {
                               $0.author == me && $0.audience == .everyone && $0.media.map(\.path) == media.map(\.path)
                           })
                     else { throw failure }
+                    if pendingPostMedia?.id == submissionID { pendingPostMedia = nil }
                     remember([recovered])
                     return recovered
                 }
@@ -365,20 +370,23 @@ public final class SocialModel {
                 if audience == .friends { try await privatePosts.setMembers(Set(try await server.friends()), of: .friends) }
                 let receipt = try await privatePosts.publishWithRoom(
                     audience, title: title, body: cleanBody, tags: tags, media: media, date: date,
-                    submissionID: media.isEmpty ? submissionID : nil
+                    submissionID: submissionID
                 )
                 id = receipt.id
                 room = receipt.room
             }
             let post = SocialPost(id: id, author: me, audience: audience, title: title, body: cleanBody,
                                   tags: tags, date: date, room: room, media: media)
+            if pendingPostMedia?.id == submissionID { pendingPostMedia = nil }
             remember([post])
             return post
         } catch SocialError.postDeliveryUnknown, SharedRoomError.deliveryUnknown {
+            if let submissionID, !media.isEmpty { pendingPostMedia = (submissionID, me, media) }
             notice = SocialError.postDeliveryUnknown.message
             return nil
         } catch SocialError.missingPostReceipt {
             // The server accepted this post, so its attachments must remain available.
+            if let submissionID, !media.isEmpty { pendingPostMedia = (submissionID, me, media) }
             notice = SocialError.missingPostReceipt.message
             return nil
         } catch {
