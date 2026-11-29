@@ -481,6 +481,60 @@ final class VideoPick {
     }
 }
 
+private struct VideoTrimFilmstrip: View {
+    let source: URL
+    let duration: Double
+    let selection: TrimRange
+    @State private var frames: [CGImage?] = []
+    private static let frameCount = 6
+
+    var body: some View {
+        let theme = Theme.current
+        GeometryReader { geometry in
+            let start = geometry.size.width * selection.start / duration
+            let width = geometry.size.width * selection.length / duration
+            HStack(spacing: 1) {
+                ForEach(0..<Self.frameCount, id: \.self) { index in
+                    Color.clear
+                        .overlay {
+                            if frames.indices.contains(index), let frame = frames[index] {
+                                Image(decorative: frame, scale: 1)
+                                    .resizable()
+                                    .scaledToFill()
+                            }
+                        }
+                        .clipped()
+                }
+            }
+            .background(theme.bg.color)
+            .overlay(alignment: .leading) {
+                HStack(spacing: 0) {
+                    Rectangle().fill(.black.opacity(0.48)).frame(width: start)
+                    Rectangle().strokeBorder(theme.accent.color, lineWidth: 3).frame(width: width)
+                    Rectangle().fill(.black.opacity(0.48))
+                }
+            }
+        }
+        .frame(height: 52)
+        .clipShape(RoundedRectangle(cornerRadius: Radius.sm))
+        .accessibilityHidden(true)
+        .task(id: source) {
+            frames = []
+            let generator = AVAssetImageGenerator(asset: AVURLAsset(url: source))
+            generator.appliesPreferredTrackTransform = true
+            generator.maximumSize = CGSize(width: 160, height: 120)
+            var thumbnails: [CGImage?] = []
+            for index in 0..<Self.frameCount {
+                let time = duration * (Double(index) + 0.5) / Double(Self.frameCount)
+                let frame = try? await generator.image(at: CMTime(seconds: time, preferredTimescale: 600)).image
+                guard !Task.isCancelled else { return }
+                thumbnails.append(frame)
+            }
+            frames = thumbnails
+        }
+    }
+}
+
 /// The video part of a composer: pick, preview the cover, drag the start and end, and see the size it'll
 /// go up at.
 struct VideoPickSection: View {
@@ -500,7 +554,8 @@ struct VideoPickSection: View {
                     .frame(maxWidth: .infinity).frame(height: 180).clipShape(RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
                     .overlay(alignment: .topLeading) { VideoChip(text: ClipTime.text(pick.range.length), systemImage: "video").padding(Space.s2) }
             }
-            if pick.length > 0 {
+            if let source = pick.source, pick.length > 0 {
+                VideoTrimFilmstrip(source: source, duration: pick.length, selection: selectedRange)
                 HeaderPill("Preview selection", systemImage: "play.fill") { previewSelection() }
                     .disabled(selectedRange.length <= 0.3)
                 VStack(alignment: .leading, spacing: Space.s1) {
