@@ -51,7 +51,7 @@ struct DayTimelineView: View {
                 .onChange(of: days) { _, _ in proxy.scrollTo(openingHour, anchor: .top) }
                 .safeAreaInset(edge: .top, spacing: 0) {
                     if days.contains(model.today) {
-                        HeaderPill("Jump to now", systemImage: "clock") {
+                        HeaderPill("Now", systemImage: "clock") {
                             withMotion(Motion.smooth) { proxy.scrollTo(currentHour, anchor: .center) }
                         }
                         .frame(maxWidth: .infinity, alignment: .trailing)
@@ -162,7 +162,7 @@ private struct DayColumn: View {
                     ForEach(hours, id: \.self) { hour in
                         VStack(spacing: 0) {
                             Rectangle()
-                                .fill(theme.surfaceSunken.color)
+                                .fill(theme.textPrimary.color.opacity(0.08))
                                 .frame(height: Space.hairline)
                             Spacer(minLength: 0)
                         }
@@ -191,20 +191,19 @@ private struct DayColumn: View {
                 }
                 if day == model.today {
                     SwiftUI.TimelineView(.everyMinute) { context in
-                        Rectangle()
-                            .fill(theme.accent.color)
-                            .frame(height: Space.hairline * 2)
-                            .overlay(alignment: .leading) {
-                                Text("Now")
-                                    .font(Typeface.micro.weight(.semibold))
-                                    .foregroundStyle(theme.textPrimary.color)
-                                    .padding(.horizontal, Space.s1)
-                                    .padding(.vertical, Space.s1 / 2)
-                                    .background(theme.bg.color, in: Capsule())
+                        if model.display.isDate(context.date, inSameDayAs: day.start(in: model.display)) {
+                            HStack(spacing: 0) {
+                                Circle()
+                                    .fill(theme.accent.color)
+                                    .frame(width: 6, height: 6)
+                                Rectangle()
+                                    .fill(theme.accent.color.opacity(0.48))
+                                    .frame(height: Space.hairline)
                             }
                             .offset(y: position(TimelineLayout.minute(of: context.date, on: day, in: model.display)))
                             .accessibilityLabel("Current time")
                             .accessibilityValue(model.written(context.date, .dateTime.hour().minute()))
+                        }
                     }
                     .allowsHitTesting(false)
                 }

@@ -70,29 +70,28 @@ struct TodayProgressView: View {
 
     var body: some View {
         let theme = Theme.current
-        VStack(spacing: Space.s3) {
-            // The shared ring, centred, with "3 of 7" inside (redesign, 2026-11-17).
-            TotalityUI.ProgressRing(progress: fraction, diameter: Space.s8 * 2) {
-                VStack(spacing: 0) {
+        VStack(alignment: .leading, spacing: Space.s2) {
+            HStack(spacing: Space.s3) {
+                TotalityUI.ProgressRing(progress: fraction, diameter: Space.s7)
+                VStack(alignment: .leading, spacing: Space.s1) {
                     Text(progress.count)
                         .font(Typeface.title)
                         .monospacedDigit()
                         .foregroundStyle(theme.textPrimary.color)
                         .contentTransition(.numericText())
-                    Text("done")
+                    Text("Tasks completed")
                         .font(Typeface.caption)
                         .foregroundStyle(theme.textSecondary.color)
                 }
             }
             if progress.parts.count > 1 {
-                // Centred on one line under the ring when it fits, wrapping when it doesn't.
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: Space.s3) { legend }
                     FlowRow(spacing: Space.s3) { legend }
                 }
             }
         }
-        .frame(maxWidth: .infinity)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .motion(Motion.smooth, value: progress)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(progress.spoken)
