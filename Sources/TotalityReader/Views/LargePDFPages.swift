@@ -75,7 +75,9 @@ struct LargePDFPages: View {
             return
         }
         let mapped = frames.map { (index: $0.key, minY: $0.value.minY, maxY: $0.value.maxY) }
-        guard let page = LargePDF.visiblePage(frames: mapped, viewportHeight: viewportHeight) else { return }
+        guard let page = LargePDF.visiblePage(
+            frames: mapped, viewportHeight: viewportHeight, lastPage: pdf.pageCount - 1
+        ) else { return }
         guard page != currentVisiblePage else { return }
         currentVisiblePage = page
         onPage(page)

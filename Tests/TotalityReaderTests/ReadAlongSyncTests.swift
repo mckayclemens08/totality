@@ -186,6 +186,15 @@ import TotalityCore
         // Empty or invalid viewport yields nil.
         #expect(LargePDF.visiblePage(frames: [], viewportHeight: 800) == nil)
         #expect(LargePDF.visiblePage(frames: frames, viewportHeight: 0) == nil)
+        #expect(LargePDF.visiblePage(frames: [(1, -300, 0), (2, 800, 1200)], viewportHeight: 800) == nil)
+    }
+
+    @Test("LargePDF keeps a fully visible short final page as the reading position")
+    func largePDFShortFinalPage() {
+        let atEnd: [(index: Int, minY: CGFloat, maxY: CGFloat)] = [(8, -50, 640), (9, 652, 780)]
+        let approachingEnd: [(index: Int, minY: CGFloat, maxY: CGFloat)] = [(8, 0, 740), (9, 752, 880)]
+        #expect(LargePDF.visiblePage(frames: atEnd, viewportHeight: 800, lastPage: 9) == 9)
+        #expect(LargePDF.visiblePage(frames: approachingEnd, viewportHeight: 800, lastPage: 9) == 8)
     }
 
     @Test("LargePDF geometry calculation handles mixed page sizes and scroll offsets")
