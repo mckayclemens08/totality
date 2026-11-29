@@ -138,6 +138,11 @@ public struct MessagesHomeView: View {
         }
     }
 
+    private var backupCheckFailed: Bool {
+        if case .failed = model.keys { return true }
+        return false
+    }
+
     private var list: some View {
         let theme = Theme.current
         let chats = model.filtered(query)
@@ -158,6 +163,11 @@ public struct MessagesHomeView: View {
                         } else if model.keys == .canRestore, let onOpenAccount {
                             Button(LockedMessage.restoreLabel, action: onOpenAccount)
                                 .font(Typeface.callout)
+                        }
+                        if model.keys == .doesntOpen || backupCheckFailed {
+                            HeaderPill("Retry history backup", systemImage: "arrow.clockwise") {
+                                Task { await model.settleKeys() }
+                            }
                         }
                     }
                 }
