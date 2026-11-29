@@ -166,6 +166,12 @@ public struct ContactsHomeView: View {
         }
         LazyVStack(spacing: 0) {
             ForEach(model.shown) { card in
+                if card.id != model.shown.first?.id {
+                    Rectangle()
+                        .fill(theme.textPrimary.color.opacity(0.08))
+                        .frame(height: Space.hairline)
+                        .accessibilityHidden(true)
+                }
                 Button { opened = card } label: {
                     ContactRow(card: card, summary: ContactSearch.summary(card, upcoming: model.upcoming(for: card), calendar: model.calendar))
                 }
@@ -175,7 +181,7 @@ public struct ContactsHomeView: View {
         }
         .padding(.horizontal, Space.s4)
         .padding(.vertical, Space.s1)
-        .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))
+        .background(theme.surface.color, in: .rect(cornerRadius: Radius.md))
         PrivacyLine()
     }
 
