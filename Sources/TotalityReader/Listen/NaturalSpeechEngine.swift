@@ -571,8 +571,11 @@ final class EngineVoiceOutput: VoiceOutput {
         }
         #if os(iOS)
         // Without this, the ring switch silences Listen.
-        try AVAudioSession.sharedInstance().setCategory(.playback, mode: .spokenAudio)
-        try AVAudioSession.sharedInstance().setActive(true)
+        let session = AVAudioSession.sharedInstance()
+        if session.category != .playback || session.mode != .spokenAudio || !session.categoryOptions.isEmpty {
+            try session.setCategory(.playback, mode: .spokenAudio)
+        }
+        try session.setActive(true)
         #endif
         if sampleRate != self.sampleRate {
             engine.stop()
