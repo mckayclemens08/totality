@@ -415,13 +415,16 @@ final class VideoPick {
     private(set) var state: State = .empty
     private(set) var source: URL?
     private(set) var length: Double = 0
-    var range = TrimRange(start: 0, end: 0)
+    private(set) var range = TrimRange(start: 0, end: 0)
     private(set) var prepared: VideoPrep.Prepared?
     private(set) var originalBytes = 0
     @ObservationIgnored private var preparationID = UUID()
     @ObservationIgnored private var preparation: Task<VideoPrep.Prepared, Error>?
 
-    var attachments: [Attachment] { prepared.map { [$0.video, $0.cover] } ?? [] }
+    var attachments: [Attachment] {
+        guard state == .ready, let prepared else { return [] }
+        return [prepared.video, prepared.cover]
+    }
 
     /// Takes a video the shared chooser opened as a file. Nil means it couldn't be opened.
     func pick(_ file: URL?) async {
@@ -442,8 +445,21 @@ final class VideoPick {
         }
     }
 
-    /// Makes the kept part small. Run again after the trim changes.
-    func prepare() async {
+    /// Pending trims retain the prior cover in the editor while blocking submission of that export.
+    func select(_ range: TrimRange) {
+        guard range != self.range || (state != .ready && state != .preparing) else { return }
+        self.range = range
+        state = .preparing
+        preparation?.cancel()
+        let id = UUID()
+        preparationID = id
+        Task {
+            guard preparationID == id else { return }
+            await prepare()
+        }
+    }
+
+    private func prepare() async {
         guard let source else { return }
         preparation?.cancel()
         let id = UUID()
@@ -699,9 +715,7 @@ struct VideoPickSection: View {
         let range = selectedRange
         start = range.start
         end = range.end
-        if pick.range == range, pick.state == .ready || pick.state == .preparing { return }
-        pick.range = range
-        Task { await pick.prepare() }
+        pick.select(range)
     }
 
     static func size(_ bytes: Int) -> String {
