@@ -30,6 +30,8 @@ public final class MusicModel {
     public var requestedItemID: String?
     /// Active YouTube video ID when playing a track through the TOS-compliant embedded WebKit player.
     public var activeYouTubeTrack: MusicTrack?
+    public var spotifyPlayback: SpotifyPlaybackRequest?
+
 
     public let player: MusicAudioPlayer
     @ObservationIgnored public let vault: MusicVault
@@ -113,6 +115,7 @@ public final class MusicModel {
     public func close() async {
         player.stop()
         activeYouTubeTrack = nil
+        spotifyPlayback = nil
         queue = []
         artworkCache = [:]
         catalog = MusicCatalog()
@@ -308,6 +311,9 @@ public final class MusicModel {
             do {
                 let streamURL = try subsonic.streamURL(for: track, server: server)
                 player.playStream(url: streamURL, track: track, artwork: nil)
+                if let art = try? await subsonic.coverArtwork(for: track, server: server) {
+                    player.setArtwork(art, for: track.id)
+                }
             } catch {
                 notice = error.localizedDescription
             }
@@ -318,12 +324,9 @@ public final class MusicModel {
                 notice = error.localizedDescription
             }
         case .spotify:
-            do {
-                try await providers.playSpotifyTrack(uri: track.sourceID)
-                player.pause()
-            } catch {
-                notice = error.localizedDescription
-            }
+            player.pause()
+            let following = queue.dropFirst(queueIndex + 1).prefix { $0.source == .spotify }
+            spotifyPlayback = SpotifyPlaybackRequest(track: track, uris: [track.sourceID] + following.prefix(99).map(\.sourceID))
         case .youTubeMusic:
             player.pause()
             activeYouTubeTrack = track
@@ -410,6 +413,7 @@ public final class MusicModel {
     }
 
     public func disconnectSpotify() async {
+        spotifyPlayback = nil
         providers.disconnectSpotify()
         let now = Date()
         for track in catalog.tracks where track.source == .spotify {

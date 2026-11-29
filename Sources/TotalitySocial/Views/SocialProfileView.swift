@@ -93,17 +93,12 @@ struct SocialProfileView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: Space.s4) {
                 if let profile {
-                    if profile.backgroundKey != nil {
-                        VStack(alignment: .leading, spacing: Space.s4) {
-                            navigationRow(profile)
-                            header(profile)
-                        }
-                        .padding(Space.s4)
-                        .background { photoBackdrop }
-                    } else {
+                    VStack(alignment: .leading, spacing: Space.s4) {
                         navigationRow(profile)
                         header(profile)
                     }
+                    .padding(Space.s4)
+                    .background { photoBackdrop }
                     ScrollView(.horizontal) {
                         HStack(spacing: Space.s2) {
                             ForEach(Tab.allCases.filter { $0 != .saved || isMe }, id: \.self) { option in
@@ -194,7 +189,7 @@ struct SocialProfileView: View {
     private func navigationRow(_ profile: SocialProfile?) -> some View {
         HStack {
             if !isTab {
-                if profile?.backgroundKey != nil {
+                if showsBackground {
                     Button { dismiss() } label: { glassIcon("chevron.left") }
                         .buttonStyle(SoftPress()).accessibilityLabel("Back")
                 } else {
@@ -214,18 +209,22 @@ struct SocialProfileView: View {
             .background(ProfileBackgroundStyle.glass.color, in: Circle())
     }
 
+    private var showsBackground: Bool {
+        backgroundImage != nil && loadedBackgroundKey == profile?.backgroundKey
+    }
+
     private var photoBackdrop: some View {
         let theme = Theme.current
         return GeometryReader { geometry in
             let actionMidline = max(0, 1 - (Space.s4 + Metric.headerButton / 2) / max(1, geometry.size.height))
             ZStack {
-                theme.highlight.color
-                if loadedBackgroundKey == profile?.backgroundKey, let backgroundImage {
+                theme.surface.color
+                if showsBackground, let backgroundImage {
                     Image(decorative: backgroundImage, scale: 1).resizable().scaledToFill()
                         .frame(width: geometry.size.width, height: geometry.size.height).clipped()
+                    ProfileBackgroundStyle.scrim.color
                 }
-                ProfileBackgroundStyle.scrim.color
-                if loadedBackgroundKey == nil && !backgroundFailed && model.backgroundStore != nil {
+                if profile?.backgroundKey != nil && loadedBackgroundKey == nil && !backgroundFailed && model.backgroundStore != nil {
                     VStack {
                         ProgressView().tint(ProfileBackgroundStyle.ink.color)
                         Spacer()
@@ -234,7 +233,7 @@ struct SocialProfileView: View {
                 }
                 LinearGradient(stops: [
                     .init(color: .clear, location: max(0, actionMidline - 0.34)),
-                    .init(color: ProfileBackgroundStyle.glass.color, location: max(0, actionMidline - 0.12)),
+                    .init(color: showsBackground ? ProfileBackgroundStyle.glass.color : theme.surface.color, location: max(0, actionMidline - 0.12)),
                     .init(color: theme.bg.color, location: actionMidline),
                     .init(color: theme.bg.color, location: 1),
                 ], startPoint: .top, endPoint: .bottom)
@@ -248,7 +247,11 @@ struct SocialProfileView: View {
         backgroundImage = nil
         loadedBackgroundKey = nil
         backgroundFailed = false
-        guard let key = profile?.backgroundKey, let store = model.backgroundStore else { return }
+        guard let key = profile?.backgroundKey else { return }
+        guard let store = model.backgroundStore else {
+            backgroundFailed = true
+            return
+        }
         do {
             let data = try await store.backgroundPhoto(key)
             let image = await Task.detached { ProfileBackgroundPhoto.decode(data) }.value
@@ -264,14 +267,14 @@ struct SocialProfileView: View {
     @ViewBuilder
     private func menu(_ profile: SocialProfile) -> some View {
         if isMe {
-            if profile.backgroundKey != nil {
+            if showsBackground {
                 Button { editingPrivacy = true } label: { glassIcon("gearshape") }
                     .buttonStyle(SoftPress()).accessibilityLabel("Settings")
             } else {
                 HeaderButton("Settings", systemImage: "gearshape") { editingPrivacy = true }
             }
         } else {
-            if profile.backgroundKey != nil {
+            if showsBackground {
                 Menu {
                     otherProfileActions(profile)
                 } label: {
@@ -310,7 +313,7 @@ struct SocialProfileView: View {
                 identity(profile)
             }
             if let bio = profile.bio, !bio.isEmpty {
-                Text(bio).font(Typeface.body).foregroundStyle(profile.backgroundKey == nil ? theme.textPrimary.color : ProfileBackgroundStyle.ink.color)
+                Text(bio).font(Typeface.body).foregroundStyle(!showsBackground ? theme.textPrimary.color : ProfileBackgroundStyle.ink.color)
             }
             ProfileLinkChips(stored: profile.links)
             // Three even columns, number above label. A private account's lists are only for it and its
@@ -338,11 +341,11 @@ struct SocialProfileView: View {
             }
             Group {
                 if typeSize.isAccessibilitySize {
-                    VStack(alignment: .leading, spacing: Space.s2) { profileActions(profile, expands: hasBackground) }
+                    VStack(alignment: .leading, spacing: Space.s2) { profileActions(profile, expands: true) }
                 } else {
                     ViewThatFits(in: .horizontal) {
                         HStack(spacing: Space.s2) { profileActions(profile, expands: false) }
-                        VStack(alignment: .leading, spacing: Space.s2) { profileActions(profile, expands: hasBackground) }
+                        VStack(alignment: .leading, spacing: Space.s2) { profileActions(profile, expands: true) }
                     }
                 }
             }
@@ -379,12 +382,12 @@ struct SocialProfileView: View {
         let theme = Theme.current
         return VStack(alignment: .leading, spacing: Space.s1) {
             Text(profile.name).font(Typeface.title)
-                .foregroundStyle(profile.backgroundKey == nil ? theme.textPrimary.color : ProfileBackgroundStyle.ink.color)
+                .foregroundStyle(!showsBackground ? theme.textPrimary.color : ProfileBackgroundStyle.ink.color)
             Text(Handle.display(profile.username)).font(Typeface.callout)
-                .foregroundStyle(profile.backgroundKey == nil ? theme.textSecondary.color : ProfileBackgroundStyle.secondaryInk.color)
+                .foregroundStyle(!showsBackground ? theme.textSecondary.color : ProfileBackgroundStyle.secondaryInk.color)
             if profile.followsMe && !isMe {
                 Text(profile.iFollow ? "Friends" : "Follows you").font(Typeface.micro)
-                    .foregroundStyle(profile.backgroundKey == nil ? theme.success.color : ProfileBackgroundStyle.ink.color)
+                    .foregroundStyle(!showsBackground ? theme.success.color : ProfileBackgroundStyle.ink.color)
             }
         }
     }
@@ -407,7 +410,7 @@ struct SocialProfileView: View {
     private func avatar(_ profile: SocialProfile) -> some View {
         let theme = Theme.current
         return StoryFace(photo: model.photos[username], name: profile.name, ring: model.ring(for: username),
-                  diameter: Space.s8 + Space.s4, overPhoto: profile.backgroundKey != nil)
+                  diameter: Space.s8 + Space.s4, overPhoto: showsBackground)
             .onTapGesture { if model.ring(for: username) != nil { model.requestedStories = username } }
             .overlay(alignment: .bottomTrailing) {
                 if isMe {
@@ -418,7 +421,7 @@ struct SocialProfileView: View {
                             .frame(width: 22, height: 22)
                             .background(theme.accent.color, in: Circle())
                             .overlay {
-                                Circle().strokeBorder(profile.backgroundKey == nil ? theme.bg.color : theme.surface.color, lineWidth: 2.5)
+                                Circle().strokeBorder(!showsBackground ? theme.bg.color : theme.surface.color, lineWidth: 2.5)
                             }
                             .frame(width: Metric.headerButton, height: Metric.headerButton, alignment: .bottomTrailing)
                             .offset(x: -2, y: -2)
@@ -434,7 +437,7 @@ struct SocialProfileView: View {
     @ViewBuilder
     private func messageButton(_ profile: SocialProfile) -> some View {
         if let onMessage = model.onMessage, profile.canMessage {
-            HeaderPill("Message", systemImage: "bubble.left", iconOnly: profile.backgroundKey == nil, expands: profile.backgroundKey != nil) { onMessage(profile.username) }
+            HeaderPill("Message", systemImage: "bubble.left", iconOnly: false) { onMessage(profile.username) }
         }
         if let maker = model.contactMaker {
             AddToContactsButton(maker: maker, username: profile.username, displayName: profile.displayName)
@@ -447,8 +450,8 @@ struct SocialProfileView: View {
     private func statLabel(_ value: Int, _ label: String) -> some View {
         let theme = Theme.current
         return VStack(spacing: Space.s1 / 2) {
-            Text("\(value)").font(Typeface.headline).foregroundStyle(profile?.backgroundKey == nil ? theme.textPrimary.color : ProfileBackgroundStyle.ink.color).monospacedDigit()
-            Text(label).font(Typeface.caption).foregroundStyle(profile?.backgroundKey == nil ? theme.textSecondary.color : ProfileBackgroundStyle.secondaryInk.color)
+            Text("\(value)").font(Typeface.headline).foregroundStyle(!showsBackground ? theme.textPrimary.color : ProfileBackgroundStyle.ink.color).monospacedDigit()
+            Text(label).font(Typeface.caption).foregroundStyle(!showsBackground ? theme.textSecondary.color : ProfileBackgroundStyle.secondaryInk.color)
         }
         .lineLimit(1)
         .frame(maxWidth: .infinity, minHeight: Metric.headerButton)
@@ -471,6 +474,7 @@ struct SocialProfileView: View {
 
     private func load() async {
         do {
+            if profile?.backgroundKey != nil && backgroundFailed { backgroundRetry += 1 }
             profile = try await model.profile(username)
             fetched = try await model.posts(by: username)
             postsLoaded = true

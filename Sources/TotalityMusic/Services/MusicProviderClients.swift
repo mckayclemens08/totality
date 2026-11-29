@@ -5,6 +5,11 @@ import TotalityCore
 import MusicKit
 #endif
 
+public struct SpotifyPlaylist: Identifiable, Decodable, Sendable {
+    public let id: String
+    public let name: String
+}
+
 public enum MusicProviderError: Error, LocalizedError {
     case missingClientConfiguration(String)
     case notConnected(String)
@@ -26,12 +31,14 @@ public struct OAuthTokenBundle: Codable, Sendable, Equatable {
     public var refreshToken: String?
     public var expiresAt: Date
     public var accountLabel: String
+    public var scopes: String?
 
-    public init(accessToken: String, refreshToken: String? = nil, expiresAt: Date, accountLabel: String = "") {
+    public init(accessToken: String, refreshToken: String? = nil, expiresAt: Date, accountLabel: String = "", scopes: String? = nil) {
         self.accessToken = accessToken
         self.refreshToken = refreshToken
         self.expiresAt = expiresAt
         self.accountLabel = accountLabel
+        self.scopes = scopes
     }
 
     public var isExpired: Bool { expiresAt <= Date().addingTimeInterval(60) }
@@ -164,7 +171,7 @@ public struct MusicProviderManager: Sendable {
             URLQueryItem(name: "redirect_uri", value: Self.spotifyRedirectURI),
             URLQueryItem(name: "code_challenge_method", value: "S256"),
             URLQueryItem(name: "code_challenge", value: pkce.challenge),
-            URLQueryItem(name: "scope", value: "user-library-read playlist-read-private user-modify-playback-state"),
+            URLQueryItem(name: "scope", value: "user-library-read playlist-read-private playlist-read-collaborative user-modify-playback-state streaming user-read-email user-read-private"),
         ]
         return comps.url!
     }
@@ -197,7 +204,8 @@ public struct MusicProviderManager: Sendable {
             accessToken: access,
             refreshToken: refresh,
             expiresAt: Date().addingTimeInterval(expires),
-            accountLabel: "Connected Spotify"
+            accountLabel: "Connected Spotify",
+            scopes: json["scope"] as? String
         )
         try saveToken(bundle, to: spotifyStore, name: "spotify.oauth")
         return bundle
@@ -214,40 +222,93 @@ public struct MusicProviderManager: Sendable {
             throw MusicProviderError.apiError("Couldn't read Spotify saved tracks.")
         }
         return items.compactMap { entry in
-            guard let track = entry["track"] as? [String: Any],
-                  let uri = track["uri"] as? String,
-                  let name = track["name"] as? String else { return nil }
-            let artists = (track["artists"] as? [[String: Any]] ?? []).compactMap { $0["name"] as? String }.joined(separator: ", ")
-            let album = (track["album"] as? [String: Any])?["name"] as? String ?? ""
-            let ms = (track["duration_ms"] as? Double) ?? 0
-            return MusicTrack(
-                title: name,
-                artist: artists,
-                album: album,
-                duration: ms / 1000.0,
-                formatLabel: "Spotify",
-                source: .spotify,
-                sourceID: uri
-            )
+            (entry["item"] as? [String: Any] ?? entry["track"] as? [String: Any]).flatMap(spotifyTrack)
         }
     }
 
-    public func playSpotifyTrack(uri: String) async throws {
-        guard uri.hasPrefix("spotify:track:") else {
+    public func fetchSpotifyPlaylists() async throws -> [SpotifyPlaylist] {
+        try await spotifyCollection(path: "me/playlists") { item in
+            guard let id = item["id"] as? String, let name = item["name"] as? String else { return nil }
+            return SpotifyPlaylist(id: id, name: name)
+        }
+    }
+
+    public func fetchSpotifyPlaylistTracks(_ playlist: SpotifyPlaylist) async throws -> [MusicTrack] {
+        guard !playlist.id.isEmpty, playlist.id.utf8.allSatisfy({
+            (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0)
+        }) else { throw MusicProviderError.apiError("That Spotify playlist is unavailable.") }
+        return try await spotifyCollection(path: "playlists/\(playlist.id)/items") { entry in
+            (entry["item"] as? [String: Any] ?? entry["track"] as? [String: Any]).flatMap(spotifyTrack)
+        }
+    }
+
+    private func spotifyTrack(_ track: [String: Any]) -> MusicTrack? {
+        guard let uri = track["uri"] as? String, uri.hasPrefix("spotify:track:"),
+              let name = track["name"] as? String else { return nil }
+        let artists = (track["artists"] as? [[String: Any]] ?? []).compactMap { $0["name"] as? String }.joined(separator: ", ")
+        let album = (track["album"] as? [String: Any])?["name"] as? String ?? ""
+        let milliseconds = (track["duration_ms"] as? Double) ?? 0
+        return MusicTrack(title: name, artist: artists, album: album, duration: milliseconds / 1000,
+                          formatLabel: "Spotify", source: .spotify, sourceID: uri)
+    }
+
+    private func spotifyCollection<Item>(
+        path: String, decode: ([String: Any]) -> Item?
+    ) async throws -> [Item] {
+        let api = URL(string: "https://api.spotify.com/v1/")!
+        let first = api.appending(path: path)
+        var next: URL? = first
+        var visited: Set<URL> = []
+        var results: [Item] = []
+        while let url = next, url.scheme == "https", url.host == api.host,
+              url.port == nil, url.user == nil, url.password == nil, url.path == first.path,
+              visited.insert(url).inserted {
+            try Task.checkCancellation()
+            let token = try await spotifyPlaybackToken()
+            var request = URLRequest(url: url)
+            request.setValue("Bearer \(token.accessToken)", forHTTPHeaderField: "Authorization")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+            if http.statusCode == 403 {
+                throw MusicProviderError.apiError("Spotify restricted access to this library or playlist.")
+            }
+            guard (200..<300).contains(http.statusCode),
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let page = json["items"] as? [[String: Any]] else {
+                throw MusicProviderError.apiError("Spotify couldn't load playlists. Try again or reconnect Spotify.")
+            }
+            results.append(contentsOf: page.compactMap(decode))
+            next = (json["next"] as? String).flatMap(URL.init(string:))
+        }
+        return results
+    }
+
+    func spotifyStreamingAccessToken() async throws -> String {
+        let token = try await spotifyPlaybackToken()
+        guard token.scopes?.split(separator: " ").contains("streaming") == true else {
+            throw MusicProviderError.apiError("Reconnect Spotify in Music settings to grant in-app playback access.")
+        }
+        return token.accessToken
+    }
+
+    func startSpotifyPlayback(uris: [String], deviceID: String) async throws {
+        guard !uris.isEmpty, uris.allSatisfy({ $0.hasPrefix("spotify:track:") }) else {
             throw MusicProviderError.apiError("This Spotify track is unavailable.")
         }
-        let token = try await spotifyPlaybackToken()
-        var request = URLRequest(url: URL(string: "https://api.spotify.com/v1/me/player/play")!)
+        let token = try await spotifyStreamingAccessToken()
+        var components = URLComponents(string: "https://api.spotify.com/v1/me/player/play")!
+        components.queryItems = [URLQueryItem(name: "device_id", value: deviceID)]
+        var request = URLRequest(url: components.url!)
         request.httpMethod = "PUT"
-        request.setValue("Bearer \(token.accessToken)", forHTTPHeaderField: "Authorization")
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONEncoder().encode(["uris": [uri]])
+        request.httpBody = try JSONEncoder().encode(["uris": uris])
         let (_, response) = try await URLSession.shared.data(for: request)
         switch (response as? HTTPURLResponse)?.statusCode {
         case let code? where (200..<300).contains(code): return
         case 401: throw MusicProviderError.apiError("Reconnect Spotify in Music settings.")
         case 403: throw MusicProviderError.apiError("Playback requires Spotify Premium and permission to control playback.")
-        case 404: throw MusicProviderError.apiError("Start Spotify on a device, then tap the track again in Totality.")
+        case 404: throw MusicProviderError.apiError("The embedded Spotify player disconnected. Close the player and try again.")
         case 429: throw MusicProviderError.apiError("Spotify is receiving too many requests. Try again shortly.")
         default: throw MusicProviderError.apiError("Spotify couldn't start playback.")
         }
@@ -281,7 +342,8 @@ public struct MusicProviderManager: Sendable {
             accessToken: access,
             refreshToken: json["refresh_token"] as? String ?? refresh,
             expiresAt: Date().addingTimeInterval(json["expires_in"] as? Double ?? 3600),
-            accountLabel: token.accountLabel
+            accountLabel: token.accountLabel,
+            scopes: json["scope"] as? String ?? token.scopes
         )
         guard spotifyClientID == clientID,
               loadToken(from: spotifyStore, name: "spotify.oauth")?.accessToken == token.accessToken else {
@@ -418,7 +480,10 @@ public struct MusicProviderManager: Sendable {
 
     public func playAppleMusicTrack(id rawID: String) async throws {
         #if canImport(MusicKit)
-        let request = MusicCatalogResourceRequest<Song>(matching: \.id, equalTo: MusicItemID(rawID))
+        // These identifiers come from MusicLibraryRequest and may identify library-only songs.
+        var request = MusicLibraryRequest<Song>()
+        request.filter(matching: \.id, equalTo: MusicItemID(rawID))
+        request.limit = 1
         let response = try await request.response()
         guard let song = response.items.first else {
             throw MusicProviderError.apiError("That Apple Music track wasn't found.")

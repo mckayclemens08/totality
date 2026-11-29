@@ -168,6 +168,28 @@ struct MusicTests {
         #expect(musicPaused)
     }
 
+    @Test func legacyOpenSubsonicTrackLooksUpAndDecodesCoverArt() async throws {
+        let server = OpenSubsonicServer(name: "Test", baseURL: "https://music.example.invalid", username: "demo")
+        let fixture = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+yuzsAAAAASUVORK5CYII=")!
+        let client = OpenSubsonicClient(keyStore: MusicMemoryKeyStore()) { url in
+            let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            let requested = query.first { $0.name == "id" }?.value
+            let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            if url.lastPathComponent == "getSong.view" {
+                #expect(requested == "song-id")
+                return (Data(#"{"subsonic-response":{"status":"ok","song":{"coverArt":"cover-id"}}}"#.utf8), response)
+            }
+            #expect(url.lastPathComponent == "getCoverArt.view")
+            #expect(requested == "cover-id")
+            #expect(query.first { $0.name == "size" }?.value == "500")
+            return (fixture, response)
+        }
+        try client.savePassword("synthetic", for: server.id)
+        let track = MusicTrack(title: "Legacy", source: .openSubsonic, sourceID: "song-id", serverID: server.id)
+        let artwork = try #require(try await client.coverArtwork(for: track, server: server))
+        #expect(artwork.starts(with: [0xff, 0xd8, 0xff]))
+    }
+
     @Test func openSubsonicAndProviderOAuthURLGenerationAndHonestStatuses() async throws {
         let keyStore = MusicMemoryKeyStore()
         let server = OpenSubsonicServer(name: "Navidrome", baseURL: "https://music.usetotality.invalid", username: "mckay")

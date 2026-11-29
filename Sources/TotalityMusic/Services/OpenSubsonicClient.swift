@@ -100,6 +100,27 @@ public struct OpenSubsonicClient: Sendable {
         )
     }
 
+    public func coverArtwork(for track: MusicTrack, server: OpenSubsonicServer) async throws -> Data? {
+        let password = try resolvePassword(serverID: server.id, override: nil)
+        let coverID: String?
+        if let cachedID = track.serverCoverID {
+            coverID = cachedID
+        } else {
+            let songURL = try buildURL(server: server, endpoint: "getSong.view",
+                                       extra: [URLQueryItem(name: "id", value: track.sourceID)], password: password)
+            let song = try await performEnvelope(url: songURL)["song"] as? [String: Any]
+            coverID = song?["coverArt"] as? String
+        }
+        guard let coverID, !coverID.isEmpty else { return nil }
+        let url = try buildURL(server: server, endpoint: "getCoverArt.view", extra: [
+            URLQueryItem(name: "id", value: coverID),
+            URLQueryItem(name: "size", value: "500"),
+        ], password: password)
+        let (data, response) = try await fetcher(url)
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { return nil }
+        return await Task.detached { SafeAvatar.prepare(data) }.value
+    }
+
     private func resolvePassword(serverID: UUID, override: String?) throws -> String {
         if let override, !override.isEmpty { return override }
         if let loaded = try loadPassword(for: serverID), !loaded.isEmpty { return loaded }
@@ -124,6 +145,7 @@ public struct OpenSubsonicClient: Sendable {
             sourceID: songID,
             fileExtension: suffix.lowercased(),
             serverID: server.id,
+            serverCoverID: dict["coverArt"] as? String,
             byteCount: size
         )
     }

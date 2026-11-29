@@ -1,4 +1,5 @@
 import AuthenticationServices
+import ImageIO
 import SwiftUI
 import TotalityCore
 import TotalityUI
@@ -24,6 +25,10 @@ public struct MusicHomeView: View {
     @State private var newPlaylistName = ""
     @State private var pendingTrackForPlaylist: MusicTrack?
     @State private var selectedPlaylist: MusicPlaylist?
+    @State private var selectedSpotifyPlaylist: SpotifyPlaylist?
+    @State private var spotifyPlaylists: [SpotifyPlaylist] = []
+    @State private var spotifyPlaylistIssue: String?
+    @State private var loadingSpotifyPlaylists = false
     @State private var showingNowPlaying = false
     @State private var oauthPKCE: MusicProviderManager.PKCEChallenge?
 
@@ -87,6 +92,12 @@ public struct MusicHomeView: View {
                 PlaylistDetailSheet(model: model, playlist: playlist) {
                     selectedPlaylist = nil
                 }
+            }
+            .sheet(item: $selectedSpotifyPlaylist) { playlist in
+                SpotifyPlaylistSheet(model: model, playlist: playlist)
+            }
+            .sheet(item: Bindable(model).spotifyPlayback) { playback in
+                SpotifyPlaybackSheet(playback: playback, providers: model.providers)
             }
             .sheet(item: Bindable(model).activeYouTubeTrack) { track in
                 YouTubeTrackPlayerSheet(track: track) {
@@ -309,6 +320,9 @@ public struct MusicHomeView: View {
 
     @ViewBuilder
     private func playlistsContent(theme: Theme) -> some View {
+        if model.connections.contains(where: { $0.provider == .spotify && $0.isConnected }) {
+            spotifyPlaylistsContent(theme: theme)
+        }
         HStack {
             Text("Mixed-source playlists")
                 .font(Typeface.headline)
@@ -356,6 +370,52 @@ public struct MusicHomeView: View {
                 }
                 .buttonStyle(SoftPress())
             }
+        }
+    }
+
+    private func spotifyPlaylistsContent(theme: Theme) -> some View {
+        VStack(alignment: .leading, spacing: Space.s2) {
+            HStack {
+                Text("Spotify playlists").font(Typeface.headline)
+                Spacer(minLength: 0)
+                Button {
+                    Task { await loadSpotifyPlaylists() }
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                }
+                .accessibilityLabel("Refresh Spotify playlists")
+                .disabled(loadingSpotifyPlaylists)
+            }
+            if loadingSpotifyPlaylists {
+                ProgressView()
+            } else if let spotifyPlaylistIssue {
+                Text(spotifyPlaylistIssue).font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
+            } else if spotifyPlaylists.isEmpty {
+                Text("No Spotify playlists found.").font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
+            }
+            ForEach(spotifyPlaylists) { playlist in
+                Button { selectedSpotifyPlaylist = playlist } label: {
+                    Label(playlist.name, systemImage: "music.note.list")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .itemCard()
+                }
+                .buttonStyle(SoftPress())
+            }
+        }
+        .task { await loadSpotifyPlaylists() }
+    }
+
+    private func loadSpotifyPlaylists() async {
+        guard !loadingSpotifyPlaylists else { return }
+        loadingSpotifyPlaylists = true
+        defer { loadingSpotifyPlaylists = false }
+        do {
+            spotifyPlaylists = try await model.providers.fetchSpotifyPlaylists()
+            spotifyPlaylistIssue = nil
+        } catch is CancellationError {
+            return
+        } catch {
+            spotifyPlaylistIssue = error.localizedDescription
         }
     }
 
@@ -477,6 +537,7 @@ public struct MusicHomeView: View {
                     HeaderPill("Sync Spotify", isProminent: true) {
                         Task { await model.syncSpotify() }
                     }
+                    HeaderPill("Reconnect Spotify") { startSpotifyOAuth() }
                     HeaderPill("Disconnect") {
                         Task { await model.disconnectSpotify() }
                     }
@@ -746,6 +807,58 @@ private struct AddOpenSubsonicSheet: View {
     }
 }
 
+private struct SpotifyPlaylistSheet: View {
+    let model: MusicModel
+    let playlist: SpotifyPlaylist
+    @Environment(\.dismiss) private var dismiss
+    @State private var tracks: [MusicTrack] = []
+    @State private var issue: String?
+    @State private var loading = true
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if loading {
+                    ProgressView()
+                } else if let issue {
+                    Text(issue)
+                    Button("Try again") { Task { await load() } }
+                } else if tracks.isEmpty {
+                    Text("Spotify returned no playable tracks for this playlist.")
+                } else {
+                    ForEach(tracks) { track in
+                        Button {
+                            dismiss()
+                            Task { await model.play(track, in: tracks) }
+                        } label: {
+                            VStack(alignment: .leading) {
+                                Text(track.title)
+                                Text(track.subtitle).font(Typeface.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+            }
+            .navigationTitle(playlist.name)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } } }
+        }
+        .task(id: playlist.id) { await load() }
+    }
+
+    private func load() async {
+        loading = true
+        defer { loading = false }
+        do {
+            tracks = try await model.providers.fetchSpotifyPlaylistTracks(playlist)
+            issue = nil
+        } catch is CancellationError {
+            return
+        } catch {
+            issue = error.localizedDescription
+        }
+    }
+}
+
 private struct NowPlayingSheet: View {
     @Bindable var model: MusicModel
     let onClose: () -> Void
@@ -760,9 +873,19 @@ private struct NowPlayingSheet: View {
                         .fill(theme.highlight.color)
                         .frame(width: 220, height: 220)
                         .overlay {
-                            Image(systemName: track.source.systemImage)
-                                .font(.system(size: 64))
-                                .foregroundStyle(theme.accent.color)
+                            if let bytes = model.player.artworkData,
+                               let source = CGImageSourceCreateWithData(bytes as CFData, nil),
+                               let art = CGImageSourceCreateImageAtIndex(source, 0, nil) {
+                                Image(decorative: art, scale: 1)
+                                    .resizable()
+                                    .scaledToFill()
+                                    .frame(width: 220, height: 220)
+                                    .clipShape(.rect(cornerRadius: Radius.lg))
+                            } else {
+                                Image(systemName: track.source.systemImage)
+                                    .font(.system(size: 64))
+                                    .foregroundStyle(theme.accent.color)
+                            }
                         }
                         .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.lg, style: .continuous))
 

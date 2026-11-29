@@ -300,30 +300,47 @@ public struct SupabaseAccountService: AccountService, ProfileBackgroundStore {
     }
 
     public func updateBackground(_ jpeg: Data?, replacing previous: String?) async throws -> String? {
-        try await mapErrors {
-            let owner = try await client.auth.session.user.id.uuidString.lowercased()
-            var next: String?
-            if let jpeg {
-                guard jpeg.count <= ProfileBackgroundPhoto.outputLimit else { throw AccountError.failed }
-                let path = "\(owner)/\(UUID().uuidString.lowercased()).jpg"
-                _ = try await backgrounds.upload(path, data: jpeg, options: FileOptions(cacheControl: "0", contentType: "image/jpeg"))
-                next = path
-            }
-            let params: [String: AnyJSON] = [
-                "p_previous": previous.map(AnyJSON.string) ?? .null,
-                "p_next": next.map(AnyJSON.string) ?? .null,
-            ]
+        let owner = try await mapErrors { try await client.auth.session.user.id.uuidString.lowercased() }
+        var next: String?
+        if let jpeg {
+            guard !jpeg.isEmpty, jpeg.count <= ProfileBackgroundPhoto.outputLimit else { throw ProfileBackgroundSaveError.upload }
+            let path = "\(owner)/\(UUID().uuidString.lowercased()).jpg"
             do {
-                let changed: Bool = try await client.rpc("set_profile_background", params: params).execute().value
-                guard changed else { throw AccountError.failed }
+                _ = try await backgrounds.upload(path, data: jpeg,
+                    options: FileOptions(cacheControl: "0", contentType: "image/jpeg", upsert: false))
+            } catch is CancellationError {
+                throw CancellationError()
             } catch {
-                // Storage refuses deletion if the swap actually succeeded before the connection failed.
-                if let next { _ = try? await backgrounds.remove(paths: [next]) }
-                throw error
+                throw ProfileBackgroundSaveError.upload
             }
-            if let previous { _ = try? await backgrounds.remove(paths: [previous]) }
-            return next
+            next = path
         }
+
+        let params: [String: AnyJSON] = [
+            "p_previous": previous.map(AnyJSON.string) ?? .null,
+            "p_next": next.map(AnyJSON.string) ?? .null,
+        ]
+        do {
+            let changed: Bool = try await client.rpc("set_profile_background", params: params).execute().value
+            if !changed {
+                let current = try await ownBackgroundKey()
+                if current != next {
+                    throw current == previous ? ProfileBackgroundSaveError.update : ProfileBackgroundSaveError.conflict
+                }
+            }
+        } catch {
+            // A lost response can follow a committed save. Check the current pointer before cleaning up.
+            do {
+                let current = try await ownBackgroundKey()
+                if current == next { return next }
+            } catch { /* The storage policy protects the current object if the swap did succeed. */ }
+            if let next { _ = try? await backgrounds.remove(paths: [next]) }
+            if let problem = error as? ProfileBackgroundSaveError { throw problem }
+            if error is CancellationError { throw CancellationError() }
+            throw ProfileBackgroundSaveError.update
+        }
+        if let previous, previous != next { _ = try? await backgrounds.remove(paths: [previous]) }
+        return next
     }
 
     private var backgrounds: StorageFileApi { client.storage.from("profile-backgrounds") }

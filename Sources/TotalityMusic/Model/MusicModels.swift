@@ -67,6 +67,8 @@ public struct MusicTrack: Identifiable, Codable, Hashable, Sendable {
     public var serverID: UUID?
     /// Separate sealed artwork blob ID (stripped EXIF JPEG under `KeyPurpose.musicArt`).
     public var artworkID: UUID?
+    /// Server-provided cover ID, stored inside the sealed catalog.
+    public var serverCoverID: String?
     public var byteCount: Int
     public var isLiked: Bool
     public var isOfflineSaved: Bool
@@ -85,6 +87,7 @@ public struct MusicTrack: Identifiable, Codable, Hashable, Sendable {
         fileExtension: String = "",
         serverID: UUID? = nil,
         artworkID: UUID? = nil,
+        serverCoverID: String? = nil,
         byteCount: Int = 0,
         isLiked: Bool = false,
         isOfflineSaved: Bool = false,
@@ -102,6 +105,7 @@ public struct MusicTrack: Identifiable, Codable, Hashable, Sendable {
         self.fileExtension = fileExtension
         self.serverID = serverID
         self.artworkID = artworkID
+        self.serverCoverID = serverCoverID
         self.byteCount = byteCount
         self.isLiked = isLiked
         self.isOfflineSaved = isOfflineSaved

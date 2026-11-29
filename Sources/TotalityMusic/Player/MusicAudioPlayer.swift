@@ -48,7 +48,7 @@ public final class MusicAudioPlayer {
     @ObservationIgnored private var streamPlayer: AVPlayer?
     @ObservationIgnored private var streamEndObserver: NSObjectProtocol?
     @ObservationIgnored private var progressTask: Task<Void, Never>?
-    @ObservationIgnored private var artworkData: Data?
+    public private(set) var artworkData: Data?
     @ObservationIgnored private var engineConfigured = false
 
     public init() {
@@ -139,6 +139,12 @@ public final class MusicAudioPlayer {
         if speed != 1.0 { player.rate = Float(speed) }
         isPlaying = true
         startProgressTicker()
+        publishNowPlaying()
+    }
+
+    func setArtwork(_ artwork: Data, for trackID: UUID) {
+        guard currentTrack?.id == trackID else { return }
+        artworkData = artwork
         publishNowPlaying()
     }
 

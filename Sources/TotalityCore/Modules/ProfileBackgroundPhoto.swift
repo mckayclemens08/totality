@@ -11,17 +11,29 @@ public enum ProfileBackgroundPhoto {
     public static let maximumZoom: CGFloat = 3
     private static let width = 1600
     private static let height = 1200
+    // ImageIO declares the format from the bytes. Checking these identifiers directly avoids
+    // depending on the system type registry to resolve conformance in every app process.
+    private static let supportedImageTypes: Set<String> = [
+        "public.jpeg", "public.png", "public.heic", "public.heif", "public.avif",
+        "org.webmproject.webp", "com.compuserve.gif", "public.tiff", "com.microsoft.bmp",
+    ]
 
     public static func decode(_ data: Data) -> CGImage? {
         guard !data.isEmpty, data.count <= inputLimit,
               let source = CGImageSourceCreateWithData(data as CFData, nil),
               let type = CGImageSourceGetType(source),
-              UTType(type as String)?.conforms(to: .image) == true
+              supportedImageTypes.contains(type as String),
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = properties[kCGImagePropertyPixelWidth] as? Int,
+              let height = properties[kCGImagePropertyPixelHeight] as? Int,
+              width > 0, height > 0, width <= 32_768, height <= 32_768,
+              width * height <= 150_000_000
         else { return nil }
 
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
             kCGImageSourceThumbnailMaxPixelSize: width * 2,
         ]
         return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
@@ -64,6 +76,18 @@ public enum ProfileBackgroundPhoto {
             if output.length <= outputLimit { fallback = output as Data }
         }
         return fallback
+    }
+}
+
+public enum ProfileBackgroundSaveError: LocalizedError {
+    case upload, conflict, update
+
+    public var errorDescription: String? {
+        switch self {
+        case .upload: "The photo couldn’t be uploaded. Check your connection and try again."
+        case .conflict: "Your background changed on another device. Review the current background and try again."
+        case .update: "The photo uploaded, but the profile couldn’t be updated. Try again."
+        }
     }
 }
 

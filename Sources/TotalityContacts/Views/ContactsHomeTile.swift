@@ -55,11 +55,10 @@ public struct ContactsHomeTile: View {
         let theme = Theme.current
         return VStack(alignment: .leading, spacing: Space.s2) {
             TileHeader("Contacts", systemImage: "person.crop.circle")
-            Spacer(minLength: 0)
-            Text("No contacts yet")
+            Label("No contacts yet", systemImage: "person.crop.circle.badge.plus")
                 .font(Typeface.tileDetail)
                 .foregroundStyle(theme.textSecondary.color)
-            Spacer(minLength: 0)
+                .padding(.vertical, Space.s1)
         }
     }
 
@@ -91,17 +90,23 @@ public struct ContactsHomeTile: View {
         } else {
             VStack(alignment: .leading, spacing: Space.s2) {
                 TileHeader("Contacts", systemImage: "person.crop.circle", isTinted: true)
-                Spacer(minLength: 0)
-                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: Space.s2) {
-                    ForEach(people) { card in
-                        Button { open(card) } label: {
-                            PersonFace(photo: card.photo, name: card.shownName, diameter: Space.s6 + Space.s2)
+                ForEach(people.prefix(2)) { card in
+                    Button { open(card) } label: {
+                        HStack(spacing: Space.s2) {
+                            PersonFace(photo: card.photo, name: card.shownName, diameter: Space.s5 + Space.s1)
+                            Text(card.shownName)
+                                .font(Typeface.tileLabel.weight(.semibold))
+                                .foregroundStyle(theme.textPrimary.color)
+                                .lineLimit(1)
+                            Spacer(minLength: 0)
                         }
-                        .buttonStyle(SoftPress())
-                        .accessibilityLabel(card.shownName)
+                        .padding(.horizontal, Space.s2)
+                        .padding(.vertical, Space.s1)
+                        .background(theme.highlight.color, in: .rect(cornerRadius: Radius.sm))
                     }
+                    .buttonStyle(SoftPress())
+                    .accessibilityLabel(card.shownName)
                 }
-                Spacer(minLength: 0)
             }
         }
     }

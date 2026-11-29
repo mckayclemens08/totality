@@ -139,10 +139,14 @@ public struct ProfileBackgroundEditor: View {
             onChange(key)
             draft = nil
             issue = nil
+        } catch is CancellationError {
+            return
         } catch {
-            do { key = try await store.ownBackgroundKey() }
-            catch { /* Keep the last known key until the next attempt. */ }
-            issue = "Your background couldn’t be updated. Try again."
+            do {
+                key = try await store.ownBackgroundKey()
+                onChange(key)
+            } catch { /* Keep the last known key until the next attempt. */ }
+            issue = (error as? ProfileBackgroundSaveError)?.errorDescription ?? "Your background couldn’t be updated. Try again."
         }
     }
 

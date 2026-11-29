@@ -407,28 +407,42 @@ struct VoiceCallsTile: View {
         VStack(alignment: .leading, spacing: Space.s2) {
             TileHeader("Calls", systemImage: "phone.fill", isTinted: true)
             if let call = calls.call {
-                Spacer(minLength: 0)
-                PersonFace(photo: nil, name: call.chat.title, diameter: Space.s7)
-                Text(call.chat.title).font(Typeface.tileRow.weight(.semibold)).lineLimit(1)
-                Text(call.phase.rawValue).font(Typeface.tileDetail).foregroundStyle(theme.textSecondary.color).lineLimit(1)
+                callerRow(call.chat, detail: call.phase.rawValue, icon: "waveform")
             } else if ready, !chats.isEmpty {
-                Spacer(minLength: 0)
-                HStack(spacing: Space.s2) {
-                    ForEach(chats.prefix(size == .small ? 2 : 4)) { chat in
-                        TileFace(photo: nil, name: chat.title, diameter: Space.s6)
-                    }
+                ForEach(chats.prefix(size == .small ? 1 : size == .medium ? 2 : 4)) { chat in
+                    callerRow(chat, detail: size == .small ? "Voice call" : nil, icon: "phone")
                 }
             } else {
-                Spacer(minLength: 0)
-                Text(ready ? "No conversations yet" : "Connect Messages")
+                Label(ready ? "No conversations yet" : "Connect Messages", systemImage: "phone.bubble")
                     .font(Typeface.tileDetail)
                     .foregroundStyle(theme.textSecondary.color)
+                    .padding(.vertical, Space.s1)
+            }
+        }
+        .tilePadding()
+    }
+
+    private func callerRow(_ chat: ChatSummary, detail: String?, icon: String) -> some View {
+        let theme = Theme.current
+        return HStack(spacing: Space.s2) {
+            PersonFace(photo: nil, name: chat.title, diameter: Space.s6)
+            VStack(alignment: .leading, spacing: Space.s1 / 2) {
+                Text(chat.title).font(Typeface.tileRow.weight(.semibold))
+                    .foregroundStyle(theme.textPrimary.color).lineLimit(1)
+                if let detail {
+                    Text(detail).font(Typeface.tileDetail)
+                        .foregroundStyle(theme.textSecondary.color).lineLimit(1)
+                }
             }
             Spacer(minLength: 0)
+            Image(systemName: icon)
+                .font(Typeface.tileLabel)
+                .foregroundStyle(theme.accent.color)
+                .accessibilityHidden(true)
         }
-        .foregroundStyle(theme.textPrimary.color)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .tilePadding()
+        .padding(Space.s2)
+        .background(theme.highlight.color, in: .rect(cornerRadius: Radius.sm))
+        .accessibilityElement(children: .combine)
     }
 }
 
