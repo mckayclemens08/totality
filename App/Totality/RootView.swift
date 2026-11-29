@@ -519,7 +519,7 @@ struct RootView: View {
         let frame = window.convert(end, from: window.screen.coordinateSpace)
         let covered = window.bounds.intersection(frame)
         dockedKeyboard = !covered.isNull && covered.height > window.safeAreaInsets.bottom
-            && covered.width >= window.bounds.width - 1
+            && covered.width > 0
             && frame.maxY >= window.bounds.maxY - 1
     }
     #endif
