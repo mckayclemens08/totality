@@ -244,7 +244,7 @@ public struct HikingHomeView: View {
             } else {
                 loadingCards
             }
-        case .noLocation:
+        case .noLocation where model.nearby.isEmpty:
             HikingMessage(
                 systemImage: "location.slash", title: "Location is off for Totality",
                 detail: "Turn it on in Settings › Privacy › Location Services to see trails nearby and record hikes. Your saved trails still open."
@@ -259,6 +259,11 @@ public struct HikingHomeView: View {
             HikingMessage(systemImage: "exclamationmark.arrow.triangle.2.circlepath", title: "Trails couldn't load", detail: "The trail service is busy or didn’t answer.")
             HeaderPill("Try again", systemImage: "arrow.clockwise") { Task { await model.pull() } }
         default:
+            if model.nearbyState == .noLocation {
+                Label("Location is off. Showing the last trail list.", systemImage: "location.slash")
+                    .font(Typeface.caption)
+                    .foregroundStyle(theme.textSecondary.color)
+            }
             if model.nearbyState == .locationUnavailable {
                 Label("Couldn't find your location. This is the last list.", systemImage: "location.slash")
                     .font(Typeface.caption)
@@ -268,6 +273,9 @@ public struct HikingHomeView: View {
                 Label(model.nearbyState == .offline ? "You're offline. This is the last list." : "Couldn't refresh. This is the last list.", systemImage: "wifi.slash")
                     .font(Typeface.caption)
                     .foregroundStyle(theme.textSecondary.color)
+            }
+            if model.nearbyState == .locationUnavailable || model.nearbyState == .failed {
+                HeaderPill("Try again", systemImage: "arrow.clockwise") { Task { await model.pull() } }
             }
             if model.nearby.isEmpty {
                 HikingMessage(systemImage: "map", title: "No named trails nearby", detail: "OpenStreetMap has no named hiking trails within this distance.")
@@ -297,7 +305,7 @@ public struct HikingHomeView: View {
                 HStack(spacing: Space.s3) {
                     Text(units.distance(trail.metres)).foregroundStyle(theme.textPrimary.color)
                     if let climb = model.trail(trail.id)?.climb { Text(units.climb(climb)) }
-                    if let here = model.here { Text("\(units.distance(trail.distance(from: here))) away") }
+                    if model.nearbyState == .ready, let here = model.here { Text("\(units.distance(trail.distance(from: here))) away") }
                     if let group = model.group(named: model.trail(trail.id)?.groupID) { Text(group.name) }
                     if model.isSaved(trail) { Label("Saved", systemImage: "arrow.down.circle.fill").labelStyle(.titleAndIcon) }
                 }
