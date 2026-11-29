@@ -26,8 +26,8 @@ enum StorageSetup {
                     throw StorageReadError.offline
                 }
             },
-            parts: { @MainActor in
-                guard let account = SignedInAccount.shared.id, let shared = try? ContentSetup.sharedBase()
+            parts: { @MainActor account in
+                guard let shared = try? ContentSetup.sharedBase()
                 else { return [] }
                 let base = AccountDataMigration.folder(for: account, in: shared)
                 return await Task.detached(priority: .utility) {

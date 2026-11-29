@@ -22,11 +22,12 @@ private final class Server: @unchecked Sendable {
     func answerMail(_ result: Result<StorageQuota, Error>) { lock.withLock { mailAnswer = result } }
 
     func sources(parts: [StoragePart] = []) -> StorageModel.Sources {
-        .init(
+        let partsOwner = lock.withLock { account }
+        return .init(
             account: { self.lock.withLock { self.account } },
             sealed: { try self.lock.withLock { self.asked += 1; return try self.answer.get() } },
             mailbox: { try self.lock.withLock { try self.mailAnswer.get() } },
-            parts: { parts }
+            parts: { requested in requested == partsOwner ? parts : [] }
         )
     }
 }
@@ -132,6 +133,7 @@ private func freshDefaults() -> UserDefaults {
     let model = StorageModel(sources: server.sources(parts: [StoragePart(name: "Photos", bytes: 10)]), defaults: defaults)
     await model.refresh()
     #expect(model.sealed.quota != nil)
+    #expect(model.parts.map(\.bytes) == [10])
 
     server.account = "11111111-2222-4333-8444-555555555555"
     server.answer(.failure(SealedStoreError.offline))
