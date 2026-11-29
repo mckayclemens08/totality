@@ -51,8 +51,14 @@ private enum ActivityRange: String, CaseIterable, Identifiable {
 
 private struct ActivityBar: Identifiable {
     let date: Date
+    let lastDate: Date
     let seconds: Double
     var id: Date { date }
+    var spokenDate: String {
+        let start = date.formatted(date: .abbreviated, time: .omitted)
+        guard date != lastDate else { return start }
+        return "\(start) through \(lastDate.formatted(date: .abbreviated, time: .omitted))"
+    }
 }
 
 @MainActor private func activityBars(_ range: ActivityRange, _ metric: ActivityMetric, _ activity: AccountActivity) -> (bars: [ActivityBar], days: Int) {
@@ -63,7 +69,7 @@ private struct ActivityBar: Identifiable {
         let total = dates[index..<end].reduce(0.0) { sum, date in
             sum + metric.total(activity.days[AccountActivity.dayKey(date, calendar: calendar)])
         }
-        return ActivityBar(date: dates[index], seconds: total)
+        return ActivityBar(date: dates[index], lastDate: dates[end - 1], seconds: total)
     }
     return (bars, dates.count)
 }
@@ -169,8 +175,8 @@ private struct AccountActivityDetail: View {
                         )
                         .cornerRadius(5)
                         .foregroundStyle(metric.tint)
-                        .accessibilityLabel(bar.date.formatted(date: .abbreviated, time: .omitted))
-                        .accessibilityValue(activityDuration(bar.seconds))
+                        .accessibilityLabel(bar.spokenDate)
+                        .accessibilityValue(bar.seconds > 0 && bar.seconds < 60 ? "Less than one minute" : activityDuration(bar.seconds))
                     }
                     .chartYAxis {
                         AxisMarks(position: .trailing) { tick in
