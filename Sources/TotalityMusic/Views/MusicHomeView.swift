@@ -41,6 +41,7 @@ public struct MusicHomeView: View {
     @State private var spotifyPlaylistIssue: String?
     @State private var loadingSpotifyPlaylists = false
     @State private var showingNowPlaying = false
+    @State private var miniArtwork: CGImage?
     @State private var oauthPKCE: MusicProviderManager.PKCEChallenge?
 
     public init(model: MusicModel, onClose: (() -> Void)? = nil) {
@@ -256,11 +257,19 @@ public struct MusicHomeView: View {
         if tracks.isEmpty {
             libraryEmptyState(theme: theme)
         } else {
-            VStack(spacing: Space.s3) {
+            LazyVStack(spacing: 0) {
                 ForEach(tracks) { track in
+                    if track.id != tracks.first?.id {
+                        Rectangle()
+                            .fill(theme.textPrimary.color.opacity(0.08))
+                            .frame(height: Space.hairline)
+                            .padding(.leading, Space.s8)
+                            .accessibilityHidden(true)
+                    }
                     trackRow(track, theme: theme)
                 }
             }
+            .background(theme.surface.color, in: .rect(cornerRadius: Radius.md))
         }
     }
 
@@ -453,7 +462,8 @@ public struct MusicHomeView: View {
                     .contentShape(Rectangle())
             }
         }
-        .itemCard()
+        .padding(.horizontal, Space.s3)
+        .padding(.vertical, Space.s2)
     }
 
     // MARK: Playlists Tab
@@ -805,8 +815,20 @@ public struct MusicHomeView: View {
                 .frame(height: 2)
 
                 HStack(spacing: Space.s3) {
-                    Image(systemName: track.source.systemImage)
-                        .foregroundStyle(theme.accent.color)
+                    ZStack {
+                        theme.highlight.color
+                        if let art = miniArtwork {
+                            Image(decorative: art, scale: 1)
+                                .resizable()
+                                .scaledToFill()
+                        } else {
+                            Image(systemName: track.source.systemImage)
+                                .foregroundStyle(theme.accent.color)
+                        }
+                    }
+                    .frame(width: 38, height: 38)
+                    .clipShape(.rect(cornerRadius: Space.s2))
+                    .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(track.title)
                             .font(Typeface.callout.weight(.semibold))
@@ -841,11 +863,23 @@ public struct MusicHomeView: View {
                 .padding(.horizontal, Space.s4)
                 .padding(.vertical, Space.s3)
             }
-            .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
+            .background(theme.surface.color, in: .rect(cornerRadius: Radius.md))
+            .clipShape(.rect(cornerRadius: Radius.md))
             .padding(.horizontal, Space.s4)
             .padding(.bottom, Space.s2)
         }
         .buttonStyle(.plain)
+        .task(id: model.player.artworkData) {
+            miniArtwork = model.player.artworkData.flatMap { data in
+                guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+                let options: [CFString: Any] = [
+                    kCGImageSourceCreateThumbnailFromImageAlways: true,
+                    kCGImageSourceCreateThumbnailWithTransform: true,
+                    kCGImageSourceThumbnailMaxPixelSize: 120
+                ]
+                return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+            }
+        }
     }
 }
 
