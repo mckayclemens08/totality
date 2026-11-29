@@ -140,6 +140,7 @@ private struct AccountActivityDetail: View {
     let metric: ActivityMetric
     let onOpenActivity: ((ModuleID) -> Void)?
     @State private var range = ActivityRange.week
+    @State private var showsDailyTotals = false
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
@@ -187,6 +188,10 @@ private struct AccountActivityDetail: View {
                         }
                     }
                     .frame(height: 220)
+                    DisclosureGroup("Daily totals", isExpanded: $showsDailyTotals) {
+                        if showsDailyTotals { dailyTotals }
+                    }
+                    .itemCard()
                 }
                 if let onOpenActivity {
                     HeaderPill(metric.openTitle, systemImage: metric.icon) { onOpenActivity(metric.module) }
@@ -202,6 +207,23 @@ private struct AccountActivityDetail: View {
         .background(theme.bg.color)
         .foregroundStyle(theme.textPrimary.color)
         .navigationTitle(metric.title)
+    }
+
+    private var dailyTotals: some View {
+        let calendar = Calendar.current
+        let dates = range.days(ending: calendar.startOfDay(for: .now), calendar: calendar)
+        return LazyVStack(alignment: .leading, spacing: Space.s2) {
+            ForEach(dates.reversed(), id: \.self) { date in
+                let seconds = metric.total(activity.days[AccountActivity.dayKey(date, calendar: calendar)])
+                LabeledContent(date.formatted(date: .abbreviated, time: .omitted)) {
+                    Text(seconds > 0 && seconds < 60 ? "Less than one minute" : activityDuration(seconds))
+                        .monospacedDigit()
+                }
+                .font(Typeface.callout)
+                .accessibilityElement(children: .combine)
+            }
+        }
+        .padding(.top, Space.s2)
     }
 
     private var rangePicker: some View {
