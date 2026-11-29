@@ -510,21 +510,30 @@ private final class PDFLinks: NSObject, @preconcurrency PDFViewDelegate {
     var onPage: ((Int) -> Void)?
     // Only set on the main actor; read once more as the coordinator goes.
     nonisolated(unsafe) private var watched: NSObjectProtocol?
-    private var startedAt: Int??
+    private var started = false
+    private var isRestoringPage = false
 
     /// Opens at `start` once, then says whenever the page changes.
     func place(_ view: PDFView, start: Int?) {
-        if startedAt == nil {
-            startedAt = .some(start)
+        if !started {
+            started = true
             if let start, let page = view.document?.page(at: start) {
-                DispatchQueue.main.async { view.go(to: page) }
+                isRestoringPage = true
+                DispatchQueue.main.async { [weak self, weak view] in
+                    defer { self?.isRestoringPage = false }
+                    guard let view, let document = view.document, page.document === document else { return }
+                    view.go(to: page)
+                }
             }
         }
         guard watched == nil else { return }
         watched = NotificationCenter.default.addObserver(forName: .PDFViewPageChanged, object: view, queue: .main) { [weak self, weak view] _ in
             MainActor.assumeIsolated {
-                guard let view, let page = view.currentPage, let document = view.document else { return }
-                self?.onPage?(document.index(for: page))
+                guard let self, !self.isRestoringPage, let view, let page = view.currentPage,
+                      let document = view.document else { return }
+                let index = document.index(for: page)
+                guard (0..<document.pageCount).contains(index) else { return }
+                self.onPage?(index)
             }
         }
     }
