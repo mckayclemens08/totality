@@ -95,10 +95,18 @@ struct AccountActivityCard: View {
             AccountActivityDetail(activity: activity, metric: metric, onOpenActivity: onOpenActivity)
         } label: {
             VStack(alignment: .leading, spacing: Space.s3) {
-                HStack {
-                    Label(metric.title, systemImage: metric.icon)
+                HStack(alignment: .firstTextBaseline, spacing: Space.s2) {
+                    if !typeSize.isAccessibilitySize {
+                        Image(systemName: metric.icon)
+                            .font(Typeface.headline)
+                            .accessibilityHidden(true)
+                    }
+                    Text(metric.title)
                         .font(Typeface.headline)
-                    Spacer(minLength: Space.s2)
+                        .lineLimit(nil)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .layoutPriority(1)
+                    Spacer(minLength: 0)
                     Image(systemName: "chevron.right")
                         .font(Typeface.caption.weight(.semibold))
                         .foregroundStyle(theme.textSecondary.color)
