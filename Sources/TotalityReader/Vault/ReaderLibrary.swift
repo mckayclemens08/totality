@@ -152,8 +152,8 @@ public struct ReaderLibrary: Sendable, Equatable {
         switch filter {
         case .all: matches = items
         case .books: matches = items.filter(\.isBook)
-        case .docs: matches = items.filter(\.isDoc)
-        case .articles: matches = items.filter(\.isArticle)
+        case .docs: matches = items.filter { $0.isDoc && $0.article == nil }
+        case .articles: matches = items.filter { $0.isArticle || ($0.kind == .note && $0.article != nil) }
         case .drive, .journal: matches = []
         }
         return sorted(matches, by: sort)
