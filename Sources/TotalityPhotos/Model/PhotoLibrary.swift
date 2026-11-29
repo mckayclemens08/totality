@@ -358,6 +358,19 @@ public actor PhotoLibrary {
 
     // MARK: Reading
 
+    /// A preview from this account’s existing local cache, with no network wait.
+    func cachedHomePreview() throws -> [PhotoItem] {
+        try checkOpen()
+        let waiting = try waiting()
+        let waitingIDs = Set(waiting.map(\.id))
+        let deleting = deletingIDs()
+        let cached = cachedDetails().filter { !waitingIDs.contains($0.id) && !deleting.contains($0.id) }
+        return (waiting.map { PhotoItem(details: $0, isWaiting: true) }
+            + cached.map { PhotoItem(details: $0, isWaiting: false) })
+            .filter { $0.details.trashed == nil }
+            .sorted { $0.date != $1.date ? $0.date > $1.date : $0.id.uuidString < $1.id.uuidString }
+    }
+
     /// Every photo, newest first: the server's, and what's waiting here. Without the server, it's what
     /// this device saw last, plus what's waiting.
     public func list() async throws -> PhotoListing {

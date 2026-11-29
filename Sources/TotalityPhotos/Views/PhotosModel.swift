@@ -153,7 +153,11 @@ public final class PhotosModel {
 
     /// Loads the tile's library metadata without starting uploads or camera-roll backup.
     func loadHomePreview() async {
-        guard phase == .loading else { return }
+        guard phase == .loading, let library else { return }
+        if let cached = try? await library.cachedHomePreview(), !Task.isCancelled, phase == .loading {
+            items = cached
+        }
+        guard !Task.isCancelled else { return }
         _ = await loadListing()
     }
 
@@ -196,6 +200,9 @@ public final class PhotosModel {
                 if items.isEmpty {
                     phase = .unavailable(title: "Photos couldn't open", detail: "Something went wrong reading this device's copy. Try again in a moment.")
                     fix = .tryAgain
+                } else {
+                    isOffline = true
+                    phase = .ready
                 }
             }
             return false

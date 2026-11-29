@@ -32,10 +32,15 @@ public struct PhotosHomeTile: View {
                     front
                 }
             case .loading:
-                status(
-                    title: previewTakingLonger ? "Photos are taking longer" : "Opening your photos",
-                    loading: !previewTakingLonger
-                )
+                let newest = model.newest(4)
+                if newest.isEmpty {
+                    status(
+                        title: previewTakingLonger ? "Photos are taking longer" : "Opening your photos",
+                        loading: !previewTakingLonger
+                    )
+                } else {
+                    wall(newest)
+                }
             case .unavailable(let title, _):
                 status(title: title, loading: false)
             }
