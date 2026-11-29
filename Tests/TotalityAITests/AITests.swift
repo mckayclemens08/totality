@@ -198,6 +198,27 @@ struct AITests {
         #expect(!localModel.localModelStatus.isReady)
     }
 
+    @Test func summaryCanRetryTheSameItemAfterReadIsGranted() async throws {
+        let bridge = FakeAIBridge()
+        let selected = AIContextItem(id: "selected", module: .mail, title: "Timetable", detail: "")
+        bridge.itemsByModule[.mail] = [
+            AIContextItem(id: selected.id, module: .mail, title: selected.title, detail: "", body: "The train leaves at noon."),
+        ]
+        let (model, _, _, _) = try makeModel(bridge: bridge)
+        await model.load()
+        let conversationID = UUID()
+        await model.summarize(selected, conversationID: conversationID)
+        #expect(model.missingGrant == .mail)
+        #expect(bridge.fetchedModules.isEmpty)
+
+        await model.setGrant(.mail, scope: .read, to: true)
+        await model.summarize(selected, conversationID: conversationID)
+        #expect(model.missingGrant == nil)
+        #expect(bridge.fetchedModules == [.mail])
+        #expect(model.messages.last?.conversationID == conversationID)
+        #expect(model.messages.last?.text.contains("train leaves at noon") == true)
+    }
+
     @Test func selectedSummaryDoesNotUseOtherGrantedMail() async throws {
         let bridge = FakeAIBridge()
         bridge.itemsByModule[.mail] = [
