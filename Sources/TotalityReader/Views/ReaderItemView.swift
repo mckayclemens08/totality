@@ -2,6 +2,7 @@ import PDFKit
 import SwiftUI
 import TotalityCore
 import TotalityUI
+import os
 
 /// Opens one item: an editor for docs, real pages for PDFs, EPUBs and web pages, reading text for the rest.
 struct ReaderItemView: View {
@@ -436,20 +437,28 @@ private struct PDFReader: View {
         }
     }
 
+    private static let timing = OSSignposter(subsystem: "app.totality", category: "Reader PDF")
+
     private func open() async {
+        let id = Self.timing.makeSignpostID()
+        let trace = Self.timing.beginInterval("Open PDF", id: id)
+        defer { Self.timing.endInterval("Open PDF", trace) }
         do {
             async let opening = model.opening(of: item)
             let file = try await model.file(of: item.id)
+            Self.timing.emitEvent("PDF File Available", id: id)
             guard let opened = PDFSource.open(file) else {
                 problem = ReaderError.notReadable.message
                 return
             }
+            Self.timing.emitEvent("PDF Document Opened", id: id)
             guard !opened.isLocked else {
                 problem = ReaderError.passwordProtected.message
                 return
             }
             let page = await openingPage(await opening, file: file, pages: opened.pageCount)
             guard !Task.isCancelled else { return }
+            Self.timing.emitEvent("PDF Locator Resolved", id: id)
             startPage = page
             switch opened {
             case .whole(let whole): document = whole
