@@ -358,6 +358,9 @@ public final class SocialModel {
                                   tags: tags, date: date, room: room, media: media)
             remember([post])
             return post
+        } catch SocialError.postDeliveryUnknown {
+            notice = SocialError.postDeliveryUnknown.message
+            return nil
         } catch SocialError.missingPostReceipt {
             // The server accepted this post, so its attachments must remain available.
             notice = SocialError.missingPostReceipt.message

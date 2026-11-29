@@ -5,12 +5,14 @@ public enum SocialError: Error, Equatable, Sendable {
     case signedOut
     case offline
     case missingPostReceipt
+    case postDeliveryUnknown
     case noSuchPerson(String)
     case refused(String)
     case failed(String)
 
     public var message: String {
         switch self {
+        case .postDeliveryUnknown: "Social lost the connection before it could confirm the post. Check your profile before trying again."
         case .missingPostReceipt: "The server accepted the post but did not return a link. Check your profile before trying again."
         case .signedOut: "Sign in to use Social."
         case .offline: "You're offline. Showing what's on this phone."
@@ -245,7 +247,7 @@ public struct RestSocialServer: SocialServer {
 
     // MARK: Requests
 
-    func request(_ path: String, method: String = "POST", query: [URLQueryItem] = [], body: Any? = nil, prefer: String? = nil) async throws -> Data {
+    func request(_ path: String, method: String = "POST", query: [URLQueryItem] = [], body: Any? = nil, prefer: String? = nil, confirmsPost: Bool = false) async throws -> Data {
         var components = URLComponents(url: base.appendingPathComponent("rest/v1/" + path), resolvingAgainstBaseURL: false)!
         if !query.isEmpty { components.queryItems = query }
         var request = URLRequest(url: components.url!)
@@ -256,10 +258,10 @@ public struct RestSocialServer: SocialServer {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.httpBody = try JSONSerialization.data(withJSONObject: body)
         }
-        return try await send(request, signedIn: true)
+        return try await send(request, signedIn: true, confirmsPost: confirmsPost)
     }
 
-    func send(_ request: URLRequest, signedIn: Bool, timeout: TimeInterval = 20, toSupabase: Bool = true) async throws -> Data {
+    func send(_ request: URLRequest, signedIn: Bool, timeout: TimeInterval = 20, toSupabase: Bool = true, confirmsPost: Bool = false) async throws -> Data {
         var request = request
         request.timeoutInterval = timeout
         if toSupabase { request.setValue(key, forHTTPHeaderField: "apikey") }
@@ -272,6 +274,8 @@ public struct RestSocialServer: SocialServer {
         let response: URLResponse
         do {
             (data, response) = try await session.data(for: request)
+        } catch let error as URLError where confirmsPost && [.networkConnectionLost, .timedOut].contains(error.code) {
+            throw SocialError.postDeliveryUnknown
         } catch let error as URLError where [.notConnectedToInternet, .networkConnectionLost, .timedOut, .cannotConnectToHost, .dataNotAllowed].contains(error.code) {
             throw SocialError.offline
         } catch {
@@ -366,7 +370,7 @@ public struct RestSocialServer: SocialServer {
     public func publish(title: String?, body: String, tags: [String], media: [PostMedia]) async throws -> UUID {
         let items = try JSONSerialization.jsonObject(with: JSONEncoder().encode(media.map(\.forServer)))
         let data = try await request("social_posts", query: [URLQueryItem(name: "select", value: "id")],
-                                     body: ["title": title ?? NSNull(), "body": body, "tags": tags, "media": items], prefer: "return=representation")
+                                     body: ["title": title ?? NSNull(), "body": body, "tags": tags, "media": items], prefer: "return=representation", confirmsPost: true)
         guard let row = try? JSONDecoder().decode([IDRow].self, from: data).first else {
             throw SocialError.missingPostReceipt
         }
