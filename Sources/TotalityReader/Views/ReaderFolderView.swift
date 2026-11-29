@@ -44,7 +44,23 @@ struct ReaderFolderView: View {
         content
             // On each folder's list, not on a document being read.
             .pullsToRefresh(with: model.refresher)
-            .safeAreaInset(edge: .top, spacing: 0) { RefreshStatusLine(model.refresher) }
+            .safeAreaInset(edge: .top, spacing: 0) {
+                VStack(spacing: 0) {
+                    RefreshStatusLine(model.refresher)
+                    if model.libraryRefreshFailed {
+                        HStack(spacing: Space.s2) {
+                            Label("Couldn’t refresh. Showing your saved library.", systemImage: "arrow.clockwise")
+                                .font(Typeface.caption)
+                                .foregroundStyle(theme.textSecondary.color)
+                            Spacer(minLength: 0)
+                            HeaderPill("Retry") { Task { await model.load() } }
+                        }
+                        .padding(.horizontal, Space.s4)
+                        .padding(.vertical, Space.s2)
+                        .background(theme.bg.color)
+                    }
+                }
+            }
             .safeAreaInset(edge: .top, spacing: 0) {
                 if isTop { header } else { importFeedback.padding(.horizontal, Space.s4) }
             }

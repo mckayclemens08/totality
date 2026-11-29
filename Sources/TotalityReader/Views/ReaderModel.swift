@@ -18,6 +18,7 @@ public final class ReaderModel {
     public private(set) var library = ReaderLibrary()
     public private(set) var trash: [TrashedItem] = []
     public private(set) var unreadable = 0
+    public private(set) var libraryRefreshFailed = false
     public private(set) var hits: [ReaderSearchHit] = []
     public var query = ""
     /// An item another module asked to open. The home screen takes it from here.
@@ -168,6 +169,7 @@ public final class ReaderModel {
             if let id = prepared?.id, !listing.items.contains(where: { $0.id == id }) { forgetPrepared(id) }
             trash = loadedTrash
             unreadable = listing.unreadable
+            libraryRefreshFailed = false
             phase = .ready
             // Only what this device saw leave the trash for good loses its place. An item that simply
             // hasn't arrived here yet keeps its place from another device.
@@ -177,7 +179,11 @@ public final class ReaderModel {
             await drive?.load()
             await loadJournal()
         } catch {
-            if phase != .ready { phase = .failed }
+            if phase == .ready {
+                libraryRefreshFailed = true
+            } else {
+                phase = .failed
+            }
         }
     }
 
