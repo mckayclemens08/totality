@@ -20,6 +20,7 @@ public struct HomeView: View {
     @AppStorage("home.layout") private var savedLayout = Data()
     @State private var isEditing = false
     @State private var adding = false
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     private static let topBarHeight = Space.s4 + Metric.headerButton
 
@@ -122,16 +123,15 @@ public struct HomeView: View {
         } else {
             TimelineView(.everyMinute) { context in
                 let title = ScreenTitle(HomeGreeting.title(at: context.date), subtitle: HomeGreeting.date(context.date))
-                ViewThatFits(in: .horizontal) {
-                    HStack(alignment: .bottom, spacing: Space.s2) {
-                        title.fixedSize(horizontal: true, vertical: false)
-                        Spacer(minLength: 0)
-                        homeControls
-                    }
-                    VStack(alignment: .leading, spacing: Space.s2) {
-                        title
-                        homeControls.frame(maxWidth: .infinity, alignment: .trailing)
-                    }
+                let layout = dynamicTypeSize.isAccessibilitySize
+                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: Space.s2))
+                    : AnyLayout(HStackLayout(alignment: .top, spacing: Space.s2))
+                layout {
+                    title
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .layoutPriority(1)
+                    homeControls
                 }
                 .padding(.horizontal, Space.s1)
             }
