@@ -8,6 +8,8 @@ private actor FakeVoice: VoiceSynthesizer {
     private(set) var requests: [String] = []
     private(set) var warmed: [String] = []
     nonisolated let warmUpLines: [String]
+    private let holdPreparation: Bool
+    private var preparing: CheckedContinuation<Void, Never>?
     private let failsPreparing: Bool
     private let storageFull: Bool
     private let unreadable: Set<String>
@@ -16,10 +18,11 @@ private actor FakeVoice: VoiceSynthesizer {
     private var held: [String: CheckedContinuation<[Float], Never>] = [:]
 
     init(
-        failsPreparing: Bool = false, storageFull: Bool = false, unreadable: Set<String> = [], silent: String? = nil,
+        holdPreparation: Bool = false, failsPreparing: Bool = false, storageFull: Bool = false, unreadable: Set<String> = [], silent: String? = nil,
         marks: [String: [VoiceMark]] = [:], warmUpLines: [String] = []
     ) {
         self.warmUpLines = warmUpLines
+        self.holdPreparation = holdPreparation
         self.marks = marks
         self.failsPreparing = failsPreparing
         self.storageFull = storageFull
@@ -31,6 +34,12 @@ private actor FakeVoice: VoiceSynthesizer {
         prepared += 1
         if storageFull { throw VoiceLoadError.storageFull }
         if failsPreparing { throw CancellationError() }
+        if holdPreparation { await withCheckedContinuation { preparing = $0 } }
+    }
+
+    func finishPreparation() {
+        preparing?.resume()
+        preparing = nil
     }
 
     func warmUp(with line: String) async throws {
@@ -99,6 +108,21 @@ private func until(_ condition: () async -> Bool) async throws {
         await voice.release(text)
         let count = output.played.count
         try await until { output.played.count > count }
+    }
+
+    @Test func cancelDuringVoiceLoadSkipsTheOldSentence() async throws {
+        let voice = FakeVoice(holdPreparation: true)
+        let engine = engine(voice)
+        engine.speak("Old sentence.", speed: 1)
+        try await until { await voice.prepared == 1 }
+        engine.stop()
+        engine.speak("New sentence.", speed: 1)
+        await voice.finishPreparation()
+        try await until { await voice.isHeld("New sentence.") }
+        await voice.release("New sentence.")
+        try await until { output.played.count == 1 }
+        #expect(await voice.requests == ["New sentence."])
+        await voice.release("Old sentence.")
     }
 
     @Test func finishesWhenTheAudioHasPlayedNotWhenItWasMade() async throws {
