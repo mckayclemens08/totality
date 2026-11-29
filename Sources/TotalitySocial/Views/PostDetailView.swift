@@ -23,42 +23,28 @@ struct PostDetailView: View {
             if let post = model.post(id) {
                 ScrollView {
                     VStack(alignment: .leading, spacing: Space.s4) {
-                        author(post)
-                        if !post.media.isEmpty { PostMediaView(model: model, post: post) }
-                        VStack(alignment: .leading, spacing: Space.s3) {
-                            if let title = post.title { Text(title).font(Typeface.title).foregroundStyle(theme.textPrimary.color) }
-                            if post.isArticle {
-                                if let subtitle = post.articleSubtitle, !subtitle.isEmpty {
-                                    Text(subtitle).font(.title3).foregroundStyle(theme.textSecondary.color)
+                        if post.isArticle {
+                            article(post)
+                        } else {
+                            author(post)
+                            if !post.media.isEmpty { PostMediaView(model: model, post: post) }
+                            VStack(alignment: .leading, spacing: Space.s3) {
+                                if let title = post.title { Text(title).font(Typeface.title).foregroundStyle(theme.textPrimary.color) }
+                                if !post.body.isEmpty {
+                                    Text(PostTags.linked(post.body)).font(Typeface.body).foregroundStyle(theme.textPrimary.color)
+                                        .tint(theme.accent.color).textSelection(.enabled)
                                 }
-                                Label("\(post.readingMinutes) min read", systemImage: "book")
-                                    .font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
-                                if let listen = model.onListenToArticle {
-                                    Button("Listen", systemImage: "headphones") { listen(post) }
-                                        .buttonStyle(.bordered)
-                                }
-                                ArticleMarkdown(post.body)
-                                    .foregroundStyle(theme.textPrimary.color)
-                            } else if !post.body.isEmpty {
-                                Text(PostTags.linked(post.body)).font(Typeface.body).foregroundStyle(theme.textPrimary.color)
-                                    .tint(theme.accent.color).textSelection(.enabled)
+                                postNotes(post)
                             }
-                            let extra = PostTags.notInText(post.tags, text: (post.title ?? "") + " " + post.body)
-                            if !extra.isEmpty {
-                                Text(PostTags.linked(extra.map { "#" + $0 }.joined(separator: " "))).font(Typeface.callout)
-                                    .tint(theme.accent.color)
-                            }
-                            if post.edited { Text("Edited").font(Typeface.micro).foregroundStyle(theme.textSecondary.color) }
-                            if let reason = post.reason {
-                                Text("Why am I seeing this? \(reason)").font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
-                            }
+                            .itemCard()
+                            .likesOnDoubleTap { Task { await model.like(post) } }
                         }
-                        .itemCard()
-                        .likesOnDoubleTap { Task { await model.like(post) } }
                         actions(post)
                         commentList
                     }
-                    .padding(Space.s4)
+                    .frame(maxWidth: post.isArticle ? 660 : .infinity)
+                    .padding(post.isArticle ? Space.s5 : Space.s4)
+                    .frame(maxWidth: .infinity)
                 }
                 .safeAreaInset(edge: .bottom) {
                     if post.audience == .everyone, let authorProfile, !authorProfile.canComment, post.author != model.me {
@@ -84,31 +70,118 @@ struct PostDetailView: View {
         .noticeBanner(Binding(get: { model.notice }, set: { model.notice = $0 }))
     }
 
-    private func author(_ post: SocialPost) -> some View {
+    private func article(_ post: SocialPost) -> some View {
         let theme = Theme.current
-        return HStack(spacing: Space.s3) {
-            HeaderButton("Back", systemImage: "chevron.left") { dismiss() }
-            Button { open(.profile(post.author)) } label: {
+        return VStack(alignment: .leading, spacing: Space.s5) {
+            HStack(spacing: Space.s3) {
+                HeaderButton("Back", systemImage: "chevron.left") { dismiss() }
+                Spacer(minLength: 0)
+                postControls(post)
+            }
+            ArticleHeading(title: post.headline, subtitle: post.articleSubtitle)
+            ViewThatFits(in: .horizontal) {
                 HStack(spacing: Space.s3) {
-                    PersonFace(photo: model.photos[post.author], name: post.displayName, diameter: Space.s6 + Space.s1)
-                    VStack(alignment: .leading, spacing: 0) {
-                        Text(post.displayName).font(Typeface.headline).foregroundStyle(theme.textPrimary.color)
+                    authorLink(post, forArticle: true)
+                        .fixedSize(horizontal: true, vertical: false)
+                    Spacer(minLength: 0)
+                    articleListen(post)
+                }
+                VStack(alignment: .leading, spacing: Space.s3) {
+                    authorLink(post, forArticle: true)
+                    articleListen(post)
+                }
+            }
+            if !post.media.isEmpty {
+                PostMediaView(model: model, post: post, photoHeight: 190)
+                    .overlay {
+                        RoundedRectangle(cornerRadius: Radius.md)
+                            .strokeBorder(theme.textPrimary.color.opacity(0.16), lineWidth: 1)
+                            .allowsHitTesting(false)
+                    }
+            }
+            VStack(alignment: .leading, spacing: Space.s4) {
+                ArticleMarkdown(post.body)
+                    .foregroundStyle(theme.textPrimary.color)
+                    .tint(theme.accent.color)
+                postNotes(post)
+            }
+            .likesOnDoubleTap { Task { await model.like(post) } }
+        }
+    }
+
+    @ViewBuilder
+    private func articleListen(_ post: SocialPost) -> some View {
+        if let listen = model.onListenToArticle {
+            Button { listen(post) } label: {
+                Label("Listen", systemImage: "headphones")
+                    .font(Typeface.callout.weight(.semibold))
+                    .padding(.horizontal, Space.s3)
+                    .frame(minHeight: 44)
+                    .foregroundStyle(Theme.current.accent.color)
+                    .overlay {
+                        RoundedRectangle(cornerRadius: Radius.sm)
+                            .strokeBorder(Theme.current.accent.color.opacity(0.7), lineWidth: 1)
+                    }
+            }
+            .buttonStyle(SoftPress())
+            .fixedSize(horizontal: true, vertical: false)
+        }
+    }
+
+    @ViewBuilder
+    private func postNotes(_ post: SocialPost) -> some View {
+        let theme = Theme.current
+        let extra = PostTags.notInText(post.tags, text: (post.title ?? "") + " " + post.body)
+        if !extra.isEmpty {
+            Text(PostTags.linked(extra.map { "#" + $0 }.joined(separator: " "))).font(Typeface.callout)
+                .tint(theme.accent.color)
+        }
+        if post.edited { Text("Edited").font(Typeface.micro).foregroundStyle(theme.textSecondary.color) }
+        if let reason = post.reason {
+            Text("Why am I seeing this? \(reason)").font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
+        }
+    }
+
+    private func author(_ post: SocialPost) -> some View {
+        HStack(spacing: Space.s3) {
+            HeaderButton("Back", systemImage: "chevron.left") { dismiss() }
+            authorLink(post, forArticle: false)
+            Spacer(minLength: 0)
+            postControls(post)
+        }
+    }
+
+    private func authorLink(_ post: SocialPost, forArticle: Bool) -> some View {
+        let theme = Theme.current
+        return Button { open(.profile(post.author)) } label: {
+            HStack(spacing: Space.s3) {
+                PersonFace(photo: model.photos[post.author], name: post.displayName, diameter: forArticle ? 44 : Space.s6 + Space.s1)
+                VStack(alignment: .leading, spacing: Space.s1) {
+                    Text(post.displayName).font(Typeface.headline).foregroundStyle(theme.textPrimary.color)
+                    if forArticle {
+                        Text("\(post.date, format: .dateTime.month(.abbreviated).day()) · \(post.readingMinutes) min read")
+                            .font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
+                    } else {
                         Text("\(Handle.display(post.author)) · \(post.date.formatted(.relative(presentation: .numeric)))")
                             .font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
                     }
                 }
+                .multilineTextAlignment(.leading)
             }
-            .buttonStyle(SoftPress())
-            Spacer(minLength: 0)
-            AskTotalityButton(context: AIAskContext(
-                id: post.id.uuidString, module: .social,
-                title: String(post.headline.prefix(120)),
-                detail: post.displayName,
-                body: String(post.body.prefix(1_400)),
-                date: post.date
-            ))
-            PostTopIcons(model: model, post: post) { dismiss() }
         }
+        .buttonStyle(SoftPress())
+    }
+
+    @ViewBuilder
+    private func postControls(_ post: SocialPost) -> some View {
+        AskTotalityButton(context: AIAskContext(
+            id: post.id.uuidString, module: .social,
+            title: String(post.headline.prefix(120)),
+            detail: post.displayName,
+            body: String(post.body.prefix(1_400)),
+            date: post.date
+        ))
+        PostTopIcons(model: model, post: post) { dismiss() }
     }
 
     private func actions(_ post: SocialPost) -> some View {

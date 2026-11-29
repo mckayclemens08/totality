@@ -619,7 +619,10 @@ struct ReaderFolderView: View {
     private var shelfFiles: [ShelfEntry] { model.recentlyOpenedShelf }
 
     private var shelfGrid: some View {
-        LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: Space.s2) {
+        LazyVGrid(columns: [
+            GridItem(.flexible(), spacing: Space.s2),
+            GridItem(.flexible(), spacing: Space.s2)
+        ], spacing: Space.s2) {
             ForEach(shelfFiles) { entry in
                 shelfFile(entry)
                     .buttonStyle(.plain)
@@ -644,25 +647,7 @@ struct ReaderFolderView: View {
     }
 
     private func shelfCard(_ entry: ShelfEntry) -> some View {
-        VStack(alignment: .leading, spacing: Space.s1) {
-            Image(systemName: entry.systemImage)
-                .font(Typeface.callout.weight(.semibold))
-                .foregroundStyle(theme.accent.color)
-                .accessibilityHidden(true)
-            Text(entry.title)
-                .font(Typeface.callout.weight(.semibold))
-                .foregroundStyle(theme.textPrimary.color)
-                .lineLimit(2, reservesSpace: true)
-            Text(entry.typeName)
-                .font(Typeface.caption)
-                .foregroundStyle(theme.textSecondary.color)
-                .lineLimit(1)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(Space.s3)
-        .background(theme.surface.color, in: .rect(cornerRadius: Radius.md))
-        .contentShape(.rect(cornerRadius: Radius.md))
-        .accessibilityElement(children: .combine)
+        ShelfFileCard(entry: entry, model: model)
     }
 
     private var grid: some View {
@@ -757,6 +742,68 @@ struct CardRow: ViewModifier {
 }
 
 /// What was opened last, with Read and Listen, at the top of the Reader.
+private struct ShelfFileCard: View {
+    let entry: ShelfEntry
+    let model: ReaderModel
+    @State private var place: ReadingPlace?
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    var body: some View {
+        let theme = Theme.current
+        let shape = RoundedRectangle(cornerRadius: Radius.md, style: .continuous)
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: Space.s2))
+            : AnyLayout(HStackLayout(alignment: .center, spacing: Space.s2))
+
+        return layout {
+            ReaderCover(systemImage: entry.systemImage, isAccent: false, width: 46, height: 64,
+                        toneID: entry.id, item: entry.localItem, model: model)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: Space.s1) {
+                Text(entry.title)
+                    .font(Typeface.callout.weight(.semibold))
+                    .foregroundStyle(theme.textPrimary.color)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
+                    .multilineTextAlignment(.leading)
+                Text(ReaderModel.whereYouAre(place) ?? entry.typeName)
+                    .font(Typeface.micro)
+                    .foregroundStyle(theme.textSecondary.color)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
+                    .multilineTextAlignment(.leading)
+                if let progress {
+                    ProgressView(value: progress)
+                        .tint(theme.accent.color)
+                        .accessibilityLabel("Reading progress")
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(Space.s2)
+        .frame(maxWidth: .infinity, minHeight: 88, alignment: .leading)
+        .background(theme.surface.color, in: shape)
+        .overlay {
+            shape.strokeBorder(theme.textPrimary.color.opacity(0.10), lineWidth: 1)
+                .allowsHitTesting(false)
+        }
+        .contentShape(shape)
+        .accessibilityElement(children: .combine)
+        .task(id: entry.id) {
+            place = nil
+            guard let item = entry.localItem else { return }
+            place = await model.places?.place(of: item.id)
+        }
+    }
+
+    private var progress: Double? {
+        switch place?.spot {
+        case .book(_, let progress)?, .doc(let progress, _)?:
+            return progress.isFinite && progress > 0 ? min(progress, 1) : nil
+        default:
+            return nil
+        }
+    }
+}
+
 private struct ContinueCard: View {
     let entry: ShelfEntry
     let model: ReaderModel

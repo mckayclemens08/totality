@@ -105,16 +105,24 @@ struct ArticlePublishingView: View {
             .sheet(isPresented: $preview) {
                 NavigationStack {
                     ScrollView {
-                        VStack(alignment: .leading, spacing: 16) {
-                            Text(title.isEmpty ? "Untitled" : title).font(.largeTitle.bold())
-                            if !draft.subtitle.isEmpty { Text(draft.subtitle).font(.title3) }
+                        VStack(alignment: .leading, spacing: Space.s5) {
+                            ArticleHeading(title: title.isEmpty ? "Untitled" : title, subtitle: draft.subtitle)
                             if let cover = draft.cover, let image = ProfileBackgroundPhoto.decode(cover) {
-                                Image(decorative: image, scale: 1).resizable().scaledToFit()
+                                Color.clear
+                                    .frame(height: 190)
+                                    .overlay { Image(decorative: image, scale: 1).resizable().scaledToFill() }
+                                    .clipShape(RoundedRectangle(cornerRadius: Radius.md))
+                                    .overlay {
+                                        RoundedRectangle(cornerRadius: Radius.md)
+                                            .strokeBorder(Theme.current.textPrimary.color.opacity(0.16), lineWidth: 1)
+                                            .allowsHitTesting(false)
+                                    }
                             }
                             ArticleMarkdown(markdown)
                         }
-                        .frame(maxWidth: 620, alignment: .leading)
-                        .padding()
+                        .frame(maxWidth: 660, alignment: .leading)
+                        .padding(Space.s5)
+                        .frame(maxWidth: .infinity)
                     }
                     .background(Theme.current.bg.color)
                     .foregroundStyle(Theme.current.textPrimary.color)

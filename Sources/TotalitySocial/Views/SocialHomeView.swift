@@ -334,7 +334,7 @@ struct GridCard: View {
                 if let by = post.repostedBy { RepostedLine(by: by, me: model.me) }
                 if post.audience != .everyone { AudienceTag(audience: post.audience) }
                 if let title = post.title, !title.isEmpty {
-                    Text(title).font(Typeface.headline).foregroundStyle(theme.textPrimary.color).lineLimit(3)
+                    Text(title).font(post.isArticle ? .system(.title3, design: .serif, weight: .bold) : Typeface.headline).foregroundStyle(theme.textPrimary.color).lineLimit(3)
                     if post.isArticle {
                         ArticleFeedSummary(post: post)
                     } else if !post.body.isEmpty {
@@ -397,7 +397,11 @@ struct FollowingCard: View {
                 PostTopIcons(model: model, post: post)
             }
             VStack(alignment: .leading, spacing: Space.s2) {
-                if let title = post.title { Text(title).font(Typeface.headline).foregroundStyle(theme.textPrimary.color) }
+                if let title = post.title {
+                    Text(title)
+                        .font(post.isArticle ? .system(.title2, design: .serif, weight: .bold) : Typeface.headline)
+                        .foregroundStyle(theme.textPrimary.color)
+                }
                 if post.isArticle {
                     ArticleFeedSummary(post: post)
                 } else if !post.body.isEmpty {
