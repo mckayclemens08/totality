@@ -10,7 +10,7 @@ struct ProfileSummary: View {
 
     var body: some View {
         if let profile = model.profile {
-            ProfileHeader(profile: profile)
+            ProfileHeader(profile: profile, backgroundStore: model.backgroundStore)
             // Every account's username is also its mail address, for good.
             AddressLine("Your email address", address: MailDomain.address(for: profile.username))
                 .padding(Space.s4)
@@ -32,31 +32,86 @@ struct ProfileSummary: View {
 
 struct ProfileHeader: View {
     let profile: Profile
+    var backgroundStore: (any ProfileBackgroundStore)? = nil
+    @State private var image: CGImage?
+    @State private var loadedKey: String?
+    @State private var failed = false
+    @State private var attempt = 0
+
+    init(profile: Profile, backgroundStore: (any ProfileBackgroundStore)? = nil) {
+        self.profile = profile
+        self.backgroundStore = backgroundStore
+    }
+
+    private var drawsCover: Bool { backgroundStore != nil }
+    private var showsPhoto: Bool { image != nil && loadedKey == profile.backgroundKey }
 
     var body: some View {
         let theme = Theme.current
-        VStack(spacing: Space.s2) {
+        VStack(alignment: drawsCover ? .leading : .center, spacing: Space.s2) {
             ProfilePicture(url: profile.avatarURL)
                 .padding(.bottom, Space.s2)
             Text(profile.displayName ?? "@\(profile.username)")
                 .font(Typeface.title)
-                .foregroundStyle(theme.textPrimary.color)
+                .foregroundStyle(showsPhoto ? ProfileBackgroundStyle.ink.color : theme.textPrimary.color)
             if profile.displayName != nil {
                 Text("@\(profile.username)")
                     .font(Typeface.callout)
-                    .foregroundStyle(theme.textSecondary.color)
+                    .foregroundStyle(showsPhoto ? ProfileBackgroundStyle.secondaryInk.color : theme.textSecondary.color)
             }
             if let bio = profile.bio {
                 Text(bio)
                     .font(Typeface.body)
-                    .foregroundStyle(theme.textPrimary.color)
+                    .foregroundStyle(showsPhoto ? ProfileBackgroundStyle.ink.color : theme.textPrimary.color)
                     .padding(.top, Space.s2)
             }
             ProfileLinkChips(stored: profile.links)
                 .padding(.top, Space.s2)
         }
-        .multilineTextAlignment(.center)
-        .frame(maxWidth: .infinity)
+        .multilineTextAlignment(drawsCover ? .leading : .center)
+        .frame(maxWidth: .infinity, alignment: drawsCover ? .leading : .center)
+        .padding(drawsCover ? Space.s4 : 0)
+        .background {
+            if drawsCover {
+                GeometryReader { geometry in
+                    ZStack {
+                        theme.surface.color
+                        if showsPhoto, let image {
+                            Image(decorative: image, scale: 1)
+                                .resizable()
+                                .scaledToFill()
+                                .frame(width: geometry.size.width, height: geometry.size.height)
+                                .clipped()
+                            ProfileBackgroundStyle.scrim.color
+                        }
+                    }
+                }
+                .clipShape(.rect(cornerRadius: Radius.lg))
+                .accessibilityHidden(true)
+            }
+        }
+        .safeAreaInset(edge: .bottom, spacing: Space.s1) {
+            if failed {
+                Button("Retry background photo") { attempt += 1 }
+                    .font(Typeface.caption)
+            }
+        }
+        .task(id: "\(profile.backgroundKey ?? "")/\(attempt)") {
+            image = nil
+            loadedKey = nil
+            failed = false
+            guard let key = profile.backgroundKey, let backgroundStore else { return }
+            do {
+                let data = try await backgroundStore.backgroundPhoto(key)
+                let decoded = await Task.detached { ProfileBackgroundPhoto.decode(data) }.value
+                try Task.checkCancellation()
+                image = decoded
+                loadedKey = key
+                failed = decoded == nil
+            } catch {
+                if !Task.isCancelled { failed = true }
+            }
+        }
     }
 }
 

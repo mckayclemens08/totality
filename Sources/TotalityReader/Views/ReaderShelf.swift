@@ -66,6 +66,19 @@ extension ReaderModel {
         return (items + files).sorted { $0.at > $1.at }.prefix(Self.shelfDepth).map(\.entry)
     }
 
+    /// The in-Reader shelf only shows files that were actually opened.
+    var recentlyOpenedShelf: [ShelfEntry] {
+        let items = library.items.compactMap { item -> (entry: ShelfEntry, at: Date)? in
+            library.openingDate(of: item).map { (.item(item), $0) }
+        }
+        let recent = items + driveShelf(folders: false)
+        return recent.sorted {
+            $0.at == $1.at ? $0.entry.id.uuidString < $1.entry.id.uuidString : $0.at > $1.at
+        }
+        .prefix(Self.shelfDepth)
+        .map(\.entry)
+    }
+
     var driveFolderShelf: [ShelfEntry] {
         driveShelf(folders: true).map(\.entry)
     }

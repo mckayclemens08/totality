@@ -622,85 +622,98 @@ public struct MusicHomeView: View {
 
     // MARK: Connections Tab
 
-    @ViewBuilder
     private func connectionsContent(theme: Theme) -> some View {
-        Text("Connected accounts stay sealed in your Keychain on this device. Totality never proxies outside audio through its servers.")
-            .font(Typeface.caption)
-            .foregroundStyle(theme.textSecondary.color)
-            .fixedSize(horizontal: false, vertical: true)
-
-        ForEach(model.connections, id: \.provider) { status in
-            VStack(alignment: .leading, spacing: Space.s2) {
-                HStack(spacing: Space.s2) {
-                    Image(systemName: status.provider.systemImage)
-                        .foregroundStyle(theme.accent.color)
-                    Text(status.provider.displayName)
-                        .font(Typeface.headline)
-                        .foregroundStyle(theme.textPrimary.color)
-                    Spacer(minLength: 0)
-                    Text(status.isConnected ? "Connected" : "Not connected")
-                        .font(Typeface.caption.weight(.semibold))
-                        .foregroundStyle(status.isConnected ? theme.success.color : theme.textSecondary.color)
+        VStack(alignment: .leading, spacing: Space.s2) {
+            VStack(spacing: 0) {
+                ForEach(model.connections, id: \.provider) { status in
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: Space.s2) {
+                            connectionLabel(status, theme: theme)
+                            Spacer(minLength: Space.s2)
+                            connectionAction(status)
+                        }
+                        VStack(alignment: .leading, spacing: Space.s2) {
+                            connectionLabel(status, theme: theme)
+                            connectionAction(status)
+                        }
+                    }
+                    .padding(.vertical, Space.s2)
+                    if status.provider != model.connections.last?.provider {
+                        Divider()
+                    }
                 }
-                Text("Scopes: \(status.scopesDescription)")
-                    .font(Typeface.caption)
-                    .foregroundStyle(theme.textSecondary.color)
-                if let note = status.note {
-                    Text(note)
-                        .font(Typeface.micro)
-                        .foregroundStyle(theme.textSecondary.color)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                connectionButtons(status, theme: theme)
             }
-            .itemCard()
+            .padding(.horizontal, Space.s3)
+            .background(theme.surface.color, in: .rect(cornerRadius: Radius.md))
+
+            Text("Account tokens stay in this device’s Keychain.")
+                .font(Typeface.caption)
+                .foregroundStyle(theme.textSecondary.color)
         }
     }
 
-    @ViewBuilder
-    private func connectionButtons(_ status: StreamingConnectionStatus, theme: Theme) -> some View {
-        switch status.provider {
-        case .appleMusic:
-            HeaderPill(status.isConnected ? "Refresh Apple Music" : "Connect Apple Music", isProminent: !status.isConnected) {
-                Task { await model.connectAppleMusic() }
+    private func connectionLabel(_ status: StreamingConnectionStatus, theme: Theme) -> some View {
+        HStack(spacing: Space.s2) {
+            Image(systemName: status.provider.systemImage)
+                .font(Typeface.callout.weight(.semibold))
+                .foregroundStyle(theme.accent.color)
+                .frame(width: Space.s6, height: Space.s6)
+                .background(theme.highlight.color, in: Circle())
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(status.provider.displayName)
+                    .font(Typeface.callout.weight(.semibold))
+                    .foregroundStyle(theme.textPrimary.color)
+                Text(status.isConnected ? "Connected" : "Not connected")
+                    .font(Typeface.caption)
+                    .foregroundStyle(status.isConnected ? theme.success.color : theme.textSecondary.color)
             }
-        case .spotify:
-            HStack(spacing: Space.s2) {
-                if status.isConnected {
-                    HeaderPill("Sync Spotify", isProminent: true) {
-                        Task { await model.syncSpotify() }
+            .fixedSize(horizontal: true, vertical: false)
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    @ViewBuilder
+    private func connectionAction(_ status: StreamingConnectionStatus) -> some View {
+        if status.isConnected {
+            Menu {
+                switch status.provider {
+                case .appleMusic:
+                    Button("Refresh library", systemImage: "arrow.clockwise") {
+                        Task { await model.connectAppleMusic() }
                     }
-                    HeaderPill("Reconnect Spotify") { startSpotifyOAuth() }
-                    HeaderPill("Disconnect") {
+                case .spotify:
+                    Button("Sync library", systemImage: "arrow.clockwise") { Task { await model.syncSpotify() } }
+                    Button("Reconnect", systemImage: "link") { startSpotifyOAuth() }
+                    Button("Disconnect", systemImage: "link.badge.minus", role: .destructive) {
                         Task { await model.disconnectSpotify() }
                     }
-                } else {
-                    HeaderPill("Connect Spotify", isProminent: true) {
-                        if model.providers.spotifyClientID == nil {
-                            showingSpotifySetup = true
-                        } else {
-                            startSpotifyOAuth()
-                        }
-                    }
-                }
-            }
-        case .youTubeMusic:
-            HStack(spacing: Space.s2) {
-                if status.isConnected {
-                    HeaderPill("Sync YouTube Music", isProminent: true) {
-                        Task { await model.syncYouTubeMusic() }
-                    }
-                    HeaderPill("Disconnect") {
+                case .youTubeMusic:
+                    Button("Sync library", systemImage: "arrow.clockwise") { Task { await model.syncYouTubeMusic() } }
+                    Button("Disconnect", systemImage: "link.badge.minus", role: .destructive) {
                         Task { await model.disconnectYouTubeMusic() }
                     }
-                } else {
-                    HeaderPill("Connect YouTube Music", isProminent: true) {
-                        startYouTubeOAuth()
-                    }
+                default: EmptyView()
+                }
+            } label: {
+                Image(systemName: "ellipsis.circle")
+                    .font(Typeface.headline)
+                    .frame(minWidth: Metric.headerButton, minHeight: Metric.headerButton)
+            }
+            .accessibilityLabel("Manage \(status.provider.displayName)")
+        } else {
+            Button("Connect") {
+                switch status.provider {
+                case .appleMusic: Task { await model.connectAppleMusic() }
+                case .spotify: startSpotifyOAuth()
+                case .youTubeMusic: startYouTubeOAuth()
+                default: break
                 }
             }
-        default:
-            EmptyView()
+            .font(Typeface.callout.weight(.semibold))
+            .padding(.horizontal, Space.s2)
+            .frame(minHeight: Metric.headerButton)
+            .accessibilityLabel("Connect \(status.provider.displayName)")
         }
     }
 

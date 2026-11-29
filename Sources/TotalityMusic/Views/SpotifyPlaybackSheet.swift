@@ -23,15 +23,22 @@ struct SpotifyPlaybackSheet: View {
     var body: some View {
         NavigationStack {
             VStack(alignment: .leading, spacing: 16) {
-                Text(playback.title).font(Typeface.title)
-                Text(playback.subtitle).foregroundStyle(.secondary)
+                Text(playback.title).font(Typeface.headline)
+                if !playback.subtitle.isEmpty && playback.subtitle.caseInsensitiveCompare("Spotify") != .orderedSame {
+                    Text(playback.subtitle).font(Typeface.caption).foregroundStyle(.secondary)
+                }
                 if let problem {
                     Text(problem).foregroundStyle(.secondary)
                 }
                 SpotifyPlaybackWebView(playback: playback, providers: providers) { problem = $0 }
+                    .frame(height: 150)
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .padding()
             .navigationTitle("Spotify")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } }
             }
@@ -108,15 +115,19 @@ private final class SpotifyPlaybackBridge: NSObject, WKScriptMessageHandler, WKN
             guard start == nil, let device = body["device"], !device.isEmpty, device.count <= 128 else { return }
             start = Task {
                 defer { start = nil }
+                updateProblem(nil)
                 do {
                     switch playback.source {
                     case .tracks(let uris): try await providers.startSpotifyPlayback(uris: uris, deviceID: device)
                     case .playlist(let playlist): try await providers.startSpotifyPlayback(playlist: playlist, deviceID: device)
                     }
                     try Task.checkCancellation()
-                    updateProblem(nil)
+                    webView?.evaluateJavaScript("finishStart(true)", completionHandler: nil)
                 } catch {
-                    if !disposed { updateProblem(error.localizedDescription) }
+                    if !disposed {
+                        webView?.evaluateJavaScript("finishStart(false)", completionHandler: nil)
+                        updateProblem(error.localizedDescription)
+                    }
                 }
             }
         case "premium": updateProblem("Spotify Premium is required for in-app playback.")
@@ -200,11 +211,19 @@ private final class SpotifyPlaybackBridge: NSObject, WKScriptMessageHandler, WKN
         seek.max = value.duration || 1;
         if (document.activeElement !== seek) seek.value = value.position;
       }
+      function finishStart(accepted) {
+        play.disabled = !device;
+        if (!state) status.value = accepted ? 'Starting playback…' : 'Playback could not start';
+      }
       play.onclick = async () => {
         try {
           await player.activateElement();
           if (state) await player.togglePlay();
-          else if (device) notify('play', {device});
+          else if (device) {
+            play.disabled = true;
+            status.value = 'Starting playback…';
+            notify('play', {device});
+          }
         } catch { notify('playback'); }
       };
       previous.onclick = () => player.previousTrack().catch(() => notify('playback'));

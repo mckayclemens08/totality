@@ -280,21 +280,9 @@ public struct SupabaseAccountService: AccountService, ProfileBackgroundStore {
                   let owner = UUID(uuidString: String(parts[0])),
                   AvatarKey.isOwned(key, by: owner) else { throw AccountError.failed }
 
-            // The bucket's read policy is limited to an authenticated object download.
-            let base = config.url.appending(path: "storage/v1/object/authenticated/profile-backgrounds")
-            let url = base.appending(path: owner.uuidString.lowercased()).appending(path: String(parts[1]))
-            var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
-            request.setValue("Bearer \(try await accessToken())", forHTTPHeaderField: "Authorization")
-            request.setValue(config.publishableKey, forHTTPHeaderField: "apikey")
-            let (bytes, response) = try await URLSession.shared.bytes(for: request)
-            let limit = ProfileBackgroundPhoto.outputLimit
-            guard (response as? HTTPURLResponse)?.statusCode == 200,
-                  response.expectedContentLength <= Int64(limit) else { throw AccountError.failed }
-            var data = Data()
-            for try await byte in bytes {
-                guard data.count < limit else { throw AccountError.failed }
-                data.append(byte)
-            }
+            // Use the same authenticated Storage client as uploads, including its token refresh.
+            let data = try await backgrounds.download(path: key, cacheNonce: UUID().uuidString)
+            guard !data.isEmpty, data.count <= ProfileBackgroundPhoto.outputLimit else { throw AccountError.failed }
             return data
         }
     }

@@ -102,6 +102,8 @@ public struct ReaderLibrary: Sendable, Equatable {
         sorted(items, by: .opened)
     }
 
+    func openingDate(of item: ReaderItem) -> Date? { opened[item.id] }
+
     /// The date a list in this order shows. Opening only counts on this device, so a change from
     /// another device counts too: it means the item was opened there. So does anything never opened.
     public func date(of entry: ReaderItem, sortedBy sort: ReaderSort) -> Date {

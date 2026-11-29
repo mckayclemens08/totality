@@ -486,10 +486,10 @@ struct ReaderFolderView: View {
             }
             if isTop && !shelfFiles.isEmpty {
                 sectionHeading("On your shelf").listRowBackground(Color.clear).listRowSeparator(.hidden)
-                ForEach(shelfFiles) { entry in
-                    shelfFile(entry).modifier(CardRow())
-                        .contextMenu { shelfActions(for: entry) }
-                }
+                shelfGrid
+                    .listRowInsets(EdgeInsets(top: Space.s1, leading: Space.s4, bottom: Space.s2, trailing: Space.s4))
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
                 if !isEmptyFolder {
                     sectionHeading("Library").listRowBackground(Color.clear).listRowSeparator(.hidden)
                 }
@@ -568,9 +568,16 @@ struct ReaderFolderView: View {
         return front
     }
 
-    private var shelfFiles: [ShelfEntry] {
-        let front = continueEntry?.id
-        return model.readingShelf.filter { $0.id != front }
+    private var shelfFiles: [ShelfEntry] { model.recentlyOpenedShelf }
+
+    private var shelfGrid: some View {
+        LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: Space.s2) {
+            ForEach(shelfFiles) { entry in
+                shelfFile(entry)
+                    .buttonStyle(.plain)
+                    .contextMenu { shelfActions(for: entry) }
+            }
+        }
     }
 
     private func sectionHeading(_ title: String) -> some View {
@@ -582,18 +589,32 @@ struct ReaderFolderView: View {
 
     @ViewBuilder private func shelfFile(_ entry: ShelfEntry) -> some View {
         if let item = entry.localItem {
-            NavigationLink(value: ReaderRoute.item(item)) {
-                ReaderRow(item: item, snippet: item.detail, location: model.library.location(of: item), model: model)
-            }
+            NavigationLink(value: ReaderRoute.item(item)) { shelfCard(entry) }
         } else {
-            Button { model.requestedItem = entry.id } label: {
-                Label(entry.title, systemImage: entry.systemImage)
-                    .font(Typeface.headline)
-                    .foregroundStyle(theme.textPrimary.color)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .buttonStyle(SoftPress())
+            Button { model.requestedItem = entry.id } label: { shelfCard(entry) }
         }
+    }
+
+    private func shelfCard(_ entry: ShelfEntry) -> some View {
+        VStack(alignment: .leading, spacing: Space.s1) {
+            Image(systemName: entry.systemImage)
+                .font(Typeface.callout.weight(.semibold))
+                .foregroundStyle(theme.accent.color)
+                .accessibilityHidden(true)
+            Text(entry.title)
+                .font(Typeface.callout.weight(.semibold))
+                .foregroundStyle(theme.textPrimary.color)
+                .lineLimit(2, reservesSpace: true)
+            Text(entry.typeName)
+                .font(Typeface.caption)
+                .foregroundStyle(theme.textSecondary.color)
+                .lineLimit(1)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(Space.s3)
+        .background(theme.surface.color, in: .rect(cornerRadius: Radius.md))
+        .contentShape(.rect(cornerRadius: Radius.md))
+        .accessibilityElement(children: .combine)
     }
 
     private var grid: some View {
@@ -620,10 +641,7 @@ struct ReaderFolderView: View {
                 }
                 if isTop && !shelfFiles.isEmpty {
                     sectionHeading("On your shelf")
-                    ForEach(shelfFiles) { entry in
-                        shelfFile(entry).itemCard().buttonStyle(.plain)
-                            .contextMenu { shelfActions(for: entry) }
-                    }
+                    shelfGrid
                     if !isEmptyFolder { sectionHeading("Library") }
                 }
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: Space.s8 * 2 + Space.s5), spacing: Space.s4)], spacing: Space.s4) {
