@@ -337,13 +337,15 @@ final class NaturalSpeechEngine: SpeechEngine {
 
     private func played(turn: Int) {
         guard turn == self.turn else { return }
-        Self.timing.emitEvent("Reader buffer completed")
+        if isPlaying { Self.timing.emitEvent("Reader buffer completed") }
         position?.cancel()
         position = nil
         isPlaying = false
         if let rest {
             self.rest = nil
             making = Task { [weak self] in
+                let interval = Self.timing.beginInterval("Reader continuation buffer wait")
+                defer { Self.timing.endInterval("Reader continuation buffer wait", interval) }
                 do {
                     let speech = try await rest.speech.value
                     self?.made(speech, text: rest.text, speed: rest.speed, turn: turn, shift: rest.shift)
