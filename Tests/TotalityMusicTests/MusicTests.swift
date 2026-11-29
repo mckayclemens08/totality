@@ -168,6 +168,47 @@ struct MusicTests {
         #expect(musicPaused)
     }
 
+    @Test func spotifyPlaylistsAndPlaybackUseTheEmbeddedDevice() async throws {
+        let keyStore = MusicMemoryKeyStore()
+        let provider = MusicProviderManager(spotifyClientID: "fixture", spotifyStore: keyStore) { request in
+            let url = try #require(request.url)
+            #expect(url.host == "api.spotify.com")
+            #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer fixture-token")
+            let json: String
+            switch url.path {
+            case "/v1/me/playlists":
+                if url.query == "offset=1" {
+                    json = #"{"items":[{"id":"Second","name":"Second"}],"next":null}"#
+                } else {
+                    json = #"{"items":[{"id":"First","name":"First"}],"next":"https://api.spotify.com/v1/me/playlists?offset=1"}"#
+                }
+            case "/v1/playlists/First/items":
+                json = #"{"items":[{"item":{"uri":"spotify:track:one","name":"One"}},{"track":{"uri":"spotify:track:two","name":"Two"}}],"next":null}"#
+            case "/v1/me/player/play":
+                #expect(request.httpMethod == "PUT")
+                #expect(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ==
+                        [URLQueryItem(name: "device_id", value: "embedded-device")])
+                let body = try JSONDecoder().decode([String: [String]].self, from: try #require(request.httpBody))
+                #expect(body["uris"] == ["spotify:track:one", "spotify:track:two"])
+                json = "{}"
+            default:
+                Issue.record("Unexpected Spotify endpoint")
+                json = "{}"
+            }
+            return (Data(json.utf8), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }
+        let token = OAuthTokenBundle(accessToken: "fixture-token", expiresAt: Date().addingTimeInterval(600),
+                                     scopes: "streaming user-modify-playback-state")
+        try provider.saveToken(token, to: keyStore, name: "spotify.oauth")
+
+        let playlists = try await provider.fetchSpotifyPlaylists()
+        #expect(playlists.map(\.id) == ["First", "Second"])
+        let first = try #require(playlists.first)
+        let tracks = try await provider.fetchSpotifyPlaylistTracks(first)
+        #expect(tracks.map(\.title) == ["One", "Two"])
+        try await provider.startSpotifyPlayback(uris: tracks.map(\.sourceID), deviceID: "embedded-device")
+    }
+
     @Test func legacyOpenSubsonicTrackLooksUpAndDecodesCoverArt() async throws {
         let server = OpenSubsonicServer(name: "Test", baseURL: "https://music.example.invalid", username: "demo")
         let fixture = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+yuzsAAAAASUVORK5CYII=")!

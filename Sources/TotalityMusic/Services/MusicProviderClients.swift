@@ -57,6 +57,7 @@ public struct MusicProviderManager: Sendable {
     public let googleClientID: String?
     private let spotifyStore: (any KeyStore)?
     private let ytMusicStore: (any KeyStore)?
+    private let spotifyRequest: @Sendable (URLRequest) async throws -> (Data, URLResponse)
 
     public var spotifyClientID: String? {
         if let builtInSpotifyClientID { return builtInSpotifyClientID }
@@ -96,7 +97,10 @@ public struct MusicProviderManager: Sendable {
         spotifyClientID: String? = nil,
         googleClientID: String? = nil,
         spotifyStore: (any KeyStore)? = nil,
-        ytMusicStore: (any KeyStore)? = nil
+        ytMusicStore: (any KeyStore)? = nil,
+        spotifyRequest: @escaping @Sendable (URLRequest) async throws -> (Data, URLResponse) = {
+            try await URLSession.shared.data(for: $0)
+        }
     ) {
         let trimmedSpotify = spotifyClientID?.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedGoogle = googleClientID?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -104,6 +108,7 @@ public struct MusicProviderManager: Sendable {
         self.googleClientID = trimmedGoogle?.isEmpty == true ? nil : trimmedGoogle
         self.spotifyStore = spotifyStore
         self.ytMusicStore = ytMusicStore
+        self.spotifyRequest = spotifyRequest
     }
 
     // MARK: Connection Inspection
@@ -192,7 +197,7 @@ public struct MusicProviderManager: Sendable {
             URLQueryItem(name: "code_verifier", value: verifier),
         ]
         req.httpBody = body.percentEncodedQuery?.data(using: .utf8)
-        let (data, response) = try await URLSession.shared.data(for: req)
+        let (data, response) = try await spotifyRequest(req)
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let access = json["access_token"] as? String else {
@@ -215,7 +220,7 @@ public struct MusicProviderManager: Sendable {
         let token = try await spotifyPlaybackToken()
         var req = URLRequest(url: URL(string: "https://api.spotify.com/v1/me/tracks?limit=\(limit)")!)
         req.setValue("Bearer \(token.accessToken)", forHTTPHeaderField: "Authorization")
-        let (data, response) = try await URLSession.shared.data(for: req)
+        let (data, response) = try await spotifyRequest(req)
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let items = json["items"] as? [[String: Any]] else {
@@ -267,7 +272,7 @@ public struct MusicProviderManager: Sendable {
             let token = try await spotifyPlaybackToken()
             var request = URLRequest(url: url)
             request.setValue("Bearer \(token.accessToken)", forHTTPHeaderField: "Authorization")
-            let (data, response) = try await URLSession.shared.data(for: request)
+            let (data, response) = try await spotifyRequest(request)
             guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
             if http.statusCode == 403 {
                 throw MusicProviderError.apiError("Spotify restricted access to this library or playlist.")
@@ -303,7 +308,7 @@ public struct MusicProviderManager: Sendable {
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONEncoder().encode(["uris": uris])
-        let (_, response) = try await URLSession.shared.data(for: request)
+        let (_, response) = try await spotifyRequest(request)
         switch (response as? HTTPURLResponse)?.statusCode {
         case let code? where (200..<300).contains(code): return
         case 401: throw MusicProviderError.apiError("Reconnect Spotify in Music settings.")
@@ -332,7 +337,7 @@ public struct MusicProviderManager: Sendable {
             URLQueryItem(name: "client_id", value: clientID),
         ]
         request.httpBody = body.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B").data(using: .utf8)
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await spotifyRequest(request)
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let access = json["access_token"] as? String else {
