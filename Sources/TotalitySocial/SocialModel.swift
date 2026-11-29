@@ -358,6 +358,10 @@ public final class SocialModel {
                                   tags: tags, date: date, room: room, media: media)
             remember([post])
             return post
+        } catch SocialError.missingPostReceipt {
+            // The server accepted this post, so its attachments must remain available.
+            notice = SocialError.missingPostReceipt.message
+            return nil
         } catch {
             // Nothing half-posted stays on the server; what can't go now goes on a later load.
             await removeMedia(uploaded)

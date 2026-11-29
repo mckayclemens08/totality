@@ -4,12 +4,14 @@ import TotalityCore
 public enum SocialError: Error, Equatable, Sendable {
     case signedOut
     case offline
+    case missingPostReceipt
     case noSuchPerson(String)
     case refused(String)
     case failed(String)
 
     public var message: String {
         switch self {
+        case .missingPostReceipt: "The server accepted the post but did not return a link. Check your profile before trying again."
         case .signedOut: "Sign in to use Social."
         case .offline: "You're offline. Showing what's on this phone."
         case .noSuchPerson(let name): "There's no one called @\(name)."
@@ -366,7 +368,7 @@ public struct RestSocialServer: SocialServer {
         let data = try await request("social_posts", query: [URLQueryItem(name: "select", value: "id")],
                                      body: ["title": title ?? NSNull(), "body": body, "tags": tags, "media": items], prefer: "return=representation")
         guard let row = try? JSONDecoder().decode([IDRow].self, from: data).first else {
-            throw SocialError.failed("The post went up but its address didn't come back. Pull to refresh.")
+            throw SocialError.missingPostReceipt
         }
         return row.id
     }
