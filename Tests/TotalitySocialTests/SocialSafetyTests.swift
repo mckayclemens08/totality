@@ -173,9 +173,10 @@ import TotalityCore
         model.receiver = reader
         await model.load()
         let post = try #require(model.forYou.first)
-        async let first: Void = model.saveToReader(post)
-        async let second: Void = model.saveToReader(post)
-        _ = await (first, second)
+        async let first = model.saveToReader(post)
+        async let second = model.saveToReader(post)
+        let results = await [first, second]
+        #expect(results.compactMap { $0 }.count == 1)
         #expect(reader.notes == 1)
         #expect(!model.isSavingToReader(post))
     }
