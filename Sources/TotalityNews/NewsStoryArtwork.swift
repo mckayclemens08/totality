@@ -77,19 +77,22 @@ struct NewsStoryArtwork: View {
 
     var body: some View {
         let theme = Theme.current
+        let image = displayedImage
         ZStack {
-            if let image = displayedImage {
+            if let image {
                 Image(decorative: image, scale: 1)
                     .resizable()
                     .scaledToFill()
+            } else if featured {
+                Color.clear
             } else {
                 theme.surface.color
                 Image(systemName: symbol)
-                    .font(featured ? Typeface.display : Typeface.headline)
+                    .font(Typeface.headline)
                     .foregroundStyle(theme.textPrimary.color)
             }
         }
-        .frame(width: featured ? nil : 86, height: featured ? Space.s8 * 3 : 62)
+        .frame(width: featured ? nil : 86, height: featured ? (image == nil ? 0 : Space.s8 * 3) : 62)
         .frame(maxWidth: featured ? .infinity : nil)
         .clipped()
         .clipShape(.rect(cornerRadius: featured ? Radius.md : Radius.sm))

@@ -239,13 +239,6 @@ public struct NewsHomeView: View {
 
     private func story(_ article: NewsArticle, featured: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: Space.s2) {
-            if featured && article.imageURL != nil {
-                Button { onOpen(model.reference(article)) } label: {
-                    NewsStoryArtwork(article: article, featured: true)
-                }
-                .buttonStyle(SoftPress())
-                .accessibilityLabel(article.title)
-            }
             HStack(alignment: .top, spacing: Space.s2) {
                 Button { onOpen(model.reference(article)) } label: {
                     HStack(alignment: .top, spacing: Space.s3) {
@@ -257,6 +250,10 @@ public struct NewsHomeView: View {
                 }
                 .buttonStyle(SoftPress())
                 storySaveButton(article)
+            }
+            if featured && article.imageURL != nil {
+                NewsStoryArtwork(article: article, featured: true)
+                    .onTapGesture { onOpen(model.reference(article)) }
             }
         }
         .padding(.bottom, Space.s3)
