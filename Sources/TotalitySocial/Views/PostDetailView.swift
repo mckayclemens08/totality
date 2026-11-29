@@ -100,6 +100,13 @@ struct PostDetailView: View {
             }
             .buttonStyle(SoftPress())
             Spacer(minLength: 0)
+            AskTotalityButton(context: AIAskContext(
+                id: post.id.uuidString, module: .social,
+                title: String(post.headline.prefix(120)),
+                detail: post.displayName,
+                body: String(post.body.prefix(1_400)),
+                date: post.date
+            ))
             PostTopIcons(model: model, post: post) { dismiss() }
         }
     }

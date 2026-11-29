@@ -70,9 +70,16 @@ struct EventDetailView: View {
         let theme = Theme.current
         ScrollView {
             VStack(alignment: .leading, spacing: Space.s3) {
-                Text(entry.title)
-                    .font(Typeface.title)
-                    .foregroundStyle(theme.textPrimary.color)
+                HStack(alignment: .top, spacing: Space.s2) {
+                    Text(entry.title)
+                        .font(Typeface.title)
+                        .foregroundStyle(theme.textPrimary.color)
+                    Spacer(minLength: 0)
+                    AskTotalityButton(context: AIAskContext(
+                        id: entry.id, module: .calendar, title: entry.title, detail: when,
+                        body: String(notes.prefix(1_400)), date: entry.start
+                    ))
+                }
                 Label(when, systemImage: "clock")
                 if !entry.location.isEmpty { Label(entry.location, systemImage: "mappin.and.ellipse") }
                 if let rule = occurrence?.event.repeatRule {

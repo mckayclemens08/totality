@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import TotalityCore
 import TotalityUI
 
 /// One message in a conversation, folded to a line or open in full.
@@ -15,7 +16,12 @@ struct MailMessageView: View {
     var body: some View {
         let theme = Theme.current
         VStack(alignment: .leading, spacing: Space.s3) {
-            header
+            HStack(spacing: Space.s2) {
+                header
+                if isOpen && !message.isUnreadable {
+                    AskTotalityButton(context: askContext)
+                }
+            }
             if isOpen {
                 if showingDetails { details }
                 notes
@@ -34,6 +40,17 @@ struct MailMessageView: View {
         .padding(Space.s4)
         .frame(maxWidth: .infinity, alignment: .leading)
         .neumorphic(isOpen ? .raised : .subtle, in: RoundedRectangle(cornerRadius: Radius.lg))
+    }
+
+    private var askContext: AIAskContext {
+        AIAskContext(
+            id: message.id.uuidString,
+            module: .mail,
+            title: message.subject.isEmpty ? "Email from \(message.from.displayName)" : message.subject,
+            detail: "From \(message.from.displayName)",
+            body: String(message.body.text.prefix(1_400)),
+            date: message.date
+        )
     }
 
     private var header: some View {
