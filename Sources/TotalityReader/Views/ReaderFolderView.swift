@@ -32,6 +32,8 @@ struct ReaderFolderView: View {
     @State private var showsImportDetails = false
     @State private var filter = ReaderFilter.all
 
+    private static let addButtonClearance = Metric.addButton + Space.s5
+
     private var theme: Theme { .current }
     private var current: ReaderItem? { folder.flatMap { id in model.library.folders.first { $0.id == id } } }
     private var title: String { current?.displayTitle ?? "Reader" }
@@ -469,6 +471,7 @@ struct ReaderFolderView: View {
                 }
                 .listStyle(.plain)
                 .scrollContentBackground(.hidden)
+                .contentMargins(.bottom, Self.addButtonClearance, for: .scrollContent)
             }
         }
     }
@@ -560,7 +563,7 @@ struct ReaderFolderView: View {
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
         // Room above the + button for the last row.
-        .contentMargins(.bottom, Metric.addButton + Space.s5, for: .scrollContent)
+        .contentMargins(.bottom, Self.addButtonClearance, for: .scrollContent)
     }
 
     /// Books, docs, Drive, or the journal on their own, from the whole library.
@@ -600,7 +603,7 @@ struct ReaderFolderView: View {
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
-        .contentMargins(.bottom, Metric.addButton + Space.s5, for: .scrollContent)
+        .contentMargins(.bottom, Self.addButtonClearance, for: .scrollContent)
     }
 
     private func filterEmpty(_ text: String) -> some View {
@@ -692,6 +695,7 @@ struct ReaderFolderView: View {
             }
             .padding(Space.s4)
         }
+        .contentMargins(.bottom, Self.addButtonClearance, for: .scrollContent)
     }
 
     private var trashLink: some View {
