@@ -46,12 +46,14 @@ private let trip: [Data] = [
 ]
 
 @MainActor
-private func library(with photos: [Data], opened: Bool = true) async throws -> PhotosModel {
+private func library(
+    with photos: [Data], opened: Bool = true, beforeList: (@Sendable () async -> Void)? = nil
+) async throws -> PhotosModel {
     let account = UUID().uuidString.lowercased()
     let cache = try FileBlobStore(directory: FileManager.default.temporaryDirectory.appendingPathComponent("photos-tile-\(UUID().uuidString)"))
     let library = PhotoLibrary(
         account: account, rootKey: try ContentRootKey.generate(), cache: cache,
-        rows: RowsClient(fake: FakeRows(), account: account), store: StoreClient(fake: FakeStore(), account: account)
+        rows: RowsClient(fake: FakeRows(), account: account, beforeList: beforeList), store: StoreClient(fake: FakeStore(), account: account)
     )
     for photo in photos { _ = try await library.add(photo) }
     let model = PhotosModel(library: library, syncSource: nil)
@@ -98,6 +100,24 @@ private func grid(_ model: PhotosModel, size: TileSize) -> some View {
         #expect(newest.count == 2)
         #expect(newest.allSatisfy(\.isWaiting))
         #expect(model.syncRecord == nil)
+    }
+
+    @Test func cachedPreviewAppearsBeforeTheRemoteListReturns() async throws {
+        let (release, completion) = AsyncStream<Void>.makeStream()
+        let (started, request) = AsyncStream<Void>.makeStream()
+        let model = try await library(with: [trip[0]], opened: false) {
+            request.yield()
+            for await _ in release { break }
+        }
+        let loading = Task { await model.loadHomePreview() }
+        var requests = started.makeAsyncIterator()
+        _ = await requests.next()
+        #expect(model.phase == .loading)
+        #expect(model.newest(4).count == 1)
+        completion.finish()
+        request.finish()
+        await loading.value
+        #expect(model.phase == .ready)
     }
 
     @Test("Opening says so; can't-open shows no lines, as the home page's rule says")
