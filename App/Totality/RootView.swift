@@ -83,7 +83,6 @@ struct RootView: View {
     /// Counts each change of who Photos is for, so an older one that finishes late is ignored.
     @State private var photosTurn = 0
     /// Whichever Photos is current, for settings' storage bars.
-    @State private var currentPhotos = CurrentPhotos()
     /// Modules taken off Home, which also skip refresh, reminders and search.
     @State private var homeChoices = HomeChoicesModel(defaults: ContentSetup.defaults())
     /// The account whose space is open, and its own settings.
@@ -119,9 +118,7 @@ struct RootView: View {
         _contentKeys = State(initialValue: keys)
         let account = AccountSetup.makeModel(content: keys)
         _account = State(initialValue: account)
-        let current = CurrentPhotos()
-        _currentPhotos = State(initialValue: current)
-        if let storage = StorageSetup.makeModel(photos: { current.model }) {
+        if let storage = StorageSetup.makeModel() {
             account?.storage = storage
             AppRefresh.shared.extras["storage"] = { await storage.refresh() }
         }
@@ -219,7 +216,6 @@ struct RootView: View {
         .environment(\.photoChooser, photos)
         .onChange(of: ObjectIdentifier(photos), initial: true) {
             refreshers[.photos] = photos.refresher
-            currentPhotos.model = photos
         }
         .onChange(of: homeChoices.removed, initial: true) { old, removed in
             AppRefresh.shared.removed = removed
