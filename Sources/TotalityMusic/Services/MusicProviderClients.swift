@@ -8,6 +8,16 @@ import MusicKit
 public struct SpotifyPlaylist: Identifiable, Decodable, Sendable {
     public let id: String
     public let name: String
+    var images: [Artwork]? = nil
+
+    struct Artwork: Decodable, Sendable { let url: URL }
+
+    var artwork: URL? {
+        images?.map(\.url).first { url in
+            guard url.scheme == "https", url.user == nil, url.password == nil, let host = url.host else { return false }
+            return host.hasSuffix(".scdn.co") || host.hasSuffix(".spotifycdn.com")
+        }
+    }
 }
 
 public enum MusicProviderError: Error, LocalizedError {
@@ -256,7 +266,11 @@ public struct MusicProviderManager: Sendable {
     public func fetchSpotifyPlaylists() async throws -> [SpotifyPlaylist] {
         try await spotifyCollection(path: "me/playlists") { item in
             guard let id = item["id"] as? String, let name = item["name"] as? String else { return nil }
-            return SpotifyPlaylist(id: id, name: name)
+            let images = (item["images"] as? [[String: Any]])?.compactMap { image -> SpotifyPlaylist.Artwork? in
+                guard let value = image["url"] as? String, let url = URL(string: value) else { return nil }
+                return SpotifyPlaylist.Artwork(url: url)
+            }
+            return SpotifyPlaylist(id: id, name: name, images: images)
         }
     }
 

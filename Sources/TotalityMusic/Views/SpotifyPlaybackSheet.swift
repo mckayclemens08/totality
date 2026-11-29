@@ -13,6 +13,11 @@ public struct SpotifyPlaybackRequest: Identifiable, Sendable {
     let subtitle: String
     let source: Source
 
+    var artwork: URL? {
+        guard case .playlist(let playlist) = source else { return nil }
+        return playlist.artwork
+    }
+
     var spotifyURL: URL? {
         let components: [String]
         switch source {
@@ -41,12 +46,19 @@ struct SpotifyPlaybackSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 18) {
-                    Image(systemName: "waveform")
-                        .font(.system(size: 36, weight: .medium))
-                        .foregroundStyle(theme.accent.color)
-                        .frame(width: 92, height: 92)
-                        .background(theme.highlight.color, in: .rect(cornerRadius: 24))
-                        .accessibilityHidden(true)
+                    AsyncImage(url: playback.artwork) { phase in
+                        if let image = phase.image {
+                            image.resizable().scaledToFill()
+                        } else {
+                            Image(systemName: "waveform")
+                                .font(.system(size: 36, weight: .medium))
+                                .foregroundStyle(theme.accent.color)
+                        }
+                    }
+                    .frame(width: 92, height: 92)
+                    .background(theme.highlight.color)
+                    .clipShape(.rect(cornerRadius: 24))
+                    .accessibilityHidden(true)
 
                     VStack(spacing: 5) {
                         Text(playback.title).font(.title2.weight(.semibold))
