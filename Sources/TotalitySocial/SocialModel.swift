@@ -86,6 +86,7 @@ public final class SocialModel {
     public var taskMaker: (any TaskMaker)?
     /// Keeps a copy of a post in the Reader, sealed there like any note.
     public var receiver: (any ContentReceiver)?
+    @ObservationIgnored public var onOpenInReader: ((ContentRef) -> Void)?
     /// Opens the share sheet for a post: the app shows Messages' picker with it (issue 149, share to chat).
     public var onShare: (@MainActor (ShareRequest) -> Void)?
     /// Opens your chat with someone in Messages.
@@ -847,28 +848,31 @@ public final class SocialModel {
     public func isSavedToReader(_ post: SocialPost) -> Bool { savedToReader.contains(post.id) }
     public func isSavingToReader(_ post: SocialPost) -> Bool { savingToReader.contains(post.id) }
 
-    public func saveToReader(_ post: SocialPost) async {
+    @discardableResult
+    public func saveToReader(_ post: SocialPost) async -> ContentRef? {
         guard let receiver else {
             notice = "The Reader isn't open on this phone yet."
-            return
+            return nil
         }
-        guard !savingToReader.contains(post.id) else { return }
+        guard !savingToReader.contains(post.id) else { return nil }
         if savedToReader.contains(post.id) {
             notice = "Already saved to the Reader."
-            return
+            return nil
         }
         savingToReader.insert(post.id)
         defer { savingToReader.remove(post.id) }
-        let title = post.title ?? String(post.body.prefix(60))
+        let title = String(post.headline.prefix(120))
         let tags = post.tags.isEmpty ? "" : "\n\n" + post.tags.map { "#" + $0 }.joined(separator: " ")
         let body = post.body + tags + "\n\n— \(post.displayName) (\(Handle.display(post.author))), \(post.date.formatted(date: .abbreviated, time: .shortened)), \(post.audience.name) on Social"
         do {
-            _ = try await receiver.receive(noteTitled: title, body: body)
+            let ref = try await receiver.receive(noteTitled: title, body: body)
             savedToReader.insert(post.id)
             if let me { remembered.set(savedToReader.map(\.uuidString).sorted(), forKey: "social.readerSaves." + me) }
             notice = "Saved to the Reader."
+            return ref
         } catch {
             notice = "That didn't reach the Reader. Try again."
+            return nil
         }
     }
 

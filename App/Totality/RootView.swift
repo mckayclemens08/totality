@@ -1159,6 +1159,7 @@ struct RootView: View {
         let model = SocialModel(server: server, privateRooms: rooms, profiles: AccountSetup.profiles, remembered: .standard)
         model.taskMaker = registry?.taskMaker
         model.receiver = registry?.receiver(for: .social)
+        model.onOpenInReader = { show($0) }
         model.contactMaker = registry?.contactMaker
         model.backgroundStore = account?.backgroundStore
         model.onListenToArticle = { post in
