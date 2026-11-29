@@ -251,6 +251,12 @@ public struct NewsHomeView: View {
                     Text(article.source)
                         .font(Typeface.caption)
                         .foregroundStyle(Theme.current.textSecondary.color)
+                    if let severity = article.weatherSeverity {
+                        Label(severity, systemImage: "exclamationmark.triangle")
+                            .font(Typeface.caption.weight(.semibold))
+                            .foregroundStyle(severity == "Extreme" || severity == "Severe"
+                                ? Theme.current.danger.color : Theme.current.textSecondary.color)
+                    }
                     Text(article.title)
                         .font(featured ? Typeface.title : Typeface.headline)
                         .foregroundStyle(Theme.current.textPrimary.color)
