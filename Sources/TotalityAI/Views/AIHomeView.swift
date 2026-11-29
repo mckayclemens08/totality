@@ -13,6 +13,7 @@ public struct AIHomeView: View {
     @State private var conversation = UUID()
     @State private var prompt = ""
     @State private var showingAccess = false
+    @State private var grantingRead = false
     @State private var showingActivity = false
     @State private var showingModel = false
     @State private var editingProposalID: UUID?
@@ -370,9 +371,20 @@ public struct AIHomeView: View {
                 .font(Typeface.body)
                 .foregroundStyle(theme.textSecondary.color)
                 .fixedSize(horizontal: false, vertical: true)
-            HeaderPill("Allow Read on \(name)", isProminent: true) {
-                Task { await model.setGrant(module, scope: .read, to: true) }
+            let retrySummary = autoSummarize && initialAbout?.module == module
+                && visibleMessages.filter { $0.role == .user }.count == 1
+            HeaderPill(retrySummary ? "Allow Read and retry summary" : "Allow Read on \(name)", isProminent: true) {
+                grantingRead = true
+                Task {
+                    defer { grantingRead = false }
+                    await model.setGrant(module, scope: .read, to: true)
+                    if retrySummary, model.grantedReadModules.contains(module), model.phase != .thinking,
+                       visibleMessages.filter({ $0.role == .user }).count == 1 {
+                        await model.summarize(initialAbout, conversationID: scopedConversation)
+                    }
+                }
             }
+            .disabled(grantingRead || model.phase == .thinking)
         }
         .itemCard()
     }
