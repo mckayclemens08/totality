@@ -11,7 +11,7 @@ enum ActivityMetric {
     var firstUse: String {
         self == .reading ? "Time you spend reading will appear here." : "Time you spend listening to music will appear here."
     }
-    var module: ModuleID { self == .reading ? .reader : .music }
+    var module: ModuleID { self == .reading ? .reader : .player }
     var openTitle: String { self == .reading ? "Open Reader" : "Open Music" }
     var icon: String { self == .reading ? "book" : "waveform" }
     var tint: Color { self == .reading ? Theme.current.accent.color : Theme.current.success.color }
