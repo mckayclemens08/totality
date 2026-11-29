@@ -4,8 +4,14 @@ import WebKit
 
 public struct SpotifyPlaybackRequest: Identifiable, Sendable {
     public let id = UUID()
-    let track: MusicTrack
-    let uris: [String]
+    enum Source: Sendable {
+        case tracks([String])
+        case playlist(SpotifyPlaylist)
+    }
+
+    let title: String
+    let subtitle: String
+    let source: Source
 }
 
 struct SpotifyPlaybackSheet: View {
@@ -17,8 +23,8 @@ struct SpotifyPlaybackSheet: View {
     var body: some View {
         NavigationStack {
             VStack(alignment: .leading, spacing: 16) {
-                Text(playback.track.title).font(Typeface.title)
-                Text(playback.track.subtitle).foregroundStyle(.secondary)
+                Text(playback.title).font(Typeface.title)
+                Text(playback.subtitle).foregroundStyle(.secondary)
                 if let problem {
                     Text(problem).foregroundStyle(.secondary)
                 }
@@ -103,7 +109,10 @@ private final class SpotifyPlaybackBridge: NSObject, WKScriptMessageHandler, WKN
             start = Task {
                 defer { start = nil }
                 do {
-                    try await providers.startSpotifyPlayback(uris: playback.uris, deviceID: device)
+                    switch playback.source {
+                    case .tracks(let uris): try await providers.startSpotifyPlayback(uris: uris, deviceID: device)
+                    case .playlist(let playlist): try await providers.startSpotifyPlayback(playlist: playlist, deviceID: device)
+                    }
                     try Task.checkCancellation()
                     updateProblem(nil)
                 } catch {

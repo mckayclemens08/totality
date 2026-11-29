@@ -176,12 +176,22 @@ struct MusicTests {
             #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer fixture-token")
             let json: String
             switch url.path {
+            case "/v1/me/playlists" where request.httpMethod == "POST":
+                let body = try JSONSerialization.jsonObject(with: try #require(request.httpBody)) as? [String: Any]
+                #expect(body?["public"] as? Bool == false)
+                #expect(body?["name"] as? String == "New Playlist")
+                json = #"{"id":"Created","name":"New Playlist"}"#
             case "/v1/me/playlists":
                 if url.query == "offset=1" {
                     json = #"{"items":[{"id":"Second","name":"Second"}],"next":null}"#
                 } else {
                     json = #"{"items":[{"id":"First","name":"First"}],"next":"https://api.spotify.com/v1/me/playlists?offset=1"}"#
                 }
+            case "/v1/playlists/Created/items":
+                #expect(request.httpMethod == "POST")
+                let body = try JSONDecoder().decode([String: [String]].self, from: try #require(request.httpBody))
+                #expect(body["uris"] == ["spotify:track:found"])
+                json = #"{"snapshot_id":"new"}"#
             case "/v1/playlists/First/items":
                 json = #"{"items":[{"item":{"uri":"spotify:track:one","name":"One"}},{"track":{"uri":"spotify:track:two","name":"Two"}}],"next":null}"#
             case "/v1/search":
@@ -194,8 +204,12 @@ struct MusicTests {
                 #expect(request.httpMethod == "PUT")
                 #expect(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ==
                         [URLQueryItem(name: "device_id", value: "embedded-device")])
-                let body = try JSONDecoder().decode([String: [String]].self, from: try #require(request.httpBody))
-                #expect(body["uris"] == ["spotify:track:one", "spotify:track:two"])
+                let body = try JSONSerialization.jsonObject(with: try #require(request.httpBody)) as? [String: Any]
+                if let context = body?["context_uri"] as? String {
+                    #expect(context == "spotify:playlist:First")
+                } else {
+                    #expect(body?["uris"] as? [String] == ["spotify:track:one", "spotify:track:two"])
+                }
                 json = "{}"
             default:
                 Issue.record("Unexpected Spotify endpoint")
@@ -204,7 +218,7 @@ struct MusicTests {
             return (Data(json.utf8), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
         }
         let token = OAuthTokenBundle(accessToken: "fixture-token", expiresAt: Date().addingTimeInterval(600),
-                                     scopes: "streaming user-modify-playback-state")
+                                     scopes: "streaming user-modify-playback-state playlist-modify-private")
         try provider.saveToken(token, to: keyStore, name: "spotify.oauth")
 
         let playlists = try await provider.fetchSpotifyPlaylists()
@@ -213,8 +227,12 @@ struct MusicTests {
         let tracks = try await provider.fetchSpotifyPlaylistTracks(first)
         #expect(tracks.map(\.title) == ["One", "Two"])
         try await provider.startSpotifyPlayback(uris: tracks.map(\.sourceID), deviceID: "embedded-device")
+        try await provider.startSpotifyPlayback(playlist: first, deviceID: "embedded-device")
         let matches = try await provider.searchSpotifyTracks("AC+DC")
         #expect(matches.map(\.sourceID) == ["spotify:track:found"])
+        let created = try await provider.createSpotifyPlaylist(name: " New Playlist ")
+        #expect(created.id == "Created")
+        try await provider.addSpotifyTrack(try #require(matches.first), to: created)
     }
 
     @Test func legacyOpenSubsonicTrackLooksUpAndDecodesCoverArt() async throws {

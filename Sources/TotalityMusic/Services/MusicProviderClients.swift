@@ -176,7 +176,7 @@ public struct MusicProviderManager: Sendable {
             URLQueryItem(name: "redirect_uri", value: Self.spotifyRedirectURI),
             URLQueryItem(name: "code_challenge_method", value: "S256"),
             URLQueryItem(name: "code_challenge", value: pkce.challenge),
-            URLQueryItem(name: "scope", value: "user-library-read playlist-read-private playlist-read-collaborative user-modify-playback-state streaming user-read-email user-read-private"),
+            URLQueryItem(name: "scope", value: "user-library-read playlist-read-private playlist-read-collaborative playlist-modify-private playlist-modify-public user-modify-playback-state streaming user-read-email user-read-private"),
         ]
         return comps.url!
     }
@@ -260,10 +260,50 @@ public struct MusicProviderManager: Sendable {
         }
     }
 
+    func createSpotifyPlaylist(name: String) async throws -> SpotifyPlaylist {
+        struct NewPlaylist: Encodable {
+            let name: String
+            let isPublic = false
+            enum CodingKeys: String, CodingKey { case name, isPublic = "public" }
+        }
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { throw MusicProviderError.apiError("Enter a playlist name.") }
+        let data = try await writeSpotifyPlaylist(path: "me/playlists", body: NewPlaylist(name: name))
+        return try JSONDecoder().decode(SpotifyPlaylist.self, from: data)
+    }
+
+    func addSpotifyTrack(_ track: MusicTrack, to playlist: SpotifyPlaylist) async throws {
+        guard validSpotifyPlaylistID(playlist.id), track.source == .spotify,
+              track.sourceID.hasPrefix("spotify:track:") else {
+            throw MusicProviderError.apiError("This track or playlist is unavailable.")
+        }
+        _ = try await writeSpotifyPlaylist(path: "playlists/\(playlist.id)/items", body: ["uris": [track.sourceID]])
+    }
+
+    private func writeSpotifyPlaylist<Body: Encodable>(path: String, body: Body) async throws -> Data {
+        let token = try await spotifyPlaybackToken()
+        let scopes = token.scopes?.split(separator: " ") ?? []
+        guard scopes.contains("playlist-modify-private") || scopes.contains("playlist-modify-public") else {
+            throw MusicProviderError.apiError("Reconnect Spotify in Music settings to allow playlist changes.")
+        }
+        var request = URLRequest(url: URL(string: "https://api.spotify.com/v1/")!.appending(path: path))
+        request.httpMethod = "POST"
+        request.setValue("Bearer \(token.accessToken)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONEncoder().encode(body)
+        let (data, response) = try await spotifyRequest(request)
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+            throw MusicProviderError.apiError("Spotify couldn’t update this playlist. Check that you can edit it.")
+        }
+        return data
+    }
+
+    private func validSpotifyPlaylistID(_ id: String) -> Bool {
+        !id.isEmpty && id.utf8.allSatisfy { (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) }
+    }
+
     public func fetchSpotifyPlaylistTracks(_ playlist: SpotifyPlaylist) async throws -> [MusicTrack] {
-        guard !playlist.id.isEmpty, playlist.id.utf8.allSatisfy({
-            (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0)
-        }) else { throw MusicProviderError.apiError("That Spotify playlist is unavailable.") }
+        guard validSpotifyPlaylistID(playlist.id) else { throw MusicProviderError.apiError("That Spotify playlist is unavailable.") }
         return try await spotifyCollection(path: "playlists/\(playlist.id)/items") { entry in
             (entry["item"] as? [String: Any] ?? entry["track"] as? [String: Any]).flatMap(spotifyTrack)
         }
@@ -322,6 +362,17 @@ public struct MusicProviderManager: Sendable {
         guard !uris.isEmpty, uris.allSatisfy({ $0.hasPrefix("spotify:track:") }) else {
             throw MusicProviderError.apiError("This Spotify track is unavailable.")
         }
+        try await startSpotifyPlayback(body: ["uris": uris], deviceID: deviceID)
+    }
+
+    func startSpotifyPlayback(playlist: SpotifyPlaylist, deviceID: String) async throws {
+        guard validSpotifyPlaylistID(playlist.id) else {
+            throw MusicProviderError.apiError("This Spotify playlist is unavailable.")
+        }
+        try await startSpotifyPlayback(body: ["context_uri": "spotify:playlist:\(playlist.id)"], deviceID: deviceID)
+    }
+
+    private func startSpotifyPlayback<Body: Encodable>(body: Body, deviceID: String) async throws {
         let token = try await spotifyStreamingAccessToken()
         var components = URLComponents(string: "https://api.spotify.com/v1/me/player/play")!
         components.queryItems = [URLQueryItem(name: "device_id", value: deviceID)]
@@ -329,7 +380,7 @@ public struct MusicProviderManager: Sendable {
         request.httpMethod = "PUT"
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONEncoder().encode(["uris": uris])
+        request.httpBody = try JSONEncoder().encode(body)
         let (_, response) = try await spotifyRequest(request)
         switch (response as? HTTPURLResponse)?.statusCode {
         case let code? where (200..<300).contains(code): return

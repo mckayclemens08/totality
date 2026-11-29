@@ -22,6 +22,10 @@ public struct MusicHomeView: View {
     @State private var showingAddServer = false
     @State private var showingSpotifySetup = false
     @State private var showingNewPlaylist = false
+    @State private var showingNewSpotifyPlaylist = false
+    @State private var newSpotifyPlaylistName = ""
+    @State private var creatingSpotifyPlaylist = false
+    @State private var spotifyTrackToAdd: MusicTrack?
     @State private var newPlaylistName = ""
     @State private var pendingTrackForPlaylist: MusicTrack?
     @State private var selectedPlaylist: MusicPlaylist?
@@ -31,6 +35,8 @@ public struct MusicHomeView: View {
     @State private var spotifySearchError: String?
     @State private var loadingSpotifySearch = false
     @State private var selectedSpotifyPlaylist: SpotifyPlaylist?
+    @State private var spotifyPlaylistToPlay: SpotifyPlaylist?
+    @State private var spotifyPlaylistTrackToPlay: (track: MusicTrack, queue: [MusicTrack])?
     @State private var spotifyPlaylists: [SpotifyPlaylist] = []
     @State private var spotifyPlaylistIssue: String?
     @State private var loadingSpotifyPlaylists = false
@@ -98,8 +104,22 @@ public struct MusicHomeView: View {
                     selectedPlaylist = nil
                 }
             }
-            .sheet(item: $selectedSpotifyPlaylist) { playlist in
-                SpotifyPlaylistSheet(model: model, playlist: playlist)
+            .sheet(item: $selectedSpotifyPlaylist, onDismiss: {
+                if let playlist = spotifyPlaylistToPlay {
+                    spotifyPlaylistToPlay = nil
+                    model.playSpotifyPlaylist(playlist)
+                } else if let selection = spotifyPlaylistTrackToPlay {
+                    spotifyPlaylistTrackToPlay = nil
+                    Task { await model.play(selection.track, in: selection.queue) }
+                }
+            }) { playlist in
+                SpotifyPlaylistSheet(model: model, playlist: playlist) {
+                    spotifyPlaylistToPlay = playlist
+                    selectedSpotifyPlaylist = nil
+                } onTrack: { track, queue in
+                    spotifyPlaylistTrackToPlay = (track, queue)
+                    selectedSpotifyPlaylist = nil
+                }
             }
             .sheet(item: Bindable(model).spotifyPlayback) { playback in
                 SpotifyPlaybackSheet(playback: playback, providers: model.providers)
@@ -113,6 +133,19 @@ public struct MusicHomeView: View {
                 PlaylistPickerSheet(model: model, track: track) {
                     pendingTrackForPlaylist = nil
                 }
+            }
+            .sheet(item: $spotifyTrackToAdd) { track in
+                SpotifyAddToPlaylistSheet(providers: model.providers, track: track)
+            }
+            .alert("New Spotify Playlist", isPresented: $showingNewSpotifyPlaylist) {
+                TextField("Playlist name", text: $newSpotifyPlaylistName)
+                Button("Cancel", role: .cancel) { newSpotifyPlaylistName = "" }
+                Button("Create Private Playlist") {
+                    let name = newSpotifyPlaylistName
+                    newSpotifyPlaylistName = ""
+                    Task { await createSpotifyPlaylist(name) }
+                }
+                .disabled(newSpotifyPlaylistName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
             .alert("New Playlist", isPresented: $showingNewPlaylist) {
                 TextField("Playlist name", text: $newPlaylistName)
@@ -285,6 +318,9 @@ public struct MusicHomeView: View {
                             .itemCard()
                         }
                         .buttonStyle(SoftPress())
+                        .contextMenu {
+                            Button("Add to Spotify Playlist", systemImage: "text.badge.plus") { spotifyTrackToAdd = track }
+                        }
                     }
                 }
             }
@@ -455,6 +491,13 @@ public struct MusicHomeView: View {
                 Text("Spotify playlists").font(Typeface.headline)
                 Spacer(minLength: 0)
                 Button {
+                    showingNewSpotifyPlaylist = true
+                } label: {
+                    Image(systemName: "plus")
+                }
+                .accessibilityLabel("Create a private Spotify playlist")
+                .disabled(creatingSpotifyPlaylist)
+                Button {
                     Task { await loadSpotifyPlaylists() }
                 } label: {
                     Image(systemName: "arrow.clockwise")
@@ -479,6 +522,20 @@ public struct MusicHomeView: View {
             }
         }
         .task { await loadSpotifyPlaylists() }
+    }
+
+    private func createSpotifyPlaylist(_ name: String) async {
+        guard !creatingSpotifyPlaylist else { return }
+        creatingSpotifyPlaylist = true
+        defer { creatingSpotifyPlaylist = false }
+        do {
+            let playlist = try await model.providers.createSpotifyPlaylist(name: name)
+            spotifyPlaylists.removeAll { $0.id == playlist.id }
+            spotifyPlaylists.insert(playlist, at: 0)
+            spotifyPlaylistIssue = nil
+        } catch {
+            model.notice = error.localizedDescription
+        }
     }
 
     private func loadSpotifyPlaylists() async {
@@ -883,9 +940,60 @@ private struct AddOpenSubsonicSheet: View {
     }
 }
 
+private struct SpotifyAddToPlaylistSheet: View {
+    let providers: MusicProviderManager
+    let track: MusicTrack
+    @Environment(\.dismiss) private var dismiss
+    @State private var playlists: [SpotifyPlaylist] = []
+    @State private var issue: String?
+    @State private var loading = true
+    @State private var adding = false
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if loading || adding { ProgressView() }
+                if let issue { Text(issue).foregroundStyle(.secondary) }
+                ForEach(playlists) { playlist in
+                    Button(playlist.name) { Task { await add(to: playlist) } }
+                        .disabled(adding)
+                }
+                if !loading && issue == nil && playlists.isEmpty { Text("No Spotify playlists found.") }
+            }
+            .navigationTitle("Add to Spotify Playlist")
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } } }
+        }
+        .task {
+            defer { loading = false }
+            do {
+                playlists = try await providers.fetchSpotifyPlaylists()
+            } catch is CancellationError {
+                return
+            } catch {
+                issue = error.localizedDescription
+            }
+        }
+    }
+
+    private func add(to playlist: SpotifyPlaylist) async {
+        guard !adding else { return }
+        adding = true
+        issue = nil
+        defer { adding = false }
+        do {
+            try await providers.addSpotifyTrack(track, to: playlist)
+            dismiss()
+        } catch {
+            issue = error.localizedDescription
+        }
+    }
+}
+
 private struct SpotifyPlaylistSheet: View {
     let model: MusicModel
     let playlist: SpotifyPlaylist
+    let onPlay: () -> Void
+    let onTrack: (MusicTrack, [MusicTrack]) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var tracks: [MusicTrack] = []
     @State private var issue: String?
@@ -894,6 +1002,7 @@ private struct SpotifyPlaylistSheet: View {
     var body: some View {
         NavigationStack {
             List {
+                Button("Play Playlist", systemImage: "play.fill", action: onPlay)
                 if loading {
                     ProgressView()
                 } else if let issue {
@@ -904,8 +1013,7 @@ private struct SpotifyPlaylistSheet: View {
                 } else {
                     ForEach(tracks) { track in
                         Button {
-                            dismiss()
-                            Task { await model.play(track, in: tracks) }
+                            onTrack(track, tracks)
                         } label: {
                             VStack(alignment: .leading) {
                                 Text(track.title)

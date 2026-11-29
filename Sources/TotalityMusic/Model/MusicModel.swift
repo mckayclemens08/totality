@@ -231,6 +231,12 @@ public final class MusicModel {
         await startPlayback(of: track)
     }
 
+    func playSpotifyPlaylist(_ playlist: SpotifyPlaylist) {
+        player.pause()
+        activeYouTubeTrack = nil
+        spotifyPlayback = SpotifyPlaybackRequest(title: playlist.name, subtitle: "Spotify playlist", source: .playlist(playlist))
+    }
+
     public func playNext(_ track: MusicTrack) {
         guard !queue.isEmpty else {
             queue = [track]
@@ -326,7 +332,8 @@ public final class MusicModel {
         case .spotify:
             player.pause()
             let following = queue.dropFirst(queueIndex + 1).prefix { $0.source == .spotify }
-            spotifyPlayback = SpotifyPlaybackRequest(track: track, uris: [track.sourceID] + following.prefix(99).map(\.sourceID))
+            let uris = [track.sourceID] + following.prefix(99).map(\.sourceID)
+            spotifyPlayback = SpotifyPlaybackRequest(title: track.title, subtitle: track.subtitle, source: .tracks(uris))
         case .youTubeMusic:
             player.pause()
             activeYouTubeTrack = track
