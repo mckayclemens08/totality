@@ -169,12 +169,13 @@ func path() -> String { folder + "/" + UUID().uuidString.lowercased() }
         await maya.load()
         let photo = try Attachment.photo(sampleJPEG(width: 400, height: 300))
 
-        #expect(await maya.submitPost(.everyone, title: "", body: "Trailhead", attachments: [photo]) == nil)
+        let recovered = try #require(await maya.submitPost(.everyone, title: "", body: "Trailhead", attachments: [photo]))
 
         let post = try #require(world.posts.values.first?.post)
         let attached = try #require(post.photos.first)
         #expect(world.files[attached.path] == photo.data)
-        #expect(maya.notice == SocialError.missingPostReceipt.message)
+        #expect(recovered.id == post.id)
+        #expect(maya.post(post.id)?.id == post.id)
     }
 
     @Test func deletingAPostRemovesItsFiles() async throws {

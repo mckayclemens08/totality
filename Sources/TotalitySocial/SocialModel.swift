@@ -343,7 +343,18 @@ public final class SocialModel {
             let room: String?
             switch audience {
             case .everyone:
-                id = try await server.publish(title: title, body: cleanBody, tags: tags, media: media)
+                do {
+                    id = try await server.publish(title: title, body: cleanBody, tags: tags, media: media)
+                } catch let failure as SocialError where failure == .missingPostReceipt || failure == .postDeliveryUnknown {
+                    guard !media.isEmpty, !Task.isCancelled,
+                          let candidates = try? await server.posts(by: me, before: nil), self.me == me,
+                          let recovered = candidates.first(where: {
+                              $0.author == me && $0.audience == .everyone && $0.media.map(\.path) == media.map(\.path)
+                          })
+                    else { throw failure }
+                    remember([recovered])
+                    return recovered
+                }
                 room = nil
             case .friends, .closeFriends:
                 guard let privatePosts else { throw SocialError.failed(privateReason ?? "") }
