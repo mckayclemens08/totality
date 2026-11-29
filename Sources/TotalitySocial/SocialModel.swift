@@ -868,7 +868,7 @@ public final class SocialModel {
             body += "\n\nThis note contains the post text. Media stays in Social."
         }
         if let source = SharePolicy.link(for: post) {
-            body += "\n\nOriginal post: \(source.absoluteString)"
+            body += "\n\n[Open original post](\(source.absoluteString))"
         }
         do {
             let ref = try await receiver.receive(noteTitled: title, body: body)
