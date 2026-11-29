@@ -9,6 +9,7 @@ import UIKit
 /// grouping, previews and badges. Everything here stays on this device.
 public struct NotificationsSettingsView: View {
     @Bindable private var hub: NotificationHub
+    @Environment(\.scenePhase) private var scenePhase
     @State private var permission: UNAuthorizationStatus?
 
     public init(hub: NotificationHub = .shared) {
@@ -35,6 +36,9 @@ public struct NotificationsSettingsView: View {
                     permissionCard
                 }
 
+                Text("Alerts by module")
+                    .font(Typeface.headline)
+                    .accessibilityAddTraits(.isHeader)
                 ForEach(modules, id: \.self) { module in
                     moduleCard(module)
                     if module == .calendar, hub.preferences.isOn(module) { calendarDefaults }
@@ -68,6 +72,11 @@ public struct NotificationsSettingsView: View {
                            isOn: $hub.preferences.showsPrivateText)
                 }
 
+                #if canImport(UIKit)
+                if permission != .denied {
+                    HeaderPill("iOS notification settings", systemImage: "gearshape", action: openSystemSettings)
+                }
+                #endif
                 note("These settings stay on this iPhone. iOS's own Settings › Totality can still turn every alert off.")
             }
             .padding(Space.s4)
@@ -75,7 +84,8 @@ public struct NotificationsSettingsView: View {
         }
         .background(theme.bg.color)
         .navigationTitle("Notifications")
-        .task {
+        .task(id: scenePhase) {
+            guard scenePhase == .active else { return }
             permission = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
             await hub.updateBadge()
         }
@@ -226,9 +236,7 @@ public struct NotificationsSettingsView: View {
                 .font(Typeface.caption)
                 .foregroundStyle(theme.textSecondary.color)
             #if canImport(UIKit)
-            Button("Open Settings") {
-                if let url = URL(string: UIApplication.openNotificationSettingsURLString) { UIApplication.shared.open(url) }
-            }
+            Button("Open Settings", action: openSystemSettings)
             .font(Typeface.callout)
             .foregroundStyle(theme.accent.color)
             .frame(minHeight: Metric.headerButton)
@@ -238,6 +246,14 @@ public struct NotificationsSettingsView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .neumorphic(.subtle, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
     }
+
+    #if canImport(UIKit)
+    private func openSystemSettings() {
+        if let url = URL(string: UIApplication.openNotificationSettingsURLString) {
+            UIApplication.shared.open(url)
+        }
+    }
+    #endif
 
     private func group<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: Space.s2) {
