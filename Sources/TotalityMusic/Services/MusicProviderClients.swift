@@ -558,16 +558,30 @@ public struct MusicProviderManager: Sendable {
 
     public func playAppleMusicTrack(id rawID: String) async throws {
         #if canImport(MusicKit)
-        // These identifiers come from MusicLibraryRequest and may identify library-only songs.
-        var request = MusicLibraryRequest<Song>()
-        request.filter(matching: \.id, equalTo: MusicItemID(rawID))
-        request.limit = 1
-        let response = try await request.response()
-        guard let song = response.items.first else {
-            throw MusicProviderError.apiError("That Apple Music track wasn't found.")
+        guard MusicAuthorization.currentStatus == .authorized else {
+            throw MusicProviderError.notConnected("Apple Music permission")
         }
-        ApplicationMusicPlayer.shared.queue = [song]
-        try await ApplicationMusicPlayer.shared.play()
+        do {
+            // These identifiers come from MusicLibraryRequest and may identify library-only songs.
+            var request = MusicLibraryRequest<Song>()
+            request.filter(matching: \.id, equalTo: MusicItemID(rawID))
+            request.limit = 1
+            let response = try await request.response()
+            guard let song = response.items.first else {
+                throw MusicProviderError.apiError("This song is no longer in your Apple Music library.")
+            }
+            ApplicationMusicPlayer.shared.queue = [song]
+            try await ApplicationMusicPlayer.shared.play()
+        } catch let error as MusicTokenRequestError {
+            switch error {
+            case .userNotSignedIn:
+                throw MusicProviderError.apiError("Sign in to Apple Music on this device, then try again.")
+            case .permissionDenied, .userTokenRevoked, .privacyAcknowledgementRequired:
+                throw MusicProviderError.apiError("Review Apple Music access in Settings, then reconnect Apple Music.")
+            default:
+                throw error
+            }
+        }
         #else
         throw MusicProviderError.playbackRequiresPhysicalDevice("Apple Music playback requires MusicKit on an iPhone.")
         #endif
