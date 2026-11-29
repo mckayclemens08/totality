@@ -137,17 +137,25 @@ public struct ReaderHomeView: View {
         }
         .task(id: model.requestedDriveHit) {
             guard let hit = model.requestedDriveHit else { return }
+            let route = await model.openDriveSearchHit(hit)
+            guard !Task.isCancelled, model.requestedDriveHit == hit else { return }
+            if let route {
+                path = [route]
+            } else {
+                model.notice = DriveProblem.notFound.message
+            }
             model.requestedDriveHit = nil
-            if let route = await model.openDriveSearchHit(hit) { path = [route] } else { model.notice = DriveProblem.notFound.message }
         }
         .task(id: model.linkedItem) {
             guard let id = model.linkedItem else { return }
-            model.linkedItem = nil
-            if let item = try? await model.currentItem(id) {
+            let item = try? await model.currentItem(id)
+            guard !Task.isCancelled, model.linkedItem == id else { return }
+            if let item {
                 path.append(.item(item))
             } else {
                 model.notice = ReaderError.notFound.message
             }
+            model.linkedItem = nil
         }
         .task(id: model.query) {
             try? await Task.sleep(for: Self.searchPause)
