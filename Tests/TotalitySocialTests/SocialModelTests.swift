@@ -112,6 +112,27 @@ import TotalityCore
         #expect(t.unreadable == 1)
     }
 
+    @Test func laterOwnerPostRecoversAudienceWhenFirstMarkerCannotBeDecrypted() {
+        let earlier = UUID(), newer = UUID()
+        let events: [SharedRoomEvent] = [
+            .roles(["maya": 100, "jonah": 0]),
+            .unreadable(id: "$marker", sender: "maya", date: at(1)),
+            .post(id: "$first", sender: "maya", date: at(2),
+                  body: RoomMessage.post(id: earlier, title: nil, body: "First", tags: [], date: at(2)).encoded),
+            .post(id: "$fake", sender: "jonah", date: at(3), body: RoomMessage.timeline(.closeFriends).encoded),
+            .post(id: "$new", sender: "maya", date: at(4),
+                  body: RoomMessage.post(id: newer, title: nil, body: "New", tags: [], date: at(4)).encoded(for: .friends)),
+        ]
+        let unclaimed = RoomTimeline.build(room: "!r", history: .init(events: Array(events.dropLast()), members: [], isEncrypted: true), me: "jonah")
+        #expect(unclaimed.audience == nil)
+        #expect(unclaimed.posts.isEmpty)
+
+        let recovered = RoomTimeline.build(room: "!r", history: .init(events: events, members: [], isEncrypted: true), me: "jonah")
+        #expect(recovered.audience == .friends)
+        #expect(recovered.posts.map(\.id) == [newer, earlier])
+        #expect(recovered.unreadable == 1)
+    }
+
     @Test func ownerDeletesAndCommentsComeOff() {
         let p = UUID(), c = UUID(), r = UUID()
         func post(_ n: Int, _ who: String, _ m: RoomMessage) -> SharedRoomEvent { .post(id: "$\(n)", sender: who, date: at(Double(n)), body: m.encoded) }
