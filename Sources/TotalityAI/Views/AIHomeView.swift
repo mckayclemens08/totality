@@ -39,7 +39,6 @@ public struct AIHomeView: View {
             VStack(spacing: 0) {
                 header
                 privacyBanner
-                Divider().overlay(theme.shadowDark.color.opacity(0.2))
                 ScrollView {
                     VStack(alignment: .leading, spacing: Space.s4) {
                         if let about = initialAbout {
@@ -124,7 +123,8 @@ public struct AIHomeView: View {
             Image(systemName: "lock.shield")
                 .foregroundStyle(theme.success.color)
                 .accessibilityHidden(true)
-            Text("Runs on this iPhone. Nothing leaves the device.")
+            Text("On-device")
+                .accessibilityLabel("Runs on this device")
                 .font(Typeface.caption)
                 .foregroundStyle(theme.textSecondary.color)
             Spacer(minLength: 0)
@@ -135,12 +135,21 @@ public struct AIHomeView: View {
 
     private func aboutChip(_ item: AIContextItem) -> some View {
         let theme = Theme.current
-        return Text("About: \(item.title)\(item.detail.isEmpty ? "" : " · \(item.detail)")")
-            .font(Typeface.caption.weight(.semibold))
-            .foregroundStyle(theme.accent.color)
-            .padding(.horizontal, Space.s3)
-            .padding(.vertical, Space.s2)
-            .background(theme.highlight.color, in: Capsule())
+        return Label {
+            Text(item.title)
+                .font(Typeface.callout.weight(.semibold))
+                .multilineTextAlignment(.leading)
+        } icon: {
+            Image(systemName: "doc.text")
+                .foregroundStyle(theme.textSecondary.color)
+                .accessibilityHidden(true)
+        }
+        .foregroundStyle(theme.textPrimary.color)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, Space.s3)
+        .padding(.vertical, Space.s3)
+        .background(theme.surface.color, in: .rect(cornerRadius: Radius.sm))
+        .accessibilityLabel(item.detail.isEmpty ? item.title : item.title + ", " + item.detail)
     }
 
     private func quickPromptsRow(for item: AIContextItem) -> some View {
@@ -217,10 +226,10 @@ public struct AIHomeView: View {
                     }
                     Text(message.text)
                         .font(Typeface.body)
-                        .foregroundStyle(theme.accentOn.color)
+                        .foregroundStyle(theme.textPrimary.color)
                         .padding(.horizontal, Space.s4)
                         .padding(.vertical, Space.s3)
-                        .background(theme.accent.color, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
+                        .background(theme.highlight.color, in: .rect(cornerRadius: Radius.md))
                 }
             }
         } else {
@@ -228,10 +237,11 @@ public struct AIHomeView: View {
                 Text(message.text)
                     .font(Typeface.body)
                     .foregroundStyle(theme.textPrimary.color)
+                    .lineSpacing(Space.s1)
                     .fixedSize(horizontal: false, vertical: true)
-                    .itemCard()
+                    .textSelection(.enabled)
                 if !message.sourcesRead.isEmpty {
-                    DisclosureGroup("Sources") {
+                    DisclosureGroup("Sources (\(message.sourcesRead.count))") {
                         ForEach(message.sourcesRead) { usage in
                             Text(usage.label).font(Typeface.caption)
                         }
@@ -464,15 +474,18 @@ public struct AIHomeView: View {
         let theme = Theme.current
         let canSend = !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && model.phase != .thinking
         return HStack(spacing: Space.s2) {
-            TextField("Ask", text: $prompt)
+            TextField("Ask a question", text: $prompt)
                 .font(Typeface.body)
                 .foregroundStyle(theme.textPrimary.color)
-                .raisedField(.line)
+                .padding(.leading, Space.s4)
+                .frame(minHeight: 44)
                 .onSubmit { sendPrompt() }
             HeaderPill("Send", systemImage: "arrow.up", isProminent: true, iconOnly: true, action: sendPrompt)
                 .disabled(!canSend)
                 .opacity(canSend ? 1 : 0.5)
         }
+        .padding(Space.s1)
+        .background(theme.surface.color, in: .rect(cornerRadius: Radius.lg))
         .padding(.horizontal, Space.s4)
         .padding(.vertical, Space.s3)
         .background(theme.bg.color)

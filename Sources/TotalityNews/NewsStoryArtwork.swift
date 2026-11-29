@@ -83,25 +83,16 @@ struct NewsStoryArtwork: View {
                     .resizable()
                     .scaledToFill()
             } else {
-                LinearGradient(colors: [theme.highlightStrong.color, theme.highlight.color],
-                               startPoint: .topLeading, endPoint: .bottomTrailing)
-                if featured {
-                    Circle().fill(theme.highlight.color)
-                        .frame(width: Space.s8 * 3, height: Space.s8 * 3)
-                        .offset(x: Space.s8 * 2, y: Space.s6)
-                    Circle().fill(theme.highlightStrong.color)
-                        .frame(width: Space.s8 * 2, height: Space.s8 * 2)
-                        .offset(x: -Space.s8 * 2, y: -Space.s6)
-                }
+                theme.surface.color
                 Image(systemName: symbol)
                     .font(featured ? Typeface.display : Typeface.headline)
                     .foregroundStyle(theme.textPrimary.color)
             }
         }
-        .frame(width: featured ? nil : Space.s7, height: featured ? Space.s8 * 3 : Space.s7)
+        .frame(width: featured ? nil : 86, height: featured ? Space.s8 * 3 : 62)
         .frame(maxWidth: featured ? .infinity : nil)
         .clipped()
-        .clipShape(.rect(cornerRadius: Radius.md))
+        .clipShape(.rect(cornerRadius: featured ? Radius.md : Radius.sm))
         .accessibilityHidden(true)
         .task(id: article.imageURL) {
             guard let url = article.imageURL else {
