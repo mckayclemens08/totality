@@ -27,29 +27,21 @@ enum StorageSetup {
                 }
             },
             parts: { @MainActor in
-                async let photos = folderSize("Photos")
-                async let reader = folderSize("Reader")
-                async let mailbox = folderSize("Mail")
-                return await [
-                    StoragePart(name: "Photos", bytes: photos),
-                    StoragePart(name: "Reader", bytes: reader),
-                    StoragePart(name: "Mail", bytes: mailbox),
-                ]
+                guard let account = SignedInAccount.shared.id, let shared = try? ContentSetup.sharedBase()
+                else { return [] }
+                let base = AccountDataMigration.folder(for: account, in: shared)
+                return await Task.detached(priority: .utility) {
+                    ["Photos", "Reader", "Mail"].map { name in
+                        let folder = base.appendingPathComponent(name, isDirectory: true)
+                        return StoragePart(name: name, bytes: folderSize(folder))
+                    }
+                }.value
             }
         ))
     }
 
-    /// The sealed copy a module keeps on this device, which is what it syncs.
-    private nonisolated static func folderSize(_ name: String) async -> Int {
-        await Task.detached(priority: .utility) { folderSizeNow(name) }.value
-    }
-
-    /// Synchronous, because newer SDKs forbid iterating a directory enumerator in async code.
-    private nonisolated static func folderSizeNow(_ name: String) -> Int {
-        // Only the signed-in account's own copy, which is what it syncs.
-        guard let account = SignedInAccount.shared.id, let shared = try? ContentSetup.sharedBase(),
-            case let base = AccountDataMigration.folder(for: account, in: shared).appendingPathComponent(name, isDirectory: true),
-            let files = FileManager.default.enumerator(at: base, includingPropertiesForKeys: [.fileSizeKey, .isRegularFileKey])
+    private nonisolated static func folderSize(_ folder: URL) -> Int {
+        guard let files = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: [.fileSizeKey, .isRegularFileKey])
         else { return 0 }
         var total = 0
         for case let file as URL in files {
