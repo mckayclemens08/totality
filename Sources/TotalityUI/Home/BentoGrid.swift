@@ -373,28 +373,19 @@ struct TileLabel: View {
         }
     }
 
-    /// Nothing to show yet: the module's plain icon centred on its one line, so the tile isn't a label
-    /// over an empty middle.
+    /// A quiet module uses the same header and text alignment as an active one.
     private func quietTile(_ line: String?) -> some View {
-        let theme = Theme.current
-        return VStack(spacing: 0) {
+        VStack(alignment: .leading, spacing: Metric.tileRowGap) {
             TileHeader(module.name, systemImage: module.systemImage)
-            VStack(spacing: Space.s2) {
-                Image(systemName: module.systemImage)
-                    .font(Typeface.title)
-                    .foregroundStyle(theme.accent.color)
-                    .accessibilityHidden(true)
-                if let line {
-                    Text(line)
-                        .font(Typeface.tileDetail)
-                        .foregroundStyle(theme.textSecondary.color)
-                        .multilineTextAlignment(.center)
-                        .lineLimit(2)
-                        .tileLink(line, action: lineLink(0))
-                }
+            if let line {
+                Text(line)
+                    .font(Typeface.tileDetail)
+                    .foregroundStyle(Theme.current.textSecondary.color)
+                    .lineLimit(2)
+                    .tileLink(line, action: lineLink(0))
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .tilePadding()
     }
 
@@ -406,7 +397,7 @@ struct TileLabel: View {
                     GlanceLines(lines: Array(lines.prefix(count)), isQuiet: isQuiet, isHero: size == .large, link: lineLink)
                 }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
         .tilePadding()
     }
@@ -447,17 +438,18 @@ private struct TileButtonStyle: ButtonStyle {
 
     private static let lift: CGFloat = 1.03
 
-    private var depth: Elevation {
-        if isEditing { return isDragged ? .raised : .subtle }
-        return .raised
-    }
-
     /// A press shrinks the tile a little and lets it fade a touch. Nothing sinks in: the owner doesn't
     /// want a sunken look anywhere (issue 132).
     func makeBody(configuration: Configuration) -> some View {
         let isPressed = (configuration.isPressed || isTouched) && !isEditing
         configuration.label
-            .neumorphic(depth, in: tileShape)
+            .background {
+                if isEditing {
+                    Color.clear.neumorphic(isDragged ? .raised : .subtle, in: tileShape)
+                } else {
+                    tileShape.fill(Theme.current.surface.color)
+                }
+            }
             // Picked up, a tile lifts a little toward the finger.
             .scaleEffect(isDragged ? Self.lift : 1)
             .animation(Motion.bouncy, value: isDragged)

@@ -55,7 +55,7 @@ struct EmptyHome: View {
     var body: some View {
         let theme = Theme.current
         VStack(spacing: Space.s4) {
-            Text("Every module is off Home. Nothing in them was deleted.")
+            Text("Add a module to see it on Home.")
                 .font(Typeface.body)
                 .foregroundStyle(theme.textSecondary.color)
                 .multilineTextAlignment(.center)

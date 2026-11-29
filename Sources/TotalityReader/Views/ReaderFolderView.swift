@@ -781,10 +781,6 @@ private struct ShelfFileCard: View {
         .padding(Space.s2)
         .frame(maxWidth: .infinity, minHeight: 88, alignment: .leading)
         .background(theme.surface.color, in: shape)
-        .overlay {
-            shape.strokeBorder(theme.textPrimary.color.opacity(0.10), lineWidth: 1)
-                .allowsHitTesting(false)
-        }
         .contentShape(shape)
         .accessibilityElement(children: .combine)
         .task(id: entry.id) {

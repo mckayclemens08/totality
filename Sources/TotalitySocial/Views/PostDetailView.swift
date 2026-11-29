@@ -93,11 +93,6 @@ struct PostDetailView: View {
             }
             if !post.media.isEmpty {
                 PostMediaView(model: model, post: post, photoHeight: 190)
-                    .overlay {
-                        RoundedRectangle(cornerRadius: Radius.md)
-                            .strokeBorder(theme.textPrimary.color.opacity(0.16), lineWidth: 1)
-                            .allowsHitTesting(false)
-                    }
             }
             VStack(alignment: .leading, spacing: Space.s4) {
                 ArticleMarkdown(post.body)

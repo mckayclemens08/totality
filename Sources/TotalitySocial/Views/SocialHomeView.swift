@@ -205,6 +205,10 @@ public struct SocialHomeView: View {
                     } else {
                         // Stories sit in a row of rings at the top of Following (owner, 2026-11-17).
                         StoryRowView(model: model, onOpen: openStories) { newStory = true }
+                        Rectangle()
+                            .fill(Theme.current.textPrimary.color.opacity(0.08))
+                            .frame(height: Space.hairline)
+                            .accessibilityHidden(true)
                         if visibleFollowing.isEmpty && model.isLoading {
                             LoadingGrid()
                         } else if visibleFollowing.isEmpty {
@@ -396,6 +400,9 @@ struct FollowingCard: View {
                 Spacer(minLength: 0)
                 PostTopIcons(model: model, post: post)
             }
+            if !post.media.isEmpty {
+                PostMediaView(model: model, post: post, photoHeight: post.isArticle ? 190 : 240)
+            }
             VStack(alignment: .leading, spacing: Space.s2) {
                 if let title = post.title {
                     Text(title)
@@ -411,10 +418,17 @@ struct FollowingCard: View {
             }
             .likesOnDoubleTap(onOpen: onOpen, onLike: onDoubleTap)
             TagLine(model: model, tags: post.tags)
-            if !post.media.isEmpty { PostMediaView(model: model, post: post, photoHeight: 260) }
             PostPlainActions(model: model, post: post, onComments: onOpen)
         }
-        .itemCard()
+        .padding(.vertical, Space.s2)
+        .padding(.bottom, Space.s3)
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(theme.textPrimary.color.opacity(0.08))
+                .frame(height: Space.hairline)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
     }
 }
 

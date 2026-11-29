@@ -137,7 +137,7 @@ struct AccountActivityCard: View {
             }
             .foregroundStyle(theme.textPrimary.color)
             .padding(Space.s4)
-            .neumorphic(.subtle, in: RoundedRectangle(cornerRadius: Radius.lg))
+            .accountPanel()
         }
         .buttonStyle(SoftPress())
     }

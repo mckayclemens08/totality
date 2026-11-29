@@ -86,11 +86,11 @@ public struct HomeView: View {
                         }
                     }
                     .frame(maxWidth: .infinity)
-                    .padding(.top, Self.topBarHeight + Space.s4)
+                    .padding(.top, isEditing ? Self.topBarHeight + Space.s4 : Space.s3)
                     .padding(.bottom, Space.s6)
                 }
             }
-            topBar
+            if isEditing { editingBar }
         }
         // Entering and leaving edit mode, including from a hold on a tile.
         .motion(Motion.smooth, value: isEditing)
@@ -114,34 +114,58 @@ public struct HomeView: View {
     @ViewBuilder
     private var heading: some View {
         if isEditing {
-            Text("Drag to move. Tap a tile to change its size.")
+            Text("Drag to reorder. Tap to resize.")
                 .font(Typeface.caption)
                 .foregroundStyle(Theme.current.textSecondary.color)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, Space.s1)
         } else {
             TimelineView(.everyMinute) { context in
-                ScreenTitle(HomeGreeting.title(at: context.date), subtitle: HomeGreeting.date(context.date))
-                    .padding(.horizontal, Space.s1)
+                let title = ScreenTitle(HomeGreeting.title(at: context.date), subtitle: HomeGreeting.date(context.date))
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .bottom, spacing: Space.s2) {
+                        title.fixedSize(horizontal: true, vertical: false)
+                        Spacer(minLength: 0)
+                        homeControls
+                    }
+                    VStack(alignment: .leading, spacing: Space.s2) {
+                        title
+                        homeControls.frame(maxWidth: .infinity, alignment: .trailing)
+                    }
+                }
+                .padding(.horizontal, Space.s1)
             }
         }
     }
 
-    /// Floats over the page, so tiles fade out under it instead of stopping at a hard edge.
-    private var topBar: some View {
+    private var homeControls: some View {
+        HStack(spacing: Space.s1) {
+            homeIcon("Search", image: "magnifyingglass", action: onSearch)
+            if let onAccount { homeIcon("Account", image: "person.fill", action: onAccount) }
+        }
+        .fixedSize()
+    }
+
+    private func homeIcon(_ title: String, image: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: image)
+                .font(Typeface.title)
+                .foregroundStyle(Theme.current.textPrimary.color)
+                .frame(width: Metric.headerButton, height: Metric.headerButton)
+                .background(Theme.current.surface.color, in: .rect(cornerRadius: Radius.sm))
+                .contentShape(.rect(cornerRadius: Radius.sm))
+        }
+        .buttonStyle(SoftPress())
+        .accessibilityLabel(title)
+    }
+
+    /// The edit controls stay within reach while rearranging tiles.
+    private var editingBar: some View {
         let background = Theme.current.bg.color
         return HStack(spacing: Space.s3) {
-            if isEditing {
-                HeaderPill("Add a tile", systemImage: "plus") { adding = true }
-                Spacer()
-                HeaderPill("Done", isProminent: true) { withMotion(Motion.smooth) { isEditing = false } }
-            } else {
-                Spacer()
-                HeaderButton("Search", systemImage: "magnifyingglass", action: onSearch)
-                if let onAccount {
-                    HeaderButton("Account", systemImage: "person.fill", action: onAccount)
-                }
-            }
+            HeaderPill("Add tile", systemImage: "plus") { adding = true }
+            Spacer()
+            HeaderPill("Done", isProminent: true) { withMotion(Motion.smooth) { isEditing = false } }
         }
         .padding(.horizontal, Space.s4)
         .padding(.top, Space.s4)

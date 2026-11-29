@@ -116,14 +116,13 @@ private struct ProfileCard: View {
         }
         .padding(.vertical, Space.s3)
         .padding(.horizontal, Space.s4)
-        .contentShape(RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
-        .neumorphic(.subtle, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
+        .accountPanel()
         .accessibilityElement(children: .combine)
     }
 
     private var subtitle: String {
-        if let profile = model.profile { return "@\(profile.username) · what everyone else sees" }
-        if case .signedIn(let username) = model.phase { return "@\(username) · what everyone else sees" }
+        if let profile = model.profile { return "@\(profile.username)" }
+        if case .signedIn(let username) = model.phase { return "@\(username)" }
         return "What everyone else sees"
     }
 }
@@ -141,12 +140,24 @@ private struct SettingsGroup<Content: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Space.s2) {
             Text(title)
-                .font(Typeface.caption)
-                .foregroundStyle(Theme.current.textSecondary.color)
+                .font(Typeface.headline)
+                .foregroundStyle(Theme.current.textPrimary.color)
                 .padding(.horizontal, Space.s1)
                 .accessibilityAddTraits(.isHeader)
-            VStack(spacing: 0) { content }
-                .neumorphic(.subtle, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
+            VStack(spacing: 0) {
+                Group(subviews: content) { rows in
+                    ForEach(rows) { row in
+                        if row.id != rows.first?.id {
+                            Rectangle()
+                                .fill(Theme.current.textPrimary.color.opacity(0.08))
+                                .frame(height: Space.hairline)
+                                .accessibilityHidden(true)
+                        }
+                        row
+                    }
+                }
+            }
+            .accountPanel()
         }
     }
 }
@@ -155,6 +166,7 @@ private struct SettingsGroup<Content: View>: View {
 private struct SettingsRow: View {
     let title: String
     let value: String?
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     init(_ title: String, value: String?) {
         self.title = title
@@ -164,16 +176,21 @@ private struct SettingsRow: View {
     var body: some View {
         let theme = Theme.current
         HStack(spacing: Space.s3) {
-            Text(title)
-                .font(Typeface.body)
-                .foregroundStyle(theme.textPrimary.color)
-            Spacer(minLength: Space.s2)
-            if let value {
-                Text(value)
-                    .font(Typeface.callout)
-                    .foregroundStyle(theme.textSecondary.color)
-                    .lineLimit(1)
+            let layout = typeSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: Space.s1))
+                : AnyLayout(HStackLayout(spacing: Space.s3))
+            layout {
+                Text(title)
+                    .font(Typeface.body)
+                    .foregroundStyle(theme.textPrimary.color)
+                if !typeSize.isAccessibilitySize { Spacer(minLength: Space.s2) }
+                if let value {
+                    Text(value)
+                        .font(Typeface.callout)
+                        .foregroundStyle(theme.textSecondary.color)
+                }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             Chevron()
         }
         .padding(.vertical, Space.s3)
@@ -181,6 +198,15 @@ private struct SettingsRow: View {
         .frame(minHeight: Metric.headerButton)
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
+    }
+}
+
+extension View {
+    func accountPanel() -> some View {
+        let theme = Theme.current
+        let shape = RoundedRectangle(cornerRadius: Radius.md, style: .continuous)
+        return background(theme.surface.color, in: shape)
+            .contentShape(shape)
     }
 }
 

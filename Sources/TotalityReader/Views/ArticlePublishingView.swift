@@ -112,11 +112,6 @@ struct ArticlePublishingView: View {
                                     .frame(height: 190)
                                     .overlay { Image(decorative: image, scale: 1).resizable().scaledToFill() }
                                     .clipShape(RoundedRectangle(cornerRadius: Radius.md))
-                                    .overlay {
-                                        RoundedRectangle(cornerRadius: Radius.md)
-                                            .strokeBorder(Theme.current.textPrimary.color.opacity(0.16), lineWidth: 1)
-                                            .allowsHitTesting(false)
-                                    }
                             }
                             ArticleMarkdown(markdown)
                         }
