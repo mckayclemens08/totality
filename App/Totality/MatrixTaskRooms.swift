@@ -313,6 +313,9 @@ final class MatrixTaskRooms: SharedRooms {
         do {
             _ = try await room.sendRaw(eventType: "m.room.message", content: json)
         } catch {
+            if (MatrixMessagesService.translate(error) as? MessagesError) == .offline {
+                throw SharedRoomError.deliveryUnknown
+            }
             throw Self.translate(error)
         }
     }
