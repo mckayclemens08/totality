@@ -36,12 +36,22 @@ public struct NotificationsSettingsView: View {
                     permissionCard
                 }
 
-                Text("Alerts by module")
-                    .font(Typeface.headline)
-                    .accessibilityAddTraits(.isHeader)
-                ForEach(modules, id: \.self) { module in
-                    moduleCard(module)
-                    if module == .calendar, hub.preferences.isOn(module) { calendarDefaults }
+                VStack(alignment: .leading, spacing: Space.s3) {
+                    Text("Alerts by module")
+                        .font(Typeface.headline)
+                        .accessibilityAddTraits(.isHeader)
+                    ForEach(modules, id: \.self) { module in
+                        moduleCard(module)
+                    }
+                }
+
+                if modules.contains(.calendar), hub.preferences.isOn(.calendar) {
+                    VStack(alignment: .leading, spacing: Space.s3) {
+                        Text("Calendar reminder defaults")
+                            .font(Typeface.headline)
+                            .accessibilityAddTraits(.isHeader)
+                        calendarDefaults
+                    }
                 }
 
                 group("Quiet hours") {
