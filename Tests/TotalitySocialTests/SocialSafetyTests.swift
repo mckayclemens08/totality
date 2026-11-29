@@ -128,6 +128,8 @@ import TotalityCore
         await model.saveToReader(post)
         #expect(reader.notes.first?.0 == "Kyoto ramen list")
         #expect(reader.notes.first?.1.contains("@maya") == true)
+        let source = try #require(SharePolicy.link(for: post))
+        #expect(reader.notes.first?.1.contains(source.absoluteString) == true)
         let draft = model.taskDraft(post)
         #expect(draft.title == "Kyoto ramen list")
         #expect(draft.source.module == .social && draft.source.itemID == post.id.uuidString)
