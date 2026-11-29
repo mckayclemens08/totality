@@ -71,7 +71,8 @@ public actor LlamaRunner {
         modelURL: URL,
         systemPrompt: String,
         userPrompt: String,
-        maxTokens: Int = 384
+        maxTokens: Int = 384,
+        preservePlayback: Bool = false
     ) async throws -> String {
         _ = Self.backendInitOnce
         let path = modelURL.path
@@ -93,6 +94,7 @@ public actor LlamaRunner {
                                 systemPrompt: systemPrompt,
                                 userPrompt: userPrompt,
                                 maxTokens: maxTokens,
+                                preservePlayback: preservePlayback,
                                 cancellation: cancelFlag
                             )
                         }
@@ -139,6 +141,7 @@ public actor LlamaRunner {
         systemPrompt: String,
         userPrompt: String,
         maxTokens: Int,
+        preservePlayback: Bool,
         cancellation: LlamaCancellation
     ) throws -> String {
         if cancellation.isCancelled { throw CancellationError() }
@@ -149,7 +152,8 @@ public actor LlamaRunner {
         let batchCapacity = 512
         ctxParams.n_ctx = 4096
         ctxParams.n_batch = UInt32(batchCapacity)
-        let threads = Int32(max(2, min(6, ProcessInfo.processInfo.processorCount - 1)))
+        let threadLimit = preservePlayback ? 2 : 6
+        let threads = Int32(max(1, min(threadLimit, ProcessInfo.processInfo.processorCount - 1)))
         ctxParams.n_threads = threads
         ctxParams.n_threads_batch = threads
 
