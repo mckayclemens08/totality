@@ -231,6 +231,19 @@ final class MatrixTaskRooms: SharedRooms {
             let matrixService = try await service()
             await matrixService.client.encryption().waitForE2eeInitializationTasks()
             let info = try await room.roomInfo()
+            let (members, unlimited) = try await Self.members(of: room)
+            let listed = (info.creators ?? []).compactMap { Self.handle($0) }
+            let creators = listed.isEmpty ? unlimited : listed
+
+            if marker.messageType == SharedRoomMarker.social.messageType {
+                do {
+                    let (events, reachedStart) = try await socialHistory(of: room, service: matrixService)
+                    return SharedRoomHistory.reading(timeline: events, creators: creators, members: members, reachedStart: reachedStart)
+                } catch let error as URLError where [.notConnectedToInternet, .networkConnectionLost, .timedOut, .cannotConnectToHost].contains(error.code) {
+                    // The SDK can still replay cached history when a connection is unavailable.
+                }
+            }
+
             let timeline = try await room.timeline()
             let items = TimelineItems()
             let handle = await timeline.addListener(listener: TaskTimelineListener { items.apply($0) })
@@ -245,11 +258,6 @@ final class MatrixTaskRooms: SharedRooms {
                 try? await Task.sleep(for: .milliseconds(100))
             }
             var events: [SharedRoomEvent] = []
-            let (members, unlimited) = try await Self.members(of: room)
-            // The room's creators, or, before the SDK has its create event, whoever holds unlimited power,
-            // which in room version 12 only a creator can.
-            let listed = (info.creators ?? []).compactMap { Self.handle($0) }
-            let creators = listed.isEmpty ? unlimited : listed
             for item in items.snapshot() {
                 guard let event = item.asEvent(), let sender = Self.handle(event.sender) else { continue }
                 let eventID: String = switch event.eventOrTransactionId {
@@ -285,6 +293,89 @@ final class MatrixTaskRooms: SharedRooms {
         } catch {
             throw Self.translate(error)
         }
+    }
+
+    private struct HistoryPage: Decodable {
+        var chunk: [Event]
+        var end: String?
+
+        struct Event: Decodable {
+            var event_id: String
+            var type: String
+            var sender: String
+            var origin_server_ts: UInt64
+            var state_key: String?
+            var content: Content
+
+            struct Content: Decodable {
+                var users: [String: Int]?
+            }
+        }
+    }
+
+    /// The live timeline can omit encrypted Social events that are already in room history.
+    /// Read the server's history order, then let the SDK decrypt each message on this device.
+    private func socialHistory(of room: Room, service: MatrixMessagesService) async throws -> ([SharedRoomEvent], Bool) {
+        let session = try service.client.session()
+        var url = URLComponents(string: MatrixMessagesService.homeserver)
+        url?.path = "/_matrix/client/v3/rooms/\(room.id())/messages"
+        var cursor: String?
+        var seenCursors = Set<String>()
+        var seenEvents = Set<String>()
+        var events: [SharedRoomEvent] = []
+        var reachedStart = false
+
+        for _ in 0..<40 {
+            try Task.checkCancellation()
+            var query = [
+                URLQueryItem(name: "dir", value: "b"),
+                URLQueryItem(name: "limit", value: "200"),
+                URLQueryItem(name: "filter", value: #"{"types":["m.room.encrypted","m.room.power_levels"]}"#)
+            ]
+            if let cursor { query.append(URLQueryItem(name: "from", value: cursor)) }
+            url?.queryItems = query
+            guard let pageURL = url?.url else { throw SharedRoomError.failed("Friends posts couldn't load. Try again.") }
+            var request = URLRequest(url: pageURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
+            request.setValue("Bearer \(session.accessToken)", forHTTPHeaderField: "Authorization")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            guard let response = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+            if [401, 403, 404].contains(response.statusCode) { throw SharedRoomError.notAllowed }
+            guard response.statusCode == 200 else { throw SharedRoomError.failed("Friends posts couldn't load. Try again.") }
+            let page = try JSONDecoder().decode(HistoryPage.self, from: data)
+            for item in page.chunk where seenEvents.insert(item.event_id).inserted {
+                guard let sender = Self.handle(item.sender) else { continue }
+                if item.type == "m.room.power_levels", item.state_key == "" {
+                    let levels = (item.content.users ?? [:]).reduce(into: [String: Int]()) { roles, entry in
+                        if let handle = Self.handle(entry.key) { roles[handle] = entry.value }
+                    }
+                    events.append(.roles(levels))
+                } else if item.type == "m.room.encrypted" {
+                    try Task.checkCancellation()
+                    let date = Date(timeIntervalSince1970: Double(item.origin_server_ts) / 1000)
+                    guard let event = try? await room.loadOrFetchEvent(eventId: item.event_id),
+                          event.eventId() == item.event_id, event.senderId() == item.sender,
+                          let content = try? event.content() else {
+                        events.append(.unreadable(id: item.event_id, sender: sender, date: date))
+                        continue
+                    }
+                    switch content {
+                    case .messageLike(.roomMessage(.other(let type, let body), _)) where type == marker.messageType:
+                        events.append(.post(id: item.event_id, sender: sender, date: date, body: body))
+                    case .messageLike(.roomEncrypted):
+                        events.append(.unreadable(id: item.event_id, sender: sender, date: date))
+                    default:
+                        break
+                    }
+                }
+            }
+            guard let next = page.end else {
+                reachedStart = true
+                break
+            }
+            guard seenCursors.insert(next).inserted else { break }
+            cursor = next
+        }
+        return (events.reversed(), reachedStart)
     }
 
     /// Who's in the room or invited, and who among them holds unlimited power.
