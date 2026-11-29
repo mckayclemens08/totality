@@ -6,12 +6,14 @@ public enum SocialError: Error, Equatable, Sendable {
     case offline
     case missingPostReceipt
     case postDeliveryUnknown
+    case postSubmissionUnavailable
     case noSuchPerson(String)
     case refused(String)
     case failed(String)
 
     public var message: String {
         switch self {
+        case .postSubmissionUnavailable: "Social posting is temporarily unavailable."
         case .postDeliveryUnknown: "Social lost the connection before it could confirm the post. Check your profile before trying again."
         case .missingPostReceipt: "The server accepted the post but did not return a link. Check your profile before trying again."
         case .signedOut: "Sign in to use Social."
@@ -37,6 +39,7 @@ public protocol SocialServer: Sendable {
     func posts(by username: String, before: Date?) async throws -> [SocialPost]
     func post(_ id: UUID) async throws -> SocialPost?
     func publish(title: String?, body: String, tags: [String], media: [PostMedia]) async throws -> UUID
+    func publishText(title: String?, body: String, tags: [String], submissionID: UUID) async throws -> UUID
     func publishArticle(title: String, subtitle: String, body: String, tags: [String], media: [PostMedia], replacing: UUID?) async throws -> UUID
     func articleSubscription(_ handle: String, subscribe: Bool?) async throws -> Bool
     func unpublishArticle(_ id: UUID) async throws
@@ -97,6 +100,10 @@ public protocol SocialServer: Sendable {
 /// or a write the row rules allow, made with the signed-in person's own token, so the server decides what
 /// they may see. Nothing here logs.
 public extension SocialServer {
+    func publishText(title: String?, body: String, tags: [String], submissionID: UUID) async throws -> UUID {
+        try await publish(title: title, body: body, tags: tags, media: [])
+    }
+
     /// A post with text only.
     func publish(title: String?, body: String, tags: [String]) async throws -> UUID {
         try await publish(title: title, body: body, tags: tags, media: [])
@@ -282,6 +289,11 @@ public struct RestSocialServer: SocialServer {
             throw SocialError.failed("Social didn't answer. Try again.")
         }
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        if confirmsPost, status == 404,
+           let payload = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           payload["code"] as? String == "PGRST202" {
+            throw SocialError.postSubmissionUnavailable
+        }
         guard (200..<300).contains(status) else { throw Self.error(status: status, data: data) }
         return data
     }
@@ -375,6 +387,23 @@ public struct RestSocialServer: SocialServer {
             throw SocialError.missingPostReceipt
         }
         return row.id
+    }
+
+    public func publishText(title: String?, body: String, tags: [String], submissionID: UUID) async throws -> UUID {
+        let data: Data
+        do {
+            data = try await request("rpc/social_submit_post", body: [
+                "p_submission_id": submissionID.uuidString.lowercased(),
+                "p_title": title ?? NSNull(), "p_body": body, "p_tags": tags, "p_media": [],
+            ], confirmsPost: true)
+        } catch SocialError.postSubmissionUnavailable {
+            // Legacy server, before the submission endpoint exists. It did not accept the RPC.
+            return try await publish(title: title, body: body, tags: tags, media: [])
+        }
+        guard let id = try? JSONDecoder().decode(UUID.self, from: data) else {
+            throw SocialError.missingPostReceipt
+        }
+        return id
     }
 
     public func publishArticle(title: String, subtitle: String, body: String, tags: [String], media: [PostMedia], replacing: UUID?) async throws -> UUID {

@@ -308,7 +308,7 @@ public final class SocialModel {
     }
 
     /// Returns the acknowledged post so the composer can open it immediately.
-    func submitPost(_ audience: Audience, title: String, body: String, attachments: [Attachment]) async -> SocialPost? {
+    func submitPost(_ audience: Audience, title: String, body: String, attachments: [Attachment], submissionID: UUID? = nil) async -> SocialPost? {
         let date = Date()
         let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanBody = body.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -344,7 +344,11 @@ public final class SocialModel {
             switch audience {
             case .everyone:
                 do {
-                    id = try await server.publish(title: title, body: cleanBody, tags: tags, media: media)
+                    if let submissionID, media.isEmpty {
+                        id = try await server.publishText(title: title, body: cleanBody, tags: tags, submissionID: submissionID)
+                    } else {
+                        id = try await server.publish(title: title, body: cleanBody, tags: tags, media: media)
+                    }
                 } catch let failure as SocialError where failure == .missingPostReceipt || failure == .postDeliveryUnknown {
                     guard !media.isEmpty, !Task.isCancelled,
                           let candidates = try? await server.posts(by: me, before: nil), self.me == me,

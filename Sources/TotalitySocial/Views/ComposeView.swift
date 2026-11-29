@@ -19,6 +19,7 @@ struct ComposeView: View {
     @State private var text = ""
     @State private var audience: Audience = .everyone
     @State private var posting = false
+    @State private var textSubmission: (id: UUID, title: String, body: String)?
     @State private var choosingAudience = false
     @State private var editingCloseFriends = false
     @State private var photos: [Attachment] = []
@@ -148,9 +149,19 @@ struct ComposeView: View {
         return HeaderPill(posting ? "Posting…" : "Post", isProminent: true) {
             guard !posting else { return }
             posting = true
+            let audience = audience
+            let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
+            let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            var submissionID: UUID?
+            if audience == .everyone, attachments.isEmpty {
+                if textSubmission?.title != title || textSubmission?.body != text {
+                    textSubmission = (UUID(), title, text)
+                }
+                submissionID = textSubmission?.id
+            }
             Task {
                 defer { posting = false }
-                if let post = await model.submitPost(audience, title: title, body: text, attachments: attachments) {
+                if let post = await model.submitPost(audience, title: title, body: text, attachments: attachments, submissionID: submissionID) {
                     onPublished(post)
                 }
             }
