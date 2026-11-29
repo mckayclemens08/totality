@@ -591,22 +591,31 @@ struct VideoPickSection: View {
                     },
                     commit: apply
                 )
+                HStack(alignment: .top, spacing: Space.s2) {
+                    trimMetric("Start", seconds: selectedRange.start)
+                    trimMetric("Duration", seconds: selectedRange.length)
+                    trimMetric("End", seconds: selectedRange.end)
+                }
+                .padding(Space.s2)
+                .background(theme.surface.color, in: RoundedRectangle(cornerRadius: Radius.sm, style: .continuous))
                 HeaderPill("Preview selection", systemImage: "play.fill") { previewSelection() }
                     .disabled(selectedRange.length <= 0.3)
-                VStack(alignment: .leading, spacing: Space.s1) {
-                    Text("Start \(ClipTime.text(start))").font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
-                    Slider(value: $start, in: 0...max(pick.length, 0.1)) { editing in if !editing { apply() } }
-                        .tint(theme.accent.color)
-                        .accessibilityLabel("Start of the part to keep")
-                    Text("End \(ClipTime.text(end))")
-                        .font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
-                    Slider(value: $end, in: 0...max(pick.length, 0.1)) { editing in if !editing { apply() } }
-                        .tint(theme.accent.color)
-                        .accessibilityLabel("End of the part to keep")
-                    Text("\(ClipTime.text(selectedRange.length)) selected · 3:00 max")
-                        .font(Typeface.caption.monospacedDigit())
-                        .foregroundStyle(theme.textSecondary.color)
+                DisclosureGroup("Adjust start and end") {
+                    VStack(alignment: .leading, spacing: Space.s2) {
+                        Slider(value: $start, in: 0...max(pick.length, 0.1)) { editing in if !editing { apply() } }
+                            .accessibilityLabel("Start of the part to keep")
+                            .accessibilityValue(ClipTime.text(start))
+                        Slider(value: $end, in: 0...max(pick.length, 0.1)) { editing in if !editing { apply() } }
+                            .accessibilityLabel("End of the part to keep")
+                            .accessibilityValue(ClipTime.text(end))
+                        Text("Up to 3 minutes")
+                            .foregroundStyle(theme.textSecondary.color)
+                    }
+                    .padding(.top, Space.s2)
                 }
+                .font(Typeface.caption)
+                .foregroundStyle(theme.textPrimary.color)
+                .tint(theme.accent.color)
             }
             HStack(spacing: Space.s2) {
                 Button { choosing = true } label: {
@@ -668,6 +677,18 @@ struct VideoPickSection: View {
         previewPlayer = player
         showingPreview = true
         player.seek(to: CMTime(seconds: range.start, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+    }
+
+    private func trimMetric(_ title: String, seconds: Double) -> some View {
+        let theme = Theme.current
+        return VStack(spacing: Space.s1) {
+            Text(title).font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
+            Text(ClipTime.text(seconds))
+                .font(Typeface.callout.monospacedDigit())
+                .foregroundStyle(theme.textPrimary.color)
+        }
+        .frame(maxWidth: .infinity)
+        .accessibilityElement(children: .combine)
     }
 
     private var selectedRange: TrimRange {
@@ -767,7 +788,7 @@ struct StoryComposer: View {
                     Spacer()
                     Text("New story").font(Typeface.headline).foregroundStyle(theme.textPrimary.color)
                     Spacer()
-                    HeaderPill(sharing ? "Sharing…" : "Share", isProminent: true) {
+                    HeaderPill(sharing ? "Posting…" : "Post story", isProminent: true) {
                         Task {
                             sharing = true
                             if await model.postStory(audience, kind: kind, text: text, background: background, attachments: attachments) {
@@ -842,22 +863,38 @@ struct StoryComposer: View {
                 .padding(Space.s5)
                 .frame(maxWidth: .infinity, minHeight: 200)
                 .background(background.fill.color, in: shape)
-                .neumorphic(.raised, in: shape)
-            HStack(spacing: Space.s3) {
+            HStack(spacing: Space.s2) {
+                Text("Background color")
+                Spacer(minLength: 0)
+                Text("\(text.count) / \(StoryLimits.text)")
+                    .monospacedDigit()
+                    .foregroundStyle(text.count > StoryLimits.text ? theme.danger.color : theme.textSecondary.color)
+            }
+            .font(Typeface.caption)
+            .foregroundStyle(theme.textSecondary.color)
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: Metric.headerButton + Space.s2))], spacing: Space.s2) {
                 ForEach(StoryBackground.allCases) { choice in
                     Button { background = choice } label: {
-                        Circle().fill(choice.fill.color)
-                            .frame(width: Space.s6, height: Space.s6)
-                            .padding(3)
-                            .overlay { if background == choice { Circle().strokeBorder(theme.textPrimary.color, lineWidth: 2) } }
+                        VStack(spacing: Space.s1) {
+                            let swatch = RoundedRectangle(cornerRadius: Radius.sm, style: .continuous)
+                            swatch.fill(choice.fill.color)
+                                .frame(width: Metric.headerButton, height: Metric.headerButton)
+                                .overlay {
+                                    if background == choice {
+                                        Image(systemName: "checkmark")
+                                            .font(Typeface.body.weight(.semibold))
+                                            .foregroundStyle(choice.ink.color)
+                                    }
+                                }
+                            Text(choice.name)
+                                .font(Typeface.caption)
+                                .foregroundStyle(theme.textSecondary.color)
+                        }
                     }
                     .buttonStyle(SoftPress())
                     .accessibilityLabel(choice.name)
                     .accessibilityAddTraits(background == choice ? .isSelected : [])
                 }
-                Spacer(minLength: 0)
-                Text("\(text.count) / \(StoryLimits.text)").font(Typeface.caption)
-                    .foregroundStyle(text.count > StoryLimits.text ? theme.danger.color : theme.textSecondary.color)
             }
         }
     }
