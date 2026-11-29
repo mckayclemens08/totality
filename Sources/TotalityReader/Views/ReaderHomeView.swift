@@ -114,16 +114,21 @@ public struct ReaderHomeView: View {
         }
         .task(id: model.requestedItem) {
             guard let id = model.requestedItem else { return }
-            model.requestedItem = nil
+            defer {
+                if model.requestedItem == id, !Task.isCancelled { model.requestedItem = nil }
+            }
             // A linked Drive folder, or a file opened from one, on the home tile.
             if let route = await model.openDriveShelfEntry(id) {
+                guard !Task.isCancelled, model.requestedItem == id else { return }
                 if let route { path = [route] } else {
                     model.listenWhenOpened = false
                     model.notice = DriveProblem.notFound.message
                 }
                 return
             }
-            if let item = try? await model.currentItem(id) {
+            let item = try? await model.currentItem(id)
+            guard !Task.isCancelled, model.requestedItem == id else { return }
+            if let item {
                 path = [.item(item)]
             } else {
                 model.listenWhenOpened = false
