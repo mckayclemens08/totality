@@ -502,17 +502,20 @@ struct VideoPickSection: View {
             }
             if pick.length > 0 {
                 HeaderPill("Preview selection", systemImage: "play.fill") { previewSelection() }
-                    .disabled(pick.state == .preparing || end <= start)
+                    .disabled(selectedRange.length <= 0.3)
                 VStack(alignment: .leading, spacing: Space.s1) {
                     Text("Start \(ClipTime.text(start))").font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
                     Slider(value: $start, in: 0...max(pick.length, 0.1)) { editing in if !editing { apply() } }
                         .tint(theme.accent.color)
                         .accessibilityLabel("Start of the part to keep")
-                    Text("End \(ClipTime.text(end)) · \(ClipTime.text(max(0, end - start))) kept, up to 3:00")
+                    Text("End \(ClipTime.text(end))")
                         .font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
                     Slider(value: $end, in: 0...max(pick.length, 0.1)) { editing in if !editing { apply() } }
                         .tint(theme.accent.color)
                         .accessibilityLabel("End of the part to keep")
+                    Text("\(ClipTime.text(selectedRange.length)) selected · 3:00 max")
+                        .font(Typeface.caption.monospacedDigit())
+                        .foregroundStyle(theme.textSecondary.color)
                 }
             }
             HStack(spacing: Space.s2) {
@@ -568,23 +571,26 @@ struct VideoPickSection: View {
 
     private func previewSelection() {
         guard let url = pick.source else { return }
+        let range = selectedRange
         let item = AVPlayerItem(url: url)
-        item.forwardPlaybackEndTime = CMTime(seconds: end, preferredTimescale: 600)
+        item.forwardPlaybackEndTime = CMTime(seconds: range.end, preferredTimescale: 600)
         let player = AVPlayer(playerItem: item)
         previewPlayer = player
         showingPreview = true
-        player.seek(to: CMTime(seconds: start, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+        player.seek(to: CMTime(seconds: range.start, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+    }
+
+    private var selectedRange: TrimRange {
+        TrimRange.clamped(start: start, end: end, length: pick.length)
     }
 
     private func apply() {
-        if end < start { end = start }
-        if end - start > MediaLimits.videoSeconds { end = start + MediaLimits.videoSeconds }
-        pick.range = TrimRange(start: start, end: end)
-        Task {
-            await pick.prepare()
-            start = pick.range.start
-            end = pick.range.end
-        }
+        let range = selectedRange
+        start = range.start
+        end = range.end
+        if pick.range == range, pick.state == .ready || pick.state == .preparing { return }
+        pick.range = range
+        Task { await pick.prepare() }
     }
 
     static func size(_ bytes: Int) -> String {
