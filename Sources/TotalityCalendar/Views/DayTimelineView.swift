@@ -18,9 +18,15 @@ struct DayTimelineView: View {
         model.visibleDays
     }
 
+    private var currentHour: Int { model.display.component(.hour, from: model.currentDate) }
+
     private var openingHour: Int {
-        guard days.contains(model.today) else { return Self.morning }
-        return max(model.display.component(.hour, from: model.currentDate) - 1, 0)
+        let timed = days.flatMap { model.timeline(on: $0) }.filter { !$0.isAllDay }
+        let first = timed.map { model.display.component(.hour, from: $0.start) }.min()
+        if days.contains(model.today), timed.contains(where: { $0.end >= model.currentDate }) {
+            return max(currentHour - 1, 0)
+        }
+        return max((first ?? Self.morning) - 1, 0)
     }
 
     var body: some View {
@@ -42,6 +48,18 @@ struct DayTimelineView: View {
                     .padding(.bottom, Space.s4)
                 }
                 .onAppear { proxy.scrollTo(openingHour, anchor: .top) }
+                .onChange(of: days) { _, _ in proxy.scrollTo(openingHour, anchor: .top) }
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    if days.contains(model.today) {
+                        HeaderPill("Jump to now", systemImage: "clock") {
+                            withMotion(Motion.smooth) { proxy.scrollTo(currentHour, anchor: .center) }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                        .padding(.horizontal, Space.s4)
+                        .padding(.vertical, Space.s1)
+                        .background(Theme.current.bg.color)
+                    }
+                }
             }
             if days.count == 1, !model.unplanned.isEmpty {
                 UnplannedTray(model: model, day: days[0])

@@ -1,4 +1,5 @@
 import AVFoundation
+import AVKit
 import CoreTransferable
 import SwiftUI
 import TotalityCore
@@ -149,7 +150,7 @@ struct StoryViewer: View {
     @State private var progress: Double = 0
     @State private var holding = false
     @State private var ready = false
-    @State private var showingViewers = false
+    @State private var viewersStory: SocialStory?
     @State private var confirmingDelete = false
     @State private var drag: CGFloat = 0
 
@@ -167,7 +168,7 @@ struct StoryViewer: View {
         return rings[ringIndex].stories[storyIndex]
     }
 
-    private var paused: Bool { holding || showingViewers || confirmingDelete }
+    private var paused: Bool { holding || viewersStory != nil || confirmingDelete }
 
     var body: some View {
         let theme = Theme.current
@@ -202,8 +203,8 @@ struct StoryViewer: View {
             }
             if !Task.isCancelled { next() }
         }
-        .sheet(isPresented: $showingViewers) {
-            if let story { StoryViewersSheet(model: model, story: story) { showingViewers = false } }
+        .sheet(item: $viewersStory) { story in
+            StoryViewersSheet(model: model, story: story) { viewersStory = nil }
         }
         .confirmationDialog("Delete this story?", isPresented: $confirmingDelete, titleVisibility: .visible) {
             Button("Delete story", role: .destructive) {
@@ -317,7 +318,7 @@ struct StoryViewer: View {
         let left = max(0, story.expires.timeIntervalSinceNow)
         return HStack(spacing: Space.s2) {
             if story.author == model.me {
-                HeaderPill("Seen by…") { showingViewers = true }
+                HeaderPill("Seen by…") { viewersStory = story }
                 HeaderPill("Delete") { confirmingDelete = true }
             }
             Spacer(minLength: 0)
@@ -332,6 +333,7 @@ struct StoryViewer: View {
     }
 
     private func next() {
+        guard viewersStory == nil else { return }
         if storyIndex + 1 < rings[ringIndex].stories.count {
             storyIndex += 1
         } else if ringIndex + 1 < rings.count {
@@ -343,6 +345,7 @@ struct StoryViewer: View {
     }
 
     private func previous() {
+        guard viewersStory == nil else { return }
         if storyIndex > 0 {
             storyIndex -= 1
         } else if ringIndex > 0 {
@@ -415,6 +418,7 @@ final class VideoPick {
     var range = TrimRange(start: 0, end: 0)
     private(set) var prepared: VideoPrep.Prepared?
     private(set) var originalBytes = 0
+    @ObservationIgnored private var preparationID = UUID()
 
     var attachments: [Attachment] { prepared.map { [$0.video, $0.cover] } ?? [] }
 
@@ -426,10 +430,13 @@ final class VideoPick {
             guard let file else { throw SocialError.failed("That video couldn't be opened.") }
             source = file
             originalBytes = ((try? FileManager.default.attributesOfItem(atPath: file.path)[.size]) as? Int) ?? 0
-            length = try await VideoPrep.length(of: file)
+            let seconds = try await VideoPrep.length(of: file)
+            guard source == file else { return }
+            length = seconds
             range = TrimRange.clamped(start: 0, end: length, length: length)
             await prepare()
         } catch {
+            guard source == file else { return }
             state = .failed((error as? SocialError)?.message ?? "That video couldn't be opened.")
         }
     }
@@ -437,20 +444,26 @@ final class VideoPick {
     /// Makes the kept part small. Run again after the trim changes.
     func prepare() async {
         guard let source else { return }
+        let id = UUID()
+        preparationID = id
         state = .preparing
-        prepared = nil
         range = TrimRange.clamped(start: range.start, end: range.end, length: length)
         do {
             let url = source
             let keep = range
-            prepared = try await Task.detached(priority: .userInitiated) { try await VideoPrep.prepare(url, keeping: keep) }.value
+            let result = try await Task.detached(priority: .userInitiated) { try await VideoPrep.prepare(url, keeping: keep) }.value
+            guard preparationID == id else { return }
+            prepared = result
             state = .ready
         } catch {
-            state = .failed((error as? SocialError)?.message ?? "That video couldn't be made smaller.")
+            guard preparationID == id else { return }
+            prepared = nil
+            state = .failed((error as? SocialError)?.message ?? "That video couldn't be prepared.")
         }
     }
 
     func discard() {
+        preparationID = UUID()
         if let source { try? FileManager.default.removeItem(at: source) }
         source = nil
         prepared = nil
@@ -465,6 +478,8 @@ final class VideoPick {
 struct VideoPickSection: View {
     let pick: VideoPick
     @State private var choosing = false
+    @State private var showingPreview = false
+    @State private var previewPlayer: AVPlayer?
     @State private var start: Double = 0
     @State private var end: Double = 0
 
@@ -478,6 +493,8 @@ struct VideoPickSection: View {
                     .overlay(alignment: .topLeading) { VideoChip(text: ClipTime.text(pick.range.length), systemImage: "video").padding(Space.s2) }
             }
             if pick.length > 0 {
+                HeaderPill("Preview selection", systemImage: "play.fill") { previewSelection() }
+                    .disabled(pick.state == .preparing || end <= start)
                 VStack(alignment: .leading, spacing: Space.s1) {
                     Text("Start \(ClipTime.text(start))").font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
                     Slider(value: $start, in: 0...max(pick.length, 0.1)) { editing in if !editing { apply() } }
@@ -502,15 +519,15 @@ struct VideoPickSection: View {
             switch pick.state {
             case .ready:
                 if let video = pick.prepared?.video {
-                    Text("Made smaller on this iPhone: \(Self.size(pick.originalBytes)) → \(Self.size(video.data.count))")
+                    Text("Prepared on this iPhone: \(Self.size(pick.originalBytes)) → \(Self.size(video.data.count))")
                         .font(Typeface.caption.monospacedDigit()).foregroundStyle(theme.success.color)
                 }
             case .preparing:
-                Text("Making it smaller on this iPhone…").font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
+                Text("Preparing video on this iPhone…").font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
             case .failed(let message):
                 Text(message).font(Typeface.caption).foregroundStyle(theme.danger.color)
             case .empty:
-                Text("Up to three minutes. It's made smaller on this iPhone, and where it was filmed and the camera's details are left off.")
+                Text("Up to three minutes. Totality prepares it on this iPhone and leaves off location and camera details.")
                     .font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
             }
         }
@@ -524,6 +541,31 @@ struct VideoPickSection: View {
             end = pick.range.end
         }
         .onAppear { start = pick.range.start; end = pick.range.end }
+        .sheet(isPresented: $showingPreview, onDismiss: {
+            previewPlayer?.pause()
+            previewPlayer = nil
+        }) {
+            VStack(spacing: Space.s3) {
+                HStack {
+                    Text("Selected video").font(Typeface.headline)
+                    Spacer()
+                    HeaderPill("Done") { showingPreview = false }
+                }
+                VideoPlayer(player: previewPlayer)
+            }
+            .padding(Space.s4)
+            .background(Theme.current.bg.color.ignoresSafeArea())
+        }
+    }
+
+    private func previewSelection() {
+        guard let url = pick.source else { return }
+        let item = AVPlayerItem(url: url)
+        item.forwardPlaybackEndTime = CMTime(seconds: end, preferredTimescale: 600)
+        let player = AVPlayer(playerItem: item)
+        previewPlayer = player
+        showingPreview = true
+        player.seek(to: CMTime(seconds: start, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
     }
 
     private func apply() {
@@ -687,7 +729,7 @@ struct StoryComposer: View {
         let theme = Theme.current
         let shape = RoundedRectangle(cornerRadius: Radius.lg, style: .continuous)
         return VStack(alignment: .leading, spacing: Space.s3) {
-            TextField("Say something", text: $text, axis: .vertical)
+            TextField("Story text", text: $text, prompt: Text("Say something").foregroundStyle(background.ink.color), axis: .vertical)
                 .font(Typeface.title)
                 .multilineTextAlignment(.center)
                 .foregroundStyle(background.ink.color)

@@ -35,10 +35,15 @@ struct AlarmsView: View {
                     notes
                 }
                 .padding(Space.s4)
-                .padding(.bottom, Metric.addButton + Space.s5)
+                .padding(.bottom, alarms.isEmpty ? Space.s4 : Metric.addButton + Space.s5)
             }
         }
-        .addButton("New alarm") { editing = newAlarm }
+        .overlay(alignment: .bottomTrailing) {
+            if !alarms.isEmpty {
+                AddButton("New alarm") { editing = newAlarm }
+                    .padding(Space.s4)
+            }
+        }
         .sheet(item: $editing) { alarm in
             AlarmEditor(model: model, alarm: alarm, isNew: !model.alarms.contains { $0.id == alarm.id }) { editing = nil }
         }

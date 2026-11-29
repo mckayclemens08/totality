@@ -594,7 +594,7 @@ struct RootView: View {
         switch id {
         case .reader:
             if let reader {
-                ReaderHomeView(model: reader) { open = nil }
+                ReaderHomeView(model: reader, showsPlaybackControls: showsMiniPlayer) { open = nil }
             } else {
                 contentMessage { open = nil }
             }

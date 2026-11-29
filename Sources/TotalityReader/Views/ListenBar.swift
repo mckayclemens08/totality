@@ -41,16 +41,6 @@ struct ListenBar: View {
                         .foregroundStyle(theme.textSecondary.color)
                         .monospacedDigit()
                         .accessibilityLabel("Sentence \(Self.label(forSentence: listen.sentence, of: track.script.sentences.count))")
-                } else if let loadingStatus = Self.status(listen), voiceStore.naturalFailureNotice == nil {
-                    // Keep loading text inline on the header line so the bar never jumps taller then shortens.
-                    HStack(spacing: Space.s1) {
-                        ProgressView()
-                            .controlSize(.mini)
-                        Text(loadingStatus)
-                            .font(Typeface.caption)
-                            .foregroundStyle(theme.textSecondary.color)
-                            .lineLimit(1)
-                    }
                 }
                 Button {
                     sleepTimer.cancel()
@@ -63,10 +53,10 @@ struct ListenBar: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Stop listening")
+                .accessibilityLabel(listen.isPreparing ? "Cancel preparation" : "Stop listening")
             }
 
-            if voiceStore.naturalFailureNotice != nil || (listen.current != nil && listen.status != nil),
+            if listen.isPreparing || voiceStore.naturalFailureNotice != nil || listen.status != nil,
                let status = Self.status(listen) {
                 HStack(spacing: Space.s2) {
                     Text(status)
@@ -102,8 +92,15 @@ struct ListenBar: View {
                     listen.skip(by: -1)
                 }
                 Spacer(minLength: 0)
-                control(listen.isPaused ? "play.fill" : "pause.fill", label: listen.isPaused ? "Play" : "Pause") {
-                    listen.togglePause()
+                if listen.isPreparing {
+                    ProgressView()
+                        .controlSize(.small)
+                        .frame(minWidth: Space.s7, minHeight: Space.s7)
+                        .accessibilityLabel("Preparing playback")
+                } else {
+                    control(listen.isPaused ? "play.fill" : "pause.fill", label: listen.isPaused ? "Play" : "Pause") {
+                        listen.togglePause()
+                    }
                 }
                 Spacer(minLength: 0)
                 compactControl("goforward", label: "Next sentence") {
@@ -244,7 +241,7 @@ struct ListenBar: View {
                 }
             }
             // Off, chapter and section titles are left out, with a short pause in their place.
-            Toggle("Read headings", isOn: $readHeadings)
+            Section("Reading options") { Toggle("Read headings", isOn: $readHeadings) }
         } label: {
             Text(Self.label(forSpeed: listen.speed))
                 .font(Typeface.callout)

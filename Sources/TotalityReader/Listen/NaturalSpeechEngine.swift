@@ -1,5 +1,6 @@
 import AVFoundation
 import FluidAudio
+import os
 
 /// Turns text into audio samples. Nothing here leaves the device: only the model is ever downloaded.
 protocol VoiceSynthesizer: Sendable {
@@ -37,6 +38,7 @@ protocol VoiceOutput: AnyObject {
 /// phone, so the next one is made ahead of time. Otherwise every sentence would end in a long pause.
 @MainActor
 final class NaturalSpeechEngine: SpeechEngine {
+    private static let timing = OSSignposter(subsystem: "app.totality", category: "Playback")
     /// Short enough for a word highlight to keep up at twice the speed.
     private static let positionPause = Duration.milliseconds(50)
     /// One failed sentence is about that sentence. Two in a row is about the voice.
@@ -161,6 +163,8 @@ final class NaturalSpeechEngine: SpeechEngine {
         loading = Task { throw VoiceLoadError.storageFull }
     }
 
+    static let preparingStatus = "Getting the voice ready."
+
     func speak(_ text: String, speed: Double) {
         stop()
         isExpecting = false
@@ -174,7 +178,7 @@ final class NaturalSpeechEngine: SpeechEngine {
         let load = load()
         if load != nil {
             isWaiting = true
-            onStatus?("Getting the voice ready.")
+            onStatus?(Self.preparingStatus)
         }
         making = Task { [weak self] in
             do {
@@ -316,6 +320,7 @@ final class NaturalSpeechEngine: SpeechEngine {
             failed(text, notice: nil, turn: turn)
             return
         }
+        Self.timing.emitEvent("Reader buffer scheduled")
         isPlaying = true
         if isPaused { output.pause() }
         playing = (text.utf16.count, speech.marks, shift)
@@ -332,6 +337,7 @@ final class NaturalSpeechEngine: SpeechEngine {
 
     private func played(turn: Int) {
         guard turn == self.turn else { return }
+        Self.timing.emitEvent("Reader buffer completed")
         position?.cancel()
         position = nil
         isPlaying = false

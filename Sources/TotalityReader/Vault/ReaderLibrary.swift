@@ -34,7 +34,7 @@ enum ReaderFilter: CaseIterable, Hashable {
         switch self {
         case .books: "No books yet. Import a PDF or an EPUB with the + button."
         case .docs: "No docs yet. Start one with the + button."
-        case .articles: "No articles yet. Import an HTML file with the + button."
+        case .articles: "No articles yet. Start a draft with the + button."
         case .all, .drive, .journal: "Nothing here yet."
         }
     }

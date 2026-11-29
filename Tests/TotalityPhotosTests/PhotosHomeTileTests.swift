@@ -89,6 +89,17 @@ private func grid(_ model: PhotosModel, size: TileSize) -> some View {
         #expect(model.newest(8).count == 8)
     }
 
+    @Test("Home loads recent photos without opening the library screen")
+    func loadsPreviewOnHome() async throws {
+        let model = try await library(with: Array(trip.prefix(2)), opened: false)
+        await model.loadHomePreview()
+        #expect(model.phase == .ready)
+        let newest = model.newest(4)
+        #expect(newest.count == 2)
+        #expect(newest.allSatisfy(\.isWaiting))
+        #expect(model.syncRecord == nil)
+    }
+
     @Test("Opening says so; can't-open shows no lines, as the home page's rule says")
     func statesHaveWords() async throws {
         let opening = try await library(with: trip, opened: false)

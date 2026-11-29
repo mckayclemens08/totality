@@ -7,6 +7,9 @@ enum ActivityMetric {
 
     var title: String { self == .reading ? "Reading statistics" : "Listening statistics" }
     var detail: String { self == .reading ? "Time in Reader" : "Time listening to music" }
+    var firstUse: String {
+        self == .reading ? "Time you spend reading will appear here." : "Time you spend listening to music will appear here."
+    }
     var icon: String { self == .reading ? "book" : "waveform" }
     var tint: Color { self == .reading ? Theme.current.accent.color : Theme.current.success.color }
 
@@ -77,6 +80,7 @@ struct AccountActivityCard: View {
     var body: some View {
         let theme = Theme.current
         let bars = activityBars(.week, metric, activity).bars
+        let total = bars.reduce(0) { $0 + $1.seconds }
         NavigationLink {
             AccountActivityDetail(activity: activity, metric: metric)
         } label: {
@@ -92,15 +96,15 @@ struct AccountActivityCard: View {
                 }
                 HStack(alignment: .bottom, spacing: Space.s3) {
                     VStack(alignment: .leading, spacing: Space.s1) {
-                        Text(activityDuration(bars.reduce(0) { $0 + $1.seconds }))
-                            .font(.largeTitle.weight(.semibold))
+                        Text(total == 0 ? "No activity yet" : activityDuration(total))
+                            .font(total == 0 ? Typeface.callout : .largeTitle.weight(.semibold))
                             .monospacedDigit()
                         Text("Past 7 days")
                             .font(Typeface.caption)
                             .foregroundStyle(theme.textSecondary.color)
                     }
                     Spacer(minLength: Space.s2)
-                    if !typeSize.isAccessibilitySize {
+                    if total > 0, !typeSize.isAccessibilitySize {
                         let maximum = max(1, bars.map(\.seconds).max() ?? 0)
                         HStack(alignment: .bottom, spacing: 4) {
                             ForEach(bars) { bar in
@@ -140,20 +144,19 @@ private struct AccountActivityDetail: View {
                     rangePicker.pickerStyle(.segmented)
                 }
 
-                let layout = typeSize.isAccessibilitySize
-                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: Space.s3))
-                    : AnyLayout(HStackLayout(alignment: .top, spacing: Space.s4))
-                layout {
-                    value("Daily average", seconds: total / Double(max(1, series.days)))
-                    value("Total", seconds: total)
-                }
-
                 if total == 0 {
-                    Label("Activity will appear here as you use Totality.", systemImage: "chart.bar")
-                        .font(Typeface.caption)
+                    Label(metric.firstUse, systemImage: metric.icon)
+                        .font(Typeface.callout)
                         .foregroundStyle(theme.textSecondary.color)
-                        .frame(maxWidth: .infinity, minHeight: 180)
+                        .itemCard()
                 } else {
+                    let layout = typeSize.isAccessibilitySize
+                        ? AnyLayout(VStackLayout(alignment: .leading, spacing: Space.s3))
+                        : AnyLayout(HStackLayout(alignment: .top, spacing: Space.s4))
+                    layout {
+                        value("Daily average", seconds: total / Double(max(1, series.days)))
+                        value("Total", seconds: total)
+                    }
                     Chart(series.bars) { bar in
                         BarMark(
                             x: .value("Date", bar.date, unit: .day),

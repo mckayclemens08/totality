@@ -106,7 +106,7 @@ struct ReadAlongView: View {
                 if let sentence = ReadAlongLink.sentence(in: url) { go(to: sentence, on: page) }
                 return .handled
             })
-            .overlay(alignment: .bottom) {
+            .safeAreaInset(edge: .bottom, spacing: 0) {
                 if highlight != nil, !isFollowing {
                     BackToReading { isFollowing = true }
                 }

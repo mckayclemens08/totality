@@ -254,28 +254,7 @@ public struct MusicHomeView: View {
 
         let tracks = model.filteredTracks
         if tracks.isEmpty {
-            VStack(alignment: .leading, spacing: Space.s3) {
-                Image(systemName: "music.note.list")
-                    .font(Typeface.title)
-                    .foregroundStyle(theme.accent.color)
-                    .accessibilityHidden(true)
-                Text(model.catalog.tracks.isEmpty ? "Your Music library is empty" : "No matching tracks")
-                    .font(Typeface.headline)
-                    .foregroundStyle(theme.textPrimary.color)
-                Text("Upload audio files (FLAC, MP3, M4A, WAV — end-to-end encrypted), add an OpenSubsonic server, or connect Apple Music, Spotify, or YouTube Music.")
-                    .font(Typeface.body)
-                    .foregroundStyle(theme.textSecondary.color)
-                    .fixedSize(horizontal: false, vertical: true)
-                HStack(spacing: Space.s2) {
-                    HeaderPill("Upload files", systemImage: "square.and.arrow.up", isProminent: true) {
-                        showingImporter = true
-                    }
-                    HeaderPill("Connections") {
-                        model.selectTab(.connections)
-                    }
-                }
-            }
-            .itemCard()
+            libraryEmptyState(theme: theme)
         } else {
             VStack(spacing: Space.s3) {
                 ForEach(tracks) { track in
@@ -283,6 +262,53 @@ public struct MusicHomeView: View {
                 }
             }
         }
+    }
+
+    private func libraryEmptyState(theme: Theme) -> some View {
+        let source = model.selectedSourceFilter
+        let searching = !model.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let hasSourceTracks = model.catalog.tracks.contains { source == nil || $0.source == source }
+        let connected = switch source {
+        case .appleMusic: model.connections.contains { $0.provider == .appleMusic && $0.isConnected }
+        case .spotify: model.connections.contains { $0.provider == .spotify && $0.isConnected }
+        case .youTubeMusic: model.connections.contains { $0.provider == .youTubeMusic && $0.isConnected }
+        case .openSubsonic: !model.catalog.servers.isEmpty
+        default: true
+        }
+        let heading: String
+        let detail: String
+        if let source, !connected {
+            heading = "Connect \(source.displayName)"
+            detail = "Set up this source in Connections to see what’s available."
+        } else if searching && hasSourceTracks {
+            heading = "No matching tracks"
+            detail = "Try a different song, artist, or album."
+        } else if let source {
+            heading = "No tracks in \(source.displayName)"
+            detail = source == .upload ? "Files you import will appear here." : "Tracks available from this source will appear here."
+        } else {
+            heading = "Your Music library is empty"
+            detail = "Import audio files or connect a music source to get started."
+        }
+        return VStack(alignment: .leading, spacing: Space.s2) {
+            Label(heading, systemImage: source?.systemImage ?? "music.note.list")
+                .font(Typeface.headline)
+                .foregroundStyle(theme.textPrimary.color)
+            Text(detail)
+                .font(Typeface.body)
+                .foregroundStyle(theme.textSecondary.color)
+            if searching && hasSourceTracks {
+                HeaderPill("Clear search") { model.searchQuery = "" }
+            } else if source == .upload || source == nil {
+                HeaderPill("Upload files", systemImage: "square.and.arrow.up", isProminent: true) { showingImporter = true }
+                if source == nil {
+                    HeaderPill("Connections") { model.selectTab(.connections) }
+                }
+            } else {
+                HeaderPill("Connections", isProminent: !connected) { model.selectTab(.connections) }
+            }
+        }
+        .itemCard()
     }
 
     @ViewBuilder

@@ -237,11 +237,20 @@ public struct HikingHomeView: View {
                 systemImage: "location.slash", title: "Location is off for Totality",
                 detail: "Turn it on in Settings › Privacy › Location Services to see trails nearby and record hikes. Your saved trails still open."
             )
+        case .locationUnavailable where model.nearby.isEmpty:
+            HikingMessage(systemImage: "location.slash", title: "Couldn't find your location",
+                          detail: "Try again somewhere with a clearer view of the sky. Your saved trails and hikes still open.")
+            HeaderPill("Try again", systemImage: "arrow.clockwise") { Task { await model.pull() } }
         case .offline where model.nearby.isEmpty:
             HikingMessage(systemImage: "wifi.slash", title: "You're offline", detail: "Trails nearby need a connection. Your saved trails and hikes still open, and recording works with no signal.")
         case .failed where model.nearby.isEmpty:
             HikingMessage(systemImage: "exclamationmark.arrow.triangle.2.circlepath", title: "Trails couldn't load", detail: "OpenStreetMap's free servers are busy or didn't answer. Pull down to try again.")
         default:
+            if model.nearbyState == .locationUnavailable {
+                Label("Couldn't find your location. This is the last list.", systemImage: "location.slash")
+                    .font(Typeface.caption)
+                    .foregroundStyle(theme.textSecondary.color)
+            }
             if model.nearbyState == .offline || model.nearbyState == .failed {
                 Label(model.nearbyState == .offline ? "You're offline. This is the last list." : "Couldn't refresh. This is the last list.", systemImage: "wifi.slash")
                     .font(Typeface.caption)

@@ -166,16 +166,19 @@ public struct NewsHomeView: View {
         seen.formUnion(local.compactMap { NewsSource.publisher($0.url.absoluteString)?.url })
         let matching = local + model.publisherResults.filter { seen.insert($0.url).inserted }
         return VStack(alignment: .leading, spacing: Space.s3) {
-            TextField("Publisher name or website", text: $publisherQuery).raisedField()
-                .submitLabel(.search)
-                .onSubmit { Task { await model.searchPublishers(query) } }
-                .onChange(of: publisherQuery) { _, _ in model.clearPublisherSearch() }
-            if !query.isEmpty {
-                HeaderPill("Search publishers", systemImage: "magnifyingglass") {
+            HStack(spacing: Space.s2) {
+                TextField("Publisher name or website", text: $publisherQuery).raisedField()
+                    .submitLabel(.search)
+                    .onSubmit { Task { await model.searchPublishers(query) } }
+                    .onChange(of: publisherQuery) { _, _ in model.clearPublisherSearch() }
+                HeaderButton("Search publishers", systemImage: "magnifyingglass") {
                     Task { await model.searchPublishers(query) }
                 }
-                .disabled(model.searchingPublishers)
-                Text("Name searches use Wikidata.").font(Typeface.caption)
+                .disabled(query.isEmpty || model.searchingPublishers)
+            }
+            if !query.isEmpty {
+                Text("Search sends the publisher name to Wikidata.")
+                    .font(Typeface.caption)
                     .foregroundStyle(Theme.current.textSecondary.color)
             }
             if model.searchingPublishers { ProgressView().accessibilityLabel("Searching publishers") }

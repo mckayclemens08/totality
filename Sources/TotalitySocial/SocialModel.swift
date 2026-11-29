@@ -301,11 +301,23 @@ public final class SocialModel {
     /// Media upload first: readable for a public post, sealed on this device for the other two, each with
     /// its own key, which goes only into the encrypted room post.
     public func publish(_ audience: Audience, title: String, body: String, attachments: [Attachment] = []) async -> Bool {
+        guard await submitPost(audience, title: title, body: body, attachments: attachments) != nil else { return false }
+        try? await loadFollowing()
+        return true
+    }
+
+    /// Returns the acknowledged post so the composer can open it immediately.
+    func submitPost(_ audience: Audience, title: String, body: String, attachments: [Attachment]) async -> SocialPost? {
+        guard let me else {
+            notice = "Sign in again to post."
+            return nil
+        }
+        let date = Date()
         let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanBody = body.trimmingCharacters(in: .whitespacesAndNewlines)
         if let problem = PostLimits.problem(title: cleanTitle, body: cleanBody, hasMedia: !attachments.isEmpty) {
             notice = problem
-            return false
+            return nil
         }
         let tags = PostTags.find(in: cleanTitle + " " + cleanBody)
         var uploaded: [PostMedia] = []
@@ -325,21 +337,31 @@ public final class SocialModel {
                 if item.kind != .video { remember(item.data, at: path) }
             }
             if let problem = MediaLimits.problem(media, encrypted: audience.isEncrypted) { throw SocialError.refused(problem) }
+            let title = cleanTitle.isEmpty ? nil : cleanTitle
+            let id: UUID
+            let room: String?
             switch audience {
             case .everyone:
-                _ = try await server.publish(title: cleanTitle.isEmpty ? nil : cleanTitle, body: cleanBody, tags: tags, media: media)
+                id = try await server.publish(title: title, body: cleanBody, tags: tags, media: media)
+                room = nil
             case .friends, .closeFriends:
                 guard let privatePosts else { throw SocialError.failed(privateReason ?? "") }
                 if audience == .friends { try await privatePosts.setMembers(Set(try await server.friends()), of: .friends) }
-                _ = try await privatePosts.publish(audience, title: cleanTitle.isEmpty ? nil : cleanTitle, body: cleanBody, tags: tags, media: media)
+                let receipt = try await privatePosts.publishWithRoom(
+                    audience, title: title, body: cleanBody, tags: tags, media: media, date: date
+                )
+                id = receipt.id
+                room = receipt.room
             }
-            try? await loadFollowing()
-            return true
+            let post = SocialPost(id: id, author: me, audience: audience, title: title, body: cleanBody,
+                                  tags: tags, date: date, room: room, media: media)
+            remember([post])
+            return post
         } catch {
             // Nothing half-posted stays on the server; what can't go now goes on a later load.
             await removeMedia(uploaded)
             notice = Self.message(error)
-            return false
+            return nil
         }
     }
 

@@ -388,7 +388,7 @@ private struct PDFReader: View {
         Group {
             if document != nil || large != nil {
                 pages
-                    .overlay(alignment: .bottom) {
+                    .safeAreaInset(edge: .bottom, spacing: 0) {
                         if readAlong, along?.script.sentences.isEmpty == true {
                             Text("This PDF has no text to follow.")
                                 .font(Typeface.callout)
@@ -553,8 +553,11 @@ private final class PDFLinks: NSObject, @preconcurrency PDFViewDelegate {
         if moved || changedTheme { sentence = selections(follow.map, highlight.range, in: view, color: palette.highlight) }
         let word = highlight.word.map { selections(follow.map, $0, in: view, color: palette.highlightStrong) } ?? []
         view.highlightedSelections = sentence + word
-        if follow.isFollowing, moved || !wasFollowing, let first = sentence.first, !isOnScreen(first, in: view) {
-            view.go(to: first)
+        if follow.isFollowing,
+           let target = word.first ?? sentence.first,
+           (moved || !wasFollowing || !word.isEmpty),
+           !isOnScreen(target, in: view) {
+            view.go(to: target)
         }
     }
 
@@ -569,7 +572,7 @@ private final class PDFLinks: NSObject, @preconcurrency PDFViewDelegate {
     private func isOnScreen(_ selection: PDFSelection, in view: PDFView) -> Bool {
         guard let page = selection.pages.first else { return true }
         let bounds = view.convert(selection.bounds(for: page), from: page)
-        return view.bounds.contains(bounds)
+        return view.bounds.insetBy(dx: 0, dy: Space.s2).contains(bounds)
     }
 
     /// A tap on a sentence. A tap on a link is the link's, and a tap on blank page does nothing.

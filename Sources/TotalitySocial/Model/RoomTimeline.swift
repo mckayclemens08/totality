@@ -321,10 +321,15 @@ public final class PrivatePosts {
     }
 
     public func publish(_ audience: Audience, title: String?, body: String, tags: [String], media: [PostMedia] = [], date: Date = Date()) async throws -> UUID {
+        try await publishWithRoom(audience, title: title, body: body, tags: tags, media: media, date: date).id
+    }
+
+    func publishWithRoom(_ audience: Audience, title: String?, body: String, tags: [String], media: [PostMedia],
+                         date: Date) async throws -> (id: UUID, room: String) {
         let room = try await ownRoom(audience)
         let id = UUID()
         try await rooms.post(RoomMessage.post(id: id, title: title, body: body, tags: tags, date: date, media: media).encoded, to: room)
-        return id
+        return (id, room)
     }
 
     /// A story into your room for the audience. Its file is already sealed, with its key in `media`.

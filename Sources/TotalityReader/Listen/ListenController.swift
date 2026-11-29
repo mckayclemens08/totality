@@ -92,6 +92,10 @@ public final class ListenController {
         current != nil || opening != nil
     }
 
+    var isPreparing: Bool {
+        opening != nil || status == NaturalSpeechEngine.preparingStatus
+    }
+
     /// Shows the bar for something that's still being got ready, and starts the voice loading meanwhile.
     /// Whatever was playing stops, its place saved, and the queue stays, as when one track replaces another.
     public func open(_ id: UUID, title: String) -> Opening {

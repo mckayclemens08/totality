@@ -26,6 +26,7 @@ public final class SystemHikeLocation: NSObject, HikeLocating, CLLocationManager
     private let manager = CLLocationManager()
     private var waitingForAccess: [CheckedContinuation<Void, Never>] = []
     private var waitingForLocation: [CheckedContinuation<CLLocation?, Never>] = []
+    private var fixDeadline: Task<Void, Never>?
     private var onFix: (@MainActor (GeoPoint, Double, Date) -> Void)?
     #if os(iOS)
     /// Lets recording carry on with the screen locked, with "While Using" access only. iOS shows the
@@ -62,7 +63,13 @@ public final class SystemHikeLocation: NSObject, HikeLocating, CLLocationManager
         manager.desiredAccuracy = kCLLocationAccuracyHundredMeters
         let found = await withCheckedContinuation { continuation in
             waitingForLocation.append(continuation)
-            if waitingForLocation.count == 1 { manager.requestLocation() }
+            if waitingForLocation.count == 1 {
+                fixDeadline = Task { @MainActor [weak self] in
+                    do { try await Task.sleep(for: .seconds(8)) } catch { return }
+                    self?.finish(nil)
+                }
+                manager.requestLocation()
+            }
         }
         return found.map(Self.point)
     }
@@ -114,6 +121,7 @@ public final class SystemHikeLocation: NSObject, HikeLocating, CLLocationManager
             let waiting = waitingForAccess
             waitingForAccess = []
             waiting.forEach { $0.resume() }
+            if access == .denied { finish(nil) }
         }
     }
 
@@ -132,6 +140,8 @@ public final class SystemHikeLocation: NSObject, HikeLocating, CLLocationManager
     }
 
     private func finish(_ location: CLLocation?) {
+        fixDeadline?.cancel()
+        fixDeadline = nil
         let waiting = waitingForLocation
         waitingForLocation = []
         waiting.forEach { $0.resume(returning: location) }

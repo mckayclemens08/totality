@@ -10,6 +10,7 @@ public struct AIHomeView: View {
     private let autoSummarize: Bool
 
     @State private var didSummarize = false
+    @State private var conversation = UUID()
     @State private var prompt = ""
     @State private var showingAccess = false
     @State private var showingActivity = false
@@ -24,6 +25,13 @@ public struct AIHomeView: View {
         self.autoSummarize = autoSummarize
     }
 
+    private var scopedConversation: UUID? { initialAbout != nil || autoSummarize ? conversation : nil }
+
+    private var visibleMessages: [AIMessage] {
+        guard let scopedConversation else { return model.messages }
+        return model.messages.filter { $0.conversationID == scopedConversation }
+    }
+
     public var body: some View {
         let theme = Theme.current
         NavigationStack {
@@ -35,16 +43,16 @@ public struct AIHomeView: View {
                     VStack(alignment: .leading, spacing: Space.s4) {
                         if let about = initialAbout {
                             aboutChip(about)
-                            if model.messages.isEmpty {
+                            if visibleMessages.isEmpty {
                                 quickPromptsRow(for: about)
                             }
                         }
-                        if model.messages.isEmpty, !model.hasAnyGrant {
+                        if visibleMessages.isEmpty, initialAbout == nil, !model.hasAnyGrant {
                             emptyGrantState
-                        } else if model.messages.isEmpty {
+                        } else if visibleMessages.isEmpty, initialAbout == nil {
                             readyEmptyState
                         }
-                        ForEach(model.messages) { message in
+                        ForEach(visibleMessages) { message in
                             messageRow(message)
                         }
                         if model.phase == .thinking {
@@ -83,7 +91,7 @@ public struct AIHomeView: View {
             await model.load()
             guard autoSummarize, !didSummarize else { return }
             didSummarize = true
-            await model.summarize(initialAbout)
+            await model.summarize(initialAbout, conversationID: scopedConversation)
         }
     }
 
@@ -139,7 +147,7 @@ public struct AIHomeView: View {
             HStack(spacing: Space.s2) {
                 ForEach(Self.quickPrompts(for: item.module), id: \.self) { text in
                     HeaderPill(text, systemImage: "sparkles") {
-                        Task { await model.ask(text, about: item) }
+                        Task { await model.ask(text, about: item, conversationID: scopedConversation) }
                     }
                 }
             }
@@ -462,6 +470,6 @@ public struct AIHomeView: View {
         let text = prompt
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         prompt = ""
-        Task { await model.ask(text, about: initialAbout) }
+        Task { await model.ask(text, about: initialAbout, conversationID: scopedConversation) }
     }
 }

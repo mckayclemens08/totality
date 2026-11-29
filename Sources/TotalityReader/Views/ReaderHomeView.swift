@@ -27,15 +27,35 @@ enum ReaderRoute: Hashable {
 /// The Reader's front door: the top of the library, and everything that outlives one screen.
 public struct ReaderHomeView: View {
     @Bindable private var model: ReaderModel
+    private let showsPlaybackControls: Bool
     private let onClose: (() -> Void)?
     @State private var path: [ReaderRoute] = []
     @State private var searching = false
 
     private static let searchPause = Duration.milliseconds(250)
 
-    public init(model: ReaderModel, onClose: (() -> Void)? = nil) {
+    public init(model: ReaderModel, showsPlaybackControls: Bool = true, onClose: (() -> Void)? = nil) {
         self.model = model
+        self.showsPlaybackControls = showsPlaybackControls
         self.onClose = onClose
+    }
+
+    private var showsDocument: Bool {
+        switch path.last {
+        case .item, .driveFile, .journal, .sharedDoc: true
+        default: false
+        }
+    }
+
+    @ViewBuilder private var playbackControls: some View {
+        if !showsDocument, !model.listen.isPreparing,
+           let transport = model.listen.audioFocus, transport.summary?.module == .reader {
+            ReaderMiniPlayer(transport: transport) { summary in
+                model.requestedItem = summary.itemID
+            }
+        } else {
+            ListenBar(listen: model.listen) { Task { await model.readHeadingsChanged() } }
+        }
     }
 
     public var body: some View {
@@ -71,8 +91,8 @@ public struct ReaderHomeView: View {
                     }
             }
             .tint(Theme.current.accent.color)
-            if model.listen.isActive {
-                ListenBar(listen: model.listen) { Task { await model.readHeadingsChanged() } }
+            if model.listen.isActive && showsPlaybackControls {
+                playbackControls
                     .padding(Space.s3)
                     .background(Theme.current.bg.color)
             }
@@ -84,6 +104,7 @@ public struct ReaderHomeView: View {
         }
         .task {
             // Loading the voice takes seconds, so it starts when the Reader opens, not when Listen is pressed.
+            ListenPreferences.applySavedSpeed(to: model.listen)
             model.listen.warmUp()
             await model.load()
         }

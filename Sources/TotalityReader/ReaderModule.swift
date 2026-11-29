@@ -41,8 +41,8 @@ public struct ReaderModule: ContentProvider {
 extension ReaderModule: ContentReceiver {
     public func receive(noteTitled title: String, body: String) async throws -> ContentRef {
         guard let vault else { throw ReaderError.notFound }
-        let note = try await vault.createNote(title: title)
-        return Self.ref(try await vault.saveNote(note.id, title: title, body: body))
+        let note = try await vault.createNote(title: title, body: body)
+        return Self.ref(note)
     }
 
     public func receive(file data: Data, named filename: String) async throws -> ContentRef {

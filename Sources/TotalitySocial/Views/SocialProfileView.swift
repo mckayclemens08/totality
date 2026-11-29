@@ -94,7 +94,6 @@ struct SocialProfileView: View {
             VStack(alignment: .leading, spacing: Space.s4) {
                 if let profile {
                     VStack(alignment: .leading, spacing: Space.s4) {
-                        navigationRow(profile)
                         header(profile)
                     }
                     .padding(Space.s4)
@@ -145,16 +144,20 @@ struct SocialProfileView: View {
                         }
                     }
                 } else if let problem {
-                    navigationRow(nil)
                     ProblemView(systemImage: "person.crop.circle.badge.questionmark", title: "This profile didn't open", detail: problem) {
                         Task { await load() }
                     }
                 } else {
-                    navigationRow(nil)
                     LoadingGrid()
                 }
             }
             .padding(Space.s4)
+        }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            navigationRow(profile)
+                .padding(.horizontal, Space.s4)
+                .padding(.vertical, Space.s2)
+                .background(theme.bg.color)
         }
         .background(theme.bg.color.ignoresSafeArea())
         .hidesNavigationBar()

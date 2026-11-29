@@ -509,6 +509,7 @@ struct VoiceCallPresentation: ViewModifier {
         content
             .sheet(isPresented: Binding(get: { calls.call != nil }, set: { _ in })) {
                 VoiceCallSheet(calls: calls)
+                    .presentationBackground(Theme.current.bg.color)
             }
             .alert("Voice call", isPresented: Binding(
                 get: { !showingCalls && calls.call == nil && calls.notice != nil },
@@ -547,13 +548,18 @@ private struct VoiceCallSheet: View {
                             VStack(spacing: Space.s2) { audioControls }
                         }
                     }
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: Space.s3) { callActions(incoming: call.phase == .incoming) }
-                        VStack(spacing: Space.s2) { callActions(incoming: call.phase == .incoming) }
-                    }
                 }
                 .frame(maxWidth: .infinity)
                 .padding(Space.s6)
+            }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: Space.s3) { callActions(incoming: call.phase == .incoming) }
+                    VStack(spacing: Space.s2) { callActions(incoming: call.phase == .incoming) }
+                }
+                .frame(maxWidth: .infinity)
+                .padding(Space.s4)
+                .background(theme.bg.color)
             }
             .foregroundStyle(theme.textPrimary.color)
             .background { theme.bg.color.ignoresSafeArea() }

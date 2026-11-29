@@ -9,6 +9,7 @@ public struct SocialHomeView: View {
     let onClose: () -> Void
     @State private var path = NavigationPath()
     @State private var composing = false
+    @State private var publishedPost: UUID?
     @State private var readsOnly = false
     @State private var tab = SocialTab.feed
     @State private var newStory = false
@@ -65,7 +66,12 @@ public struct SocialHomeView: View {
             tab = .feed
             watching = nil
         }
-        .sheet(isPresented: $composing) { ComposeView(model: model) { composing = false } }
+        .sheet(isPresented: $composing, onDismiss: openPublishedPost) {
+            ComposeView(model: model, onPublished: { post in
+                publishedPost = post.id
+                composing = false
+            }) { composing = false }
+        }
         .onChange(of: model.requestsStoryComposer) { _, requested in
             guard requested else { return }
             model.requestsStoryComposer = false
@@ -100,6 +106,13 @@ public struct SocialHomeView: View {
             model.requestedProfile = nil
             open(.profile(name))
         }
+    }
+
+    private func openPublishedPost() {
+        guard let id = publishedPost else { return }
+        publishedPost = nil
+        open(.post(id))
+        Task { try? await model.loadFollowing() }
     }
 
     func open(_ route: Route) { path.append(route) }
@@ -177,10 +190,15 @@ public struct SocialHomeView: View {
                         if visibleForYou.isEmpty && model.isLoading {
                             LoadingGrid()
                         } else if visibleForYou.isEmpty {
-                            EmptyFeed(
-                                systemImage: "sparkles", title: readsOnly ? "No articles here yet" : "Nothing new right now",
-                                detail: model.tag == nil ? "You've seen every recent public post. Check back later, or post something yourself." : "No new posts tagged #\(model.tag!)."
-                            )
+                            if readsOnly {
+                                emptyReads(following: false)
+                            } else {
+                                EmptyFeed(
+                                    systemImage: "sparkles", title: "Nothing new right now",
+                                    detail: model.tag.map { "No new posts tagged #\($0)." }
+                                        ?? "You've seen every recent public post. Check back later, or post something yourself."
+                                )
+                            }
                         } else {
                             PostGrid(model: model, posts: visibleForYou, photos: model.photos, onShow: model.didShow) { open(.post($0.id)) }
                         }
@@ -190,10 +208,14 @@ public struct SocialHomeView: View {
                         if visibleFollowing.isEmpty && model.isLoading {
                             LoadingGrid()
                         } else if visibleFollowing.isEmpty {
-                            EmptyFeed(
-                                systemImage: "person.badge.plus", title: readsOnly ? "No articles here yet" : "Nothing here yet",
-                                detail: "Follow people from For You or search, and their posts show up here, newest first."
-                            )
+                            if readsOnly {
+                                emptyReads(following: true)
+                            } else {
+                                EmptyFeed(
+                                    systemImage: "person.badge.plus", title: "Nothing here yet",
+                                    detail: "Follow people from For You or search, and their posts show up here, newest first."
+                                )
+                            }
                         } else {
                             ForEach(visibleFollowing) { post in
                                 FollowingCard(model: model, post: post, photo: model.photos[post.author], ring: model.ring(for: post.author),
@@ -210,6 +232,22 @@ public struct SocialHomeView: View {
                 .padding(.bottom, Space.s4)
             }
             .refreshable { await model.refresh() }
+        }
+    }
+
+    private func emptyReads(following: Bool) -> some View {
+        VStack(spacing: Space.s2) {
+            EmptyFeed(
+                systemImage: "doc.text", title: "No articles here yet",
+                detail: following
+                    ? "Articles from people you follow will show up here."
+                    : model.tag.map { "No articles tagged #\($0)." } ?? "New public articles will show up here."
+            )
+            if following {
+                HeaderPill("Explore articles", systemImage: "sparkles") { model.feed = .forYou }
+            } else if let write = model.onWriteArticle {
+                HeaderPill("Write an article", systemImage: "square.and.pencil", action: write)
+            }
         }
     }
 

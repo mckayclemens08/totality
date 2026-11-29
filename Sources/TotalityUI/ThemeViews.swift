@@ -46,6 +46,19 @@ public struct ThemePickerView: View {
         }
         .background(theme.bg.color)
         .navigationTitle("Theme")
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(theme.bg.color, for: .navigationBar)
+        .toolbarBackground(.visible, for: .navigationBar)
+        .toolbar {
+            ToolbarItem(placement: .principal) {
+                Text("Theme")
+                    .font(Typeface.headline)
+                    .foregroundStyle(theme.textPrimary.color)
+                    .accessibilityAddTraits(.isHeader)
+            }
+        }
+        #endif
     }
 }
 

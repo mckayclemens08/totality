@@ -68,10 +68,6 @@ public final class AIModel {
             return ModuleGlance(lines: ["Choose what it can see"], isQuiet: true)
         }
         let grantedCount = grantedReadModules.count
-        if let last = messages.last(where: { $0.role == .assistant }) {
-            let line = last.text.split(separator: "\n").first.map(String.init) ?? "Ready on this iPhone"
-            return ModuleGlance(lines: [line])
-        }
         let label = grantedCount == 1 ? "1 module granted · On this iPhone" : "\(grantedCount) modules granted · On this iPhone"
         return ModuleGlance(lines: [label])
     }
@@ -215,16 +211,16 @@ public final class AIModel {
 
     // MARK: Asking and approving
 
-    public func ask(_ rawQuestion: String, about: AIContextItem? = nil) async {
-        await ask(rawQuestion, about: about, summaryOnly: false)
+    public func ask(_ rawQuestion: String, about: AIContextItem? = nil, conversationID: UUID? = nil) async {
+        await ask(rawQuestion, about: about, summaryOnly: false, conversationID: conversationID)
     }
 
-    public func summarize(_ item: AIContextItem?) async {
+    public func summarize(_ item: AIContextItem?, conversationID: UUID? = nil) async {
         await ask(item == nil ? "Summarize the information I can see." : "Summarize this.",
-                  about: item, summaryOnly: true)
+                  about: item, summaryOnly: true, conversationID: conversationID)
     }
 
-    private func ask(_ rawQuestion: String, about: AIContextItem?, summaryOnly: Bool) async {
+    private func ask(_ rawQuestion: String, about: AIContextItem?, summaryOnly: Bool, conversationID: UUID?) async {
         let question = rawQuestion.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !question.isEmpty else { return }
         if phase == .idle { await load() }
@@ -234,14 +230,14 @@ public final class AIModel {
         missingGrant = nil
         let now = clock()
         let aboutLabel = about.map { "\($0.title)\($0.detail.isEmpty ? "" : " · \($0.detail)")" }
-        messages.append(AIMessage(role: .user, text: question, date: now, aboutLabel: aboutLabel))
+        messages.append(AIMessage(role: .user, text: question, date: now, aboutLabel: aboutLabel, conversationID: conversationID))
         phase = .thinking
         try? await vault.saveMessages(messages)
         guard turnID == id else { return }
 
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
-            await self.runTurn(question: question, about: about, summaryOnly: summaryOnly, id: id)
+            await self.runTurn(question: question, about: about, summaryOnly: summaryOnly, id: id, conversationID: conversationID)
         }
         currentTask = task
         await task.value
@@ -254,7 +250,7 @@ public final class AIModel {
         if phase == .thinking { phase = .ready }
     }
 
-    private func runTurn(question: String, about: AIContextItem?, summaryOnly: Bool, id: UUID) async {
+    private func runTurn(question: String, about: AIContextItem?, summaryOnly: Bool, id: UUID, conversationID: UUID?) async {
         defer {
             if turnID == id {
                 turnID = nil
@@ -263,13 +259,23 @@ public final class AIModel {
             }
         }
         let now = clock()
+        let selectedItem = about.flatMap { $0.id.hasSuffix(".home") ? nil : $0 }
         let scope = summaryOnly ? about.map { Set([$0.module]) } : nil
         let granted = grantedReadModules
         let readSet = scope.map { granted.intersection($0) } ?? granted
         let proposeSet = summaryOnly ? [] : grantedProposeModules
         var context: [ModuleID: [AIContextItem]] = [:]
+        var focused = about
+        if let selectedItem, selectedItem.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+           let bridge, readSet.contains(selectedItem.module) {
+            if let fetched = try? await bridge.fetchItem(for: selectedItem.module, id: selectedItem.id),
+               fetched.id == selectedItem.id, fetched.module == selectedItem.module {
+                focused = fetched
+            }
+        }
+        guard !Task.isCancelled, turnID == id else { return }
 
-        if let bridge {
+        if let bridge, selectedItem == nil {
             for module in AIAccessGrant.defaultOrder.map(\.module) where readSet.contains(module) {
                 guard !Task.isCancelled else { return }
                 if let items = try? await bridge.fetchItems(for: module, limit: 25), !items.isEmpty {
@@ -291,20 +297,22 @@ public final class AIModel {
         try? await vault.saveGrants(orderedGrants)
         guard !Task.isCancelled else { return }
 
-        var focused = about
-        if let about, !about.id.hasSuffix(".home"), about.body.isEmpty,
-           let fetched = context[about.module]?.first(where: { $0.id == about.id }) {
-            focused = fetched
-        }
         do {
-            let reply = try await engine.answer(
-                question: question,
-                about: focused,
-                grantedRead: readSet,
-                grantedPropose: proposeSet,
-                context: context,
-                now: now
-            )
+            let reply: AIEngineReply
+            if selectedItem != nil, let focused, focused.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                reply = AIEngineReply(answer: "There’s no readable text available for this item.")
+            } else if summaryOnly, context.isEmpty, selectedItem == nil {
+                reply = AIEngineReply(answer: "There’s no readable content available to summarize here.")
+            } else {
+                reply = try await engine.answer(
+                    question: question,
+                    about: focused,
+                    grantedRead: selectedItem == nil ? readSet : [],
+                    grantedPropose: selectedItem == nil ? proposeSet : [],
+                    context: context,
+                    now: now
+                )
+            }
             guard !Task.isCancelled, turnID == id else { return }
             missingGrant = reply.missingPermission
             let allowedProposal = reply.proposal.flatMap { proposeSet.contains($0.module) ? $0 : nil }
@@ -326,6 +334,7 @@ public final class AIModel {
                 role: .assistant,
                 text: reply.answer,
                 date: now,
+                conversationID: conversationID,
                 sourcesRead: reply.readSummary,
                 proposal: allowedProposal
             ))

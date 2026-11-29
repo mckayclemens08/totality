@@ -48,7 +48,13 @@ struct ReaderFolderView: View {
             .safeAreaInset(edge: .top, spacing: 0) {
                 if isTop { header } else { importFeedback.padding(.horizontal, Space.s4) }
             }
-            .addButton("Add to the Reader") { adding = true }
+            .addButton(isTop && filter == .articles ? "New article" : "Add to the Reader") {
+                if isTop && filter == .articles {
+                    Task { _ = await model.openNewArticle() }
+                } else {
+                    adding = true
+                }
+            }
             .background(theme.bg.color)
             .navigationTitle(title)
             .toolbar { toolbar }
@@ -58,6 +64,9 @@ struct ReaderFolderView: View {
             #endif
             .confirmationDialog("Add to the Reader", isPresented: $adding) {
                 Button("New doc") { createDoc() }
+                if isTop {
+                    Button("New article") { Task { _ = await model.openNewArticle() } }
+                }
                 Button("New folder") {
                     name = ""
                     namingFolder = true

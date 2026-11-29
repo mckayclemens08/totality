@@ -11,13 +11,15 @@ struct ComposeView: View {
         var id: String { rawValue }
     }
 
-    let model: SocialModel
+    @Bindable var model: SocialModel
+    let onPublished: (SocialPost) -> Void
     let onClose: () -> Void
     @State private var kind: Kind = .text
     @State private var title = ""
     @State private var text = ""
     @State private var audience: Audience = .everyone
     @State private var posting = false
+    @State private var choosingAudience = false
     @State private var editingCloseFriends = false
     @State private var photos: [Attachment] = []
     @State private var choosingPhotos = false
@@ -39,29 +41,9 @@ struct ComposeView: View {
     var body: some View {
         let theme = Theme.current
         let tags = PostTags.find(in: title + " " + text)
-        let attachments = attachments
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.s4) {
-                    HStack {
-                        Button("Cancel", action: onClose).font(Typeface.body).foregroundStyle(theme.textSecondary.color)
-                        Spacer()
-                        Text("New post").font(Typeface.headline).foregroundStyle(theme.textPrimary.color)
-                        Spacer()
-                        HeaderPill(posting ? "Posting…" : "Post", isProminent: true) {
-                            Task {
-                                posting = true
-                                if await model.publish(audience, title: title, body: text, attachments: attachments) {
-                                    capture.discard()
-                                    video.discard()
-                                    onClose()
-                                }
-                                posting = false
-                            }
-                        }
-                        .disabled(posting || preparing || capture.state == .recording || (kind == .video && video.state != .ready)
-                                  || PostLimits.problem(title: title, body: text, hasMedia: !attachments.isEmpty) != nil)
-                    }
                     HStack(spacing: Space.s2) {
                         ForEach(Kind.allCases) { choice in
                             FilterPill(choice.rawValue, isSelected: kind == choice) { kind = choice }
@@ -93,26 +75,40 @@ struct ComposeView: View {
                         }
                         .font(Typeface.caption)
                     }
-                    VStack(alignment: .leading, spacing: Space.s2) {
-                        Text("Who can see this").font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
-                        ForEach(Audience.allCases) { choice in
-                            AudienceRow(
-                                audience: choice, isSelected: audience == choice,
-                                isAvailable: !choice.isEncrypted || model.privateReason == nil,
-                                count: choice == .closeFriends ? model.closeFriends.count : nil,
-                                onEdit: choice == .closeFriends && model.privateReason == nil ? { editingCloseFriends = true } : nil
-                            ) { audience = choice }
-                        }
-                        if let reason = model.privateReason {
-                            Text(reason).font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
-                        }
-                    }
                 }
                 .padding(Space.s4)
             }
+            .safeAreaInset(edge: .top, spacing: 0) {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: Space.s2) {
+                        cancelButton
+                        Text("New post").font(Typeface.headline)
+                        Spacer(minLength: 0)
+                        audienceButton
+                        postButton
+                    }
+                    VStack(spacing: Space.s2) {
+                        HStack {
+                            cancelButton
+                            Spacer()
+                            Text("New post").font(Typeface.headline)
+                        }
+                        HStack {
+                            audienceButton
+                            Spacer(minLength: 0)
+                            postButton
+                        }
+                    }
+                }
+                .foregroundStyle(theme.textPrimary.color)
+                .padding(.horizontal, Space.s4)
+                .padding(.vertical, Space.s2)
+                .background(theme.bg.color)
+            }
+            .noticeBanner($model.notice)
+            .sheet(isPresented: $choosingAudience) { audienceSheet }
             .background(theme.bg.color.ignoresSafeArea())
             .hidesNavigationBar()
-            .sheet(isPresented: $editingCloseFriends) { CloseFriendsView(model: model) { editingCloseFriends = false } }
             .fileImporter(isPresented: $importingAudio, allowedContentTypes: [.audio]) { result in
                 if case .success(let url) = result { Task { await capture.pick(url) } }
             }
@@ -131,6 +127,67 @@ struct ComposeView: View {
         }
         .interactiveDismissDisabled(!text.isEmpty || !title.isEmpty || !photos.isEmpty || capture.clip != nil || video.source != nil)
         .onDisappear { capture.discard(); video.discard() }
+    }
+
+    private var cancelButton: some View {
+        Button("Cancel", action: onClose)
+            .font(Typeface.body)
+            .foregroundStyle(Theme.current.textSecondary.color)
+            .disabled(posting)
+    }
+
+    private var audienceButton: some View {
+        HeaderPill(audience.name, systemImage: audience.systemImage) { choosingAudience = true }
+            .disabled(posting)
+            .accessibilityLabel("Audience, \(audience.name)")
+            .accessibilityHint(audience.label)
+    }
+
+    private var postButton: some View {
+        let attachments = attachments
+        return HeaderPill(posting ? "Posting…" : "Post", isProminent: true) {
+            guard !posting else { return }
+            posting = true
+            Task {
+                defer { posting = false }
+                if let post = await model.submitPost(audience, title: title, body: text, attachments: attachments) {
+                    onPublished(post)
+                }
+            }
+        }
+        .disabled(posting || preparing || capture.state == .recording
+                  || (kind != .text && attachments.isEmpty)
+                  || (kind == .video && video.state != .ready)
+                  || PostLimits.problem(title: title, body: text, hasMedia: !attachments.isEmpty) != nil)
+    }
+
+    private var audienceSheet: some View {
+        let theme = Theme.current
+        return ScrollView {
+            VStack(alignment: .leading, spacing: Space.s2) {
+                HStack {
+                    Text("Who can see this").font(Typeface.headline).foregroundStyle(theme.textPrimary.color)
+                    Spacer()
+                    HeaderPill("Done") { choosingAudience = false }
+                }
+                ForEach(Audience.allCases) { choice in
+                    AudienceRow(
+                        audience: choice, isSelected: audience == choice,
+                        isAvailable: !choice.isEncrypted || model.privateReason == nil,
+                        count: choice == .closeFriends ? model.closeFriends.count : nil,
+                        onEdit: choice == .closeFriends && model.privateReason == nil ? {
+                            editingCloseFriends = true
+                        } : nil
+                    ) { audience = choice }
+                }
+                if let reason = model.privateReason {
+                    Text(reason).font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
+                }
+            }
+            .padding(Space.s4)
+        }
+        .background(theme.bg.color.ignoresSafeArea())
+        .sheet(isPresented: $editingCloseFriends) { CloseFriendsView(model: model) { editingCloseFriends = false } }
     }
 
     // MARK: Photos

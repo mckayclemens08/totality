@@ -278,13 +278,15 @@ public actor ReaderVault {
         try writeMeta(updated)
     }
 
-    public func createNote(title: String = "", folder: UUID? = nil) throws -> ReaderItem {
+    public func createNote(title: String = "", folder: UUID? = nil, body: String = "", article: ArticleDraft? = nil) throws -> ReaderItem {
         let now = Date()
-        let item = ReaderItem(
+        let data = Data(body.utf8)
+        var item = ReaderItem(
             id: UUID(), kind: .note, title: title, collection: nil, mime: MarkdownText.mime,
-            byteCount: 0, createdAt: now, updatedAt: now, listenPosition: 0, folderID: folder
+            byteCount: data.count, createdAt: now, updatedAt: now, listenPosition: 0, folderID: folder
         )
-        try writeBody(Data(), id: item.id)
+        item.article = article
+        try writeBody(data, id: item.id)
         try writeMeta(item)
         return item
     }
@@ -547,6 +549,19 @@ public actor ReaderVault {
         let text = try ReadableText.extract(file(of: id), mime: item(id).mime)
         textCache[id] = text
         return text
+    }
+
+    /// Keeps a request about a PDF local to its opening pages without extracting an entire book.
+    func pdfExcerpt(of id: UUID, startingAt page: Int) throws -> String {
+        guard let pdf = PDFSource.open(try file(of: id)), pdf.pageCount > 0 else { throw ReaderError.notReadable }
+        guard !pdf.isLocked else { throw ReaderError.passwordProtected }
+        let first = min(max(page, 0), pdf.pageCount - 1)
+        return (first..<min(first + 4, pdf.pageCount)).compactMap { index in
+            switch pdf {
+            case .whole(let doc): doc.page(at: index)?.string
+            case .large(let doc): doc.textPage(index)?.page.string
+            }
+        }.joined(separator: "\n")
     }
 
     public func document(of id: UUID) throws -> ReadableDocument {

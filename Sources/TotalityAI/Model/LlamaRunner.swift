@@ -1,5 +1,6 @@
 import Foundation
 import llama
+import os
 
 public enum LlamaError: LocalizedError, Sendable {
     case modelNotFound(String)
@@ -43,6 +44,7 @@ private struct SendablePointer: @unchecked Sendable {
 /// Manages `llama.cpp` model weights and runs C inference on a dedicated serial queue so cooperative
 /// concurrency never stalls and Stop cancels token generation right away.
 public actor LlamaRunner {
+    private static let timing = OSSignposter(subsystem: "app.totality", category: "Playback")
     private static let backendInitOnce: Void = {
         llama_backend_init()
     }()
@@ -137,6 +139,8 @@ public actor LlamaRunner {
         cancellation: LlamaCancellation
     ) throws -> String {
         if cancellation.isCancelled { throw CancellationError() }
+        let interval = timing.beginInterval("Ask inference")
+        defer { timing.endInterval("Ask inference", interval) }
 
         var ctxParams = llama_context_default_params()
         let batchCapacity = 512

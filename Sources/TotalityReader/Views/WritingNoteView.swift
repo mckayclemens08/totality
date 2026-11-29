@@ -437,14 +437,14 @@ struct NoteEditor: View {
         do {
             // The navigation value can be out of date, so only its ID is trusted.
             let opened = try await model.loadMarkdown(item.id)
-            let library = await loadReferences(sendToPage: false)
-            editor.load(opened.text, settings: settings.wrappedValue, library: library, docs: model.docTitles)
+            editor.load(opened.text, settings: settings.wrappedValue, docs: model.docTitles)
             title = opened.item.title
             docTarget = opened.item.wordTarget
             keptOriginal = opened.item.keptOriginalID
             saved = Draft(title: opened.item.title, revision: editor.revision)
             savedText = opened.text
             version = opened.item.updatedAt
+            await loadReferences(sendToPage: true)
         } catch {
             failed = true
         }

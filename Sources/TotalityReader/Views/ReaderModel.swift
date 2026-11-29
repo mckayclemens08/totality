@@ -173,9 +173,9 @@ public final class ReaderModel {
     public var requestedArticleEditor: UUID?
 
     public func openNewArticle() async -> Bool {
-        guard let item = await newNote() else { return false }
         do {
-            try await saveArticleDraft(item.id, draft: ArticleDraft())
+            let item = try await vault.createNote(article: ArticleDraft())
+            await load()
             requestedArticleEditor = item.id
             requestedItem = item.id
             return true
@@ -444,6 +444,23 @@ public final class ReaderModel {
     /// The file, read a piece at a time as a viewer asks for it. Never written anywhere unsealed.
     public func file(of id: UUID) async throws -> ReaderFile {
         try await vault.file(of: id)
+    }
+
+    /// Text from the selected item, preferring the active listening passage or saved PDF page.
+    public func askExcerpt(of item: ReaderItem) async throws -> String {
+        if let current = listen.current, current.id == item.id {
+            let passage = current.script.sentences.dropFirst(listen.sentence).prefix(8).map(\.text).joined(separator: " ")
+            if !passage.isEmpty { return String(passage.prefix(1400)) }
+        }
+        let body: String
+        if item.mime == "application/pdf" {
+            let page: Int
+            if case .spot(.pdf(let savedPage)) = await opening(of: item) { page = savedPage } else { page = 0 }
+            body = try await vault.pdfExcerpt(of: item.id, startingAt: page)
+        } else {
+            body = try await text(of: item.id)
+        }
+        return String(body.trimmingCharacters(in: .whitespacesAndNewlines).prefix(1400))
     }
 
     public func text(of id: UUID) async throws -> String {
