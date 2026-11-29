@@ -594,7 +594,7 @@ private final class PDFLinks: NSObject, @preconcurrency PDFViewDelegate {
         let word = highlight.word.map { selections(follow.map, $0, in: view, color: palette.highlightStrong) } ?? []
         view.highlightedSelections = sentence + word
         if follow.isFollowing,
-           let target = word.first ?? sentence.first,
+           let target = followTarget(word: word.first, in: view),
            (moved || !wasFollowing || !word.isEmpty),
            !isOnScreen(target, in: view) {
             view.go(to: target)
@@ -607,6 +607,16 @@ private final class PDFLinks: NSObject, @preconcurrency PDFViewDelegate {
             selection?.color = color.platformColor
             return selection
         }
+    }
+
+    private func followTarget(word: PDFSelection?, in view: PDFView) -> PDFSelection? {
+        guard let word else { return sentence.first }
+        // Prefer the sentence on the spoken word’s page when it can fit at the current zoom.
+        guard let page = word.pages.first,
+              let passage = sentence.first(where: { $0.pages.first === page }) else { return word }
+        let viewport = view.bounds.insetBy(dx: 0, dy: Space.s2)
+        let bounds = view.convert(passage.bounds(for: page), from: page)
+        return bounds.width <= viewport.width && bounds.height <= viewport.height ? passage : word
     }
 
     private func isOnScreen(_ selection: PDFSelection, in view: PDFView) -> Bool {
