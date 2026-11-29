@@ -300,9 +300,18 @@ public final class AIModel {
 
         do {
             let reply: AIEngineReply
-            if selectedItem != nil, let focused, focused.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let selectedTextMissing = selectedItem != nil
+                && (focused?.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+            let summaryContextMissing = summaryOnly && context.isEmpty && selectedItem == nil
+            if selectedTextMissing || summaryContextMissing,
+               let module = about?.module, let grant = grants[module], !readSet.contains(module) {
+                reply = AIEngineReply(
+                    answer: "Allow Ask Totality to read \(grant.name) to use its content here.",
+                    missingPermission: module
+                )
+            } else if selectedTextMissing {
                 reply = AIEngineReply(answer: "There’s no readable text available for this item.")
-            } else if summaryOnly, context.isEmpty, selectedItem == nil {
+            } else if summaryContextMissing {
                 reply = AIEngineReply(answer: "There’s no readable content available to summarize here.")
             } else {
                 reply = try await engine.answer(
