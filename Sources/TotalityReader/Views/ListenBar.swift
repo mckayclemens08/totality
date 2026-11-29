@@ -11,6 +11,7 @@ struct ListenBar: View {
     @AppStorage(ListenSkips.readHeadingsKey) private var readHeadings = false
     @State private var sleepTimer = ListenSleepTimer()
     @State private var showsVoices = false
+    @State private var showsSpeed = false
     @State private var didRestoreSpeed = false
 
     private let voiceStore = ListenVoiceStore.shared
@@ -124,7 +125,7 @@ struct ListenBar: View {
                 sleepTimerMenu
                 headingsButton
                 Spacer(minLength: 0)
-                speedMenu
+                speedButton
             }
             .foregroundStyle(theme.textPrimary.color)
         }
@@ -144,6 +145,9 @@ struct ListenBar: View {
         }
         .sheet(isPresented: $showsVoices) {
             VoicePickerSheet(listen: listen, store: voiceStore)
+        }
+        .sheet(isPresented: $showsSpeed) {
+            speedSheet
         }
     }
 
@@ -225,32 +229,69 @@ struct ListenBar: View {
         .accessibilityValue(sleepTimer.formattedRemaining ?? "Off")
     }
 
-    private var speedMenu: some View {
-        Menu {
-            Section("Playback speed") {
-                ForEach(ListenPreferences.availableSpeeds, id: \.self) { speed in
-                    Button {
-                        ListenPreferences.saveSpeed(speed)
-                        listen.setSpeed(speed)
-                    } label: {
-                        if abs(listen.speed - speed) < 0.001 {
-                            Label(Self.label(forSpeed: speed), systemImage: "checkmark")
-                        } else {
-                            Text(Self.label(forSpeed: speed))
-                        }
-                    }
-                }
-            }
-        } label: {
+    private var speedButton: some View {
+        Button { showsSpeed = true } label: {
             Text(Self.label(forSpeed: listen.speed))
                 .font(Typeface.callout)
                 .monospacedDigit()
                 .modifier(TapTarget())
         }
-        .menuStyle(.button)
         .buttonStyle(.plain)
         .accessibilityLabel("Playback speed")
         .accessibilityValue(Self.label(forSpeed: listen.speed))
+    }
+
+    private var speedSheet: some View {
+        let theme = Theme.current
+        return VStack(spacing: Space.s2) {
+            HStack {
+                Text("Playback speed")
+                    .font(Typeface.headline)
+                    .accessibilityAddTraits(.isHeader)
+                Spacer()
+                Button("Done") { showsSpeed = false }
+                    .foregroundStyle(theme.accent.color)
+                    .modifier(TapTarget())
+            }
+            ScrollView {
+                VStack(spacing: 0) {
+                    ForEach(ListenPreferences.availableSpeeds, id: \.self) { speed in
+                        let selected = abs(listen.speed - speed) < 0.001
+                        Button {
+                            ListenPreferences.saveSpeed(speed)
+                            listen.setSpeed(speed)
+                            showsSpeed = false
+                        } label: {
+                            HStack {
+                                Text(Self.label(forSpeed: speed)).monospacedDigit()
+                                Spacer()
+                                if selected {
+                                    Image(systemName: "checkmark")
+                                        .foregroundStyle(theme.accent.color)
+                                        .accessibilityHidden(true)
+                                }
+                            }
+                            .font(Typeface.body)
+                            .frame(minHeight: Metric.headerButton)
+                            .padding(.horizontal, Space.s3)
+                            .background(selected ? theme.highlight.color : Color.clear, in: RoundedRectangle(cornerRadius: Radius.sm))
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityAddTraits(selected ? [.isSelected] : [])
+                    }
+                }
+            }
+        }
+        .foregroundStyle(theme.textPrimary.color)
+        .padding(Space.s4)
+        .background(theme.bg.color)
+        #if os(iOS)
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+        #else
+        .frame(minWidth: 320, idealHeight: 390)
+        #endif
     }
 
     private var headingsButton: some View {
