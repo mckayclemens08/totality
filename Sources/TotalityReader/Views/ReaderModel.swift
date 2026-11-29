@@ -19,14 +19,36 @@ public final class ReaderModel {
     public private(set) var hits: [ReaderSearchHit] = []
     public var query = ""
     /// An item another module asked to open. The home screen takes it from here.
-    public var requestedItem: UUID?
+    public var requestedItem: UUID? {
+        didSet {
+            guard requestedItem != nil else { return }
+            requestedDriveHit = nil
+            linkedItem = nil
+            linkedHeading = nil
+        }
+    }
     /// Set with `requestedItem` when the home tile's Listen needs the item open first, as a Drive file
     /// does. The item's page starts Listen when it opens and clears this.
     public var listenWhenOpened = false
     /// A Drive file home search found, by its result's ID. The home screen takes it from here.
-    public var requestedDriveHit: String?
+    public var requestedDriveHit: String? {
+        didSet {
+            guard requestedDriveHit != nil else { return }
+            requestedItem = nil
+            linkedItem = nil
+            linkedHeading = nil
+            listenWhenOpened = false
+        }
+    }
     /// A doc a wiki link leads to. It opens on top of the doc the link is in, so Back returns there.
-    public var linkedItem: UUID?
+    public var linkedItem: UUID? {
+        didSet {
+            guard linkedItem != nil else { return }
+            requestedItem = nil
+            requestedDriveHit = nil
+            listenWhenOpened = false
+        }
+    }
     /// A heading a wiki link named, for the doc it leads to to jump to once it opens.
     public var linkedHeading: LinkedHeading?
     /// True once this device syncs, which decides what the screen can truthfully say about recovery.
