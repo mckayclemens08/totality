@@ -32,6 +32,7 @@ struct AccountPage: View {
                 NavigationLink { ThemePickerView() } label: {
                     SettingsRow("Theme", value: ThemeStore.shared.choice.name)
                 }
+                settingsDivider
                 NavigationLink { NotificationsSettingsView() } label: {
                     SettingsRow("Notifications", value: NotificationHub.shared.preferences.quietHoursOn ? "Quiet hours on" : nil)
                 }
@@ -42,10 +43,12 @@ struct AccountPage: View {
                     NavigationLink { BackupView(model: backup) } label: {
                         SettingsRow("Recovery key", value: Self.recoveryValue(backup.phase))
                     }
+                    settingsDivider
                 }
                 NavigationLink { DevicesScreen(model: model) } label: {
                     SettingsRow("Devices", value: model.deviceRegistered ? "This device added" : "Not added")
                 }
+                settingsDivider
                 NavigationLink { SyncScreen(model: model) } label: {
                     SettingsRow("Sync", value: Self.syncValue(model.sync))
                 }
@@ -62,6 +65,13 @@ struct AccountPage: View {
             SignOutButton(isWorking: model.isWorking) { Task { await model.signOut() } }
         }
         .buttonStyle(.plain)
+    }
+
+    private var settingsDivider: some View {
+        Rectangle()
+            .fill(Theme.current.textPrimary.color.opacity(0.08))
+            .frame(height: Space.hairline)
+            .accessibilityHidden(true)
     }
 
     private static func recoveryValue(_ phase: BackupModel.Phase) -> String? {
@@ -145,17 +155,7 @@ private struct SettingsGroup<Content: View>: View {
                 .padding(.horizontal, Space.s1)
                 .accessibilityAddTraits(.isHeader)
             VStack(spacing: 0) {
-                Group(subviews: content) { rows in
-                    ForEach(rows) { row in
-                        if row.id != rows.first?.id {
-                            Rectangle()
-                                .fill(Theme.current.textPrimary.color.opacity(0.08))
-                                .frame(height: Space.hairline)
-                                .accessibilityHidden(true)
-                        }
-                        row
-                    }
-                }
+                content
             }
             .accountPanel()
         }
