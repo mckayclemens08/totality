@@ -7,6 +7,7 @@ import TotalityUI
 public struct HikingHomeView: View {
     @Bindable private var model: HikingModel
     private let onClose: (() -> Void)?
+    @State private var nearbyTakingLonger = false
     @State private var section = Section.nearby
     @State private var openTrail: TrailChoice?
     @State private var openHike: Hike?
@@ -196,7 +197,13 @@ public struct HikingHomeView: View {
                             }
                     }
                     switch section {
-                    case .nearby: nearby
+                    case .nearby:
+                        nearby.task(id: model.nearbyState) {
+                            nearbyTakingLonger = false
+                            guard model.nearbyState == .loading else { return }
+                            do { try await Task.sleep(for: .seconds(4)) } catch { return }
+                            if model.nearbyState == .loading, !Task.isCancelled { nearbyTakingLonger = true }
+                        }
                     case .saved: savedList
                     case .hikes: hikeList
                     }
@@ -230,8 +237,13 @@ public struct HikingHomeView: View {
     private var nearby: some View {
         let theme = Theme.current
         switch model.nearbyState {
-        case .idle, .loading where model.nearby.isEmpty:
-            loadingCards
+        case .idle where model.nearby.isEmpty, .loading where model.nearby.isEmpty:
+            if nearbyTakingLonger {
+                HikingMessage(systemImage: "map", title: "Nearby is taking longer",
+                              detail: "You can open Saved or Hikes while the search continues.")
+            } else {
+                loadingCards
+            }
         case .noLocation:
             HikingMessage(
                 systemImage: "location.slash", title: "Location is off for Totality",
@@ -244,7 +256,8 @@ public struct HikingHomeView: View {
         case .offline where model.nearby.isEmpty:
             HikingMessage(systemImage: "wifi.slash", title: "You're offline", detail: "Trails nearby need a connection. Your saved trails and hikes still open, and recording works with no signal.")
         case .failed where model.nearby.isEmpty:
-            HikingMessage(systemImage: "exclamationmark.arrow.triangle.2.circlepath", title: "Trails couldn't load", detail: "OpenStreetMap's free servers are busy or didn't answer. Pull down to try again.")
+            HikingMessage(systemImage: "exclamationmark.arrow.triangle.2.circlepath", title: "Trails couldn't load", detail: "The trail service is busy or didn’t answer.")
+            HeaderPill("Try again", systemImage: "arrow.clockwise") { Task { await model.pull() } }
         default:
             if model.nearbyState == .locationUnavailable {
                 Label("Couldn't find your location. This is the last list.", systemImage: "location.slash")
