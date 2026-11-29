@@ -291,7 +291,7 @@ struct MailRow: View {
             VStack(alignment: .leading, spacing: Space.s1) {
                 HStack(alignment: .firstTextBaseline, spacing: Space.s2) {
                     Text(heading)
-                        .font(isUnread ? Typeface.headline : Typeface.callout)
+                        .font(Typeface.headline.weight(isUnread ? .bold : .semibold))
                         .foregroundStyle(theme.textPrimary.color)
                         .lineLimit(1)
                     if conversation.messages.count > 1 {
@@ -309,15 +309,16 @@ struct MailRow: View {
                         .lineLimit(1)
                 }
                 if conversation.isUnreadable {
-                    Text("This message's seal didn't open on this device.")
+                    Text("This message couldn’t be decrypted here.")
                         .font(Typeface.caption)
                         .foregroundStyle(theme.textSecondary.color)
                 } else {
                     HStack(alignment: .firstTextBaseline, spacing: Space.s2) {
                         Text(conversation.subject)
                             .font(isUnread ? Typeface.callout.weight(.semibold) : Typeface.callout)
-                            .foregroundStyle(isUnread ? theme.textPrimary.color : theme.textSecondary.color)
-                            .lineLimit(1)
+                            .foregroundStyle(theme.textPrimary.color)
+                            .lineLimit(2)
+                            .layoutPriority(1)
                         Spacer(minLength: 0)
                         if conversation.hasAttachments {
                             Image(systemName: "paperclip")
@@ -360,7 +361,7 @@ struct MailRow: View {
         .padding(.horizontal, Space.s3)
         .padding(.vertical, Space.s3)
         .frame(maxWidth: .infinity, alignment: .leading)
-        // Each conversation is a raised card; the open or picked one gets a flat accent wash instead.
+        // The open or selected conversation gets an accent wash.
         .modifier(MailRowSurface(isOn: isOpen || isSelected))
         .contentShape(RoundedRectangle(cornerRadius: Radius.md))
         .accessibilityElement(children: .combine)
@@ -376,7 +377,7 @@ private struct MailRowSurface: ViewModifier {
         if isOn {
             content.selectionWash(true, in: shape)
         } else {
-            content.neumorphic(.raised, in: shape)
+            content.background(Theme.current.surface.color, in: shape)
         }
     }
 }

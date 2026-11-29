@@ -175,7 +175,7 @@ public struct WeatherHomeView: View {
         let today = forecast.today(at: date)
         HStack(alignment: .center, spacing: Space.s4) {
             Text(units.temp(forecast.now.temperature))
-                .font(.system(size: Space.s8 + Space.s2, weight: .bold, design: .default))
+                .font(.system(size: Space.s8 + Space.s2, weight: .semibold, design: .default))
                 .monospacedDigit()
                 .foregroundStyle(theme.textPrimary.color)
             VStack(alignment: .leading, spacing: Space.s1) {
@@ -212,6 +212,12 @@ public struct WeatherHomeView: View {
         let range = (days.map(\.low).min() ?? 0)...(days.map(\.high).max() ?? 1)
         ForecastCard("10 days") {
             ForEach(days) { day in
+                if day.id != days.first?.id {
+                    Rectangle()
+                        .fill(theme.textPrimary.color.opacity(0.08))
+                        .frame(height: Space.hairline)
+                        .accessibilityHidden(true)
+                }
                 Button {
                     openDay = DayChoice(day: day, forecast: forecast, place: place)
                 } label: {

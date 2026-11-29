@@ -200,7 +200,7 @@ public struct MailHomeView: View {
             .safeAreaInset(edge: .top, spacing: 0) {
                 // On a phone the search box is under the header's search button.
                 if isWide {
-                    SearchBox("Search mail on this device", text: $model.query)
+                    SearchBox("Search mail", text: $model.query)
                         .padding(.horizontal, Space.s4)
                         .padding(.vertical, Space.s2)
                         .background(Theme.current.bg.color)
@@ -259,7 +259,7 @@ public struct MailHomeView: View {
             ScreenTitle(model.placeName)
             if ready {
                 if searching || !model.query.isEmpty {
-                    SearchBox("Search mail on this device", text: $model.query)
+                    SearchBox("Search mail", text: $model.query)
                 }
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: Space.s2) {
