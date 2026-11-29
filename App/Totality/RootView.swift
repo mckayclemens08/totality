@@ -445,6 +445,7 @@ struct RootView: View {
                 }
             ) { item in
                 rootSheets(withMiniPlayer(module(item.id), inside: item.id), isTop: true)
+                    .presentationBackground(Theme.current.bg.color)
             }
         #else
         rootSheets(
