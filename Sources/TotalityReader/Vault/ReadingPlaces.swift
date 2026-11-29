@@ -372,7 +372,7 @@ public struct ReadingPlaces: Codable, Equatable, Sendable {
         return place.map { .spot($0.spot) }
     }
 
-    public enum Opening: Equatable {
+    public enum Opening: Equatable, Sendable {
         case spot(ReadingPlace.Spot)
         /// Open where this place in Listen's text is.
         case listen(Int)
