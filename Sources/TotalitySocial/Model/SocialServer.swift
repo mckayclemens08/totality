@@ -1,4 +1,5 @@
 import Foundation
+import TotalityCore
 
 public enum SocialError: Error, Equatable, Sendable {
     case signedOut
@@ -32,6 +33,9 @@ public protocol SocialServer: Sendable {
     func posts(by username: String, before: Date?) async throws -> [SocialPost]
     func post(_ id: UUID) async throws -> SocialPost?
     func publish(title: String?, body: String, tags: [String], media: [PostMedia]) async throws -> UUID
+    func publishArticle(title: String, subtitle: String, body: String, tags: [String], media: [PostMedia], replacing: UUID?) async throws -> UUID
+    func articleSubscription(_ handle: String, subscribe: Bool?) async throws -> Bool
+    func unpublishArticle(_ id: UUID) async throws
     /// Puts one file in your folder on Totality's media server and returns its path. A file for an
     /// encrypted post is already sealed when it gets here.
     func uploadMedia(_ data: Data, contentType: String, store: PostMedia.Store) async throws -> String
@@ -144,6 +148,7 @@ public struct RestSocialServer: SocialServer {
         let reason: String?
         let saved: Bool?
         let media: [PostMedia]?
+        let article_subtitle: String?
 
         var post: SocialPost {
             var post = SocialPost(
@@ -151,6 +156,7 @@ public struct RestSocialServer: SocialServer {
                 date: RestSocialServer.date(created_at) ?? .distantPast, edited: edited_at != nil, likes: likes ?? 0,
                 comments: comments, liked: liked, reason: (reason?.isEmpty ?? true) ? nil : reason
             )
+            post.articleSubtitle = article_subtitle
             post.likesHidden = likes == nil
             post.saved = saved ?? false
             // A public row never carries keys; drop anything that claims to.
@@ -363,6 +369,37 @@ public struct RestSocialServer: SocialServer {
             throw SocialError.failed("The post went up but its address didn't come back. Pull to refresh.")
         }
         return row.id
+    }
+
+    public func publishArticle(title: String, subtitle: String, body: String, tags: [String], media: [PostMedia], replacing: UUID?) async throws -> UUID {
+        let items = try JSONSerialization.jsonObject(with: JSONEncoder().encode(media.map(\.forServer)))
+        let body: [String: Any] = ["title": title, "article_subtitle": subtitle, "body": body, "tags": tags, "media": items]
+        var query = [URLQueryItem(name: "select", value: "id")]
+        if let replacing { query.append(URLQueryItem(name: "id", value: "eq.\(replacing.uuidString.lowercased())")) }
+        let data = try await request("social_posts", method: replacing == nil ? "POST" : "PATCH",
+                                     query: query, body: body, prefer: "return=representation")
+        guard let row = try JSONDecoder().decode([IDRow].self, from: data).first else {
+            throw SocialError.failed("The article couldn’t be saved.")
+        }
+        return row.id
+    }
+
+    public func articleSubscription(_ handle: String, subscribe: Bool?) async throws -> Bool {
+        var body: [String: Any] = ["p_handle": handle]
+        if let subscribe { body["p_subscribe"] = subscribe }
+        let data = try await request("rpc/article_subscription", body: body)
+        return try JSONDecoder().decode(Bool.self, from: data)
+    }
+
+    public func articleMail() async throws -> [ArticleInboxItem] {
+        let data = try await request("rpc/article_mail", body: [:])
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        return try decoder.decode([ArticleInboxItem].self, from: data)
+    }
+
+    public func unpublishArticle(_ id: UUID) async throws {
+        try await call("social_unpublish_article", ["p_id": id.uuidString.lowercased()])
     }
 
     public func uploadMedia(_ data: Data, contentType: String, store: PostMedia.Store) async throws -> String {
@@ -687,5 +724,19 @@ public struct RestSocialServer: SocialServer {
 
     public func storyViewers(_ id: UUID) async throws -> [String] {
         try await rpc("social_story_viewers", ["p_story": id.uuidString.lowercased()], as: HandleRow.self).map(\.handle)
+    }
+}
+
+public extension SocialServer {
+    func articleSubscription(_ handle: String, subscribe: Bool?) async throws -> Bool {
+        throw SocialError.refused("Article subscriptions aren’t available on this server.")
+    }
+
+    func publishArticle(title: String, subtitle: String, body: String, tags: [String], media: [PostMedia], replacing: UUID?) async throws -> UUID {
+        throw SocialError.refused("Articles aren’t available on this server.")
+    }
+
+    func unpublishArticle(_ id: UUID) async throws {
+        throw SocialError.refused("Articles aren’t available on this server.")
     }
 }

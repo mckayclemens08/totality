@@ -122,7 +122,9 @@ public struct MusicHomeView: View {
                 }
             }
             .sheet(item: Bindable(model).spotifyPlayback) { playback in
-                SpotifyPlaybackSheet(playback: playback, providers: model.providers)
+                SpotifyPlaybackSheet(playback: playback, providers: model.providers) { playing in
+                    model.spotifyPlaybackChanged(playing, requestID: playback.id)
+                }
             }
             .sheet(item: Bindable(model).activeYouTubeTrack) { track in
                 YouTubeTrackPlayerSheet(track: track) {

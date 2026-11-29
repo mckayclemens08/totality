@@ -39,4 +39,6 @@ union all
 select p.proname, 'anon can execute this function'
 from pg_proc p join pg_namespace n on n.oid = p.pronamespace
 where n.nspname = 'public' and has_function_privilege('anon', p.oid, 'EXECUTE')
+  -- The signed-out website can read a single explicitly published, unencrypted article.
+  and p.oid is distinct from to_regprocedure('public.public_article(text,uuid)')
 order by 1, 2;

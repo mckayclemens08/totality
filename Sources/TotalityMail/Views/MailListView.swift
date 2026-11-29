@@ -1,4 +1,5 @@
 import SwiftUI
+import TotalityCore
 import TotalityUI
 
 /// The conversations in the current place, and the bars that speak for the mailbox as a whole.
@@ -7,6 +8,10 @@ struct MailListView: View {
     let opened: UUID?
     let onOpen: (MailConversation) -> Void
     let onWrite: (MailComposer) -> Void
+    var articles: [ArticleInboxItem] = []
+    var openArticle: ((UUID, String) -> Void)?
+    var onRefreshArticles: (() async -> Void)?
+    var unsubscribeArticle: ((String) async -> Void)?
 
     @State private var discarding: MailDraft?
 
@@ -25,20 +30,45 @@ struct MailListView: View {
         let theme = Theme.current
         let conversations = model.conversations
         let drafts = drafts
+        let visibleArticles = model.place == .inbox && !model.isSelecting
+            ? articles.filter { model.query.isEmpty || "\($0.title) \($0.handle) \($0.subtitle)".localizedCaseInsensitiveContains(model.query) }
+            : []
         VStack(spacing: Space.s2) {
             MailSampleNote(model: model)
             MailMailboxNotes(model: model)
             MailAccountChips(model: model)
-            if conversations.isEmpty, drafts.isEmpty {
+            if conversations.isEmpty, drafts.isEmpty, visibleArticles.isEmpty {
                 // Still a scroll, so a pull checks for mail here too.
                 GeometryReader { space in
                     ScrollView {
                         empty.frame(minHeight: space.size.height)
                     }
-                    .refreshable { await model.refresh() }
+                    .refreshable { await model.refresh(); await onRefreshArticles?() }
                 }
             } else {
                 List {
+                    ForEach(visibleArticles) { item in
+                        Button {
+                            openArticle?(item.id, item.title)
+                        } label: {
+                            VStack(alignment: .leading, spacing: Space.s1) {
+                                Label("Article · \(item.handle)@usetotality.com", systemImage: "doc.text")
+                                    .font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
+                                Text(item.title).font(Typeface.headline).foregroundStyle(theme.textPrimary.color)
+                                Text(item.subtitle.isEmpty ? item.excerpt : item.subtitle)
+                                    .font(Typeface.caption).foregroundStyle(theme.textSecondary.color).lineLimit(2)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .buttonStyle(.plain)
+                        .listRowBackground(Color.clear)
+                        .swipeActions {
+                            if let unsubscribeArticle {
+                                Button("Unsubscribe") { Task { await unsubscribeArticle(item.handle) } }
+                                    .tint(theme.accent.color)
+                            }
+                        }
+                    }
                     ForEach(drafts) { draft in
                         draftRow(draft)
                     }
@@ -63,7 +93,7 @@ struct MailListView: View {
                 // Room above the + button for the last conversation.
                 .contentMargins(.bottom, Metric.addButton + Space.s5, for: .scrollContent)
                 // The spinner stays until every account has been checked.
-                .refreshable { await model.refresh() }
+                .refreshable { await model.refresh(); await onRefreshArticles?() }
             }
         }
         .safeAreaInset(edge: .bottom) {

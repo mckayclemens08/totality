@@ -541,6 +541,14 @@ public struct MusicProviderManager: Sendable {
 
     // MARK: Apple Music (MusicKit)
 
+    var isAppleMusicPlaying: Bool {
+        #if canImport(MusicKit)
+        ApplicationMusicPlayer.shared.state.playbackStatus == .playing
+        #else
+        false
+        #endif
+    }
+
     public func isAppleMusicAuthorized() -> Bool {
         #if canImport(MusicKit)
         return MusicAuthorization.currentStatus == .authorized

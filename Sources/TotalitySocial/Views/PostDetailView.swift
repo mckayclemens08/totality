@@ -27,7 +27,19 @@ struct PostDetailView: View {
                         if !post.media.isEmpty { PostMediaView(model: model, post: post) }
                         VStack(alignment: .leading, spacing: Space.s3) {
                             if let title = post.title { Text(title).font(Typeface.title).foregroundStyle(theme.textPrimary.color) }
-                            if !post.body.isEmpty {
+                            if post.isArticle {
+                                if let subtitle = post.articleSubtitle, !subtitle.isEmpty {
+                                    Text(subtitle).font(.title3).foregroundStyle(theme.textSecondary.color)
+                                }
+                                Label("\(post.readingMinutes) min read", systemImage: "book")
+                                    .font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
+                                if let listen = model.onListenToArticle {
+                                    Button("Listen", systemImage: "headphones") { listen(post) }
+                                        .buttonStyle(.bordered)
+                                }
+                                ArticleMarkdown(post.body)
+                                    .foregroundStyle(theme.textPrimary.color)
+                            } else if !post.body.isEmpty {
                                 Text(PostTags.linked(post.body)).font(Typeface.body).foregroundStyle(theme.textPrimary.color)
                                     .tint(theme.accent.color).textSelection(.enabled)
                             }
@@ -96,6 +108,13 @@ struct PostDetailView: View {
         let theme = Theme.current
         return VStack(alignment: .leading, spacing: Space.s2) {
             PostPlainActions(model: model, post: post)
+            if post.isArticle, post.audience == .everyone, post.author != model.me {
+                ArticleSubscribeButton(model: model, handle: post.author)
+            }
+            if let url = post.publicArticleURL {
+                ShareLink(item: url) { Label("Share public article", systemImage: "square.and.arrow.up") }
+                    .buttonStyle(.bordered)
+            }
             Label(post.audience.label, systemImage: post.audience.systemImage)
                 .font(Typeface.caption)
                 .foregroundStyle(post.audience.isEncrypted ? theme.success.color : theme.textSecondary.color)

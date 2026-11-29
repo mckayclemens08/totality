@@ -13,6 +13,10 @@ public struct MailHomeView: View {
     @Bindable private var model: MailModel
     private let onClose: (() -> Void)?
     private let onOpenLink: (URL) -> Void
+    private let loadArticles: (() async throws -> [ArticleInboxItem])?
+    private let openArticle: ((UUID, String) -> Void)?
+    private let unsubscribeArticle: ((String) async throws -> Void)?
+    @State private var articles: [ArticleInboxItem] = []
 
     @State private var opened: UUID?
     @State private var showingFolders = false
@@ -22,10 +26,18 @@ public struct MailHomeView: View {
     /// The places a pill reaches in one press. Every other place is under Mailboxes.
     private static let pillPlaces: [MailPlace] = [.inbox, .starred, .folder(.sent), .folder(.drafts)]
 
-    public init(model: MailModel, onClose: (() -> Void)? = nil, onOpenLink: @escaping (URL) -> Void = { _ in }) {
+    public init(
+        model: MailModel, onClose: (() -> Void)? = nil, onOpenLink: @escaping (URL) -> Void = { _ in },
+        loadArticles: (() async throws -> [ArticleInboxItem])? = nil,
+        openArticle: ((UUID, String) -> Void)? = nil,
+        unsubscribeArticle: ((String) async throws -> Void)? = nil
+    ) {
         self.model = model
         self.onClose = onClose
         self.onOpenLink = onOpenLink
+        self.loadArticles = loadArticles
+        self.openArticle = openArticle
+        self.unsubscribeArticle = unsubscribeArticle
     }
 
     public var body: some View {
@@ -181,7 +193,10 @@ public struct MailHomeView: View {
     }
 
     private func list(isWide: Bool) -> some View {
-        MailListView(model: model, opened: opened, onOpen: { opened = $0.id }, onWrite: { composing = $0 })
+        MailListView(model: model, opened: opened, onOpen: { opened = $0.id }, onWrite: { composing = $0 },
+                     articles: articles, openArticle: openArticle, onRefreshArticles: refreshArticles,
+                     unsubscribeArticle: unsubscribe)
+            .task(id: model.place == .inbox) { if model.place == .inbox { await refreshArticles() } }
             .safeAreaInset(edge: .top, spacing: 0) {
                 // On a phone the search box is under the header's search button.
                 if isWide {
@@ -197,6 +212,21 @@ public struct MailHomeView: View {
                         .padding(Space.s4)
                 }
             }
+    }
+
+    private func refreshArticles() async {
+        guard let loadArticles else { return }
+        if let items = try? await loadArticles(), !Task.isCancelled { articles = items }
+    }
+
+    private func unsubscribe(_ handle: String) async {
+        guard let unsubscribeArticle else { return }
+        do {
+            try await unsubscribeArticle(handle)
+            articles.removeAll { $0.handle == handle }
+        } catch {
+            model.notice = "Couldn’t unsubscribe from these articles."
+        }
     }
 
     /// A phone's header: Home and Mailboxes, select and search, the place's big title, and the pills.

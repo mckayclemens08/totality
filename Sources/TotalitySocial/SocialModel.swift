@@ -89,6 +89,8 @@ public final class SocialModel {
     /// Opens the share sheet for a post: the app shows Messages' picker with it (issue 149, share to chat).
     public var onShare: (@MainActor (ShareRequest) -> Void)?
     /// Opens your chat with someone in Messages.
+    public var onListenToArticle: (@MainActor (SocialPost) -> Void)?
+    public var onWriteArticle: (@MainActor () -> Void)?
     public var onMessage: (@MainActor (String) -> Void)?
     /// Keeps a private card for someone in Contacts. Only their handle and shown name go over.
     public var contactMaker: (any ContactMaker)?
@@ -339,6 +341,64 @@ public final class SocialModel {
             notice = Self.message(error)
             return false
         }
+    }
+
+    public func articleSubscription(_ handle: String, subscribe: Bool? = nil) async throws -> Bool {
+        try await server.articleSubscription(handle, subscribe: subscribe)
+    }
+
+    public func publishArticle(_ article: ArticleSubmission) async throws -> UUID {
+        if let problem = article.problem { throw SocialError.refused(problem) }
+        let audience = Audience(rawValue: article.audience.rawValue) ?? .everyone
+        if audience.isEncrypted {
+            guard article.markdown.utf8.count <= 32_000 else {
+                throw SocialError.refused("Encrypted articles can contain up to 32 KB of Markdown.")
+            }
+            guard privatePosts != nil, privateReason == nil else {
+                throw SocialError.refused(privateReason ?? "Encrypted publishing isn’t available on this device.")
+            }
+        }
+
+        let cover = try article.draft.cover.map { try Attachment.photo($0) }
+        var media: [PostMedia] = []
+        do {
+            if let cover {
+                var bytes = cover.data
+                var key: String?
+                if audience.isEncrypted { (bytes, key) = try MediaSeal.seal(bytes) }
+                let path = try await server.uploadMedia(bytes, contentType: audience.isEncrypted ? "application/octet-stream" : cover.contentType)
+                media = [PostMedia(kind: .photo, path: path, size: bytes.count, width: cover.width, height: cover.height, key: key, store: .totality)]
+            }
+
+            let tags = article.draft.normalizedTags ?? []
+            let id: UUID
+            if audience == .everyone {
+                id = try await server.publishArticle(title: article.title, subtitle: article.draft.subtitle, body: article.markdown,
+                                                     tags: tags, media: media, replacing: article.draft.publicationID)
+            } else {
+                guard let privatePosts else { throw SocialError.refused("Encrypted publishing is unavailable.") }
+                if audience == .friends { try await privatePosts.setMembers(Set(try await server.friends()), of: .friends) }
+                id = try await privatePosts.publishArticle(audience, title: article.title, subtitle: article.draft.subtitle,
+                    body: article.markdown, tags: tags, media: media, replacing: article.draft.publicationID)
+            }
+            try? await loadFollowing()
+            return id
+        } catch {
+            await removeMedia(media)
+            throw error
+        }
+    }
+
+    public func unpublishArticle(_ id: UUID, audience: ArticleAudience) async throws {
+        if audience == .everyone {
+            try await server.unpublishArticle(id)
+        } else {
+            guard let privatePosts, let audience = Audience(rawValue: audience.rawValue) else {
+                throw SocialError.refused("Encrypted publishing is unavailable.")
+            }
+            try await privatePosts.unpublishArticle(id, audience: audience)
+        }
+        try? await loadFollowing()
     }
 
     /// A post's photo or clip, ready to show: fetched from the bucket and, for an encrypted post, opened

@@ -289,6 +289,13 @@ public actor ReaderVault {
         return item
     }
 
+    public func updateArticle(_ id: UUID, draft: ArticleDraft?) throws {
+        var item = try item(id)
+        guard item.kind == .note else { throw ReaderError.notANote }
+        item.article = draft
+        try writeMeta(item)
+    }
+
     /// Reads the latest metadata first, so saving a note never undoes a newer Listen position.
     @discardableResult
     public func saveNote(_ id: UUID, title: String, body: String, mime: String? = nil) throws -> ReaderItem {

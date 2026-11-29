@@ -9,6 +9,7 @@ public struct SocialHomeView: View {
     let onClose: () -> Void
     @State private var path = NavigationPath()
     @State private var composing = false
+    @State private var readsOnly = false
     @State private var tab = SocialTab.feed
     @State private var newStory = false
     /// The stories open in the viewer, taken when it opened, and whose to start with.
@@ -166,30 +167,35 @@ public struct SocialHomeView: View {
             ScrollView {
                 VStack(spacing: Space.s3) {
                     if model.phase == .offline { OfflineLine { Task { await model.refresh() } } }
+                    HStack(spacing: Space.s2) {
+                        FilterPill("All posts", isSelected: !readsOnly) { readsOnly = false }
+                        FilterPill("Reads", isSelected: readsOnly) { readsOnly = true }
+                        Spacer()
+                    }
                     if model.feed == .forYou {
                         if !model.tags.isEmpty || model.tag != nil { tagChips }
-                        if model.forYou.isEmpty && model.isLoading {
+                        if visibleForYou.isEmpty && model.isLoading {
                             LoadingGrid()
-                        } else if model.forYou.isEmpty {
+                        } else if visibleForYou.isEmpty {
                             EmptyFeed(
-                                systemImage: "sparkles", title: "Nothing new right now",
+                                systemImage: "sparkles", title: readsOnly ? "No articles here yet" : "Nothing new right now",
                                 detail: model.tag == nil ? "You've seen every recent public post. Check back later, or post something yourself." : "No new posts tagged #\(model.tag!)."
                             )
                         } else {
-                            PostGrid(model: model, posts: model.forYou, photos: model.photos, onShow: model.didShow) { open(.post($0.id)) }
+                            PostGrid(model: model, posts: visibleForYou, photos: model.photos, onShow: model.didShow) { open(.post($0.id)) }
                         }
                     } else {
                         // Stories sit in a row of rings at the top of Following (owner, 2026-11-17).
                         StoryRowView(model: model, onOpen: openStories) { newStory = true }
-                        if model.following.isEmpty && model.isLoading {
+                        if visibleFollowing.isEmpty && model.isLoading {
                             LoadingGrid()
-                        } else if model.following.isEmpty {
+                        } else if visibleFollowing.isEmpty {
                             EmptyFeed(
-                                systemImage: "person.badge.plus", title: "Nothing here yet",
+                                systemImage: "person.badge.plus", title: readsOnly ? "No articles here yet" : "Nothing here yet",
                                 detail: "Follow people from For You or search, and their posts show up here, newest first."
                             )
                         } else {
-                            ForEach(model.following) { post in
+                            ForEach(visibleFollowing) { post in
                                 FollowingCard(model: model, post: post, photo: model.photos[post.author], ring: model.ring(for: post.author),
                                               onAuthor: { open(.profile(post.author)) }) {
                                     open(.post(post.id))
@@ -206,6 +212,9 @@ public struct SocialHomeView: View {
             .refreshable { await model.refresh() }
         }
     }
+
+    private var visibleForYou: [SocialPost] { readsOnly ? model.forYou.filter(\.isArticle) : model.forYou }
+    private var visibleFollowing: [SocialPost] { readsOnly ? model.following.filter(\.isArticle) : model.following }
 
     /// The top tags, plus the one being filtered when a tapped #tag isn't among them.
     private var chipTags: [String] {
@@ -288,7 +297,9 @@ struct GridCard: View {
                 if post.audience != .everyone { AudienceTag(audience: post.audience) }
                 if let title = post.title, !title.isEmpty {
                     Text(title).font(Typeface.headline).foregroundStyle(theme.textPrimary.color).lineLimit(3)
-                    if !post.body.isEmpty {
+                    if post.isArticle {
+                        ArticleFeedSummary(post: post)
+                    } else if !post.body.isEmpty {
                         Text(post.body).font(Typeface.caption).foregroundStyle(theme.textSecondary.color).lineLimit(4)
                     }
                 } else if !post.body.isEmpty || post.media.isEmpty {
@@ -349,7 +360,9 @@ struct FollowingCard: View {
             }
             VStack(alignment: .leading, spacing: Space.s2) {
                 if let title = post.title { Text(title).font(Typeface.headline).foregroundStyle(theme.textPrimary.color) }
-                if !post.body.isEmpty {
+                if post.isArticle {
+                    ArticleFeedSummary(post: post)
+                } else if !post.body.isEmpty {
                     Text(post.body).font(Typeface.body).foregroundStyle(theme.textPrimary.color).lineLimit(10)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -539,5 +552,20 @@ extension View {
         #else
         self
         #endif
+    }
+}
+
+private struct ArticleFeedSummary: View {
+    let post: SocialPost
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Space.s1) {
+            if let subtitle = post.articleSubtitle, !subtitle.isEmpty {
+                Text(subtitle).font(Typeface.caption).lineLimit(3)
+            }
+            Label("\(post.readingMinutes) min read", systemImage: "book")
+                .font(Typeface.micro)
+        }
+        .foregroundStyle(Theme.current.textSecondary.color)
     }
 }

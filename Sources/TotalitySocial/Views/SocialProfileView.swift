@@ -351,6 +351,9 @@ struct SocialProfileView: View {
             }
             .frame(maxWidth: .infinity, alignment: isMe ? .leading : .center)
             .padding(.top, Space.s1)
+            if !isMe {
+                ArticleSubscribeButton(model: model, handle: profile.username)
+            }
         }
     }
 
@@ -436,11 +439,15 @@ struct SocialProfileView: View {
     /// Opens your chat with them in Messages, when their "Who can message me" lets you.
     @ViewBuilder
     private func messageButton(_ profile: SocialProfile) -> some View {
-        if let onMessage = model.onMessage, profile.canMessage {
-            HeaderPill("Message", systemImage: "bubble.left", iconOnly: false) { onMessage(profile.username) }
-        }
-        if let maker = model.contactMaker {
-            AddToContactsButton(maker: maker, username: profile.username, displayName: profile.displayName)
+        if profile.canMessage && model.onMessage != nil || model.contactMaker != nil {
+            HStack(spacing: Space.s2) {
+                if let onMessage = model.onMessage, profile.canMessage {
+                    HeaderPill("Message", systemImage: "bubble.left", iconOnly: false) { onMessage(profile.username) }
+                }
+                if let maker = model.contactMaker {
+                    AddToContactsButton(maker: maker, username: profile.username, displayName: profile.displayName)
+                }
+            }
         }
     }
 

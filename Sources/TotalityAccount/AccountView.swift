@@ -5,11 +5,13 @@ import TotalityUI
 /// There is no email.
 public struct AccountView: View {
     private let model: AccountModel
+    private let activity: AccountActivity?
     private let onClose: () -> Void
     @State private var creating = false
 
-    public init(model: AccountModel, onClose: @escaping () -> Void) {
+    public init(model: AccountModel, activity: AccountActivity? = nil, onClose: @escaping () -> Void) {
         self.model = model
+        self.activity = activity
         self.onClose = onClose
     }
 
@@ -29,7 +31,7 @@ public struct AccountView: View {
                         }
                 }
                 #else
-                form.frame(maxHeight: .infinity, alignment: .top)
+                ScrollView { form }
                 #endif
             }
             .background(theme.bg.color)
@@ -76,7 +78,7 @@ public struct AccountView: View {
             }
             SignInForm(model: model, creating: $creating)
         case .signedIn:
-            AccountPage(model: model)
+            AccountPage(model: model, activity: activity)
         }
     }
 }

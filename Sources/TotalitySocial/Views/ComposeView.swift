@@ -116,6 +116,16 @@ struct ComposeView: View {
             .fileImporter(isPresented: $importingAudio, allowedContentTypes: [.audio]) { result in
                 if case .success(let url) = result { Task { await capture.pick(url) } }
             }
+            .toolbar {
+                if let write = model.onWriteArticle {
+                    ToolbarItem(placement: .secondaryAction) {
+                        Button("Write an article", systemImage: "doc.text") {
+                            onClose()
+                            write()
+                        }
+                    }
+                }
+            }
             .photoChooser(isPresented: $choosingPhotos, limit: MediaLimits.photos - photos.count) { await addPhotos($0) }
             .task { await takeDraft() }
         }

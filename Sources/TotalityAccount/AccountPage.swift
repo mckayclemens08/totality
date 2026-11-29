@@ -9,6 +9,7 @@ import TotalityUI
 /// The signed-in Account page: a way to the public profile, then the settings in groups.
 struct AccountPage: View {
     let model: AccountModel
+    let activity: AccountActivity?
 
     var body: some View {
         let theme = Theme.current
@@ -20,6 +21,11 @@ struct AccountPage: View {
 
             NavigationLink { ProfileScreen(model: model) } label: { ProfileCard(model: model) }
                 .buttonStyle(SoftPress())
+
+            if let activity {
+                AccountActivityCard(activity: activity, metric: .reading)
+                AccountActivityCard(activity: activity, metric: .music)
+            }
 
             SettingsGroup("Look") {
                 NavigationLink { ThemePickerView() } label: {

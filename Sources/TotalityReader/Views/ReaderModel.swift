@@ -170,6 +170,29 @@ public final class ReaderModel {
         }
     }
 
+    public var requestedArticleEditor: UUID?
+
+    public func openNewArticle() async -> Bool {
+        guard let item = await newNote() else { return false }
+        do {
+            try await saveArticleDraft(item.id, draft: ArticleDraft())
+            requestedArticleEditor = item.id
+            requestedItem = item.id
+            return true
+        } catch {
+            notice = "The article draft couldn’t be created."
+            return false
+        }
+    }
+
+    public var publishArticle: ((ArticleSubmission) async throws -> UUID)?
+    public var unpublishArticle: ((UUID, ArticleAudience) async throws -> Void)?
+
+    public func saveArticleDraft(_ id: UUID, draft: ArticleDraft?) async throws {
+        try await vault.updateArticle(id, draft: draft)
+        await load()
+    }
+
     public func newNote(in folder: UUID? = nil) async -> ReaderItem? {
         do {
             let item = try await vault.createNote(folder: folder)

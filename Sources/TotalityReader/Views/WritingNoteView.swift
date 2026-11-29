@@ -1,4 +1,5 @@
 import SwiftUI
+import TotalityCore
 import TotalityUI
 #if canImport(UIKit)
 import UIKit
@@ -48,6 +49,8 @@ struct NoteEditor: View {
     @State private var showsCommands = false
     @State private var showsVersions = false
     @State private var showsExport = false
+    @State private var showsArticle = false
+    @State private var articleDraft: ArticleDraft?
     /// The title a followed link named when no doc has it, while the person decides whether to make it.
     @State private var missingLink: String?
     @AppStorage("reader.writing.focus") private var focus = false
@@ -182,6 +185,16 @@ struct NoteEditor: View {
 
     private func sheets(_ view: some View) -> some View {
         view
+        .sheet(isPresented: $showsArticle) {
+            ArticlePublishingView(
+                title: title, markdown: editor.text, draft: articleDraft ?? ArticleDraft(),
+                save: { draft in
+                    try await model.saveArticleDraft(item.id, draft: draft)
+                    articleDraft = draft
+                },
+                publish: model.publishArticle, unpublish: model.unpublishArticle
+            )
+        }
         .sheet(isPresented: $showsSettings) {
             WritingSettingsSheet(
                 settings: settings,
@@ -300,6 +313,13 @@ struct NoteEditor: View {
             else { return }
             Task { await reload() }
         }
+        .onChange(of: saved != nil) {
+            if saved != nil && model.requestedArticleEditor == item.id {
+                model.requestedArticleEditor = nil
+                articleDraft = item.article
+                showsArticle = true
+            }
+        }
         .task(id: draft) {
             try? await Task.sleep(for: Self.savePause)
             guard !Task.isCancelled else { return }
@@ -323,6 +343,24 @@ struct NoteEditor: View {
     private var writing: some View {
         let theme = Theme.current
         return VStack(alignment: .leading, spacing: Space.s2) {
+            if saved != nil, model.publishArticle != nil {
+                HStack(spacing: Space.s3) {
+                    Button("Writing") { editor.focus() }
+                        .buttonStyle(.bordered)
+                    Button("Article") {
+                        Task {
+                            await editor.flush()
+                            await save()
+                            if articleDraft == nil { articleDraft = item.article }
+                            showsArticle = true
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                    Spacer()
+                }
+                .padding(.horizontal, Space.s4)
+                .padding(.top, Space.s2)
+            }
             TextField("Title", text: $title)
                 .font(Typeface.title)
                 .textFieldStyle(.plain)

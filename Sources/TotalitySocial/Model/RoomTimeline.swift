@@ -8,6 +8,7 @@ public enum RoomMessage: Equatable, Sendable {
     /// server can't tell a Friends room from a Close-friends one.
     case timeline(Audience)
     case post(id: UUID, title: String?, body: String, tags: [String], date: Date, media: [PostMedia] = [])
+    case article(id: UUID, title: String, subtitle: String, body: String, tags: [String], media: [PostMedia])
     /// A Friends or Close-friends story. Its file, if any, is sealed and on the story shelf, which deletes it
     /// after a day; every device stops showing the story after 24 hours. `.delete` takes one down early.
     case story(id: UUID, kind: SocialStory.Kind, text: String, background: StoryBackground?, media: [PostMedia])
@@ -25,6 +26,7 @@ public enum RoomMessage: Equatable, Sendable {
         var post: UUID?
         var parent: UUID?
         var title: String?
+        var subtitle: String?
         var body: String?
         var tags: [String]?
         var date: Double?
@@ -41,6 +43,8 @@ public enum RoomMessage: Equatable, Sendable {
         case .timeline(let audience): w = Wire(type: "timeline", audience: audience.rawValue)
         case .post(let id, let title, let body, let tags, let date, let media):
             w = Wire(type: "post", id: id, title: title, body: body, tags: tags, date: date.timeIntervalSince1970, media: media.isEmpty ? nil : media)
+        case .article(let id, let title, let subtitle, let body, let tags, let media):
+            w = Wire(type: "article", id: id, title: title, subtitle: subtitle, body: body, tags: tags, media: media)
         case .story(let id, let kind, let text, let background, let media):
             w = Wire(type: "story", id: id, body: text, kind: kind.rawValue, background: background?.rawValue, media: media.isEmpty ? nil : media)
         case .delete(let post): w = Wire(type: "delete", post: post)
@@ -69,6 +73,15 @@ public enum RoomMessage: Equatable, Sendable {
             let tags = (w.tags ?? []).filter { $0.range(of: "^[a-z0-9_]{1,30}$", options: .regularExpression) != nil }
             self = .post(id: id, title: (w.title?.isEmpty ?? true) ? nil : w.title, body: body, tags: Array(tags.prefix(PostTags.limit)),
                          date: Date(timeIntervalSince1970: date), media: media)
+        case "article":
+            guard let id = w.id, let title = w.title, let body = w.body, let subtitle = w.subtitle,
+                  !title.isEmpty, title.count <= 150, subtitle.count <= 280,
+                  !body.isEmpty, body.utf8.count <= 32_000 else { return nil }
+            let media = w.media ?? []
+            guard media.count <= 1, media.allSatisfy({ $0.kind == .photo }),
+                  MediaLimits.problem(media, encrypted: true) == nil else { return nil }
+            let tags = (w.tags ?? []).filter { $0.wholeMatch(of: /[a-z0-9_]{1,30}/) != nil }
+            self = .article(id: id, title: title, subtitle: subtitle, body: body, tags: Array(tags.prefix(10)), media: media)
         case "story":
             let media = w.media ?? []
             guard let id = w.id, let kind = w.kind.flatMap(SocialStory.Kind.init(rawValue:)) else { return nil }
@@ -147,6 +160,24 @@ public struct RoomTimeline: Equatable, Sendable {
                     // The server's time, not the one written in the post, so an author can't backdate.
                     posts[id] = SocialPost(id: id, author: sender, audience: audience, title: title, body: body, tags: tags, date: date, room: room, media: media)
                     order.append(id)
+                case .article(let id, let title, let subtitle, let body, let tags, let media):
+                    guard isOwner, let audience, !deleted.contains(id), stories[id] == nil else { continue }
+                    if var post = posts[id] {
+                        guard post.isArticle else { continue }
+                        post.title = title
+                        post.articleSubtitle = subtitle
+                        post.body = body
+                        post.tags = tags
+                        post.media = media
+                        post.edited = true
+                        posts[id] = post
+                    } else {
+                        var post = SocialPost(id: id, author: sender, audience: audience, title: title, body: body,
+                                              tags: tags, date: date, room: room, media: media)
+                        post.articleSubtitle = subtitle
+                        posts[id] = post
+                        order.append(id)
+                    }
                 case .story(let id, let kind, let text, let background, let media):
                     guard isOwner, let audience, stories[id] == nil, posts[id] == nil, !deleted.contains(id) else { continue }
                     // The server's time, so a story can't be made to last longer than its day.
@@ -297,6 +328,20 @@ public final class PrivatePosts {
     }
 
     /// A story into your room for the audience. Its file is already sealed, with its key in `media`.
+    func publishArticle(_ audience: Audience, title: String, subtitle: String, body: String,
+                        tags: [String], media: [PostMedia], replacing: UUID?) async throws -> UUID {
+        let room = try await ownRoom(audience)
+        let id = replacing ?? UUID()
+        let message = RoomMessage.article(id: id, title: title, subtitle: subtitle, body: body, tags: tags, media: media)
+        try await rooms.post(message.encoded, to: room)
+        return id
+    }
+
+    func unpublishArticle(_ id: UUID, audience: Audience) async throws {
+        let room = try await ownRoom(audience)
+        try await rooms.post(RoomMessage.delete(post: id).encoded, to: room)
+    }
+
     public func publishStory(_ audience: Audience, kind: SocialStory.Kind, text: String, background: StoryBackground?,
                              media: [PostMedia]) async throws -> UUID {
         let room = try await ownRoom(audience)
