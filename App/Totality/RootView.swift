@@ -203,7 +203,7 @@ struct RootView: View {
         .task(id: VoiceWatchKey(service: voiceService.map(ObjectIdentifier.init), rooms: Set(voiceChats.map(\.id)))) {
             await voiceCalls.watch(voiceService, chats: voiceChats)
         }
-        .modifier(VoiceCallPresentation(calls: voiceCalls, showingCalls: open == .calls))
+        .modifier(VoiceCallPresentation(calls: voiceCalls, people: messages.people, showingCalls: open == .calls))
         #endif
         // Every minute while Totality is in front, the modules fetch what's new, so opening one never waits.
         .task(id: scenePhase) {
@@ -677,7 +677,7 @@ struct RootView: View {
                 .task(id: ObjectIdentifier(mail.current)) { mail.current.people = registry?.people }
         #if os(iOS) && canImport(MatrixRustSDK) && canImport(WebRTC)
         case .calls:
-            VoiceCallsHome(calls: voiceCalls, chats: voiceChats, ready: voiceService != nil) { open = nil }
+            VoiceCallsHome(calls: voiceCalls, people: messages.people, chats: voiceChats, ready: voiceService != nil) { open = nil }
         #endif
         case .messages:
             MessagesHomeView(model: messages, onClose: { open = nil }, onOpenAccount: { showingAccount = true })
@@ -814,7 +814,7 @@ struct RootView: View {
             return AnyView(WeatherHomeTile(model: weather, size: size) { bringUp(.weather) })
         #if os(iOS) && canImport(MatrixRustSDK) && canImport(WebRTC)
         case .calls:
-            return AnyView(VoiceCallsTile(calls: voiceCalls, chats: voiceChats, ready: voiceService != nil, size: size))
+            return AnyView(VoiceCallsTile(calls: voiceCalls, people: messages.people, chats: voiceChats, ready: voiceService != nil, size: size))
         #endif
         case .contacts:
             guard let contacts, contacts.phase == .ready else { return nil }

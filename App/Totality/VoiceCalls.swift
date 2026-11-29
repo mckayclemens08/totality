@@ -398,6 +398,7 @@ private final class VoiceTimelineListener: TimelineListener {
 
 struct VoiceCallsTile: View {
     let calls: VoiceCalls
+    let people: MessagesPeople
     let chats: [ChatSummary]
     let ready: Bool
     let size: TileSize
@@ -425,7 +426,7 @@ struct VoiceCallsTile: View {
     private func callerRow(_ chat: ChatSummary, detail: String?, icon: String) -> some View {
         let theme = Theme.current
         return HStack(spacing: Space.s2) {
-            PersonFace(photo: nil, name: chat.title, diameter: Space.s6)
+            PersonFace(photo: chat.otherPerson.flatMap { people.profile(ofMatrixID: $0)?.photo }, name: chat.title, diameter: Space.s6)
             VStack(alignment: .leading, spacing: Space.s1 / 2) {
                 Text(chat.title).font(Typeface.tileRow.weight(.semibold))
                     .foregroundStyle(theme.textPrimary.color).lineLimit(1)
@@ -448,6 +449,7 @@ struct VoiceCallsTile: View {
 
 struct VoiceCallsHome: View {
     let calls: VoiceCalls
+    let people: MessagesPeople
     let chats: [ChatSummary]
     let ready: Bool
     let close: () -> Void
@@ -481,7 +483,7 @@ struct VoiceCallsHome: View {
                 } else {
                     ForEach(chats) { chat in
                         HStack(spacing: Space.s3) {
-                            PersonFace(photo: nil, name: chat.title, diameter: Space.s7)
+                            PersonFace(photo: chat.otherPerson.flatMap { people.profile(ofMatrixID: $0)?.photo }, name: chat.title, diameter: Space.s7)
                             Text(chat.title).font(Typeface.headline).lineLimit(2)
                             Spacer(minLength: 0)
                             HeaderPill("Call \(chat.title)", systemImage: "phone", iconOnly: true) {
@@ -503,12 +505,13 @@ struct VoiceCallsHome: View {
 
 struct VoiceCallPresentation: ViewModifier {
     let calls: VoiceCalls
+    let people: MessagesPeople
     let showingCalls: Bool
 
     func body(content: Content) -> some View {
         content
             .sheet(isPresented: Binding(get: { calls.call != nil }, set: { _ in })) {
-                VoiceCallSheet(calls: calls)
+                VoiceCallSheet(calls: calls, people: people)
                     .presentationBackground(Theme.current.bg.color)
             }
             .alert("Voice call", isPresented: Binding(
@@ -524,13 +527,14 @@ struct VoiceCallPresentation: ViewModifier {
 
 private struct VoiceCallSheet: View {
     let calls: VoiceCalls
+    let people: MessagesPeople
 
     var body: some View {
         let theme = Theme.current
         if let call = calls.call {
             ScrollView {
                 VStack(spacing: Space.s5) {
-                    PersonFace(photo: nil, name: call.chat.title, diameter: Space.s8 * 2)
+                    PersonFace(photo: call.chat.otherPerson.flatMap { people.profile(ofMatrixID: $0)?.photo }, name: call.chat.title, diameter: Space.s8 * 2)
                         .accessibilityHidden(true)
                     VStack(spacing: Space.s2) {
                         Text(call.chat.title)
@@ -540,6 +544,9 @@ private struct VoiceCallSheet: View {
                         Label(call.phase.rawValue, systemImage: call.phase == .connected ? "waveform" : "phone")
                             .font(Typeface.callout)
                             .foregroundStyle(theme.textSecondary.color)
+                    }
+                    if call.phase == .connecting {
+                        ProgressView().tint(theme.accent.color).accessibilityHidden(true)
                     }
                     if let notice = calls.notice { Text(notice).font(Typeface.callout) }
                     if call.phase == .connected {
