@@ -110,14 +110,19 @@ public final class ClockModel {
     }
 
     public func removeCity(_ id: UUID) async {
-        items.remove(id, at: now)
+        // A removal only counts if it's later than the city's last change, so it never ties with it.
+        let changed = items.cities.first { $0.id == id }?.updatedAt ?? now
+        items.remove(id, at: max(now, changed.addingTimeInterval(0.001)))
         await keepItems()
     }
 
     public func moveCities(from source: IndexSet, to destination: Int) async {
         var cities = items.shownCities
         cities.move(fromOffsets: source, toOffset: destination)
-        let stamp = now
+        // Saving merges with the stored copy, later wins. A move in the same instant as the last edit
+        // would tie and could lose, so the move's stamp is always after every city it reorders.
+        let latest = items.cities.map(\.updatedAt).max() ?? now
+        let stamp = max(now, latest.addingTimeInterval(0.001))
         for (index, city) in cities.enumerated() {
             guard let at = items.cities.firstIndex(where: { $0.id == city.id }) else { continue }
             items.cities[at].order = Double(index + 1)
