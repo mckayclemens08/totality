@@ -45,7 +45,7 @@ struct ReaderItemView: View {
         }
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(Theme.current.bg.color, for: .navigationBar)
+        .toolbarBackground(.ultraThinMaterial, for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
         #endif
         .task(id: item.id) {
@@ -194,7 +194,7 @@ private struct FileReader: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(theme.bg.color)
+        .background(Backdrop())
         .navigationTitle(item.displayTitle)
         .toolbar {
             if chapters.count > 1 {
@@ -408,7 +408,7 @@ private struct PDFReader: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(theme.bg.color)
+        .background(Backdrop())
         .navigationTitle(item.displayTitle)
         .task { await open() }
         // The file may still be loading when this first runs, so it runs again once the data is here.
@@ -489,10 +489,10 @@ struct PDFFollow {
     let onScroll: () -> Void
 }
 
-/// PDF pages retain their own colors, including in Graphite.
+/// PDF pages keep their own colours, including in dark mode.
 var pdfHighlightTheme: Theme {
     let theme = Theme.current
-    return theme == .graphite ? .light : theme
+    return theme == .dark ? .light : theme
 }
 
 /// A PDF's links are the file's own, so they pass the same check as a doc's before anything opens.

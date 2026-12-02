@@ -72,7 +72,7 @@ struct AlarmEditor: View {
                 }
                 .padding(Space.s4)
             }
-            .background(theme.bg.color)
+            .background(Backdrop())
             .navigationTitle(isNew ? "New alarm" : "Edit alarm")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
@@ -153,7 +153,7 @@ struct SoundPicker: View {
             }
             .padding(Space.s4)
         }
-        .background(theme.bg.color)
+        .background(Backdrop())
         .navigationTitle("Sound")
         .fileImporter(isPresented: $importing, allowedContentTypes: [.audio]) { result in
             guard case .success(let url) = result else { return }
@@ -255,7 +255,7 @@ struct BedtimeSheet: View {
                 }
                 .padding(Space.s4)
             }
-            .background(theme.bg.color)
+            .background(Backdrop())
             .navigationTitle("Bedtime")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)

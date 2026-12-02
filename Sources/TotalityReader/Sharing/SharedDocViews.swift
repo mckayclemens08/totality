@@ -137,7 +137,7 @@ struct SharedDocsView: View {
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
-        .background(theme.bg.color)
+        .background(Backdrop())
         .navigationTitle("Shared")
         .refreshable { await shared.refresh() }
         .task { await shared.refresh() }
@@ -198,7 +198,7 @@ struct SharedSheetFrame<Content: View>: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.s3) { content }.padding(Space.s4)
             }
-            .background(theme.bg.color)
+            .background(Backdrop())
             .navigationTitle(title)
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)

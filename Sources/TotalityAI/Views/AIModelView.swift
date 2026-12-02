@@ -50,7 +50,7 @@ public struct AIModelView: View {
                 }
                 .padding(Space.s4)
             }
-            .background(theme.bg.color)
+            .background(Backdrop())
             .navigationTitle("Model and privacy")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)

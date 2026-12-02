@@ -33,11 +33,11 @@ struct MailComposeView: View {
         let theme = Theme.current
         NavigationStack {
             content
-                .background(theme.bg.color)
+                .background(Backdrop())
                 .navigationTitle(title)
                 #if os(iOS)
                 .navigationBarTitleDisplayMode(.inline)
-                .toolbarBackground(theme.bg.color, for: .navigationBar)
+                .toolbarBackground(.ultraThinMaterial, for: .navigationBar)
                 #endif
                 .toolbar { toolbar }
         }

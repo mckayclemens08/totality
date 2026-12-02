@@ -18,7 +18,7 @@ private struct SheetFrame<Content: View>: View {
                 VStack(alignment: .leading, spacing: Space.s4) { content }
                     .padding(Space.s4)
             }
-            .background(theme.bg.color)
+            .background(Backdrop())
             .navigationTitle(title)
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
@@ -463,7 +463,7 @@ struct MoveSheet: View {
                 .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
                 .padding(Space.s4)
             }
-            .background(theme.bg.color)
+            .background(Backdrop())
             .navigationTitle(ids.count == 1 ? "Move 1 task" : "Move \(ids.count) tasks")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)

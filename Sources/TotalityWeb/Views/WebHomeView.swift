@@ -43,7 +43,7 @@ public struct WebHomeView: View {
             if finding { findBar }
             controls
         }
-        .background(theme.bg.color)
+        .background(Backdrop())
         .background(shortcuts)
         .overlay(alignment: .bottom) { noticeBar }
         .task(id: model.notice) {
@@ -209,7 +209,7 @@ public struct WebHomeView: View {
                 }
             }
         }
-        .background(theme.bg.color)
+        .background(Backdrop())
     }
 
     private var currentAskContext: AIAskContext {

@@ -76,7 +76,7 @@ public struct ShareToChatSheet: View {
             }
             .padding(Space.s4)
         }
-        .background(theme.bg.color.ignoresSafeArea())
+        .background(Backdrop().ignoresSafeArea())
         .task { postable = await model.postableChannels() }
     }
 

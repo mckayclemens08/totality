@@ -70,7 +70,7 @@ struct ScheduleSheet: View {
                 }
                 .padding(Space.s4)
             }
-            .background(theme.bg.color)
+            .background(Backdrop())
             .navigationTitle(target.kind == .when ? "When" : "Deadline")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)

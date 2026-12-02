@@ -67,7 +67,7 @@ struct ListScreen: View {
                 Color.clear.onAppear(perform: onBack)
             }
         }
-        .background(theme.bg.color)
+        .background(Backdrop())
         .edgeSwipeBack(onBack)
         .sheet(item: $adding) { target in
             QuickAddView(model: model, bucket: .anytime, list: target.list, heading: target.heading) { adding = nil }

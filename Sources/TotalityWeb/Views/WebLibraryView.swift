@@ -69,7 +69,7 @@ struct WebLibraryView: View {
                         }
                     }
                 }
-                .listRowBackground(Theme.current.bg.color)
+                .listRowBackground(Backdrop())
                 .listRowSeparator(.hidden)
             }
             .listStyle(.plain)
@@ -104,7 +104,7 @@ struct WebLibraryView: View {
                     let shown = visits
                     for row in rows { model.forget(shown[row]) }
                 }
-                .listRowBackground(theme.bg.color)
+                .listRowBackground(Backdrop())
                 .listRowSeparator(.hidden)
             }
             .listStyle(.plain)

@@ -80,7 +80,7 @@ public struct ProfileBackgroundEditor: View {
             .disabled(working || checkingKey)
             .padding(Space.s4)
         }
-        .background(theme.bg.color.ignoresSafeArea())
+        .background(Backdrop().ignoresSafeArea())
         .foregroundStyle(theme.textPrimary.color)
         .interactiveDismissDisabled(working)
         .task {

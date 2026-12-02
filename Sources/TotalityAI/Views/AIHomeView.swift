@@ -61,7 +61,7 @@ public struct AIHomeView: View {
                 }
                 composerBar
             }
-            .background { theme.bg.color.ignoresSafeArea() }
+            .background { Backdrop().ignoresSafeArea() }
             .navigationBarBackButtonHidden(true)
             .sheet(isPresented: $showingAccess) {
                 AIAccessView(model: model) { showingAccess = false }
@@ -455,7 +455,7 @@ public struct AIHomeView: View {
         }
         .padding(.horizontal, Space.s4)
         .padding(.vertical, Space.s3)
-        .background(theme.bg.color)
+        .background(Backdrop())
     }
 
     private func sendPrompt() {

@@ -77,7 +77,7 @@ struct ReadingTypographySheet: View {
         .tint(theme.accent.color)
         .padding(Space.s5)
         .frame(minWidth: Space.s8 * 4, idealWidth: Space.s8 * 6)
-        .background(theme.bg.color)
+        .background(Backdrop())
     }
 
     private func setting(_ name: String, value: Binding<Double>, range: ClosedRange<Double>, display: String) -> some View {

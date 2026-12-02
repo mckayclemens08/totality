@@ -55,7 +55,7 @@ struct ContactCardView: View {
                     ContactsMessage(systemImage: "person.crop.circle.badge.questionmark", title: "This card is gone", detail: "It may have been deleted on another device.")
                 }
             }
-            .background(theme.bg.color)
+            .background(Backdrop())
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif

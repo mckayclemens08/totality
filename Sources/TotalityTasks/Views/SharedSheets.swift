@@ -23,7 +23,7 @@ private struct SharedSheetFrame<Content: View>: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.s3) { content }.padding(Space.s4)
             }
-            .background(theme.bg.color)
+            .background(Backdrop())
             .navigationTitle(title)
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)

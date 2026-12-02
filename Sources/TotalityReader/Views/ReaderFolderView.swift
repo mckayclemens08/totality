@@ -49,7 +49,7 @@ struct ReaderFolderView: View {
                 if isTop { header } else { importFeedback.padding(.horizontal, Space.s4) }
             }
             .addButton("Add to the Reader") { adding = true }
-            .background(theme.bg.color)
+            .background(Backdrop())
             .navigationTitle(title)
             .toolbar { toolbar }
             #if os(iOS)
@@ -185,7 +185,7 @@ struct ReaderFolderView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.vertical, Space.s2)
-            .background(theme.bg.color)
+            .background(Backdrop())
             .sheet(isPresented: $showsImportDetails) { importDetails }
         }
     }
@@ -214,7 +214,7 @@ struct ReaderFolderView: View {
         .foregroundStyle(theme.textPrimary.color)
         .padding(Space.s4)
         .frame(minWidth: Space.s8 * 4, idealWidth: Space.s8 * 7, idealHeight: Space.s8 * 6)
-        .background(theme.bg.color)
+        .background(Backdrop())
     }
 
     private var cleanedName: String {
@@ -304,7 +304,7 @@ struct ReaderFolderView: View {
         }
         .padding(.horizontal, Space.s4)
         .padding(.top, Space.s2)
-        .background(theme.bg.color)
+        .background(Backdrop())
     }
 
     private func createDoc() {
@@ -822,7 +822,7 @@ private struct ReaderMoveSheet: View {
             }
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
-            .background(theme.bg.color)
+            .background(Backdrop())
             .navigationTitle("Move \(entry.displayTitle)")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {

@@ -28,7 +28,7 @@ enum MailHTML {
         // Mail brings its own colours (Gmail writes black text into plain messages), and they can't be
         // trusted on a dark page. In a dark theme the message sits on a light card with dark text, which
         // stays readable whatever the sender set; otherwise it follows the theme.
-        let dark = ThemeStore.shared.choice.isDark
+        let dark = ThemeStore.shared.isDark
         let theme = dark ? Theme.light : Theme.current
         let card = dark ? "html{border-radius:12px}body{padding:12px}" : ""
         return """

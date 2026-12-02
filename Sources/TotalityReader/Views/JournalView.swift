@@ -101,12 +101,12 @@ struct JournalView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .background(theme.bg.color)
+        .background(Backdrop())
         // Outside the scrolling page, so it rides above the keyboard instead of hiding under it.
         .safeAreaInset(edge: .bottom) {
             if today != nil, place.isToday {
                 WritingFormatBar(controller: editor)
-                    .background(theme.bg.color)
+                    .background(Backdrop())
             }
         }
         .navigationTitle("Journal")
@@ -205,7 +205,7 @@ struct JournalView: View {
             .padding(.horizontal, Space.s4)
             .padding(.top, Space.s2)
         }
-        .background(Theme.current.bg.color)
+        .background(Backdrop())
     }
 
     private var searchPage: some View {
@@ -215,7 +215,7 @@ struct JournalView: View {
         return JournalSearchPage(query: $query, hits: hits, today: todayDay) { day in
             withMotion(Motion.smooth) { place.open(day, today: todayDay) }
         }
-        .background(Theme.current.bg.color)
+        .background(Backdrop())
     }
 
     private func entry(on day: String) -> ReaderItem? {
@@ -299,7 +299,7 @@ struct JournalHeader: View {
         .padding(.horizontal, Space.s4)
         .padding(.top, Space.s2)
         .padding(.bottom, Space.s2)
-        .background(theme.bg.color)
+        .background(Backdrop())
     }
 }
 
@@ -566,7 +566,7 @@ struct JournalEditor: View {
                 WritingEditorView(controller: editor, webView: editor.webView)
                     .overlay {
                         if savedRevision == nil || editor.phase == .starting {
-                            ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity).background(theme.bg.color)
+                            ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity).background(Backdrop())
                         }
                     }
                 if showsBar { WritingFormatBar(controller: editor) }
@@ -669,7 +669,7 @@ private struct JournalNoteSheet: View {
                 onDayEnd: { dismiss() }
             )
                 .padding(Space.s4)
-                .background(Theme.current.bg.color)
+                .background(Backdrop())
                 .navigationTitle(draft.journal?.about.map { "Note on \(JournalClock.short($0))" } ?? "Note")
                 #if os(iOS)
                 .navigationBarTitleDisplayMode(.inline)
@@ -718,7 +718,7 @@ private struct JournalMonthSheet: View {
                 Spacer()
             }
             .padding(Space.s4)
-            .background(theme.bg.color)
+            .background(Backdrop())
             .navigationTitle("Your journal")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)

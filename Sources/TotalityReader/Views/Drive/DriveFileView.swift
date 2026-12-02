@@ -53,7 +53,7 @@ struct DriveFileView: View {
                 }
             }
         }
-        .background(theme.bg.color)
+        .background(Backdrop())
         .safeAreaInset(edge: .top, spacing: 0) {
             Label(DriveModel.label, systemImage: "lock.open")
                 .font(Typeface.caption)
@@ -61,7 +61,7 @@ struct DriveFileView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, Space.s4)
                 .padding(.vertical, Space.s1)
-                .background(theme.bg.color)
+                .background(Backdrop())
         }
         .toolbar {
             if case .ready(_, let file) = phase {
@@ -203,7 +203,7 @@ private struct DriveTextEditor: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(theme.bg.color)
+            .background(Backdrop())
             .safeAreaInset(edge: .top, spacing: 0) {
                 Label("Saves to Google Drive as a new version. \(DriveModel.label).", systemImage: "lock.open")
                     .font(Typeface.caption)

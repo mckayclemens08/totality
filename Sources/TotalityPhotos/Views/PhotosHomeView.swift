@@ -58,7 +58,7 @@ public struct PhotosHomeView: View {
         NavigationStack(path: $path) {
             content
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(theme.bg.color)
+                .background(Backdrop())
                 .edgeSwipeBack(onClose)
                 .overlay(alignment: .bottomTrailing) {
                     if model.phase == .ready && !isLibraryEmpty {
@@ -161,7 +161,7 @@ public struct PhotosHomeView: View {
         }
         .padding(.horizontal, Space.s4)
         .padding(.top, Space.s2)
-        .background(Theme.current.bg.color)
+        .background(Backdrop())
     }
 
     /// The accent + opens Apple's picker; while photos are adding it shows that instead.

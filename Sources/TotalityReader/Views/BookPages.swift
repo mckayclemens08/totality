@@ -472,7 +472,7 @@ struct BookPagesReader: View {
                         if controller.phase == .starting {
                             ProgressView()
                                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                                .background(theme.bg.color)
+                                .background(Backdrop())
                         } else if controller.textLength == 0, controller.chapters.count == 1 {
                             ReaderMessage(
                                 systemImage: "doc.text.magnifyingglass", title: "Nothing to read here",
@@ -480,7 +480,7 @@ struct BookPagesReader: View {
                                     ? "This page is built by scripts, which the Reader doesn't run, so there's nothing to show. Plain text in the menu shows any words the file holds."
                                     : "This file has no words in it."
                             )
-                            .background(theme.bg.color)
+                            .background(Backdrop())
                         }
                     }
                     .overlay(alignment: .bottom) {
@@ -504,7 +504,7 @@ struct BookPagesReader: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(theme.bg.color)
+        .background(Backdrop())
         .navigationTitle(item.displayTitle)
         .toolbar {
             if controller.chapters.count > 1 {
@@ -660,6 +660,6 @@ struct BookPagesReader: View {
         }
         .padding(.horizontal, Space.s4)
         .padding(.vertical, Space.s2)
-        .background(theme.bg.color)
+        .background(Backdrop())
     }
 }

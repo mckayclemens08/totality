@@ -156,7 +156,7 @@ struct ExportSheet: View {
                 }
             }
             .scrollContentBackground(.hidden)
-            .background(theme.bg.color)
+            .background(Backdrop())
             .navigationTitle("Export")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)

@@ -103,7 +103,7 @@ struct VoicePickerSheet: View {
                 }
             }
             .padding(.top, Space.s3)
-            .background(theme.bg.color)
+            .background(Backdrop())
             .navigationTitle("Voices")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)

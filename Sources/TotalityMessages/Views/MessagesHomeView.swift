@@ -40,12 +40,12 @@ public struct MessagesHomeView: View {
         let theme = Theme.current
         NavigationStack {
             content
-                .background(theme.bg.color)
+                .background(Backdrop())
                 .edgeSwipeBack(onClose)
                 .navigationTitle("Messages")
                 #if os(iOS)
                 .navigationBarTitleDisplayMode(.inline)
-                .toolbarBackground(theme.bg.color, for: .navigationBar)
+                .toolbarBackground(.ultraThinMaterial, for: .navigationBar)
                 // Messages draws its own header (redesign, 2026-11-17).
                 .toolbar(.hidden, for: .navigationBar)
                 #endif
@@ -247,7 +247,7 @@ public struct MessagesHomeView: View {
         .padding(.horizontal, Space.s4)
         .padding(.top, Space.s2)
         .padding(.bottom, Space.s2)
-        .background(theme.bg.color)
+        .background(Backdrop())
     }
 
     private var settingsMenu: some View {
@@ -418,7 +418,7 @@ struct ChooseChatView: View {
                 }
                 .padding(Space.s4)
             }
-            .background(theme.bg.color)
+            .background(Backdrop())
             .navigationTitle("Send photo to")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
@@ -466,7 +466,7 @@ struct NewGroupView: View {
                 Spacer()
             }
             .padding(Space.s5)
-            .background(theme.bg.color)
+            .background(Backdrop())
             .navigationTitle("New group")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
@@ -532,7 +532,7 @@ struct BlockedView: View {
                 }
                 .padding(Space.s4)
             }
-            .background(theme.bg.color)
+            .background(Backdrop())
             .navigationTitle("Blocked people")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)

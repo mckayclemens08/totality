@@ -64,7 +64,7 @@ struct DriveFolderView: View {
 
     var body: some View {
         content
-            .background(theme.bg.color)
+            .background(Backdrop())
             .navigationTitle(location.name)
             .refreshable { await drive.refresh(location.folderID, account: location.account) }
             .task(id: needsConnecting || drive.signInUnreadable) {

@@ -90,8 +90,6 @@
 	<string>$(TOTALITY_SPOTIFY_CLIENT_ID)</string>
 	<key>TotalityGmailPushTopic</key>
 	<string>$(TOTALITY_GMAIL_PUSH_TOPIC)</string>
-	<key>UIUserInterfaceStyle</key>
-	<string>Light</string>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>audio</string>

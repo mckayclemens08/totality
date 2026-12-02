@@ -52,7 +52,7 @@ struct CitationPicker: View {
                                         .lineLimit(1)
                                 }
                             }
-                            .listRowBackground(theme.bg.color)
+                            .listRowBackground(Backdrop())
                         }
                         .listStyle(.plain)
                         .scrollContentBackground(.hidden)
@@ -60,7 +60,7 @@ struct CitationPicker: View {
                 }
             }
             .padding(.top, Space.s3)
-            .background(theme.bg.color)
+            .background(Backdrop())
             .navigationTitle("Cite")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
@@ -126,7 +126,7 @@ struct CrossReferencePicker: View {
                     .scrollContentBackground(.hidden)
                 }
             }
-            .background(theme.bg.color)
+            .background(Backdrop())
             .navigationTitle("Refer to")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)

@@ -50,7 +50,7 @@ struct ReaderTrashView: View {
                 .scrollContentBackground(.hidden)
             }
         }
-        .background(theme.bg.color)
+        .background(Backdrop())
         .navigationTitle("Recently Deleted")
         .toolbar {
             if !model.trash.isEmpty {

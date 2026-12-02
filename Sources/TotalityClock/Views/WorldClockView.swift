@@ -105,13 +105,13 @@ struct CityPicker: View {
                             Text(choice.region).font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
                         }
                     }
-                    .listRowBackground(theme.bg.color)
+                    .listRowBackground(Backdrop())
                 }
                 .listStyle(.plain)
                 .scrollContentBackground(.hidden)
             }
             .padding(.top, Space.s2)
-            .background(theme.bg.color)
+            .background(Backdrop())
             .navigationTitle("Add a city")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)

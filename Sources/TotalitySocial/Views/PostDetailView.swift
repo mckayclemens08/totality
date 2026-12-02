@@ -67,7 +67,7 @@ struct PostDetailView: View {
                     .task { await model.fetchPost(id) }
             }
         }
-        .background(theme.bg.color.ignoresSafeArea())
+        .background(Backdrop().ignoresSafeArea())
         // The post screen shows its own notice, so "Saved to the Reader." appears where it was asked for.
         .noticeBanner(Binding(get: { model.notice }, set: { model.notice = $0 }))
     }
@@ -164,7 +164,7 @@ struct PostDetailView: View {
             }
         }
         .padding(Space.s3)
-        .background(theme.bg.color)
+        .background(Backdrop())
     }
 
     private func loadComments(_ post: SocialPost) async {

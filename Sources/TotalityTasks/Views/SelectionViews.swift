@@ -49,7 +49,7 @@ struct SelectionHeader: View {
         .padding(.top, Space.s2)
         .padding(.bottom, Space.s3)
         .frame(maxWidth: .infinity)
-        .background(theme.bg.color)
+        .background(Backdrop())
     }
 }
 

@@ -61,7 +61,7 @@ struct ReportSheet: View {
             }
         }
         .padding(Space.s4)
-        .background(theme.bg.color.ignoresSafeArea())
+        .background(Backdrop().ignoresSafeArea())
     }
 }
 
@@ -106,7 +106,7 @@ struct PrivacySettingsView: View {
             }
             .padding(Space.s4)
         }
-        .background(theme.bg.color.ignoresSafeArea())
+        .background(Backdrop().ignoresSafeArea())
         .onAppear { draft = model.settings }
     }
 }
@@ -216,6 +216,6 @@ struct FollowRequestsView: View {
             }
         }
         .padding(Space.s4)
-        .background(theme.bg.color.ignoresSafeArea())
+        .background(Backdrop().ignoresSafeArea())
     }
 }

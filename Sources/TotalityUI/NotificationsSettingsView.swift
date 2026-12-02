@@ -73,7 +73,7 @@ public struct NotificationsSettingsView: View {
             .padding(Space.s4)
             .frame(maxWidth: .infinity, alignment: .topLeading)
         }
-        .background(theme.bg.color)
+        .background(Backdrop())
         .navigationTitle("Notifications")
         .task {
             permission = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus

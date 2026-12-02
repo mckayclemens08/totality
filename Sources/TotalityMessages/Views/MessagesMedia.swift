@@ -85,7 +85,7 @@ struct PhotoViewer: View {
         let theme = Theme.current
         NavigationStack {
             ZStack {
-                theme.bg.color.ignoresSafeArea()
+                Backdrop().ignoresSafeArea()
                 if let data {
                     OpenedImage(data: data).padding(Space.s3)
                 } else if failed {
@@ -191,7 +191,7 @@ struct OnceViewer: View {
                     .padding(.horizontal, Space.s4)
                     .padding(.bottom, Space.s3)
             }
-            .background(theme.bg.color)
+            .background(Backdrop())
             .navigationTitle(MessagesUsername.display(message.sender))
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
@@ -280,7 +280,7 @@ struct VideoViewer: View {
         let theme = Theme.current
         NavigationStack {
             ZStack {
-                theme.bg.color.ignoresSafeArea()
+                Backdrop().ignoresSafeArea()
                 if let player {
                     VideoPlayer(player: player)
                 } else if failed {

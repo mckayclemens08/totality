@@ -115,7 +115,7 @@ struct NoteEditor: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(theme.bg.color)
+        .background(Backdrop())
     }
 
     /// The link alert, the toolbar and the outline.
@@ -347,7 +347,7 @@ struct NoteEditor: View {
                     if saved == nil || editor.phase == .starting {
                         ProgressView()
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .background(theme.bg.color)
+                            .background(Backdrop())
                     }
                 }
         }
@@ -389,7 +389,7 @@ struct NoteEditor: View {
                             onDocLink: { showsDocLink = true }
                         )
                     }
-                    .background(theme.bg.color)
+                    .background(Backdrop())
                 }
             }
         }
@@ -570,7 +570,7 @@ struct WritingFormatBar: View {
                 .padding(.vertical, Space.s2)
             }
         }
-        .background(Theme.current.bg.color)
+        .background(Backdrop())
         .disabled(controller.phase != .ready)
     }
 

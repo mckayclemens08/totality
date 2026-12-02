@@ -1,3 +1,4 @@
+import CoreText
 import Observation
 import SwiftUI
 
@@ -48,104 +49,64 @@ public struct Theme: Sendable, Equatable {
 
     /// The palette of the theme chosen on this device. A view that reads it while drawing redraws when
     /// the choice changes.
-    public static var current: Theme { ThemeStore.shared.choice.palette }
+    public static var current: Theme { ThemeStore.shared.palette }
 
-    /// White and pale grey with a blue accent: the default.
+    /// Mono light: pale grey ground, white glass surfaces, near-black text, and a near-black accent
+    /// (buttons are black with white text). Redesign approved 2026-12-02; values in docs/design-tokens.md.
     public static let light = Theme(
-        bg: .init(0xE8EBEF), surface: .init(0xEDEFF2), surfaceSunken: .init(0xE2E5EA),
-        shadowLight: .init(0xFFFFFF, opacity: 0.9), shadowDark: .init(0xC3C9D3, opacity: 0.7),
-        textPrimary: .init(0x15181D), textSecondary: .init(0x555C68), textTertiary: .init(0x7D8592),
-        accent: .init(0x1F5FBF), accentOn: .init(0xFFFFFF), danger: .init(0xB3261E), success: .init(0x1E6F4C),
-        highlight: .init(0xD3E0F4), highlightStrong: .init(0xA9C5EE)
+        bg: .init(0xECECED), surface: .init(0xFAFAFA), surfaceSunken: .init(0xE2E2E4),
+        shadowLight: .init(0xFFFFFF, opacity: 0.95), shadowDark: .init(0x000000, opacity: 0.08),
+        textPrimary: .init(0x111111), textSecondary: .init(0x55555A), textTertiary: .init(0x6B6B70),
+        accent: .init(0x111111), accentOn: .init(0xFFFFFF), danger: .init(0xB3261E), success: .init(0x1E6F4C),
+        highlight: .init(0xDCDCDF), highlightStrong: .init(0xC6C6CB)
     )
 
-    public static let blush = Theme(
-        bg: .init(0xF2E6E6), surface: .init(0xF7ECEC), surfaceSunken: .init(0xEADCDC),
-        shadowLight: .init(0xFFFFFF, opacity: 0.9), shadowDark: .init(0xD6BEBE, opacity: 0.7),
-        textPrimary: .init(0x15181D), textSecondary: .init(0x6A5555), textTertiary: .init(0x8A7272),
-        accent: .init(0xA83636), accentOn: .init(0xFFFFFF), danger: .init(0xB3261E), success: .init(0x1E6F4C),
-        highlight: .init(0xF3D3D3), highlightStrong: .init(0xE8B4B4)
-    )
-
-    public static let sky = Theme(
-        bg: .init(0xE3ECF5), surface: .init(0xEAF1F8), surfaceSunken: .init(0xD9E3EE),
-        shadowLight: .init(0xFFFFFF, opacity: 0.9), shadowDark: .init(0xBAC8DA, opacity: 0.7),
-        textPrimary: .init(0x15181D), textSecondary: .init(0x4F5D6E), textTertiary: .init(0x707D8D),
-        accent: .init(0x1F5FBF), accentOn: .init(0xFFFFFF), danger: .init(0xB3261E), success: .init(0x1E6F4C),
-        highlight: .init(0xCFE0F2), highlightStrong: .init(0xA9C5EE)
-    )
-
-    public static let sage = Theme(
-        bg: .init(0xE5EEE7), surface: .init(0xECF3EE), surfaceSunken: .init(0xDAE5DD),
-        shadowLight: .init(0xFFFFFF, opacity: 0.9), shadowDark: .init(0xBCCEC2, opacity: 0.7),
-        textPrimary: .init(0x15181D), textSecondary: .init(0x52625A), textTertiary: .init(0x728279),
-        accent: .init(0x2E6B47), accentOn: .init(0xFFFFFF), danger: .init(0xB3261E), success: .init(0x1E6F4C),
-        highlight: .init(0xD2E6D8), highlightStrong: .init(0xAFD2B9)
-    )
-
-    public static let lilac = Theme(
-        bg: .init(0xECE8F3), surface: .init(0xF1EEF7), surfaceSunken: .init(0xE1DCEB),
-        shadowLight: .init(0xFFFFFF, opacity: 0.9), shadowDark: .init(0xCBC4DB, opacity: 0.7),
-        textPrimary: .init(0x15181D), textSecondary: .init(0x5C5870), textTertiary: .init(0x7C7790),
-        accent: .init(0x5B45A8), accentOn: .init(0xFFFFFF), danger: .init(0xB3261E), success: .init(0x1E6F4C),
-        highlight: .init(0xE0D8F0), highlightStrong: .init(0xC7B8E6)
-    )
-
-    /// Dark grey, for dark mode. The shadow pair is a faint light edge and a deep dark one, and text on
-    /// an accent fill is dark.
-    public static let graphite = Theme(
-        bg: .init(0x2A2E34), surface: .init(0x30353C), surfaceSunken: .init(0x25292E),
-        shadowLight: .init(0xFFFFFF, opacity: 0.06), shadowDark: .init(0x000000, opacity: 0.45),
-        textPrimary: .init(0xE7E9ED), textSecondary: .init(0xA7AEB9), textTertiary: .init(0x8C939E),
-        accent: .init(0x8DB2EE), accentOn: .init(0x16191E), danger: .init(0xF2A39B), success: .init(0x7FCFA6),
-        highlight: .init(0x33405A), highlightStrong: .init(0x44577D)
+    /// Mono dark: a near-black ground, faintly lit glass surfaces, white text, and a white accent
+    /// (buttons are white with black text).
+    public static let dark = Theme(
+        bg: .init(0x0E0E0F), surface: .init(0x1B1B1D), surfaceSunken: .init(0x161618),
+        shadowLight: .init(0xFFFFFF, opacity: 0.12), shadowDark: .init(0x000000, opacity: 0.45),
+        textPrimary: .init(0xF5F5F5), textSecondary: .init(0xB3B3B8), textTertiary: .init(0x8E8E93),
+        accent: .init(0xF5F5F5), accentOn: .init(0x111111), danger: .init(0xFF8A80), success: .init(0x7FD1A6),
+        highlight: .init(0x2C2C30), highlightStrong: .init(0x3E3E44)
     )
 }
 
-/// The themes a person can pick. The owner asked for "not just a white background, but red, blue, green,
-/// etc as well" and to "add a gray theme for dark mode" (2026-11-17).
+/// How the app looks: always light, always dark, or following the iPhone. The owner kept only light and
+/// dark ("get rid of the themes other than light/dark", 2026-12-02) and added Match iPhone.
 public enum ThemeChoice: String, CaseIterable, Sendable, Identifiable {
-    case light = "default", blush, sky, sage, lilac, graphite
+    case system, light = "default", dark
 
     public var id: String { rawValue }
 
     public var name: String {
         switch self {
+        case .system: "Match iPhone"
         case .light: "Light"
-        case .blush: "Blush"
-        case .sky: "Sky"
-        case .sage: "Sage"
-        case .lilac: "Lilac"
-        case .graphite: "Graphite"
+        case .dark: "Dark"
         }
     }
 
     public var detail: String {
         switch self {
-        case .light: "White and grey"
-        case .blush: "Red"
-        case .sky: "Blue"
-        case .sage: "Green"
-        case .lilac: "Purple"
-        case .graphite: "Dark grey"
+        case .system: "Light or dark, following your iPhone"
+        case .light: "White and pale grey"
+        case .dark: "Near-black"
         }
     }
 
-    public var palette: Theme {
-        switch self {
-        case .light: .light
-        case .blush: .blush
-        case .sky: .sky
-        case .sage: .sage
-        case .lilac: .lilac
-        case .graphite: .graphite
+    /// Reads a stored choice, mapping the retired tinted themes to the nearest one left.
+    public static func stored(_ raw: String?) -> ThemeChoice {
+        switch raw {
+        case nil: .system
+        case "graphite": .dark
+        case "blush", "sky", "sage", "lilac": .light
+        case let raw?: ThemeChoice(rawValue: raw) ?? .system
         }
     }
-
-    public var isDark: Bool { self == .graphite }
 }
 
-/// Which theme this device uses. Only the choice is kept, in this device's settings; it holds no content.
+/// Which look this device uses. Only the choice is kept, in this device's settings; it holds no content.
 @Observable
 public final class ThemeStore: @unchecked Sendable {
     public static let shared = ThemeStore()
@@ -157,9 +118,23 @@ public final class ThemeStore: @unchecked Sendable {
         didSet { defaults.set(choice.rawValue, forKey: Self.defaultsKey) }
     }
 
+    /// Whether the iPhone itself is in dark mode. The root view keeps it current; it only matters for
+    /// Match iPhone.
+    public var systemIsDark = false
+
+    public var isDark: Bool {
+        switch choice {
+        case .system: systemIsDark
+        case .light: false
+        case .dark: true
+        }
+    }
+
+    public var palette: Theme { isDark ? .dark : .light }
+
     public init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
-        choice = defaults.string(forKey: Self.defaultsKey).flatMap(ThemeChoice.init(rawValue:)) ?? .light
+        choice = ThemeChoice.stored(defaults.string(forKey: Self.defaultsKey))
     }
 }
 
@@ -203,21 +178,56 @@ public enum Space {
 
 /// Text styles, so every size scales with Dynamic Type.
 public enum Typeface {
-    public static let display = Font.largeTitle.weight(.bold)
-    public static let title = Font.title2.weight(.semibold)
-    public static let headline = Font.headline
-    public static let body = Font.body
-    public static let callout = Font.callout.weight(.medium)
-    public static let caption = Font.footnote
-    public static let micro = Font.caption2.weight(.medium)
-    /// A tile's label row, like "Mail · 3 new" (12 pt semibold on the canvas).
-    public static let tileLabel = Font.caption.weight(.semibold)
-    /// A tile's second line under a name or title (12 pt on the canvas).
-    public static let tileDetail = Font.caption
-    /// A task or other one-line item on a tile (14 pt on the canvas, the nearest Dynamic Type size).
-    public static let tileRow = Font.subheadline
+    // Geist for text and Geist Serif for display (redesign 2026-12-02). Both are bundled under the SIL
+    // Open Font License (Resources/Fonts/OFL.txt) and scale with Dynamic Type.
+    static let sans = "Geist"
+    static let serif = "Geist Serif"
+
+    /// A screen's big title, like "Calendar": Geist Serif.
+    public static let display = Font.custom(serif, size: 34, relativeTo: .largeTitle)
+    /// A section or sheet title: Geist Serif.
+    public static let title = Font.custom(serif, size: 24, relativeTo: .title2)
+    public static let headline = Font.custom(sans, size: 17, relativeTo: .headline).weight(.medium)
+    public static let body = Font.custom(sans, size: 17, relativeTo: .body)
+    public static let callout = Font.custom(sans, size: 16, relativeTo: .callout).weight(.medium)
+    public static let caption = Font.custom(sans, size: 13, relativeTo: .footnote)
+    public static let micro = Font.custom(sans, size: 11, relativeTo: .caption2).weight(.medium)
+    /// A big number, like a count or a time: Geist Light, never heavy (owner, 2026-12-02).
+    public static let number = Font.custom(sans, size: 34, relativeTo: .largeTitle).weight(.light)
+    /// A tile's label row, like "Mail · 3 new".
+    public static let tileLabel = Font.custom(sans, size: 12, relativeTo: .caption).weight(.semibold)
+    /// A tile's second line under a name or title.
+    public static let tileDetail = Font.custom(sans, size: 12, relativeTo: .caption)
+    /// A task or other one-line item on a tile.
+    public static let tileRow = Font.custom(sans, size: 15, relativeTo: .subheadline)
     /// Keys and codes, where every character has to be told apart.
     public static let code = Font.body.monospaced()
+}
+
+/// Makes the bundled fonts available. Call once at launch, before anything draws.
+public enum BundledFonts {
+    nonisolated(unsafe) private static var done = false
+
+    /// The bundled fonts and their licence.
+    public static var folder: URL? { Bundle.module.url(forResource: "Fonts", withExtension: nil) }
+
+    public static func register() {
+        guard !done else { return }
+        done = true
+        guard let folder,
+              let files = try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+        else { return }
+        let fonts = files.filter { $0.pathExtension == "ttf" } as CFArray
+        CTFontManagerRegisterFontURLs(fonts, .process, true, nil)
+    }
+}
+
+/// Colours a person picks for their own content, like a text story's background. The app's own look is
+/// mono; these are what the retired tinted themes used as accents, kept so existing stories look the same.
+public enum ContentTone {
+    public static let red = ColorToken(0xA83636)
+    public static let green = ColorToken(0x2E6B47)
+    public static let purple = ColorToken(0x5B45A8)
 }
 
 /// Muted colours for a book or document with no cover of its own, so a shelf isn't a row of blanks. The
@@ -346,7 +356,7 @@ public enum Elevation: Sendable {
 }
 
 extension View {
-    /// A soft surface in the given shape. Elevation comes from the shadow pair, never a border.
+    /// A glass surface in the given shape: fill, faint sheen, hairline light edge and one soft shadow.
     public func neumorphic<S: Shape>(_ elevation: Elevation = .raised, in shape: S) -> some View {
         modifier(NeumorphicSurface(elevation: elevation, shape: shape))
     }
@@ -370,14 +380,37 @@ private struct NeumorphicSurface<S: Shape>: ViewModifier {
     let elevation: Elevation
     let shape: S
 
+    /// A glass surface (redesign 2026-12-02): the surface colour with a faint top sheen, a hairline light
+    /// edge, and one soft drop shadow. Still never pressed in.
     func body(content: Content) -> some View {
         let theme = Theme.current
         let offset = elevation.offset
-        let radius = offset * 2
         content.background {
-            shape.fill(theme.surface.color)
-                .shadow(color: theme.shadowDark.color, radius: radius, x: offset, y: offset)
-                .shadow(color: theme.shadowLight.color, radius: radius, x: -offset, y: -offset)
+            shape.fill(theme.surface.color.opacity(Glass.fill))
+                .overlay {
+                    shape.fill(LinearGradient(
+                        colors: [theme.shadowLight.color.opacity(Glass.sheen), .clear],
+                        startPoint: .topLeading, endPoint: .center
+                    ))
+                }
+                .overlay { shape.stroke(theme.shadowLight.color, lineWidth: Space.hairline) }
+                .shadow(color: offset == 0 ? .clear : theme.shadowDark.color, radius: offset * 3, x: 0, y: offset * 2)
         }
     }
+}
+
+/// Numbers for the glass look.
+public enum Glass {
+    /// How strong the light sheen across the top of a surface is, as a share of the edge colour.
+    public static let sheen: Double = 0.35
+    /// How opaque a surface is, so the backdrop gradient shows faintly through the glass. High enough
+    /// that text contrast is still that of `surface`.
+    public static let fill: Double = 0.8
+    /// The backdrop's light bands: where each crosses the screen's middle (a share of its height), how
+    /// thick it is (also a share of the height), and how strong.
+    public static let streaks: [(at: Double, thickness: Double, strength: Double)] = [
+        (0.22, 0.16, 0.7), (0.68, 0.13, 0.5),
+    ]
+    public static let streakAngle: Double = -24
+    public static let streakBlur: CGFloat = 48
 }

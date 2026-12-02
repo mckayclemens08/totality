@@ -556,7 +556,7 @@ private struct VoiceCallSheet: View {
                 .padding(Space.s6)
             }
             .foregroundStyle(theme.textPrimary.color)
-            .background { theme.bg.color.ignoresSafeArea() }
+            .background { Backdrop().ignoresSafeArea() }
             .interactiveDismissDisabled()
         }
     }

@@ -474,7 +474,7 @@ struct RootView: View {
                 }
                 .padding(.horizontal, Space.s4)
                 .padding(.vertical, Space.s2)
-                .background(Theme.current.bg.color)
+                .background(Backdrop())
             }
         }
     }
@@ -713,7 +713,7 @@ struct RootView: View {
             .sheet(item: Binding(get: { isTop ? askTarget : nil }, set: { askTarget = $0 })) { target in
                 if let ai {
                     AIHomeView(model: ai, about: target.context.map(AIContextItem.init), autoSummarize: true) { askTarget = nil }
-                        .presentationBackground(Theme.current.bg.color)
+                        .presentationBackground { Backdrop() }
                 } else {
                     contentMessage { askTarget = nil }
                 }
@@ -1524,7 +1524,7 @@ private struct ModuleMessage: View {
         }
         .padding(Space.s6)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(theme.bg.color)
+        .background(Backdrop())
     }
 }
 

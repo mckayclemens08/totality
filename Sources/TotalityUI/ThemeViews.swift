@@ -11,11 +11,20 @@ extension View {
 }
 
 private struct FollowsTheme: ViewModifier {
+    @Environment(\.colorScheme) private var colorScheme
+
     func body(content: Content) -> some View {
-        let choice = ThemeStore.shared.choice
+        let store = ThemeStore.shared
         content
-            .tint(choice.palette.accent.color)
-            .preferredColorScheme(choice.isDark ? .dark : .light)
+            .tint(store.palette.accent.color)
+            .preferredColorScheme(store.choice == .system ? nil : (store.isDark ? .dark : .light))
+            .onChange(of: colorScheme, initial: true) { _, scheme in
+                // Under Match iPhone no override is set, so this is the iPhone's own mode.
+                if store.choice == .system { store.systemIsDark = scheme == .dark }
+            }
+            .onChange(of: store.choice) { _, choice in
+                if choice == .system { store.systemIsDark = colorScheme == .dark }
+            }
     }
 }
 
@@ -31,7 +40,7 @@ public struct ThemePickerView: View {
         let theme = Theme.current
         ScrollView {
             VStack(alignment: .leading, spacing: Space.s3) {
-                Text("Tints the whole app. Every theme keeps text easy to read.")
+                Text("Light, dark, or following your iPhone. Text stays easy to read in both.")
                     .font(Typeface.caption)
                     .foregroundStyle(theme.textSecondary.color)
                     .padding(.bottom, Space.s1)
@@ -44,8 +53,8 @@ public struct ThemePickerView: View {
             .padding(Space.s4)
             .frame(maxWidth: .infinity, alignment: .topLeading)
         }
-        .background(theme.bg.color)
-        .navigationTitle("Theme")
+        .background(Backdrop())
+        .navigationTitle("Appearance")
     }
 }
 
@@ -56,7 +65,11 @@ private struct ThemeRow: View {
 
     var body: some View {
         let theme = Theme.current
-        let palette = choice.palette
+        let palette: Theme = switch choice {
+        case .system: ThemeStore.shared.systemIsDark ? .dark : .light
+        case .light: .light
+        case .dark: .dark
+        }
         Button(action: action) {
             HStack(spacing: Space.s3) {
                 let swatch = RoundedRectangle(cornerRadius: Radius.sm, style: .continuous)

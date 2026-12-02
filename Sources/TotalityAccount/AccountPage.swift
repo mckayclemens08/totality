@@ -23,7 +23,7 @@ struct AccountPage: View {
 
             SettingsGroup("Look") {
                 NavigationLink { ThemePickerView() } label: {
-                    SettingsRow("Theme", value: ThemeStore.shared.choice.name)
+                    SettingsRow("Appearance", value: ThemeStore.shared.choice.name)
                 }
                 NavigationLink { NotificationsSettingsView() } label: {
                     SettingsRow("Notifications", value: NotificationHub.shared.preferences.quietHoursOn ? "Quiet hours on" : nil)
@@ -234,7 +234,7 @@ struct ProfileScreen: View {
             .padding(Space.s4)
             .frame(maxWidth: .infinity, alignment: .topLeading)
         }
-        .background(theme.bg.color)
+        .background(Backdrop())
         .navigationTitle("Your profile")
         .navigationDestination(isPresented: $editing) {
             EditProfileView(model: model) { editing = false }
@@ -385,7 +385,7 @@ private struct DetailScreen<Content: View>: View {
                 .padding(Space.s4)
                 .frame(maxWidth: .infinity, alignment: .topLeading)
         }
-        .background(theme.bg.color)
+        .background(Backdrop())
         .navigationTitle(title)
     }
 }

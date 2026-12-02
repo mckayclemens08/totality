@@ -53,7 +53,7 @@ public struct QuickAddView: View {
                 }
                 .padding(Space.s4)
             }
-            .background(theme.bg.color)
+            .background(Backdrop())
             .navigationTitle("New task")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)

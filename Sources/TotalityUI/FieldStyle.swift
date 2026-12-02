@@ -33,6 +33,12 @@ private struct RaisedField: ViewModifier {
     }
 }
 
+/// A text box's placeholder in `textTertiary`, bright enough to read in both modes (owner, 2026-12-02:
+/// the "Search" placeholder "has to be brighter"). The system's own placeholder grey is too faint.
+public func placeholder(_ words: String) -> Text {
+    Text(words).foregroundStyle(Theme.current.textTertiary.color)
+}
+
 /// A search box in the raised-field look: a magnifying glass, the words, and a button to clear them.
 /// Modules put it above their list in place of the system search bar.
 public struct SearchBox: View {
@@ -50,7 +56,7 @@ public struct SearchBox: View {
             Image(systemName: "magnifyingglass")
                 .foregroundStyle(theme.textSecondary.color)
                 .accessibilityHidden(true)
-            TextField(prompt, text: $text)
+            TextField(prompt, text: $text, prompt: placeholder(prompt))
                 .foregroundStyle(theme.textPrimary.color)
                 .autocorrectionDisabled()
                 #if os(iOS)

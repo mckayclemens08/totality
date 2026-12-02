@@ -24,7 +24,7 @@ struct WebSheet<Content: View>: View {
             .padding(Space.s4)
             content.frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .background(theme.bg.color)
+        .background(Backdrop())
         #if os(macOS)
         .frame(minWidth: Space.s8 * 8, minHeight: Space.s8 * 8)
         #endif

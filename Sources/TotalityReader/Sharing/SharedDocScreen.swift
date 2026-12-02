@@ -32,7 +32,7 @@ struct SharedDocScreen: View {
         let theme = Theme.current
         content
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(theme.bg.color)
+            .background(Backdrop())
             .navigationTitle(doc?.displayTitle ?? "Shared doc")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
@@ -160,13 +160,13 @@ struct SharedDocScreen: View {
                         if base == nil || editor.phase == .starting {
                             ProgressView()
                                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                                .background(theme.bg.color)
+                                .background(Backdrop())
                         }
                     }
             }
             .safeAreaInset(edge: .bottom) {
                 WritingFormatBar(controller: editor, onCite: {}, onCrossRef: {}, onDocLink: {})
-                    .background(theme.bg.color)
+                    .background(Backdrop())
             }
         } else if let doc {
             ScrollView {
