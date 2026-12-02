@@ -157,8 +157,10 @@ public enum Radius {
     public static let sm: CGFloat = 10
     public static let md: CGFloat = 18
     public static let lg: CGFloat = 28
-    /// Home's tiles, as on the approved canvas.
-    public static let tile: CGFloat = 20
+    /// Home's tiles and module cards, as on the glass canvas (2026-12-02).
+    public static let tile: CGFloat = 26
+    /// A card around one item in a module's list.
+    public static let card: CGFloat = 22
     /// Text boxes and the composer: a capsule at one line, softly rounded as the text grows.
     public static let field: CGFloat = 24
 }
@@ -185,6 +187,8 @@ public enum Typeface {
 
     /// A screen's big title, like "Calendar": Geist Serif.
     public static let display = Font.custom(serif, size: 34, relativeTo: .largeTitle)
+    /// Home's greeting, the largest words in the app.
+    public static let hero = Font.custom(serif, size: 44, relativeTo: .largeTitle)
     /// A section or sheet title: Geist Serif.
     public static let title = Font.custom(serif, size: 24, relativeTo: .title2)
     public static let headline = Font.custom(sans, size: 17, relativeTo: .headline).weight(.medium)
@@ -195,7 +199,9 @@ public enum Typeface {
     /// A big number, like a count or a time: Geist Light, never heavy (owner, 2026-12-02).
     public static let number = Font.custom(sans, size: 34, relativeTo: .largeTitle).weight(.light)
     /// A tile's label row, like "Mail · 3 new".
-    public static let tileLabel = Font.custom(sans, size: 12, relativeTo: .caption).weight(.semibold)
+    /// A tile's label, set in capitals with a little tracking (`tileLabelTracking`), as on the canvas.
+    public static let tileLabel = Font.custom(sans, size: 11, relativeTo: .caption2).weight(.medium)
+    public static let tileLabelTracking: CGFloat = 0.66
     /// A tile's second line under a name or title.
     public static let tileDetail = Font.custom(sans, size: 12, relativeTo: .caption)
     /// A task or other one-line item on a tile.

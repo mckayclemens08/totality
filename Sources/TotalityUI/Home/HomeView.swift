@@ -129,9 +129,22 @@ public struct HomeView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, Space.s1)
         } else {
+            // The canvas's greeting: big Geist Serif, broken after its first word ("Good / afternoon").
             TimelineView(.everyMinute) { context in
-                ScreenTitle(HomeGreeting.title(at: context.date), subtitle: HomeGreeting.date(context.date))
+                let title = HomeGreeting.title(at: context.date)
+                // Two tight lines, as on the canvas (line height about 1.0).
+                VStack(alignment: .leading, spacing: -Space.s3) {
+                    ForEach(title.split(separator: " ", maxSplits: 1).map(String.init), id: \.self) { line in
+                        Text(line)
+                    }
+                }
+                    .font(Typeface.hero)
+                    .foregroundStyle(Theme.current.textPrimary.color)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityElement(children: .ignore)
                     .padding(.horizontal, Space.s1)
+                    .accessibilityLabel(HomeGreeting.title(at: context.date))
+                    .accessibilityAddTraits(.isHeader)
             }
         }
     }
@@ -144,6 +157,9 @@ public struct HomeView: View {
                 Spacer()
                 HeaderPill("Done", isProminent: true) { withMotion(Motion.smooth) { isEditing = false } }
             } else {
+                TimelineView(.everyMinute) { context in
+                    DatePill(HomeGreeting.date(context.date))
+                }
                 Spacer()
                 HeaderButton("Search", systemImage: "magnifyingglass", action: onSearch)
                 if let onAccount {
@@ -154,6 +170,25 @@ public struct HomeView: View {
         .padding(.horizontal, Space.s4)
         .padding(.top, Space.s4)
         .padding(.bottom, Space.s2)
+    }
+}
+
+/// Today's date on a small glass pill, top left of Home, as on the canvas.
+private struct DatePill: View {
+    let text: String
+
+    init(_ text: String) {
+        self.text = text
+    }
+
+    var body: some View {
+        Text(text)
+            .font(Typeface.micro)
+            .foregroundStyle(Theme.current.textSecondary.color)
+            .lineLimit(1)
+            .padding(.horizontal, Space.s3)
+            .padding(.vertical, Space.s1 + Space.s1 / 2)
+            .neumorphic(.subtle, in: Capsule())
     }
 }
 
