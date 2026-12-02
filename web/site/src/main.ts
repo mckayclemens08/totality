@@ -13,7 +13,11 @@ import { newBrowserKeys, openSealed, pairingCode, qrText, unb64, fromHex, Pairin
 // Signed out → (sign in) → pairing with the iPhone → unlocked. "Locked" is signed in with no key in memory.
 // Passwords sign you in and do nothing else: this file hands the password to net.signIn and forgets it.
 
-const THEMES = ["default", "blush", "sky", "sage", "lilac", "graphite"];
+// Light ("default") or Dark; no saved choice follows the system. Retired tinted themes read as Light and
+// Graphite as Dark, as in the app.
+const THEMES: Record<string, string> = {
+  default: "default", dark: "dark", graphite: "dark", blush: "default", sky: "default", sage: "default", lilac: "default",
+};
 const app = document.getElementById("app")!;
 
 let session: net.Session | null = null;
@@ -25,7 +29,7 @@ const idle = new IdleLock(() => { vault.lockMemory(); show(lockedScreen()); });
 function applyStoredTheme(): void {
   try {
     const saved = localStorage.getItem("totality.theme");
-    if (saved && THEMES.includes(saved)) document.documentElement.dataset.theme = saved;
+    if (saved && saved in THEMES) document.documentElement.dataset.theme = THEMES[saved];
   } catch { /* storage can be blocked */ }
 }
 

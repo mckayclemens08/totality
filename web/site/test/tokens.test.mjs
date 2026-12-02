@@ -11,9 +11,9 @@ const lum = (hex) => {
 };
 const ratio = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
 
-test("every theme's colours match the app's tokens and meet AA", () => {
+test("light and dark colours match the app's tokens and meet AA", () => {
   const blocks = [...css.matchAll(/:root[^{]*\{([^}]*)\}/g)].map((m) => m[1]);
-  assert.equal(blocks.length, 6);
+  assert.equal(blocks.length, 3); // light, dark, and dark again for the system setting
   for (const b of blocks) {
     const v = Object.fromEntries([...b.matchAll(/--([a-z-]+): (#[0-9a-f]{6})/g)].map((m) => [m[1], m[2]]));
     for (const hex of Object.values(v)) assert.ok(swift.toLowerCase().includes("0x" + hex.slice(1)), `${hex} not in Tokens.swift`);
