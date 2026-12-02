@@ -24,6 +24,9 @@ body {
 .tl-serif .cm-editor {
   font-family: ui-serif, "New York", Georgia, serif;
 }
+.tl-source .cm-editor {
+  font-family: ui-monospace, Menlo, monospace;
+}
 .cm-editor.cm-focused {
   outline: none;
 }
