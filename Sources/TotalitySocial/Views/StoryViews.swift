@@ -8,13 +8,13 @@ import UniformTypeIdentifiers
 // MARK: Colours
 
 extension StoryBackground {
-    /// Each swatch is a theme's own accent from `Tokens.swift`, with that theme's text-on-accent colour.
+    /// Each swatch is a content colour from `Tokens.swift`, with white text; the first follows the app.
     var fill: ColorToken {
         switch self {
         case .accent: Theme.current.accent
-        case .blush: Theme.blush.accent
-        case .sage: Theme.sage.accent
-        case .lilac: Theme.lilac.accent
+        case .blush: ContentTone.red
+        case .sage: ContentTone.green
+        case .lilac: ContentTone.purple
         case .slate: Theme.light.textSecondary
         }
     }
@@ -23,7 +23,7 @@ extension StoryBackground {
 
     var name: String {
         switch self {
-        case .accent: "Theme colour"
+        case .accent: "App colour"
         case .blush: "Red"
         case .sage: "Green"
         case .lilac: "Purple"

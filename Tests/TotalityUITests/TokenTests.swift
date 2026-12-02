@@ -16,13 +16,15 @@ private func contrast(_ a: ColorToken, _ b: ColorToken) -> Double {
     return (high + 0.05) / (low + 0.05)
 }
 
-private let everyTheme = ThemeChoice.allCases
+private let everyTheme = ["light", "dark"]
+
+private func palette(_ name: String) -> Theme { name == "dark" ? .dark : .light }
 
 @Suite("Design tokens")
 struct TokenTests {
     @Test("Body and muted text meet AA on every surface", arguments: everyTheme)
-    func textContrast(_ choice: ThemeChoice) {
-        let theme = choice.palette
+    func textContrast(_ choice: String) {
+        let theme = palette(choice)
         for background in [theme.bg, theme.surface, theme.surfaceSunken] {
             for text in [theme.textPrimary, theme.textSecondary, theme.accent, theme.danger, theme.success] {
                 #expect(contrast(text, background) >= 4.5, "\(choice): \(String(text.hex, radix: 16)) on \(String(background.hex, radix: 16))")
@@ -31,41 +33,74 @@ struct TokenTests {
     }
 
     @Test("Tertiary text is only ever large-text contrast", arguments: everyTheme)
-    func tertiaryContrast(_ choice: ThemeChoice) {
-        let theme = choice.palette
+    func tertiaryContrast(_ choice: String) {
+        let theme = palette(choice)
         #expect(contrast(theme.textTertiary, theme.surface) >= 3)
     }
 
     @Test("Text on a highlight meets AA", arguments: everyTheme)
-    func highlights(_ choice: ThemeChoice) {
-        let theme = choice.palette
+    func highlights(_ choice: String) {
+        let theme = palette(choice)
         for fill in [theme.highlight, theme.highlightStrong] {
             #expect(contrast(theme.textPrimary, fill) >= 4.5)
         }
     }
 
     @Test("Text on an accent fill meets AA", arguments: everyTheme)
-    func accentFill(_ choice: ThemeChoice) {
-        let theme = choice.palette
+    func accentFill(_ choice: String) {
+        let theme = palette(choice)
         #expect(contrast(theme.accentOn, theme.accent) >= 4.5)
     }
 
     @Test("Nothing is pure black", arguments: everyTheme)
-    func noPureBlack(_ choice: ThemeChoice) {
-        let theme = choice.palette
+    func noPureBlack(_ choice: String) {
+        let theme = palette(choice)
         #expect(theme.bg.hex != 0 && theme.surface.hex != 0 && theme.surfaceSunken.hex != 0)
     }
 
-    @Test("Background and surface stay close, which is the neumorphic effect", arguments: everyTheme)
-    func surfacesStayClose(_ choice: ThemeChoice) {
-        let theme = choice.palette
+    @Test("Background and glass surface stay close, so the edge and shadow carry the shape", arguments: everyTheme)
+    func surfacesStayClose(_ choice: String) {
+        let theme = palette(choice)
         #expect(contrast(theme.bg, theme.surface) < 1.2)
     }
 
-    @Test("Only Graphite is dark, and its text is light")
-    func graphiteIsDark() {
-        #expect(ThemeChoice.allCases.filter(\.isDark) == [.graphite])
-        #expect(luminance(Theme.graphite.textPrimary) > luminance(Theme.graphite.bg))
+    @Test("Dark is dark and light is light, and the accent is the text colour")
+    func modes() {
+        #expect(luminance(Theme.dark.textPrimary) > luminance(Theme.dark.bg))
+        #expect(luminance(Theme.light.textPrimary) < luminance(Theme.light.bg))
+        #expect(Theme.dark.accent == Theme.dark.textPrimary && Theme.light.accent == Theme.light.textPrimary)
+    }
+
+    @Test("Match iPhone follows the phone; Light and Dark ignore it")
+    func matchIPhone() throws {
+        let defaults = try #require(UserDefaults(suiteName: "TokenTests.system"))
+        defaults.removePersistentDomain(forName: "TokenTests.system")
+        let store = ThemeStore(defaults: defaults)
+        #expect(store.choice == .system)
+        store.systemIsDark = true
+        #expect(store.palette == .dark)
+        store.choice = .light
+        #expect(store.palette == .light)
+        store.choice = .dark
+        store.systemIsDark = false
+        #expect(store.palette == .dark)
+        defaults.removePersistentDomain(forName: "TokenTests.system")
+    }
+
+    @Test("Retired tinted themes map to light, and Graphite to dark")
+    func retiredThemes() {
+        for raw in ["blush", "sky", "sage", "lilac", "default"] { #expect(ThemeChoice.stored(raw) == .light) }
+        #expect(ThemeChoice.stored("graphite") == .dark)
+        #expect(ThemeChoice.stored(nil) == .system)
+        #expect(ThemeChoice.allCases == [.system, .light, .dark])
+    }
+
+    @Test("Geist and Geist Serif are bundled and register")
+    func fonts() throws {
+        BundledFonts.register()
+        let folder = try #require(BundledFonts.folder)
+        let names = try FileManager.default.contentsOfDirectory(atPath: folder.path)
+        #expect(names.contains("GeistSerif-Regular.ttf") && names.contains("Geist-Light.ttf") && names.contains("OFL.txt"))
     }
 
     @Test("Profile text meets AA over a white photo")
@@ -84,9 +119,9 @@ struct TokenTests {
     func choiceIsKept() throws {
         let defaults = try #require(UserDefaults(suiteName: "TokenTests.theme"))
         defaults.removePersistentDomain(forName: "TokenTests.theme")
-        #expect(ThemeStore(defaults: defaults).choice == .light)
-        ThemeStore(defaults: defaults).choice = .graphite
-        #expect(ThemeStore(defaults: defaults).choice == .graphite)
+        #expect(ThemeStore(defaults: defaults).choice == .system)
+        ThemeStore(defaults: defaults).choice = .dark
+        #expect(ThemeStore(defaults: defaults).choice == .dark)
         defaults.removePersistentDomain(forName: "TokenTests.theme")
     }
 }

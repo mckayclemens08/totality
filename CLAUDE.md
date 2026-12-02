@@ -27,16 +27,15 @@ Phases 0 and 1 are both being built, and Phase 2 is open starting with Messages.
 Never start the next module on a broken one.
 
 ## Design
-- Neumorphic, with soft dual shadows and no hard borders.
+- Mono glass (owner, 2026-12-02): one solid background, glass cards with a hairline light edge and one soft shadow, no gradients or streaks behind content.
+- Geist throughout, Geist Serif for large headings only, Geist Light for big numbers.
 - No sunken look anywhere, enforced by `NoSunkenLookTests`.
-- One accent colour, and text meets WCAG AA.
+- The accent is the text colour itself, and text meets WCAG AA.
 - Use the tokens in `Sources/TotalityUI/Tokens.swift`, never hard-coded values.
 - Real content, never lorem ipsum.
-- The visual target is the approved canvases:
-  - redesign: https://claude.ai/artifact/TfyX6ksdt2RDkDRd3k94fd
-  - Social: https://claude.ai/artifact/8LBGndLQUGzYYSVrU1TeSi
-  - website: https://claude.ai/artifact/EPDH71EqdT2cz34HJxv1Dr
-- Themes: Light (default), Blush, Sky, Sage, Lilac and Graphite, picked per device and followed by every screen. The owner wants "not just a white background, but red, blue, green, etc as well" and said "add a gray theme for dark mode" (2026-11-17), which reverses the 2026-10-31 dark-mode removal. Tinted themes stay pale, light and neumorphic with a matching accent; Graphite is dark grey. Every theme meets AA, checked by `TokenTests`. Colours come from `Theme.current` only.
+- The visual target is the glass canvas: https://claude.ai/artifact/5J4jfuzhCraxnzM8feQc7E (it supersedes the earlier redesign canvas for look; Social and website canvases still hold for layout).
+- Appearance: Light, Dark or Match iPhone (new installs), per device. The owner asked to "get rid of the themes other than light/dark" (2026-12-02), replacing Blush, Sky, Sage, Lilac and Graphite. Both modes meet AA, checked by `TokenTests`. Colours come from `Theme.current` only.
+- During the redesign, build testing is internal (owner, 2026-12-02): tests and simulator checks here, no per-PR device check.
 
 ## Cost
 Stages A and B cost $0. Flag anything that would cost money; don't decide it. The only exceptions are the domain (about $10 a year), Cloudflare Workers Paid ($5 a month) and the Apple Developer Program ($99 a year, for push and TestFlight; owner enrolled 2026-11-18, approved 2026-11-19). Never upgrade Oracle to paid.

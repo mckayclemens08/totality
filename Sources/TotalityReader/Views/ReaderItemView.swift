@@ -489,10 +489,10 @@ struct PDFFollow {
     let onScroll: () -> Void
 }
 
-/// PDF pages retain their own colors, including in Graphite.
+/// PDF pages keep their own colours, including in dark mode.
 var pdfHighlightTheme: Theme {
     let theme = Theme.current
-    return theme == .graphite ? .light : theme
+    return theme == .dark ? .light : theme
 }
 
 /// A PDF's links are the file's own, so they pass the same check as a doc's before anything opens.

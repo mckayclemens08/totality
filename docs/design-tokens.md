@@ -4,104 +4,64 @@
 overrides everything here when it arrives (Brief §16, §17). Until then these exist so that no module is
 ever written against hard-coded values.
 
-These ship as `Sources/TotalityUI/Tokens.swift`, and `Tests/TotalityUITests/TokenTests.swift` checks the contrast rules on every surface in every theme.
+These ship as `Sources/TotalityUI/Tokens.swift`, and `Tests/TotalityUITests/TokenTests.swift` checks the contrast rules on every surface in both modes.
 
 ## Principle
 
-Neumorphic, in six themes (below). The owner removed dark mode on 2026-10-31 and brought it back as Graphite on 2026-11-17. **Background and surface stay close in value — that closeness is the
-effect.** Elevation and grouping come from the soft shadow pair, never from borders or hard drop
-shadows. Content contrast is carried by type weight, the single accent, and imagery.
+Mono glass (owner, 2026-12-02, replacing the neumorphic look; canvas
+https://claude.ai/artifact/5J4jfuzhCraxnzM8feQc7E). Black, white and greys only, on a **single solid
+background**: no gradients, streaks, stripes or noise behind the content. Cards and tiles are glass: a
+slightly lighter fill, a soft sheen from the top-left, a one-pixel light edge, and one soft shadow below.
+Content contrast comes from type and the single accent, which is the text colour itself.
 
-The failure mode of neumorphism is unreadable text. Guardrail: **body text meets WCAG AA (4.5:1),
-large text 3:1.** Every ratio below was computed, not estimated. The look never wins over legibility.
+Guardrail: **body text meets WCAG AA (4.5:1), large text 3:1** in both modes. Every ratio below was
+computed. The look never wins over legibility.
 
 ## Colour
 
-The table is the Light theme, the default. The other themes change the same tokens; see **Themes**.
+Two modes, Light and Dark. A person picks Light, Dark or Match iPhone in Settings → Appearance
+(`ThemePickerView`). New installs start on Match iPhone. `ThemeStore` keeps the choice under
+`app.theme`; an old Blush, Sky, Sage or Lilac choice opens as Light and Graphite as Dark.
+`Theme.current` returns the palette in use, so every view that reads it redraws when it changes.
 
-| Token | Hex | Use | Contrast vs `surface` |
+| Token | Light | Dark | Use |
 |---|---|---|---|
-| `bg` | `#E8EBEF` | app background, the plane bubbles sit on | — |
-| `surface` | `#EDEFF2` | raised cards, controls, bubbles | — |
-| `surfaceSunken` | `#E2E5EA` | a flat tone with no inner shadow: progress tracks, image placeholders, timeline rules, a send button with nothing to send. Never an inset or pressed-in surface. | — |
-| `shadowLight` | `#FFFFFF` @ 90% | top-left highlight of the shadow pair | — |
-| `shadowDark` | `#C3C9D3` @ 70% | bottom-right depth of the shadow pair | — |
-| `textPrimary` | `#15181D` | body, titles | **15.5:1** ✓ AA/AAA |
-| `textSecondary` | `#555C68` | captions, metadata | **5.9:1** ✓ AA |
-| `textTertiary` | `#7D8592` | disabled, placeholder | 3.2:1 — large text / non-text only |
-| `accent` | `#1F5FBF` | the one saturated colour, used sparingly | **5.3:1** ✓ AA |
-| `accentOn` | `#FFFFFF` | text on an accent fill | **6.1:1** vs accent ✓ AA |
-| `highlight` | `#D3E0F4` | the sentence Listen is reading, and the selection wash: the chosen row, chip, folder or day | `textPrimary` on it **13.3:1** ✓ AA |
-| `highlightStrong` | `#A9C5EE` | the word Listen is reading | `textPrimary` on it **10.1:1** ✓ AA |
-| `danger` | `#B3261E` | destructive, key-loss warnings | 5.7:1 ✓ AA |
-| `success` | `#1E6F4C` | verified contact, synced | 5.3:1 ✓ AA |
+| `bg` | `#ECECED` | `#0E0E0F` | the solid app background |
+| `surface` | `#FAFAFA` | `#1B1B1D` | glass cards, tiles, controls |
+| `surfaceSunken` | `#E2E2E4` | `#161618` | a flat fill, never inset: progress tracks, placeholders, wells |
+| `shadowLight` | `#FFFFFF` @ 95% | `#FFFFFF` @ 12% | the glass edge and sheen |
+| `shadowDark` | `#000000` @ 8% | `#000000` @ 45% | the one soft shadow below |
+| `textPrimary` | `#111111` (18.1:1) | `#F5F5F5` (15.8:1) | body, titles |
+| `textSecondary` | `#55555A` (7.1:1) | `#B3B3B8` (8.2:1) | captions, metadata |
+| `textTertiary` | `#6B6B70` (5.1:1) | `#8E8E93` (5.3:1) | placeholders, hints; bright enough to read |
+| `accent` | `#111111` | `#F5F5F5` | the primary button fill, selection, links |
+| `accentOn` | `#FFFFFF` | `#111111` | text on an accent fill (18.9:1) |
+| `highlight` | `#DCDCDF` | `#2C2C30` | the sentence Listen is reading, the selection wash |
+| `highlightStrong` | `#C6C6CB` | `#3E3E44` | the word Listen is reading |
+| `danger` | `#B3261E` (6.3:1) | `#FF8A80` (7.5:1) | destructive, key-loss warnings |
+| `success` | `#1E6F4C` (5.9:1) | `#7FD1A6` (9.5:1) | verified contact, synced |
 
-> **Accent is the most provisional token here.** The owner chose blue on 2026-10-30, replacing the
-> original burnt ochre. The exact shades are placeholders until the Figma file arrives. Changing them
-> is one line in two places.
+Ratios are against `surface`. `TokenTests` checks every rule in both modes.
 
-**Cover tones** (`CoverTone` in `Tokens.swift`): `#4E6B80`, `#A83636`, `#2E6B47`, `#5B45A8`, `#8A5A2B`,
-`#3F5F8A`. A book or document with no cover of its own gets one, picked from its ID so it never changes,
-with a white icon on it. They're content, like a photo, not UI, so the one-accent rule doesn't cover
-them (owner, 2026-11-18: "randomize a color if there isn't a book cover").
+**Content tones** (`CoverTone`, `ContentTone`): the cover colours for books with no cover, and the red,
+green and purple story backgrounds. They're content, like a photo, not UI, so the mono rule doesn't
+cover them.
 
-## Themes
+## Glass
 
-The owner, 2026-11-17: "not just a white background, but red, blue, green, etc as well", and "add a gray
-theme for dark mode", which reverses the 2026-10-31 dark-mode removal. Colours are from the Social
-canvas's Theme boards. A person picks one in Settings → Theme (`ThemePickerView`); `ThemeStore` keeps the
-choice on the device under `app.theme`, and `Theme.current` returns its palette, so every view that reads
-it redraws when it changes. The tinted themes stay pale and light with one matching accent; Graphite is
-dark grey and asks the system for dark controls. `danger` and `success` keep Light's values in the tinted
-themes.
+`neumorphic(_:)` keeps its name and now draws glass (`NeumorphicSurface`):
 
-| Token | Blush | Sky | Sage | Lilac | Graphite |
-|---|---|---|---|---|---|
-| `bg` | `#F2E6E6` | `#E3ECF5` | `#E5EEE7` | `#ECE8F3` | `#2A2E34` |
-| `surface` | `#F7ECEC` | `#EAF1F8` | `#ECF3EE` | `#F1EEF7` | `#30353C` |
-| `surfaceSunken` (flat) | `#EADCDC` | `#D9E3EE` | `#DAE5DD` | `#E1DCEB` | `#25292E` |
-| `shadowLight` | `#FFFFFF` @ 90% | same | same | same | `#FFFFFF` @ 6% |
-| `shadowDark` | `#D6BEBE` @ 70% | `#BAC8DA` @ 70% | `#BCCEC2` @ 70% | `#CBC4DB` @ 70% | `#000000` @ 45% |
-| `textPrimary` | `#15181D` | `#15181D` | `#15181D` | `#15181D` | `#E7E9ED` |
-| `textSecondary` | `#6A5555` | `#4F5D6E` | `#52625A` | `#5C5870` | `#A7AEB9` |
-| `textTertiary` | `#8A7272` | `#707D8D` | `#728279` | `#7C7790` | `#8C939E` |
-| `accent` | `#A83636` | `#1F5FBF` | `#2E6B47` | `#5B45A8` | `#8DB2EE` |
-| `accentOn` | `#FFFFFF` | `#FFFFFF` | `#FFFFFF` | `#FFFFFF` | `#16191E` |
-| `highlight` | `#F3D3D3` | `#CFE0F2` | `#D2E6D8` | `#E0D8F0` | `#33405A` |
-| `highlightStrong` | `#E8B4B4` | `#A9C5EE` | `#AFD2B9` | `#C7B8E6` | `#44577D` |
-| `danger` | Light's | Light's | Light's | Light's | `#F2A39B` |
-| `success` | Light's | Light's | Light's | Light's | `#7FCFA6` |
-| lowest body/muted contrast | 4.6:1 | 4.7:1 | 4.7:1 | 4.6:1 | 5.5:1 |
-
-All computed by `TokenTests`, which runs every rule above against every theme.
-
-## Shadow pair
-
-Neumorphism is two shadows, always offset in opposite directions, always soft.
-
-| Token | Value |
-|---|---|
-| `elevationRaised` | `+6,+6 blur 12 shadowDark` · `−6,−6 blur 12 shadowLight` |
-| `elevationSubtle` | `+3,+3 blur 6` · `−3,−3 blur 6` |
-| `elevationFlat` | none |
-
-Nothing else. No `elevationXL`, no coloured shadows, no border as a substitute.
+- fill `surface`
+- a sheen from `shadowLight` at `Glass.sheen` (35%) in the top-left fading to clear by the centre
+- a `hairline` edge in `shadowLight`
+- one shadow in `shadowDark`, straight down, soft; none for `.flat`
 
 ### No sunken look, anywhere
 
-`elevationPressed` is retired. The owner, 2026-11-15: "I just don't like the sunken-in look", then
-"anywhere" (issue 132). Nothing in the app is inset, inner-shadowed or pressed in: not at rest, not as a
-selected state, not as press feedback. Neumorphism in Totality means raised surfaces only.
-
-- **Selected or on:** accent-tinted icon or text, with `selectionWash` (a flat `highlight` fill) behind
-  the chosen one. A toggle that's raised when off uses `toggleSurface`, which turns into the wash when on.
-- **Pressed:** a slight scale and opacity change (`TilePress`), never a sink.
-- **Tick boxes:** fill with `accent` and a check.
-- **Text boxes:** `raisedField()`.
-- **Flat fills:** progress tracks and image placeholders keep a flat `surfaceSunken` tone, with no inner shadow.
-
-`NoSunkenLookTests` fails the build on `neumorphic(.pressed`, `elevationPressed` or an inner shadow in
-any source file.
+Still true (owner, 2026-11-15, issue 132). Nothing is inset, inner-shadowed or pressed in. Selected gets
+the accent or `selectionWash`; a press gets a little scale or opacity (`TilePress`); text boxes use
+`raisedField()`. `NoSunkenLookTests` fails the build on `neumorphic(.pressed`, `elevationPressed` or an
+inner shadow in any source file.
 
 ## Radius
 
@@ -113,7 +73,7 @@ any source file.
 | `radiusField` | 24 | text boxes and the composer: a capsule at one line, rounded as text grows |
 | `radiusFull` | ∞ | module bubbles, avatars |
 
-Generous radii are part of the neumorphic read. Nothing in the app is square-cornered.
+Generous radii are part of the glass read. Nothing in the app is square-cornered.
 
 ## Control sizes
 
@@ -139,21 +99,28 @@ Default screen gutter is `space4` (16). Default stack gap is `space3` (12).
 
 ## Type
 
-System font (SF Pro) with Dynamic Type. The code uses system text styles, so real sizes follow Apple's scale and differ slightly from the base sizes below. A custom display face is a Figma-stage decision; shipping one
-now would be a brand decision made by the wrong person.
+Geist for everything, with Geist Serif for large headings only (owner, 2026-12-02). Both are bundled
+under `Sources/TotalityUI/Resources/Fonts` (SIL Open Font License, `OFL.txt` beside them) and registered
+by `BundledFonts.register()` at launch. Every style scales with Dynamic Type through
+`Font.custom(_:size:relativeTo:)`.
 
-| Token | Size / weight | Use |
+| Token | Face / size / weight | Use |
 |---|---|---|
-| `display` | 34 / bold, tight | module titles, the home screen |
-| `title` | 24 / semibold | screen titles |
-| `headline` | 18 / semibold | card titles, section heads |
-| `body` | 16 / regular | body text |
-| `callout` | 15 / medium | emphasised body, buttons |
-| `caption` | 13 / regular | metadata, timestamps |
-| `micro` | 11 / medium | badges, counts |
+| `display` | Geist Serif 34 | the home greeting, module titles |
+| `title` | Geist Serif 24 | screen titles, the reading screen's title |
+| `headline` | Geist 17 / medium | card titles, section heads |
+| `body` | Geist 17 | body text |
+| `callout` | Geist 16 / medium | emphasised body, buttons |
+| `caption` | Geist 13 | metadata, timestamps |
+| `micro` | Geist 11 / medium | badges, counts |
+| `number` | Geist 34 / light | big figures on tiles: times, temperatures, counts |
+| `tileLabel` | Geist 12 / semibold | a tile's module label |
+| `tileDetail` | Geist 12 | a tile's detail line |
+| `tileRow` | Geist 15 | rows inside a tile |
+| `code` | system monospaced | code |
 
-**Every size scales with Dynamic Type.** Fixed-size text is a review failure. Hierarchy is carried by
-weight more than by size — on low-contrast neumorphic surfaces, weight reads better than scale.
+Geist Serif has one weight, so it's never used below `title` or for bold text. Fixed-size text is a
+review failure.
 
 ### Writing type
 

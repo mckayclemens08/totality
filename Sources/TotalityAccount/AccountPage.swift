@@ -23,7 +23,7 @@ struct AccountPage: View {
 
             SettingsGroup("Look") {
                 NavigationLink { ThemePickerView() } label: {
-                    SettingsRow("Theme", value: ThemeStore.shared.choice.name)
+                    SettingsRow("Appearance", value: ThemeStore.shared.choice.name)
                 }
                 NavigationLink { NotificationsSettingsView() } label: {
                     SettingsRow("Notifications", value: NotificationHub.shared.preferences.quietHoursOn ? "Quiet hours on" : nil)

@@ -41,7 +41,7 @@ struct SignInForm: View {
     static let noticeID = "notice"
 
     private var usernameField: some View {
-        TextField("Username", text: $username)
+        TextField("Username", text: $username, prompt: placeholder("Username"))
             .font(Typeface.body)
             .autocorrectionDisabled()
             // At sign-up iOS would offer an email address or Hide My Email, and neither is a username.
@@ -53,7 +53,7 @@ struct SignInForm: View {
     }
 
     private func passwordField(_ prompt: String, text: Binding<String>) -> some View {
-        SecureField(prompt, text: text)
+        SecureField(prompt, text: text, prompt: placeholder(prompt))
             .font(Typeface.body)
             #if os(iOS)
             // iOS's strong-password fill needs Associated Domains, which the free Apple plan can't
