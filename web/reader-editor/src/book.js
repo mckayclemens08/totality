@@ -102,15 +102,21 @@ function turn(by) {
 }
 
 function domRange(start, end) {
-  if (!state.map) return null;
+  if (!state.map || !state.nodes.length) return null;
   const found = state.map.pageRange(start - state.base, end - state.base);
   if (!found) return null;
   const a = locate(state.starts, found[0]);
   const b = locate(state.starts, found[1] - 1);
-  const range = document.createRange();
-  range.setStart(state.nodes[a.piece], a.offset);
-  range.setEnd(state.nodes[b.piece], b.offset + 1);
-  return range;
+  if (!state.nodes[a.piece] || !state.nodes[b.piece]) return null;
+  // A map from an older layout can point past a node's end; that's no mark, not a thrown error.
+  try {
+    const range = document.createRange();
+    range.setStart(state.nodes[a.piece], a.offset);
+    range.setEnd(state.nodes[b.piece], b.offset + 1);
+    return range;
+  } catch {
+    return null;
+  }
 }
 
 function isShowing(rect) {
@@ -221,6 +227,7 @@ window.totalityBook = {
       textLength: joined.text.trim().length,
       scripts: document.getElementsByTagName("script").length,
       coverage: state.map ? state.map.coverage : 0,
+      supportsHighlights: hasHighlights(),
       ...pageInfo(),
     };
   },
@@ -235,9 +242,10 @@ window.totalityBook = {
     state.following = Boolean(following);
     const sentence = domRange(sentenceStart, sentenceEnd);
     const word = wordStart === null || wordStart === undefined ? null : domRange(wordStart, wordEnd);
-    mark(sentence, word);
+    const supportsHighlights = hasHighlights();
+    if (supportsHighlights) mark(sentence, word);
     if (sentence && state.following) follow(sentence);
-    return Boolean(sentence);
+    return { ok: Boolean(sentence && supportsHighlights), aligned: Boolean(sentence), supportsHighlights };
   },
   clear() {
     mark(null, null);
