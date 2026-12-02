@@ -149,17 +149,60 @@ public struct TileHeader: View {
 
     public var body: some View {
         let theme = Theme.current
-        HStack(spacing: Space.s1 + Space.s1 / 2) {
-            Image(systemName: systemImage)
-                .accessibilityHidden(true)
-            Text(title)
-                .lineLimit(1)
-        }
-        .font(Typeface.tileLabel)
-        .foregroundStyle(isTinted ? theme.accent.color : theme.textSecondary.color)
-        .padding(.leading, isArranging ? Space.s3 : 0)
-        .motion(Motion.snappy, value: isArranging)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        // The glass canvas: a small capital label, no icon (2026-12-02).
+        Text(title.uppercased())
+            .font(Typeface.tileLabel)
+            .tracking(Typeface.tileLabelTracking)
+            .lineLimit(1)
+            .foregroundStyle(isTinted ? theme.accent.color : theme.textSecondary.color)
+            .padding(.leading, isArranging ? Space.s3 : 0)
+            .motion(Motion.snappy, value: isArranging)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityLabel(title)
+    }
+}
+
+/// A tile's quiet line when there's little or nothing to show, as on the canvas's little-content
+/// boards: small, soft, and at the bottom of the tile, so the tile stays calm and never looks stretched.
+public struct TileCalm: View {
+    let text: String
+
+    public init(_ text: String) {
+        self.text = text
+    }
+
+    public var body: some View {
+        Text(text)
+            .font(Typeface.caption)
+            .foregroundStyle(Theme.current.textSecondary.color)
+            .lineLimit(2)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// A figure on a tile, like "3" tasks or "41°": thin Geist Light, never cartoonish (owner, 2026-12-02).
+public struct TileNumber: View {
+    let text: String
+
+    public init(_ text: String) {
+        self.text = text
+    }
+
+    /// Whether a glance line is a figure to show big: digits with at most a unit or separator, like
+    /// "12", "41°" or "7:00".
+    public static func isFigure(_ line: String) -> Bool {
+        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty, trimmed.count <= 6, trimmed.first?.isNumber == true else { return false }
+        return trimmed.allSatisfy { $0.isNumber || "°:.,%+".contains($0) }
+    }
+
+    public var body: some View {
+        Text(text)
+            .font(Typeface.number)
+            .monospacedDigit()
+            .foregroundStyle(Theme.current.textPrimary.color)
+            .lineLimit(1)
+            .minimumScaleFactor(0.6)
     }
 }
 

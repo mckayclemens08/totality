@@ -80,12 +80,9 @@ public struct TasksHomeTile: View {
         return VStack(spacing: Space.s1) {
             TileHeader("Tasks", systemImage: "checklist")
             if model.progress.isEmpty {
+                // The canvas's little-content tile: calm words at the bottom, not a centred message.
                 Spacer(minLength: 0)
-                Text("Nothing planned today")
-                    .font(Typeface.tileDetail)
-                    .foregroundStyle(theme.textSecondary.color)
-                    .multilineTextAlignment(.center)
-                Spacer(minLength: 0)
+                TileCalm("Nothing planned today")
             } else {
                 ring(diameter: Space.s8 + Space.s5, caption: "done")
                     .frame(maxHeight: .infinity)
@@ -175,9 +172,7 @@ public struct TasksHomeTile: View {
     @ViewBuilder private func lines(_ limit: Int) -> some View {
         let shown = Array(todays.prefix(limit))
         if shown.isEmpty {
-            Text("Nothing planned today")
-                .font(Typeface.callout)
-                .foregroundStyle(Theme.current.textSecondary.color)
+            TileCalm("Nothing planned today")
         } else {
             TileList(shown, spacing: Metric.tileItemGap) { task in
                 TileTaskLine(model: model, task: task, onOpen: onOpen)

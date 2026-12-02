@@ -14,6 +14,9 @@ struct TotalityApp: App {
     init() {
         // Geist and Geist Serif, before the first screen draws.
         BundledFonts.register()
+        #if canImport(UIKit)
+        SystemAppearance.apply()
+        #endif
         // iOS needs this before launch finishes. A run with no library open does nothing.
         SyncSchedule.register()
         // Before launch finishes too, so Complete or Snooze on a notification, or a place reminder, that

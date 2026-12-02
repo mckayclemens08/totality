@@ -373,32 +373,49 @@ struct TileLabel: View {
         }
     }
 
-    /// Nothing to show yet: the module's plain icon centred on its one line, so the tile isn't a label
-    /// over an empty middle.
+    /// Nothing to show yet: the label at the top and one calm line at the bottom, as on the canvas's
+    /// little-content boards, so the tile never looks stretched or shouts.
     private func quietTile(_ line: String?) -> some View {
-        let theme = Theme.current
-        return VStack(spacing: 0) {
+        VStack(alignment: .leading, spacing: 0) {
             TileHeader(module.name, systemImage: module.systemImage)
-            VStack(spacing: Space.s2) {
-                Image(systemName: module.systemImage)
-                    .font(Typeface.title)
-                    .foregroundStyle(theme.accent.color)
-                    .accessibilityHidden(true)
-                if let line {
-                    Text(line)
-                        .font(Typeface.tileDetail)
-                        .foregroundStyle(theme.textSecondary.color)
-                        .multilineTextAlignment(.center)
-                        .lineLimit(2)
-                        .tileLink(line, action: lineLink(0))
-                }
+            Spacer(minLength: Space.s2)
+            if let line {
+                TileCalm(line)
+                    .tileLink(line, action: lineLink(0))
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .tilePadding()
     }
 
+    @ViewBuilder
     private func busyTile(lines: [String], isQuiet: Bool) -> some View {
+        if let first = lines.first, TileNumber.isFigure(first) {
+            figureTile(first, rest: Array(lines.dropFirst()))
+        } else {
+            lineList(lines: lines, isQuiet: isQuiet)
+        }
+    }
+
+    /// A figure first, like "3" tasks due: the label, then the number in Geist Light, then what it counts.
+    private func figureTile(_ figure: String, rest: [String]) -> some View {
+        let theme = Theme.current
+        return VStack(alignment: .leading, spacing: Space.s1) {
+            TileHeader(module.name, systemImage: module.systemImage)
+            Spacer(minLength: Space.s1)
+            TileNumber(figure)
+                .tileLink(figure, action: lineLink(0))
+            ForEach(Array(rest.prefix(2).enumerated()), id: \.offset) { index, line in
+                Text(line)
+                    .font(Typeface.caption)
+                    .foregroundStyle(theme.textSecondary.color)
+                    .lineLimit(1)
+                    .tileLink(line, action: lineLink(index + 1))
+            }
+        }
+        .tilePadding()
+    }
+
+    private func lineList(lines: [String], isQuiet: Bool) -> some View {
         VStack(alignment: .leading, spacing: Metric.tileRowGap) {
             TileHeader(module.name, systemImage: module.systemImage)
             ViewThatFits(in: .vertical) {

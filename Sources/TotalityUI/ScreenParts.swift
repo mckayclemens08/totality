@@ -46,8 +46,8 @@ public struct HeaderButton: View {
     public var body: some View {
         Button(action: action) {
             Image(systemName: systemImage)
-                .font(Typeface.body.weight(.semibold))
-                .foregroundStyle(Theme.current.textSecondary.color)
+                .font(Typeface.body.weight(.medium))
+                .foregroundStyle(Theme.current.textPrimary.color)
                 .frame(width: Metric.headerButton, height: Metric.headerButton)
                 .neumorphic(.subtle, in: Circle())
                 .contentShape(Circle())
@@ -178,7 +178,7 @@ extension View {
     public func itemCard() -> some View {
         padding(Space.s4)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
+            .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
     }
 
     /// The accent round + at the bottom right of a screen. Its title is what VoiceOver says.
@@ -208,7 +208,8 @@ public struct AddButton: View {
                 .foregroundStyle(theme.accentOn.color)
                 .frame(width: Metric.addButton, height: Metric.addButton)
                 .background(Circle().fill(theme.accent.color))
-                .shadow(color: theme.shadowDark.color, radius: Elevation.raised.offset * 2, x: Elevation.raised.offset, y: Elevation.raised.offset)
+                // The glass look's one soft shadow, straight down.
+                .shadow(color: theme.shadowDark.color, radius: Elevation.raised.offset * 3, x: 0, y: Elevation.raised.offset * 2)
                 .contentShape(Circle())
         }
         .buttonStyle(SoftPress())
@@ -317,8 +318,8 @@ public struct HeaderMenu<MenuContent: View>: View {
             content
         } label: {
             Image(systemName: systemImage)
-                .font(Typeface.body.weight(.semibold))
-                .foregroundStyle(Theme.current.textSecondary.color)
+                .font(Typeface.body.weight(.medium))
+                .foregroundStyle(Theme.current.textPrimary.color)
                 .frame(width: Metric.headerButton, height: Metric.headerButton)
                 .contentShape(Circle())
         }
