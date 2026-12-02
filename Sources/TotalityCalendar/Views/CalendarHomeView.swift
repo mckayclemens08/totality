@@ -26,7 +26,7 @@ public struct CalendarHomeView: View {
         let theme = Theme.current
         NavigationStack(path: $path) {
             content
-                .background(theme.bg.color)
+                .background(Backdrop())
                 .edgeSwipeBack(onClose)
                 .navigationDestination(for: CalendarEntry.self) { entry in
                     EventDetailView(entry: entry, model: model, onOpen: onOpen) { path.removeAll() }
@@ -246,7 +246,7 @@ public struct CalendarHomeView: View {
                                 .foregroundStyle(theme.textSecondary.color)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .padding(.vertical, Space.s1)
-                                .background(theme.bg.color)
+                                .background(Backdrop())
                         }
                     }
                 }
@@ -442,7 +442,7 @@ struct DeviceCalendarsView: View {
         }
         .formStyle(.grouped)
         .scrollContentBackground(.hidden)
-        .background(theme.bg.color)
+        .background(Backdrop())
         .navigationTitle("Calendars")
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {

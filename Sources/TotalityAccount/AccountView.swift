@@ -32,7 +32,7 @@ public struct AccountView: View {
                 form.frame(maxHeight: .infinity, alignment: .top)
                 #endif
             }
-            .background(theme.bg.color)
+            .background(Backdrop())
             .navigationTitle("Account")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {

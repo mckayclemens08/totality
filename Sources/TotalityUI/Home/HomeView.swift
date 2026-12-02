@@ -69,7 +69,7 @@ public struct HomeView: View {
 
     public var body: some View {
         ZStack(alignment: .top) {
-            Theme.current.bg.color.ignoresSafeArea()
+            Backdrop().ignoresSafeArea()
             GeometryReader { proxy in
                 let width = min(proxy.size.width - Space.s4 * 2, Space.s8 * 8)
                 ScrollView {
@@ -88,6 +88,15 @@ public struct HomeView: View {
                     .frame(maxWidth: .infinity)
                     .padding(.top, Self.topBarHeight + Space.s4)
                     .padding(.bottom, Space.s6)
+                }
+                // Tiles fade out as they scroll up under the buttons, over the one backdrop behind.
+                .mask {
+                    VStack(spacing: 0) {
+                        LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom)
+                            .frame(height: Self.topBarHeight + Space.s2)
+                        Color.black
+                    }
+                    .ignoresSafeArea()
                 }
             }
             topBar
@@ -127,10 +136,9 @@ public struct HomeView: View {
         }
     }
 
-    /// Floats over the page, so tiles fade out under it instead of stopping at a hard edge.
+    /// Floats over the page; the page fades out under it instead of stopping at a hard edge.
     private var topBar: some View {
-        let background = Theme.current.bg.color
-        return HStack(spacing: Space.s3) {
+        HStack(spacing: Space.s3) {
             if isEditing {
                 HeaderPill("Add a tile", systemImage: "plus") { adding = true }
                 Spacer()
@@ -146,17 +154,6 @@ public struct HomeView: View {
         .padding(.horizontal, Space.s4)
         .padding(.top, Space.s4)
         .padding(.bottom, Space.s2)
-        // Solid behind the buttons, so tiles scrolling up never show through them, then a short soft
-        // fade instead of an edge.
-        .background(alignment: .top) {
-            VStack(spacing: 0) {
-                background
-                LinearGradient(colors: [background, background.opacity(0)], startPoint: .top, endPoint: .bottom)
-                    .frame(height: Space.s4)
-            }
-            .ignoresSafeArea(edges: .top)
-            .allowsHitTesting(false)
-        }
     }
 }
 

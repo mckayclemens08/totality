@@ -34,13 +34,13 @@ public struct MailHomeView: View {
             let isWide = proxy.size.width >= Self.wideWidth
             NavigationStack {
                 content(isWide: isWide)
-                    .background(theme.bg.color)
+                    .background(Backdrop())
                     .edgeSwipeBack(onClose)
                     .toolbar { if isWide { toolbar(isWide: isWide) } }
                     .navigationTitle(model.placeName)
                     #if os(iOS)
                     .navigationBarTitleDisplayMode(.inline)
-                    .toolbarBackground(theme.bg.color, for: .navigationBar)
+                    .toolbarBackground(.ultraThinMaterial, for: .navigationBar)
                     // A phone draws Mail's own header (redesign, 2026-11-17).
                     .toolbar(isWide ? .automatic : .hidden, for: .navigationBar)
                     #endif
@@ -188,7 +188,7 @@ public struct MailHomeView: View {
                     SearchBox("Search mail on this device", text: $model.query)
                         .padding(.horizontal, Space.s4)
                         .padding(.vertical, Space.s2)
-                        .background(Theme.current.bg.color)
+                        .background(Backdrop())
                 }
             }
             .overlay(alignment: .bottomTrailing) {
@@ -246,7 +246,7 @@ public struct MailHomeView: View {
         }
         .padding(.horizontal, Space.s4)
         .padding(.top, Space.s2)
-        .background(Theme.current.bg.color)
+        .background(Backdrop())
     }
 
     private func conversationPage(_ id: UUID) -> some View {

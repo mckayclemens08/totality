@@ -180,7 +180,7 @@ struct MailActionBar: View {
         .foregroundStyle(theme.textPrimary.color)
         .padding(.horizontal, Space.s4)
         .padding(.vertical, Space.s1)
-        .background(theme.bg.color)
+        .background(Backdrop())
         .confirmationDialog(
             conversations.count == 1 ? "Delete this forever?" : "Delete \(conversations.count) conversations forever?",
             isPresented: $confirmingDelete, titleVisibility: .visible

@@ -51,7 +51,7 @@ public struct HikingHomeView: View {
             header
             content
         }
-        .background(theme.bg.color)
+        .background(Backdrop())
         .edgeSwipeBack(onClose)
         .overlay(alignment: .bottom) { undoBar }
         .task {

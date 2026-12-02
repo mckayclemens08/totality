@@ -53,7 +53,7 @@ public struct ThemePickerView: View {
             .padding(Space.s4)
             .frame(maxWidth: .infinity, alignment: .topLeading)
         }
-        .background(theme.bg.color)
+        .background(Backdrop())
         .navigationTitle("Appearance")
     }
 }

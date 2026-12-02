@@ -55,10 +55,10 @@ struct MailConversationView: View {
                 Color.clear.onAppear(perform: onClose)
             }
         }
-        .background(theme.bg.color)
+        .background(Backdrop())
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(theme.bg.color, for: .navigationBar)
+        .toolbarBackground(.ultraThinMaterial, for: .navigationBar)
         #endif
     }
 

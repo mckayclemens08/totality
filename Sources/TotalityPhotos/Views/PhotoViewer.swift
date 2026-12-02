@@ -29,7 +29,7 @@ struct PhotoViewer: View {
         let theme = Theme.current
         let items = items
         ZStack {
-            theme.bg.color.ignoresSafeArea()
+            Backdrop().ignoresSafeArea()
             #if os(iOS)
             TabView(selection: $current) {
                 ForEach(items) { item in

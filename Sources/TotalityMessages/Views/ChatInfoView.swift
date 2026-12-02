@@ -53,7 +53,7 @@ struct ChatInfoView: View {
                 }
                 .padding(Space.s4)
             }
-            .background(theme.bg.color)
+            .background(Backdrop())
             .navigationTitle(isChannel ? "Channel info" : "Group info")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)

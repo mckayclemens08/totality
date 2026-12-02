@@ -28,7 +28,7 @@ struct PairBrowserScreen: View {
             .padding(Space.s4)
             .frame(maxWidth: .infinity, alignment: .topLeading)
         }
-        .background(theme.bg.color)
+        .background(Backdrop())
         .navigationTitle("Pair a browser")
         .onDisappear { model.restart() }
     }

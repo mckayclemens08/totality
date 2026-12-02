@@ -172,7 +172,7 @@ public struct SignInPage: View {
                 withMotion(Motion.snappy) { proxy.scrollTo(SignInForm.noticeID, anchor: .bottom) }
             }
         }
-        .background(theme.bg.color.ignoresSafeArea())
+        .background(Backdrop().ignoresSafeArea())
         .tint(theme.accent.color)
     }
 }

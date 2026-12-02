@@ -77,7 +77,7 @@ struct FollowListView: View {
         }
         .padding(.horizontal, Space.s4)
         .padding(.top, Space.s4)
-        .background(theme.bg.color.ignoresSafeArea())
+        .background(Backdrop().ignoresSafeArea())
     }
 
     private var header: some View {

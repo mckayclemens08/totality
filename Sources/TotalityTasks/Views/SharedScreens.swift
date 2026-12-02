@@ -72,7 +72,7 @@ struct SharedListScreen: View {
                 .padding(Space.s4)
             }
         }
-        .background(theme.bg.color.ignoresSafeArea())
+        .background(Backdrop().ignoresSafeArea())
         .edgeSwipeBack(onBack)
         .overlay {
             if let id = openTask {
@@ -200,7 +200,7 @@ struct SharedTaskScreen: View {
                 Spacer()
             }
         }
-        .background(theme.bg.color.ignoresSafeArea())
+        .background(Backdrop().ignoresSafeArea())
         .edgeSwipeBack(onBack)
         .overlay(alignment: .bottom) {
             Button { commenting = true } label: {
@@ -311,7 +311,7 @@ struct CommentSheet: View {
                 Spacer()
             }
             .padding(Space.s4)
-            .background(theme.bg.color)
+            .background(Backdrop())
             .navigationTitle("Comment")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)

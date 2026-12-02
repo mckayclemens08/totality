@@ -22,7 +22,7 @@ struct ChatScreen: View {
                 MessagesStateView(systemImage: "bubble.left", title: "Opening", detail: "", busy: true)
             }
         }
-        .background(Theme.current.bg.color)
+        .background(Backdrop())
         .task(id: chatID) {
             do {
                 chat = try await messages.open(chatID)
@@ -147,11 +147,11 @@ struct ChatView: View {
                 composer
             }
         }
-        .background { theme.bg.color.ignoresSafeArea() }
+        .background { Backdrop().ignoresSafeArea() }
         .navigationTitle(chatTitle)
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(theme.bg.color, for: .navigationBar)
+        .toolbarBackground(.ultraThinMaterial, for: .navigationBar)
         .toolbarBackground(.visible, for: .navigationBar)
         #endif
         .task {
@@ -542,7 +542,7 @@ struct ComposerBar<Attach: View, Field: View>: View {
         .padding(.horizontal, Space.s4)
         .padding(.top, Space.s2)
         .padding(.bottom, Space.s3)
-        .background(theme.bg.color)
+        .background(Backdrop())
     }
 
     /// The single attach button's face.
@@ -936,7 +936,7 @@ struct NewMessageView: View {
                 Spacer()
             }
             .padding(Space.s5)
-            .background(theme.bg.color)
+            .background(Backdrop())
             .navigationTitle("New message")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
@@ -1010,7 +1010,7 @@ struct PersonSheet: View {
                 onRetry: { Task { await people.reload(username) } }
             )
         }
-        .background(Theme.current.bg.color)
+        .background(Backdrop())
         .presentationDetents([.medium, .large])
         .task { await people.want(matrixIDs: [matrixID]) }
     }

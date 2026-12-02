@@ -147,7 +147,7 @@ struct ScopeScreen: View {
                 }
             }
         }
-        .background(theme.bg.color)
+        .background(Backdrop())
         .navigationTitle(model.title(of: scope))
         .toolbar {
             if case .album(let id) = scope, let album = model.album(id) {

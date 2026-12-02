@@ -54,7 +54,7 @@ struct GPXImportView: View {
                     preview(result).padding(Space.s4)
                 }
             }
-            .background(theme.bg.color)
+            .background(Backdrop())
             .navigationTitle("New trail from GPX")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
@@ -189,7 +189,7 @@ struct GPXExportView: View {
                 }
                 .padding(Space.s4)
             }
-            .background(theme.bg.color)
+            .background(Backdrop())
             .navigationTitle("Export GPX")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
@@ -249,7 +249,7 @@ struct MoveToGroupView: View {
                 }
                 .padding(Space.s4)
             }
-            .background(theme.bg.color)
+            .background(Backdrop())
             .navigationTitle("Move to group")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
@@ -345,7 +345,7 @@ struct StatisticsView: View {
                 }
                 .padding(Space.s4)
             }
-            .background(theme.bg.color)
+            .background(Backdrop())
             .navigationTitle("Statistics")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)

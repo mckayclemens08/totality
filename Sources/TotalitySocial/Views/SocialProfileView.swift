@@ -156,7 +156,7 @@ struct SocialProfileView: View {
             }
             .padding(Space.s4)
         }
-        .background(theme.bg.color.ignoresSafeArea())
+        .background(Backdrop().ignoresSafeArea())
         .hidesNavigationBar()
         .refreshable { await load() }
         .task(id: username) { await load() }
@@ -563,7 +563,7 @@ struct PeopleSearchView: View {
             }
         }
         .padding(Space.s4)
-        .background(theme.bg.color.ignoresSafeArea())
+        .background(Backdrop().ignoresSafeArea())
         .task(id: query) {
             try? await Task.sleep(for: .milliseconds(300))
             guard !Task.isCancelled else { return }

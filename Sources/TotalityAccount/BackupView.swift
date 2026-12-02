@@ -24,7 +24,7 @@ struct BackupView: View {
             .frame(maxWidth: .infinity, alignment: .topLeading)
         }
         .scrollDismissesKeyboard(.interactively)
-        .background(theme.bg.color)
+        .background(Backdrop())
         .navigationTitle("Recovery key")
         .navigationBarBackButtonHidden(model.phase == .working)
         .interactiveDismissDisabled(isMidCeremony)

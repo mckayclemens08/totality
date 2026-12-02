@@ -386,7 +386,7 @@ private struct NeumorphicSurface<S: Shape>: ViewModifier {
         let theme = Theme.current
         let offset = elevation.offset
         content.background {
-            shape.fill(theme.surface.color)
+            shape.fill(theme.surface.color.opacity(Glass.fill))
                 .overlay {
                     shape.fill(LinearGradient(
                         colors: [theme.shadowLight.color.opacity(Glass.sheen), .clear],
@@ -403,4 +403,14 @@ private struct NeumorphicSurface<S: Shape>: ViewModifier {
 public enum Glass {
     /// How strong the light sheen across the top of a surface is, as a share of the edge colour.
     public static let sheen: Double = 0.35
+    /// How opaque a surface is, so the backdrop gradient shows faintly through the glass. High enough
+    /// that text contrast is still that of `surface`.
+    public static let fill: Double = 0.8
+    /// The backdrop's light bands: where each crosses the screen's middle (a share of its height), how
+    /// thick it is (also a share of the height), and how strong.
+    public static let streaks: [(at: Double, thickness: Double, strength: Double)] = [
+        (0.22, 0.16, 0.7), (0.68, 0.13, 0.5),
+    ]
+    public static let streakAngle: Double = -24
+    public static let streakBlur: CGFloat = 48
 }

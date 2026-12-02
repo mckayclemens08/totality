@@ -68,7 +68,7 @@ public struct AIActivityView: View {
                 }
                 .padding(Space.s4)
             }
-            .background(theme.bg.color)
+            .background(Backdrop())
             .navigationTitle("Activity")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)

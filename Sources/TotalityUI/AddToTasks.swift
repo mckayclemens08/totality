@@ -48,7 +48,7 @@ public struct AddToTasksSheet: View {
                 }
                 .padding(Space.s4)
             }
-            .background(theme.bg.color)
+            .background(Backdrop())
             .navigationTitle("Add to Tasks")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)

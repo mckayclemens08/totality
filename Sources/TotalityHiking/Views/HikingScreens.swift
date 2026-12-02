@@ -22,7 +22,7 @@ struct TrailDetailView: View {
                     HikingMessage(systemImage: "map", title: "This trail isn't here any more", detail: "Pull down on Nearby for a fresh list.")
                 }
             }
-            .background(theme.bg.color)
+            .background(Backdrop())
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Done", action: onClose) }
             }
@@ -185,7 +185,7 @@ struct RecordingView: View {
             }
         }
         .padding(Space.s4)
-        .background(theme.bg.color)
+        .background(Backdrop())
         .confirmationDialog("Discard this hike?", isPresented: $confirmsDiscard, titleVisibility: .visible) {
             Button("Discard", role: .destructive) {
                 model.discard()
@@ -252,7 +252,7 @@ struct HikeDetailView: View {
                 }
                 .padding(Space.s4)
             }
-            .background(theme.bg.color)
+            .background(Backdrop())
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Done", action: onClose) }
                 ToolbarItem(placement: .primaryAction) {

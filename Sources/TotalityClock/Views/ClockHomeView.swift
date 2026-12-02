@@ -43,7 +43,7 @@ public struct ClockHomeView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             }
         }
-        .background(theme.bg.color)
+        .background(Backdrop())
         .task { if model.phase == .loading { await model.load() } }
         .onAppear(perform: takeRequest)
         .onChange(of: model.requestedTab) { takeRequest() }

@@ -48,7 +48,7 @@ public struct NewsHomeView: View {
             .id(section)
             .refreshable { await reload() }
         }
-        .background(theme.bg.color.ignoresSafeArea())
+        .background(Backdrop().ignoresSafeArea())
         .foregroundStyle(theme.textPrimary.color)
         .task { await model.refreshAhead() }
         .task { await model.refreshTopStories() }

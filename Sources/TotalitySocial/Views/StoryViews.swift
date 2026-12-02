@@ -185,7 +185,7 @@ struct StoryViewer: View {
         }
         .padding(.horizontal, Space.s3)
         .padding(.bottom, Space.s2)
-        .background(theme.bg.color.ignoresSafeArea())
+        .background(Backdrop().ignoresSafeArea())
         .offset(y: max(0, drag))
         .gesture(DragGesture(minimumDistance: 20)
             .onChanged { drag = $0.translation.height }
@@ -396,7 +396,7 @@ struct StoryViewersSheet: View {
             Spacer(minLength: 0)
         }
         .padding(Space.s4)
-        .background(theme.bg.color.ignoresSafeArea())
+        .background(Backdrop().ignoresSafeArea())
         .task { people = await model.viewers(of: story) }
     }
 }
@@ -668,7 +668,7 @@ struct StoryComposer: View {
             }
             .padding(Space.s4)
         }
-        .background(theme.bg.color.ignoresSafeArea())
+        .background(Backdrop().ignoresSafeArea())
         .sheet(isPresented: $editingCloseFriends) { CloseFriendsView(model: model) { editingCloseFriends = false } }
         .photoChooser(isPresented: $choosingPhoto) { media in
             photoProblem = nil

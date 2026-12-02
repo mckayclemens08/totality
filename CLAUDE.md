@@ -27,7 +27,7 @@ Phases 0 and 1 are both being built, and Phase 2 is open starting with Messages.
 Never start the next module on a broken one.
 
 ## Design
-- Mono glass (owner, 2026-12-02): one solid background, glass cards with a hairline light edge and one soft shadow, no gradients or streaks behind content.
+- Mono glass (owner, 2026-12-02): a soft mono diagonal backdrop with faint light bands (`Backdrop`), glass cards with a hairline light edge and one soft shadow.
 - Geist throughout, Geist Serif for large headings only, Geist Light for big numbers.
 - No sunken look anywhere, enforced by `NoSunkenLookTests`.
 - The accent is the text colour itself, and text meets WCAG AA.

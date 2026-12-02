@@ -76,7 +76,7 @@ public struct MusicHomeView: View {
                     miniPlayer(track: track, theme: theme)
                 }
             }
-            .background(theme.bg.color)
+            .background(Backdrop())
             .navigationBarBackButtonHidden(true)
             .fileImporter(
                 isPresented: $showingImporter,
@@ -875,7 +875,7 @@ private struct SpotifySetupSheet: View {
                 }
                 .padding(Space.s4)
             }
-            .background(theme.bg.color)
+            .background(Backdrop())
             .navigationTitle("Connect Spotify")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
@@ -919,7 +919,7 @@ private struct AddOpenSubsonicSheet: View {
                 }
             }
             .scrollContentBackground(.hidden)
-            .background(theme.bg.color)
+            .background(Backdrop())
             .navigationTitle("Add Server")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
@@ -1176,7 +1176,7 @@ private struct NowPlayingSheet: View {
                 Spacer(minLength: 0)
             }
             .padding(Space.s5)
-            .background(theme.bg.color)
+            .background(Backdrop())
             .navigationTitle("Now Playing")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
@@ -1222,7 +1222,7 @@ private struct PlaylistDetailSheet: View {
                 }
             }
             .scrollContentBackground(.hidden)
-            .background(theme.bg.color)
+            .background(Backdrop())
             .navigationTitle(playlist.name)
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
@@ -1280,7 +1280,7 @@ private struct PlaylistPickerSheet: View {
                 }
             }
             .scrollContentBackground(.hidden)
-            .background(theme.bg.color)
+            .background(Backdrop())
             .navigationTitle("Add to Playlist")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
@@ -1308,7 +1308,7 @@ private struct YouTubeTrackPlayerSheet: View {
                     .foregroundStyle(theme.textSecondary.color)
                     .padding(.bottom, Space.s3)
             }
-            .background(theme.bg.color)
+            .background(Backdrop())
             .navigationTitle(track.title)
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)

@@ -139,7 +139,7 @@ struct WaitingScreen: View {
                 .padding(.bottom, Space.s8)
             }
         }
-        .background(theme.bg.color)
+        .background(Backdrop())
         .edgeSwipeBack(onBack)
         .sheet(item: $scheduling) { target in
             ScheduleSheet(model: model, target: target) { scheduling = nil }

@@ -9,8 +9,12 @@ These ship as `Sources/TotalityUI/Tokens.swift`, and `Tests/TotalityUITests/Toke
 ## Principle
 
 Mono glass (owner, 2026-12-02, replacing the neumorphic look; canvas
-https://claude.ai/artifact/5J4jfuzhCraxnzM8feQc7E). Black, white and greys only, on a **single solid
-background**: no gradients, streaks, stripes or noise behind the content. Cards and tiles are glass: a
+https://claude.ai/artifact/5J4jfuzhCraxnzM8feQc7E). Black, white and greys only. The background is
+`Backdrop`: a soft mono diagonal from top left to bottom right with two wide, blurred bands of light at an
+angle, like the first glass mockup but much lighter, so the glass has something to sit in front of
+(owner: "monocolor with the diagonal gradient like the original glass mockup"). It's pinned to the screen,
+so every view that shows the background shows the same gradient. Glass surfaces are `surface` at
+`Glass.fill` (80%), so it shows faintly through. Cards and tiles are glass: a
 slightly lighter fill, a soft sheen from the top-left, a one-pixel light edge, and one soft shadow below.
 Content contrast comes from type and the single accent, which is the text colour itself.
 
@@ -26,7 +30,9 @@ Two modes, Light and Dark. A person picks Light, Dark or Match iPhone in Setting
 
 | Token | Light | Dark | Use |
 |---|---|---|---|
-| `bg` | `#ECECED` | `#0E0E0F` | the solid app background |
+| `bg` | `#ECECED` | `#0E0E0F` | the middle of the backdrop gradient |
+| `backdropGlow` | `#FBFBFC` | `#2A2A2E` | the light end of the gradient and its bands |
+| `backdropShade` | `#E2E2E5` | `#070708` | the deep end of the gradient |
 | `surface` | `#FAFAFA` | `#1B1B1D` | glass cards, tiles, controls |
 | `surfaceSunken` | `#E2E2E4` | `#161618` | a flat fill, never inset: progress tracks, placeholders, wells |
 | `shadowLight` | `#FFFFFF` @ 95% | `#FFFFFF` @ 12% | the glass edge and sheen |

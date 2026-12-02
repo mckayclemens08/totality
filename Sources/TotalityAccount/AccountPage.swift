@@ -234,7 +234,7 @@ struct ProfileScreen: View {
             .padding(Space.s4)
             .frame(maxWidth: .infinity, alignment: .topLeading)
         }
-        .background(theme.bg.color)
+        .background(Backdrop())
         .navigationTitle("Your profile")
         .navigationDestination(isPresented: $editing) {
             EditProfileView(model: model) { editing = false }
@@ -385,7 +385,7 @@ private struct DetailScreen<Content: View>: View {
                 .padding(Space.s4)
                 .frame(maxWidth: .infinity, alignment: .topLeading)
         }
-        .background(theme.bg.color)
+        .background(Backdrop())
         .navigationTitle(title)
     }
 }

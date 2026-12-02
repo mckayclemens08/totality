@@ -34,7 +34,7 @@ struct ListsOverview: View {
             .padding(.horizontal, Space.s4)
             .padding(.top, Space.s2)
         }
-        .background(theme.bg.color)
+        .background(Backdrop())
         .pullsToRefresh(with: model.refresher)
     }
 

@@ -23,7 +23,7 @@ struct ShareProfileView: View {
             }
             .padding(Space.s5)
         }
-        .background(theme.bg.color)
+        .background(Backdrop())
         .navigationTitle("Share profile")
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
@@ -121,7 +121,7 @@ public struct OtherProfileView: View {
             ScrollView {
                 PersonProfileView(username: username, phase: phase, onRetry: isSignedIn ? { Task { await load() } } : nil)
             }
-            .background(theme.bg.color)
+            .background(Backdrop())
             .navigationTitle("@\(username)")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)

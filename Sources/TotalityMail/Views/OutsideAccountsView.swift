@@ -58,7 +58,7 @@ struct OutsideAccountsView: View {
                 }
                 .padding(Space.s4)
             }
-            .background(theme.bg.color)
+            .background(Backdrop())
             .navigationTitle("Outside Accounts")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
@@ -260,7 +260,7 @@ struct OutsideAddAccountView: View {
                 }
                 .padding(Space.s4)
             }
-            .background(theme.bg.color)
+            .background(Backdrop())
             .navigationTitle("Add Account")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)

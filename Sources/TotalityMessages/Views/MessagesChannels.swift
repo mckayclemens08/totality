@@ -45,7 +45,7 @@ struct ChannelFollowerBar: View {
         }
         .frame(maxWidth: .infinity)
         .padding(Space.s4)
-        .background(theme.bg.color)
+        .background(Backdrop())
     }
 }
 
@@ -88,7 +88,7 @@ struct NewChannelView: View {
                 Spacer()
             }
             .padding(Space.s5)
-            .background(theme.bg.color)
+            .background(Backdrop())
             .navigationTitle("New channel")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
@@ -156,7 +156,7 @@ struct InviteToChannelView: View {
                 Spacer()
             }
             .padding(Space.s5)
-            .background(theme.bg.color)
+            .background(Backdrop())
             .navigationTitle(isGroup ? "Add people" : "Invite followers")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)

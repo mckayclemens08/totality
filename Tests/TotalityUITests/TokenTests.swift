@@ -32,6 +32,31 @@ struct TokenTests {
         }
     }
 
+    @Test("Text meets AA on the backdrop gradient and on glass over either end of it", arguments: everyTheme)
+    func backdropContrast(_ choice: String) {
+        let theme = palette(choice)
+        func mix(_ top: ColorToken, _ under: ColorToken, _ share: Double) -> ColorToken {
+            func channel(_ shift: UInt32) -> UInt32 {
+                let a = Double((top.hex >> shift) & 0xFF), b = Double((under.hex >> shift) & 0xFF)
+                return UInt32((a * share + b * (1 - share)).rounded()) << shift
+            }
+            return ColorToken(channel(16) | channel(8) | channel(0))
+        }
+        let ends = [theme.backdropGlow, theme.backdropShade]
+        // Body, muted and status text can sit straight on the backdrop.
+        for background in ends {
+            for text in [theme.textPrimary, theme.textSecondary, theme.danger, theme.success] {
+                #expect(contrast(text, background) >= 4.5, "\(choice): \(String(text.hex, radix: 16)) on \(String(background.hex, radix: 16))")
+            }
+        }
+        // Placeholders live in fields, which are glass over the backdrop.
+        for background in ends.map({ mix(theme.surface, $0, Glass.fill) }) {
+            for text in [theme.textPrimary, theme.textSecondary, theme.textTertiary, theme.danger, theme.success] {
+                #expect(contrast(text, background) >= 4.5, "\(choice): \(String(text.hex, radix: 16)) on glass \(String(background.hex, radix: 16))")
+            }
+        }
+    }
+
     @Test("Tertiary text is only ever large-text contrast", arguments: everyTheme)
     func tertiaryContrast(_ choice: String) {
         let theme = palette(choice)

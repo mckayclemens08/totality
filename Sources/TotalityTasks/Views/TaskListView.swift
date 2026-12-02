@@ -37,7 +37,7 @@ struct TaskListView: View {
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
-        .background(theme.bg.color)
+        .background(Backdrop())
         .environment(\.defaultMinListRowHeight, 0)
         .motion(Motion.smooth, value: model.tasks(in: bucket).map(\.id))
         .motion(Motion.smooth, value: expanded)

@@ -126,7 +126,7 @@ struct SavedPostsView: View {
             }
             .padding(Space.s4)
         }
-        .background(theme.bg.color.ignoresSafeArea())
+        .background(Backdrop().ignoresSafeArea())
         .refreshable { await model.loadSaved() }
         .task { await model.loadSaved() }
     }

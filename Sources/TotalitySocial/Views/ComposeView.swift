@@ -110,7 +110,7 @@ struct ComposeView: View {
                 }
                 .padding(Space.s4)
             }
-            .background(theme.bg.color.ignoresSafeArea())
+            .background(Backdrop().ignoresSafeArea())
             .hidesNavigationBar()
             .sheet(isPresented: $editingCloseFriends) { CloseFriendsView(model: model) { editingCloseFriends = false } }
             .fileImporter(isPresented: $importingAudio, allowedContentTypes: [.audio]) { result in
@@ -398,7 +398,7 @@ struct CloseFriendsView: View {
             }
         }
         .padding(Space.s4)
-        .background(theme.bg.color.ignoresSafeArea())
+        .background(Backdrop().ignoresSafeArea())
         .onAppear { chosen = model.closeFriends }
     }
 }

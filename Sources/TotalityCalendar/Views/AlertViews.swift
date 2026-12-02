@@ -139,7 +139,7 @@ struct AddAlertSheet: View {
                 }
                 .padding(Space.s4)
             }
-            .background(theme.bg.color)
+            .background(Backdrop())
             .navigationTitle("Add alert")
             .navigationBarTitleDisplayModeInline()
             .toolbar {

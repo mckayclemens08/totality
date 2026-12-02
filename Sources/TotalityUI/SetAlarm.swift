@@ -44,7 +44,7 @@ public struct SetAlarmSheet: View {
                 }
                 .padding(Space.s4)
             }
-            .background(theme.bg.color)
+            .background(Backdrop())
             .navigationTitle("Set an alarm")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)

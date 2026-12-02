@@ -119,7 +119,7 @@ private struct DriveAccountsPage: View {
             }
         }
         .scrollContentBackground(.hidden)
-        .background(theme.bg.color)
+        .background(Backdrop())
         .confirmationDialog(
             "Disconnect \(disconnecting?.address ?? "")?", isPresented: isDisconnecting, titleVisibility: .visible, presenting: disconnecting
         ) { account in
@@ -252,7 +252,7 @@ private struct DriveChooserPage: View {
             }
         }
         .scrollContentBackground(.hidden)
-        .background(theme.bg.color)
+        .background(Backdrop())
         .navigationTitle(place.title)
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)

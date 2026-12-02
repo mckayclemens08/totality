@@ -124,7 +124,7 @@ struct ContactEditor: View {
                 }
                 .padding(Space.s4)
             }
-            .background(theme.bg.color)
+            .background(Backdrop())
             .navigationTitle(original == nil ? "New contact" : "Edit contact")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)

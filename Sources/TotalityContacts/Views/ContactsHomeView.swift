@@ -26,7 +26,7 @@ public struct ContactsHomeView: View {
             header
             content
         }
-        .background(theme.bg.color)
+        .background(Backdrop())
         .edgeSwipeBack(onClose)
         .task {
             if model.phase == .loading { await model.load() }

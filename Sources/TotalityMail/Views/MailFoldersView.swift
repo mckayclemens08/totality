@@ -103,7 +103,7 @@ struct MailFoldersView: View {
             }
             .padding(Space.s3)
         }
-        .background(theme.bg.color)
+        .background(Backdrop())
         .sheet(isPresented: $editingSignature) {
             MailSignatureView(model: model) { editingSignature = false }
                 #if os(macOS)
@@ -223,7 +223,7 @@ struct MailSignatureView: View {
                 Spacer(minLength: 0)
             }
             .padding(Space.s4)
-            .background(theme.bg.color)
+            .background(Backdrop())
             .navigationTitle("Signature")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)

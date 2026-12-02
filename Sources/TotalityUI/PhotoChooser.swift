@@ -195,7 +195,7 @@ struct PhotoChooserSheet: View {
                 }
                 .padding(Space.s4)
             }
-            .background(theme.bg.color)
+            .background(Backdrop())
             .navigationTitle(kinds == .videos ? "Choose a video" : "Choose photos")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

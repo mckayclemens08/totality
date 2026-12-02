@@ -97,7 +97,7 @@ struct GroupDetailsView: View {
                 Spacer()
             }
             .padding(Space.s5)
-            .background(theme.bg.color)
+            .background(Backdrop())
             .navigationTitle("Name and photo")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)

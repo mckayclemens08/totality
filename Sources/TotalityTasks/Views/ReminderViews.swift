@@ -34,7 +34,7 @@ struct RemindersSheet: View {
                         .padding(Space.s4)
                 }
             }
-            .background(theme.bg.color)
+            .background(Backdrop())
             .navigationTitle("Reminders")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
@@ -476,7 +476,7 @@ struct TimeReminderSheet: View {
                 }
                 .padding(Space.s4)
             }
-            .background(theme.bg.color)
+            .background(Backdrop())
             .navigationTitle("Remind me")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
@@ -644,7 +644,7 @@ struct PlaceReminderSheet: View {
                 }
                 .padding(Space.s4)
             }
-            .background(theme.bg.color)
+            .background(Backdrop())
             .navigationTitle("Remind me at a place")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
@@ -790,7 +790,7 @@ struct PlaceSearch: View {
                 }
                 .padding(Space.s4)
             }
-            .background(theme.bg.color)
+            .background(Backdrop())
             .navigationTitle("Place")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)

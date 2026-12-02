@@ -35,7 +35,7 @@ struct MessagePrivacyView: View {
                 }
                 .padding(Space.s4)
             }
-            .background(theme.bg.color)
+            .background(Backdrop())
             .navigationTitle("Privacy")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)

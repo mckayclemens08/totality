@@ -66,7 +66,7 @@ struct QuickSwitcherView: View {
         .foregroundStyle(theme.textPrimary.color)
         .padding(Space.s4)
         .frame(minWidth: Space.s8 * 4, idealWidth: Space.s8 * 7, idealHeight: Space.s8 * 8)
-        .background(theme.bg.color)
+        .background(Backdrop())
         .task { focused = true }
     }
 }

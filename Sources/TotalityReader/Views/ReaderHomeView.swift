@@ -74,7 +74,7 @@ public struct ReaderHomeView: View {
             if model.listen.isActive {
                 ListenBar(listen: model.listen) { Task { await model.readHeadingsChanged() } }
                     .padding(Space.s3)
-                    .background(Theme.current.bg.color)
+                    .background(Backdrop())
             }
         }
         .alert("Reader", isPresented: noticeShown) {

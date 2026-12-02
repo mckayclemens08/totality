@@ -1,4 +1,7 @@
 import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#endif
 
 /// Totality's mark, as on the app icon: two soft slabs split on the diagonal, on a raised tile.
 public struct BrandMark: View {
@@ -9,12 +12,34 @@ public struct BrandMark: View {
     }
 
     public var body: some View {
-        BrandGlyph()
-            .fill(Theme.current.textPrimary.color)
-            .frame(width: size * 0.55, height: size * 0.55)
-            .frame(width: size, height: size)
-            .neumorphic(.raised, in: RoundedRectangle(cornerRadius: size * 0.26, style: .continuous))
-            .accessibilityHidden(true)
+        Group {
+            if let logo = Self.logo {
+                // The real Totality logo, the app's `LaunchLogo` image (owner, 2026-11-28 and 2026-12-02).
+                logo
+                    .renderingMode(.original)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: size, height: size)
+                    .clipShape(RoundedRectangle(cornerRadius: size * 0.26, style: .continuous))
+            } else {
+                // Tests and previews run without the app's assets.
+                BrandGlyph()
+                    .fill(Theme.current.textPrimary.color)
+                    .frame(width: size * 0.55, height: size * 0.55)
+                    .frame(width: size, height: size)
+                    .neumorphic(.raised, in: RoundedRectangle(cornerRadius: size * 0.26, style: .continuous))
+            }
+        }
+        .accessibilityHidden(true)
+    }
+
+    /// The `LaunchLogo` image from the app's asset catalog, when there is one.
+    static var logo: Image? {
+        #if canImport(UIKit)
+        UIImage(named: "LaunchLogo", in: .main, with: nil).map { Image(uiImage: $0) }
+        #else
+        nil
+        #endif
     }
 }
 
@@ -89,7 +114,7 @@ public struct LaunchView: View {
             .accessibilityHidden(true)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(theme.bg.color.ignoresSafeArea())
+        .background(Backdrop().ignoresSafeArea())
         .accessibilityElement(children: .combine)
         .accessibilityLabel("Totality is opening")
         .onAppear { lit = true }

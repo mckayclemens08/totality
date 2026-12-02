@@ -138,7 +138,7 @@ struct EventDetailView: View {
             .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.lg))
             .padding(Space.s4)
         }
-        .background(theme.bg.color)
+        .background(Backdrop())
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
@@ -404,7 +404,7 @@ struct EventEditorView: View {
         }
         .formStyle(.grouped)
         .scrollContentBackground(.hidden)
-        .background(theme.bg.color)
+        .background(Backdrop())
         .navigationTitle(occurrence == nil && google == nil ? "New event" : "Edit event")
         .task { typingTitle = occurrence == nil }
         .onChange(of: draft.isAllDay) { _, allDay in
@@ -540,7 +540,7 @@ private struct AttachmentPicker: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .background(theme.bg.color)
+        .background(Backdrop())
         .navigationTitle("Attach")
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
@@ -607,7 +607,7 @@ struct GoogleConfirmSheet: View {
         }
         .formStyle(.grouped)
         .scrollContentBackground(.hidden)
-        .background(theme.bg.color)
+        .background(Backdrop())
         .navigationTitle("Google Calendar")
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {

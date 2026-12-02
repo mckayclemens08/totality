@@ -69,7 +69,7 @@ struct DocLinkPicker: View {
                                         .foregroundStyle(theme.textSecondary.color)
                                 }
                             }
-                            .listRowBackground(theme.bg.color)
+                            .listRowBackground(Backdrop())
                         }
                         .listStyle(.plain)
                         .scrollContentBackground(.hidden)
@@ -77,7 +77,7 @@ struct DocLinkPicker: View {
                 }
             }
             .padding(.top, Space.s3)
-            .background(theme.bg.color)
+            .background(Backdrop())
             .navigationTitle("Link to a doc")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
@@ -166,7 +166,7 @@ struct BacklinksSheet: View {
                                 Text("Nothing links to this copy yet.")
                                     .font(Typeface.callout)
                                     .foregroundStyle(theme.textSecondary.color)
-                                    .listRowBackground(theme.bg.color)
+                                    .listRowBackground(Backdrop())
                             }
                         } else {
                             Section(siblings.isEmpty ? "" : "Linked from") {
@@ -177,7 +177,7 @@ struct BacklinksSheet: View {
                                     } label: {
                                         BacklinkRow(link: link)
                                     }
-                                    .listRowBackground(theme.bg.color)
+                                    .listRowBackground(Backdrop())
                                 }
                             }
                         }
@@ -186,7 +186,7 @@ struct BacklinksSheet: View {
                     .scrollContentBackground(.hidden)
                 }
             }
-            .background(theme.bg.color)
+            .background(Backdrop())
             .navigationTitle("Linked from")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
@@ -330,7 +330,7 @@ struct TagBrowserSheet: View {
                                                 .foregroundStyle(theme.textSecondary.color)
                                         }
                                     }
-                                    .listRowBackground(theme.bg.color)
+                                    .listRowBackground(Backdrop())
                                 }
                                 .listStyle(.plain)
                                 .scrollContentBackground(.hidden)
@@ -340,7 +340,7 @@ struct TagBrowserSheet: View {
                     .padding(.top, Space.s3)
                 }
             }
-            .background(theme.bg.color)
+            .background(Backdrop())
             .navigationTitle("Tags")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
@@ -431,7 +431,7 @@ struct VersionHistorySheet: View {
                     .scrollContentBackground(.hidden)
                 }
             }
-            .background(theme.bg.color)
+            .background(Backdrop())
             .navigationTitle("Version history")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
@@ -528,7 +528,7 @@ private struct VersionView: View {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .background(theme.bg.color)
+        .background(Backdrop())
         .navigationTitle(version.savedAt.formatted(date: .abbreviated, time: .shortened))
         .toolbar {
             ToolbarItem(placement: .primaryAction) {

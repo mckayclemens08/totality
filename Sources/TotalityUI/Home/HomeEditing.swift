@@ -120,7 +120,7 @@ struct AddModulesView: View {
                 }
                 .padding(Space.s4)
             }
-            .background(theme.bg.color)
+            .background(Backdrop())
             .navigationTitle("Add to Home")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)

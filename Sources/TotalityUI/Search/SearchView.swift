@@ -26,7 +26,7 @@ public struct SearchView: View {
             content
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .background(Theme.current.bg.color)
+        .background(Backdrop())
         #if os(macOS)
         .frame(minWidth: Space.s8 * 8, minHeight: Space.s8 * 8)
         #endif

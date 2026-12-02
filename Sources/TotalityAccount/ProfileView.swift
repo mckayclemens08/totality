@@ -190,7 +190,7 @@ struct EditProfileView: View {
             .padding(Space.s4)
         }
         .scrollDismissesKeyboard(.interactively)
-        .background(theme.bg.color)
+        .background(Backdrop())
         .navigationTitle("Edit profile")
         .sheet(isPresented: $editingBackground) {
             if let store = model.backgroundStore {

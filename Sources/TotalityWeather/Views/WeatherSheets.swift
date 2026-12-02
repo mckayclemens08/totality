@@ -86,7 +86,7 @@ struct PlacesSheet: View {
             }
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
-            .background(theme.bg.color)
+            .background(Backdrop())
             .navigationTitle("Places")
             .toolbar {
                 #if os(iOS)
@@ -191,7 +191,7 @@ struct WeatherSettingsSheet: View {
                 }
                 .padding(Space.s4)
             }
-            .background(theme.bg.color)
+            .background(Backdrop())
             .navigationTitle("Weather settings")
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) { Button("Done", action: onDone) }
@@ -272,7 +272,7 @@ struct DaySheet: View {
                 }
                 .padding(Space.s4)
             }
-            .background(theme.bg.color)
+            .background(Backdrop())
             .navigationTitle("\(place), \(WeatherClock.longDay(day.date, in: zone))")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
@@ -313,7 +313,7 @@ struct AlertSheet: View {
                 .padding(Space.s4)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .background(theme.bg.color)
+            .background(Backdrop())
             .navigationTitle(alert.event)
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)

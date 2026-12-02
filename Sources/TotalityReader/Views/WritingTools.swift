@@ -145,7 +145,7 @@ struct WritingOutline: View {
                 }
             }
         }
-        .background(theme.bg.color)
+        .background(Backdrop())
         .onChange(of: headings) { folded.formIntersection(headings.map(\.from)) }
     }
 }
@@ -498,14 +498,14 @@ struct WritingCommandSheet: View {
                                     .background(theme.surfaceSunken.color, in: Capsule())
                             }
                         }
-                        .listRowBackground(theme.bg.color)
+                        .listRowBackground(Backdrop())
                     }
                     .listStyle(.plain)
                     .scrollContentBackground(.hidden)
                 }
             }
             .padding(.top, Space.s3)
-            .background(theme.bg.color)
+            .background(Backdrop())
             .navigationTitle("Insert")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)

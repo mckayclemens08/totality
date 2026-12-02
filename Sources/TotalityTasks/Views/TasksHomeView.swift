@@ -41,7 +41,7 @@ public struct TasksHomeView: View {
             header
             front
         }
-        .background(theme.bg.color)
+        .background(Backdrop())
         .edgeSwipeBack(onClose)
         .overlay(alignment: .bottomTrailing) {
             if model.phase == .ready, !selection.isOn, openList == nil, !showsWaiting {

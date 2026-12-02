@@ -30,7 +30,7 @@ public struct SocialHomeView: View {
         let theme = Theme.current
         NavigationStack(path: $path) {
             tabScreen
-            .background(theme.bg.color.ignoresSafeArea())
+            .background(Backdrop().ignoresSafeArea())
             // Inside the tab bar's inset, so the note sits just above the bar rather than over it.
             .noticeBanner($model.notice)
             // Swiping in from the left edge goes back to the app's home, as in every other module.
