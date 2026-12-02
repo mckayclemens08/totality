@@ -245,3 +245,23 @@ struct AITests {
         #expect(bridge.fetchedModules.isEmpty)
     }
 }
+
+@Suite("Local model download")
+struct ModelDownloadHashTests {
+    @Test("A downloaded file's hash is read in pieces and matches SHA-256")
+    func hashMatches() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        // Bigger than one 4 MB piece, so the loop runs more than once.
+        try Data(repeating: 0x61, count: 5 * 1024 * 1024).write(to: url)
+        #expect(GGUFDownloadTransfer.sha256Hex(of: url) == "a29968fad2e782aa9f2040a35f05adb97ed8979eb1f572c8c8ea78637e275f3c")
+        try Data("abc".utf8).write(to: url)
+        #expect(GGUFDownloadTransfer.sha256Hex(of: url) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+    }
+
+    @Test("The pinned model has a published hash to check against")
+    func pinned() {
+        #expect(LocalOpenModelStore.expectedSHA256.count == 64)
+        #expect(LocalOpenModelStore.defaultDownloadURL.absoluteString.contains("/resolve/91cad51170dc346986eccefdc2dd33a9da36ead9/"))
+    }
+}
