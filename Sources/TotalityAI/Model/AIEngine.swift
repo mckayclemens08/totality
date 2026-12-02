@@ -43,6 +43,9 @@ public struct LocalOpenModelStore: Sendable {
         string: "https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/91cad51170dc346986eccefdc2dd33a9da36ead9/qwen2.5-1.5b-instruct-q4_k_m.gguf"
     )!
     public static let expectedByteCount: Int64 = 1_117_320_736
+    /// The file's SHA-256 as Hugging Face publishes it for the pinned revision, so a download that was
+    /// swapped or damaged on the way is never loaded.
+    public static let expectedSHA256 = "6a1a2eb6d15622bf3c96857206351ba97e1af16c30d7a74ee38970e434e9407e"
 
     private let directory: URL?
     private let downloadURL: URL

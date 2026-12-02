@@ -136,7 +136,8 @@ final class GGUFDownloadTransfer: NSObject, URLSessionDownloadDelegate {
         let result = Result {
             guard let destination = Self.destination(downloadTask.taskDescription),
                   let http = downloadTask.response as? HTTPURLResponse,
-                  (200..<300).contains(http.statusCode), Self.validModel(at: location)
+                  (200..<300).contains(http.statusCode), Self.validModel(at: location),
+                  Self.sha256Hex(of: location) == LocalOpenModelStore.expectedSHA256
             else { throw TransferError.incomplete }
             let fm = FileManager.default
             try fm.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -190,6 +191,20 @@ final class GGUFDownloadTransfer: NSObject, URLSessionDownloadDelegate {
               let root = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else { return nil }
         let url = root.appending(path: path).standardizedFileURL
         return relativePath(for: url) == path ? url : nil
+    }
+
+    /// The SHA-256 of a file, read in pieces so a 1 GB model never sits in memory at once.
+    nonisolated static func sha256Hex(of url: URL) -> String? {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? handle.close() }
+        var hasher = SHA256()
+        while true {
+            let chunk: Data?
+            do { chunk = try autoreleasepool { try handle.read(upToCount: 4 * 1024 * 1024) } } catch { return nil }
+            guard let chunk, !chunk.isEmpty else { break }
+            hasher.update(data: chunk)
+        }
+        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
     nonisolated static func validModel(at url: URL) -> Bool {
