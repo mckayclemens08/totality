@@ -205,7 +205,7 @@ export const typewriter = EditorState.transactionExtender.of((transaction) => {
 
 const opensBefore = /[\s([{—–"'“‘]/;
 
-function inCode(state, pos) {
+export function inCode(state, pos) {
   // Inline code that isn't closed yet isn't in the syntax tree, but an odd count of backticks means it.
   const line = state.doc.lineAt(pos);
   if ((state.sliceDoc(line.from, pos).match(/`/g) || []).length % 2 === 1) return true;
