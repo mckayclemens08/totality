@@ -23,7 +23,7 @@ import locale from "../csl/locales-en-US.xml";
 const cslSources = { styles: { apa: apaStyle, mla: mlaStyle, chicago: chicagoStyle }, locale };
 import { toggleWrap, setHeading, toggleList, toggleQuote, setLink, formatState } from "./commands.js";
 import {
-  outline, stats, folding, toggleSection, revealing, focusMode, typewriter, smartPunctuation,
+  outline, countWords, sectionAt, inCode, folding, toggleSection, revealing, focusMode, typewriter, smartPunctuation,
   findSupport, setFind, matches, find,
 } from "./tools.js";
 
@@ -58,7 +58,8 @@ const editable = new Compartment();
 const focusing = new Compartment();
 const centring = new Compartment();
 const punctuation = new Compartment();
-let settings = { focus: false, typewriter: false, smartPunctuation: true, serif: false };
+const preview = new Compartment();
+let settings = { focus: false, typewriter: false, smartPunctuation: true, serif: false, source: false };
 let countTimer = null;
 let lastOutline = "";
 let library = new Map();
@@ -68,10 +69,20 @@ let view;
 let revision = 0;
 let sendTimer = null;
 let lastState = "";
+/// The whole-doc counts and outline only change with the text, so they're worked out once per revision.
+let countedRevision = -1;
+let docCounts = { headings: [], words: 0, characters: 0 };
+let lastStats = "";
+/// The revision last handed to Swift, so a pause after `text()` doesn't send the same text again.
+let sentRevision = null;
+/// The last slash-menu message, so Swift only hears when it changes.
+let lastSlash = "";
 
 function sendText() {
   clearTimeout(sendTimer);
   sendTimer = null;
+  if (!view || sentRevision === revision) return;
+  sentRevision = revision;
   post({ type: "text", revision, text: view.state.doc.toString() });
 }
 
@@ -79,17 +90,35 @@ function sendCounts() {
   clearTimeout(countTimer);
   countTimer = null;
   if (!view) return;
-  const headings = outline(view.state.doc);
-  post({ type: "stats", stats: stats(view.state, headings) });
-  const text = view.state.doc.toString();
-  const targets = [...labels(text).values()].map(({ id, kind, number, caption }) => ({ id, kind, number, caption }));
-  const style = styleOf(text);
-  const shape = JSON.stringify([headings.map((h) => [h.level, h.text, h.from]), targets, style]);
-  if (shape !== lastOutline) {
-    lastOutline = shape;
-    post({ type: "outline", headings: headings.map(({ level, text, from }) => ({ level, text, from })), labels: targets, style });
+  const state = view.state;
+  if (countedRevision !== revision) {
+    const text = state.doc.toString();
+    const headings = outline(state.doc);
+    docCounts = { headings, words: countWords(text), characters: text.length };
+    countedRevision = revision;
+    const targets = [...labels(text).values()].map(({ id, kind, number, caption }) => ({ id, kind, number, caption }));
+    const style = styleOf(text);
+    const shape = JSON.stringify([headings.map((h) => [h.level, h.text, h.from]), targets, style]);
+    if (shape !== lastOutline) {
+      lastOutline = shape;
+      post({ type: "outline", headings: headings.map(({ level, text, from }) => ({ level, text, from })), labels: targets, style });
+    }
+    updateBibliography(text);
   }
-  updateBibliography(text);
+  // Selection and section counts follow the cursor; the whole-doc counts come from the cache.
+  const selected = state.selection.ranges.map((range) => state.sliceDoc(range.from, range.to)).join(" ");
+  const section = sectionAt(state, state.selection.main.head, docCounts.headings);
+  const counts = {
+    words: docCounts.words,
+    selection: countWords(selected),
+    section: countWords(state.sliceDoc(section.from, section.to)),
+    characters: docCounts.characters,
+  };
+  const shape = JSON.stringify(counts);
+  if (shape !== lastStats) {
+    lastStats = shape;
+    post({ type: "stats", stats: counts });
+  }
 }
 
 /// Redraws the bibliography under the doc when what's cited, the library or the style changes.
@@ -159,14 +188,44 @@ function scheduleCounts() {
 function applySettings() {
   document.documentElement.classList.toggle("tl-serif", Boolean(settings.serif));
   document.documentElement.classList.toggle("tl-typewriter", Boolean(settings.typewriter));
+  document.documentElement.classList.toggle("tl-source", Boolean(settings.source));
   if (!view) return;
   view.dispatch({
     effects: [
       focusing.reconfigure(settings.focus ? focusMode : []),
       centring.reconfigure(settings.typewriter ? typewriter : []),
       punctuation.reconfigure(settings.smartPunctuation ? smartPunctuation : []),
+      preview.reconfigure(settings.source ? [] : livePreview),
     ],
   });
+}
+
+/// Tells Swift when a "/" at the cursor opens, narrows or closes the slash menu.
+function sendSlash(info) {
+  const message = info
+    ? { type: "slash", active: true, query: info.query, from: info.from, to: info.to }
+    : { type: "slash", active: false, query: "", from: 0, to: 0 };
+  const key = JSON.stringify(message);
+  if (key === lastSlash) return;
+  lastSlash = key;
+  post(message);
+}
+
+/// A "/" at the start of a line or after a space, outside code, followed by up to 24 letters.
+function checkSlash(state) {
+  const selection = state.selection.main;
+  if (!selection.empty || inCode(state, selection.head)) {
+    sendSlash(null);
+    return;
+  }
+  const line = state.doc.lineAt(selection.head);
+  const before = state.sliceDoc(line.from, selection.head);
+  const match = /(?:^|\s)(\/([A-Za-z0-9_-]{0,24}))$/.exec(before);
+  sendSlash(match ? { query: match[2], from: selection.head - match[1].length, to: selection.head } : null);
+}
+
+function slashOpen() {
+  return Boolean(lastSlash) && JSON.parse(lastSlash).active;
 }
 
 function sendFormat() {
@@ -183,6 +242,7 @@ function run(transaction) {
 }
 
 const shortcuts = [
+  { key: "Escape", run: () => (slashOpen() ? (sendSlash(null), true) : false) },
   { key: "Mod-b", run: (v) => run(v.state.update(toggleWrap(v.state, "**"), { userEvent: "input.format" })) },
   { key: "Mod-i", run: (v) => run(v.state.update(toggleWrap(v.state, "*"), { userEvent: "input.format" })) },
   { key: "Mod-Shift-x", run: (v) => run(v.state.update(toggleWrap(v.state, "~~"), { userEvent: "input.format" })) },
@@ -217,7 +277,7 @@ function create(text, options) {
       bibliography,
       syntaxHighlighting(highlight),
       pageTheme,
-      livePreview,
+      preview.of(settings.source ? [] : livePreview),
       folding,
       findSupport,
       focusing.of(settings.focus ? focusMode : []),
@@ -236,6 +296,7 @@ function create(text, options) {
         if (update.docChanged || update.selectionSet) {
           sendFormat();
           scheduleCounts();
+          checkSlash(update.state);
         }
         if (update.selectionSet) schedulePlace();
       }),
@@ -320,6 +381,75 @@ const tools = {
     return true;
   },
   fold: (pos) => toggleSection(view, Number(pos) || 0),
+  /// Turns the cursor's line into a note callout.
+  callout: () => {
+    const state = view.state;
+    const line = state.doc.lineAt(state.selection.main.head);
+    const insert = line.text.trim() ? "> [!NOTE]\n> " + line.text : "> [!NOTE]\n> ";
+    view.dispatch({ changes: { from: line.from, to: line.to, insert }, selection: { anchor: line.from + insert.length }, scrollIntoView: true, userEvent: "input.format" });
+    view.focus();
+    return true;
+  },
+  /// Fences the selection, or opens an empty code block on its own line.
+  codeBlock: () => {
+    const state = view.state;
+    const range = state.selection.main;
+    const selected = state.sliceDoc(range.from, range.to);
+    if (selected) {
+      const insert = "```\n" + selected + "\n```";
+      view.dispatch({ changes: { from: range.from, to: range.to, insert }, selection: { anchor: range.from + 4, head: range.from + 4 + selected.length }, scrollIntoView: true, userEvent: "input.format" });
+      view.focus();
+      return true;
+    }
+    const line = state.doc.lineAt(range.head);
+    const prefix = line.text.trim().length ? "\n" : "";
+    const insert = prefix + "```\n\n```";
+    const at = prefix ? line.to : line.from;
+    view.dispatch({ changes: { from: at, to: line.to, insert }, selection: { anchor: at + prefix.length + 4 }, scrollIntoView: true, userEvent: "input.format" });
+    view.focus();
+    return true;
+  },
+  /// A horizontal rule: on an empty line, or after the cursor's line.
+  divider: () => {
+    const state = view.state;
+    const line = state.doc.lineAt(state.selection.main.head);
+    if (!line.text.trim()) {
+      const insert = "---\n";
+      view.dispatch({ changes: { from: line.from, to: line.to, insert }, selection: { anchor: line.from + insert.length }, scrollIntoView: true, userEvent: "input.format" });
+      view.focus();
+      return true;
+    }
+    const insert = "\n\n---\n";
+    view.dispatch({ changes: { from: line.to, to: line.to, insert }, selection: { anchor: line.to + insert.length }, scrollIntoView: true, userEvent: "input.format" });
+    view.focus();
+    return true;
+  },
+  /// Runs a slash-menu choice: removes the typed "/query", then applies the block it names.
+  slashCommand: (choice) => {
+    if (!choice || typeof choice !== "object") return false;
+    const from = Number(choice.from);
+    const to = Number(choice.to);
+    const id = String(choice.id || "");
+    if (Number.isFinite(from) && Number.isFinite(to) && from >= 0 && to > from && to <= view.state.doc.length) {
+      view.dispatch({ changes: { from, to, insert: "" }, selection: { anchor: from }, userEvent: "input.slash" });
+    }
+    sendSlash(null);
+    if (id === "h1" || id === "h2" || id === "h3") {
+      const transaction = formatting.heading(view.state, Number(id[1]));
+      if (transaction) view.dispatch(transaction);
+      view.focus();
+      return true;
+    }
+    if (id === "bullet" || id === "numbered" || id === "task" || id === "quote") {
+      const transaction = formatting[id](view.state);
+      if (transaction) view.dispatch(transaction);
+      view.focus();
+      return true;
+    }
+    if (id === "callout" || id === "codeBlock" || id === "divider") return tools[id]();
+    view.focus();
+    return true;
+  },
   /// A numbered note: the marker where the cursor is, and its text at the end of the doc.
   footnote: () => {
     const state = view.state;
@@ -446,6 +576,10 @@ window.totality = Object.freeze({
     revision = 0;
     lastState = "";
     lastOutline = "";
+    countedRevision = -1;
+    lastStats = "";
+    sentRevision = null;
+    lastSlash = "";
     create(typeof text === "string" ? text : "", options || {});
     tools.settings(options && options.settings);
     useDocs(options && options.docs);
@@ -457,6 +591,7 @@ window.totality = Object.freeze({
   text() {
     if (sendTimer) clearTimeout(sendTimer);
     sendTimer = null;
+    sentRevision = revision;
     return { revision, text: view ? view.state.doc.toString() : "" };
   },
   command(name, argument) {
