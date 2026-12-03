@@ -95,7 +95,7 @@ public struct ContactsHomeTile: View {
                         }
                         .padding(.horizontal, Space.s2)
                         .padding(.vertical, Space.s1)
-                        .background(theme.highlight.color, in: .rect(cornerRadius: Radius.sm))
+                        .neumorphic(.subtle, in: RoundedRectangle(cornerRadius: Radius.sm, style: .continuous))
                     }
                     .buttonStyle(SoftPress())
                     .accessibilityLabel(card.shownName)

@@ -248,21 +248,8 @@ struct HikingMessage: View {
     let title: String
     let detail: String
 
+    // The shared glass empty card, as in every other module (2026-12-02 review).
     var body: some View {
-        let theme = Theme.current
-        VStack(spacing: Space.s2) {
-            Image(systemName: systemImage)
-                .font(Typeface.title)
-                .foregroundStyle(theme.textSecondary.color)
-            Text(title)
-                .font(Typeface.headline)
-                .foregroundStyle(theme.textPrimary.color)
-            Text(detail)
-                .font(Typeface.caption)
-                .foregroundStyle(theme.textSecondary.color)
-                .multilineTextAlignment(.center)
-        }
-        .padding(Space.s5)
-        .frame(maxWidth: .infinity)
+        EmptyCard(title, systemImage: systemImage, detail: detail)
     }
 }

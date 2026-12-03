@@ -22,7 +22,7 @@ public struct EmptyCard<Actions: View>: View {
                 .font(Typeface.title)
                 .foregroundStyle(theme.textPrimary.color)
                 .frame(width: Space.s8, height: Space.s8)
-                .background(theme.highlight.color.opacity(0.6), in: Circle())
+                .neumorphic(.subtle, in: Circle())
                 .accessibilityHidden(true)
             Text(title)
                 .font(Typeface.title)

@@ -405,7 +405,7 @@ struct VoiceCallsTile: View {
     var body: some View {
         let theme = Theme.current
         VStack(alignment: .leading, spacing: Space.s2) {
-            TileHeader("Calls", systemImage: "phone.fill", isTinted: true)
+            TileHeader("Calls", systemImage: "phone.fill", isTinted: calls.call != nil)
             if let call = calls.call {
                 callerRow(call.chat, detail: call.phase.rawValue, icon: "waveform")
             } else if ready, !chats.isEmpty {
@@ -441,7 +441,7 @@ struct VoiceCallsTile: View {
                 .accessibilityHidden(true)
         }
         .padding(Space.s2)
-        .background(theme.highlight.color, in: .rect(cornerRadius: Radius.sm))
+        .neumorphic(.subtle, in: RoundedRectangle(cornerRadius: Radius.sm, style: .continuous))
         .accessibilityElement(children: .combine)
     }
 }

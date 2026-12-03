@@ -185,7 +185,10 @@ public struct HikingHomeView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.s4) {
                     ScreenTitle(title, subtitle: subtitle)
+                        .padding(.top, Space.s3)
+                    // Pills line up with the title; their own padding is room for the shadow.
                     FilterPills(Section.allCases, selection: $section) { $0.rawValue }
+                        .padding(.horizontal, -Space.s2)
                     if let notice = model.notice {
                         Text(notice)
                             .font(Typeface.caption)
