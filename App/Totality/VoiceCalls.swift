@@ -497,6 +497,8 @@ struct VoiceCallsHome: View {
             }
             .padding(Space.s4)
         }
+        // The page's one backdrop, as on every other module; without it the screen was flat white.
+        .background(Backdrop())
         .foregroundStyle(Theme.current.textPrimary.color)
     }
 }
