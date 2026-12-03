@@ -50,7 +50,13 @@ struct ReaderFolderView: View {
                 .pullsToRefresh(with: model.refresher)
                 .safeAreaInset(edge: .top, spacing: 0) { RefreshStatusLine(model.refresher) }
         }
-            .addButton("Add to the Reader") { adding = true }
+            // The top of the Reader has Add in its header; a folder keeps the round + button.
+            .overlay(alignment: .bottomTrailing) {
+                if !isTop {
+                    AddButton("Add to the Reader") { adding = true }
+                        .padding(Space.s4)
+                }
+            }
             .background(Backdrop())
             .navigationTitle(title)
             .toolbar { toolbar }
@@ -275,25 +281,26 @@ struct ReaderFolderView: View {
         Button("Reading typography", systemImage: "textformat.size") { showingTypography = true }
     }
 
-    /// The top of the Reader: Home, sort, search, the big title, and the filters.
+    /// The top of the Reader, as on the glass canvas: back, "Reader" in the middle, then More (search,
+    /// Quick Switcher, sort and view, Ask) and Add, with the filters under it.
     private var header: some View {
         VStack(alignment: .leading, spacing: Space.s3) {
-            HStack(spacing: Space.s3) {
-                if let onClose {
-                    HeaderButton("Home", systemImage: "chevron.left", action: onClose)
-                }
-                Spacer(minLength: 0)
-                AskTotalityButton(context: AIAskContext(id: "reader.home", module: .reader, title: "Reader"))
-                quickSwitcherButton
-                HeaderMenu("Sort and view", systemImage: "arrow.up.arrow.down") { sortChoices }
-                HeaderButton(searching ? "Close search" : "Search the Reader", systemImage: searching ? "xmark" : "magnifyingglass") {
-                    withMotion(Motion.snappy) {
-                        if searching { model.query = "" }
-                        searching.toggle()
+            ModuleHeader("Reader", onBack: onClose) {
+                HeaderMenu("More", systemImage: "ellipsis") {
+                    Button(searching ? "Close Search" : "Search", systemImage: "magnifyingglass") {
+                        withMotion(Motion.snappy) {
+                            if searching { model.query = "" }
+                            searching.toggle()
+                        }
                     }
+                    Button("Quick Switcher", systemImage: "bolt") { switching = true }
+                        .disabled(!path.isEmpty)
+                    AskTotalityMenuButton(context: AIAskContext(id: "reader.home", module: .reader, title: "Reader"))
+                    Divider()
+                    sortChoices
                 }
+                HeaderButton("Add to the Reader", systemImage: "plus") { adding = true }
             }
-            ScreenTitle("Reader")
             if searching || model.isSearching {
                 SearchBox("Search titles and text", text: Bindable(model).query)
             }
@@ -495,11 +502,13 @@ struct ReaderFolderView: View {
                     sectionHeading("Library").listRowBackground(Color.clear).listRowSeparator(.hidden)
                 }
             }
-            ForEach(contents.folders + contents.items) { entry in
+            let entries = contents.folders + contents.items
+            ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
                 NavigationLink(value: route(for: entry)) {
                     ReaderRow(item: entry, snippet: detail(for: entry), model: model)
                 }
-                .modifier(CardRow())
+                // The library sits as rows of one glass card, as on the canvas (2026-12-02).
+                .glassGroupRow(GlassGroupPosition(index: index, count: entries.count))
                 .swipeActions {
                     Button("Delete", systemImage: "trash", role: .destructive) { requestDelete(entry) }
                     Button("Move", systemImage: "folder") { moving = entry }
@@ -512,8 +521,7 @@ struct ReaderFolderView: View {
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
-        // Room above the + button for the last row.
-        .contentMargins(.bottom, Metric.addButton + Space.s5, for: .scrollContent)
+        .contentMargins(.bottom, isTop ? Space.s6 : Metric.addButton + Space.s5, for: .scrollContent)
     }
 
     /// Books, docs, Drive, or the journal on their own, from the whole library.
