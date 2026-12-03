@@ -192,49 +192,42 @@ public struct MailHomeView: View {
                         .background(Backdrop())
                 }
             }
-            .overlay(alignment: .bottomTrailing) {
-                if model.phase == .ready, !model.isSelecting, !isWide {
-                    AddButton("New Message") { composing = .new(in: model) }
-                        .padding(Space.s4)
-                }
-            }
     }
 
-    /// A phone's header: Home and Mailboxes, select and search, the place's big title, and the pills.
+    /// A phone's header, as on the glass canvas: back, "Mail" in the middle, and Compose, with the
+    /// mailbox's other controls under More. The pills under it say which place is showing.
     private var header: some View {
         let ready = model.phase == .ready
         return VStack(alignment: .leading, spacing: Space.s3) {
-            HStack(spacing: Space.s3) {
-                if let onClose {
-                    HeaderButton("Home", systemImage: "chevron.left", action: onClose)
-                }
-                if ready {
-                    HeaderButton("Mailboxes", systemImage: "tray.2.fill") { showingFolders = true }
-                }
-                Spacer(minLength: 0)
-                AskTotalityButton(context: AIAskContext(id: "mail.home", module: .mail, title: model.placeName))
+            ModuleHeader("Mail", onBack: onClose) {
                 if ready {
                     if model.isSelecting {
                         HeaderPill("Done", isProminent: true) { model.endSelecting() }
-                    } else if !model.conversations.isEmpty {
-                        HeaderButton("Select", systemImage: "checkmark") { model.beginSelecting() }
-                    }
-                    HeaderButton(searching ? "Close search" : "Search mail", systemImage: searching ? "xmark" : "magnifyingglass") {
-                        withMotion(Motion.snappy) {
-                            if searching { model.query = "" }
-                            searching.toggle()
+                    } else {
+                        HeaderMenu("More", systemImage: "ellipsis") {
+                            Button("Mailboxes", systemImage: "tray.2") { showingFolders = true }
+                            Button(searching ? "Close Search" : "Search", systemImage: "magnifyingglass") {
+                                withMotion(Motion.snappy) {
+                                    if searching { model.query = "" }
+                                    searching.toggle()
+                                }
+                            }
+                            if !model.conversations.isEmpty {
+                                Button("Select", systemImage: "checkmark.circle") { model.beginSelecting() }
+                            }
+                            AskTotalityMenuButton(context: AIAskContext(id: "mail.home", module: .mail, title: model.placeName))
                         }
+                        HeaderButton("New Message", systemImage: "square.and.pencil") { composing = .new(in: model) }
                     }
                 }
             }
-            ScreenTitle(model.placeName)
             if ready {
                 if searching || !model.query.isEmpty {
                     SearchBox("Search mail on this device", text: $model.query)
                 }
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: Space.s2) {
-                        ForEach(Self.pillPlaces, id: \.self) { place in
+                        ForEach(pills, id: \.self) { place in
                             FilterPill(model.mailbox.name(of: place), isSelected: model.place == place) {
                                 withMotion(Motion.snappy) { model.place = place }
                             }
@@ -247,6 +240,12 @@ public struct MailHomeView: View {
         }
         .padding(.horizontal, Space.s4)
         .padding(.top, Space.s2)
+    }
+
+    /// The pill places, plus the place showing if it was picked from Mailboxes, so the screen always says
+    /// where it is.
+    private var pills: [MailPlace] {
+        Self.pillPlaces.contains(model.place) ? Self.pillPlaces : Self.pillPlaces + [model.place]
     }
 
     private func conversationPage(_ id: UUID) -> some View {

@@ -193,6 +193,10 @@ public enum Typeface {
     public static let display = Font.custom(serif, size: 34, relativeTo: .largeTitle)
     /// Home's greeting, the largest words in the app.
     public static let hero = Font.custom(serif, size: 44, relativeTo: .largeTitle)
+    /// A module screen's centred title in its header, like "Mail" on the glass canvas: Geist Serif.
+    public static let screenTitle = Font.custom(serif, size: 30, relativeTo: .title)
+    /// A stat tile's number, like Mail's unread count: Geist Light.
+    public static let statNumber = Font.custom(sans, size: 28, relativeTo: .title).weight(.light)
     /// A section or sheet title: Geist Serif.
     public static let title = Font.custom(serif, size: 24, relativeTo: .title2)
     public static let headline = Font.custom(sans, size: 17, relativeTo: .headline).weight(.medium)
@@ -413,6 +417,8 @@ private struct NeumorphicSurface<S: Shape>: ViewModifier {
 public enum Glass {
     /// How strong the light sheen across the top of a surface is, as a share of the edge colour.
     public static let sheen: Double = 0.35
+    /// A small chip on glass, like a message count: the text colour at this strength.
+    public static let chip: Double = 0.12
     /// How opaque a surface is, so the backdrop gradient shows faintly through the glass. High enough
     /// that text contrast is still that of `surface`.
     public static let fill: Double = 0.8
