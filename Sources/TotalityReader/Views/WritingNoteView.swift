@@ -137,10 +137,9 @@ struct NoteEditor: View {
         .toolbar {
             if !readAlong, saved != nil {
                 ToolbarItem(placement: .primaryAction) {
-                    ToolbarIcon("Outline", systemImage: "list.bullet.indent") { showsOutline.toggle() }
-                }
-                ToolbarItem(placement: .primaryAction) {
                     Menu {
+                        // Outline moved in here, so the header stays as light as the canvas's (2026-12-03).
+                        Button("Outline", systemImage: "list.bullet.indent") { showsOutline.toggle() }
                         Button("Insert block…", systemImage: "plus.rectangle.on.rectangle") { showsCommands = true }
                         Button("Find and replace", systemImage: "magnifyingglass") { showsFind = true }
                         Button("Linked from", systemImage: "link") { showsBacklinks = true }
@@ -323,12 +322,19 @@ struct NoteEditor: View {
     private var writing: some View {
         let theme = Theme.current
         return VStack(alignment: .leading, spacing: Space.s2) {
+            // The canvas's note: a big serif title, then when it was last edited (2026-12-03).
             TextField("Title", text: $title)
-                .font(Typeface.title)
+                .font(Typeface.screenTitle)
                 .textFieldStyle(.plain)
                 .foregroundStyle(theme.textPrimary.color)
                 .padding(.horizontal, Space.s4)
-                .padding(.top, Space.s4)
+                .padding(.top, Space.s2)
+            if let version {
+                Text("Edited \(version.formatted(.relative(presentation: .named)))")
+                    .font(Typeface.caption)
+                    .foregroundStyle(theme.textSecondary.color)
+                    .padding(.horizontal, Space.s4)
+            }
             if showsFind {
                 WritingFindBar(controller: editor) { showsFind = false }
             }
@@ -389,7 +395,7 @@ struct NoteEditor: View {
                             onDocLink: { showsDocLink = true }
                         )
                     }
-                    .background(Backdrop())
+                    .padding(.bottom, Space.s2)
                 }
             }
         }
@@ -533,21 +539,20 @@ struct WritingFormatBar: View {
 
     var body: some View {
         let format = controller.format
+        let theme = Theme.current
+        // One floating glass capsule, as on the canvas (2026-12-03): the common marks first, the rest a
+        // swipe away, and Insert as the one solid pill.
         HStack(spacing: Space.s1) {
-            button(label: "Insert block", isOn: false, action: onCommands) {
-                Text("/").font(Typeface.callout.weight(.bold))
-            }
-            .padding(.leading, Space.s3)
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: Space.s2) {
+                HStack(spacing: 0) {
+                    iconButton("bold", label: "Bold", isOn: format.bold) { controller.run("bold") }
+                    iconButton("italic", label: "Italic", isOn: format.italic) { controller.run("italic") }
                     textButton("H1", label: "Heading", isOn: format.heading == 1) { controller.run("heading", 1) }
                     textButton("H2", label: "Subheading", isOn: format.heading == 2) { controller.run("heading", 2) }
                     textButton("H3", label: "Minor heading", isOn: format.heading == 3) { controller.run("heading", 3) }
-                    iconButton("bold", label: "Bold", isOn: format.bold) { controller.run("bold") }
-                    iconButton("italic", label: "Italic", isOn: format.italic) { controller.run("italic") }
+                    iconButton("checklist", label: "Checklist", isOn: format.list == "task") { controller.run("task") }
                     iconButton("list.bullet", label: "Bulleted list", isOn: format.list == "bullet") { controller.run("bullet") }
                     iconButton("list.number", label: "Numbered list", isOn: format.list == "numbered") { controller.run("numbered") }
-                    iconButton("checklist", label: "Checklist", isOn: format.list == "task") { controller.run("task") }
                     iconButton("text.quote", label: "Quote", isOn: format.quote) { controller.run("quote") }
                     iconButton("info.circle", label: "Callout", isOn: false) { controller.run("callout") }
                     iconButton("chevron.left.forwardslash.chevron.right", label: "Code block", isOn: false) { controller.run("codeBlock") }
@@ -566,11 +571,22 @@ struct WritingFormatBar: View {
                     iconButton("keyboard.chevron.compact.down", label: "Hide keyboard", isOn: false) { controller.run("blur") }
                     #endif
                 }
-                .padding(.trailing, Space.s3)
-                .padding(.vertical, Space.s2)
             }
+            Button(action: onCommands) {
+                Text("/ Insert")
+                    .font(Typeface.callout.weight(.medium))
+                    .foregroundStyle(theme.accentOn.color)
+                    .padding(.horizontal, Space.s3 + Space.s1 / 2)
+                    .frame(height: Space.s6 + Space.s1 + Space.s1 / 2)
+                    .background(theme.accent.color, in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Insert block")
         }
-        .background(Backdrop())
+        .padding(.horizontal, Space.s2)
+        .frame(height: Space.s7 + Space.s1 / 2)
+        .neumorphic(.raised, in: Capsule())
+        .padding(.horizontal, Space.s4)
         .disabled(controller.phase != .ready)
     }
 
@@ -591,8 +607,9 @@ struct WritingFormatBar: View {
         return Button(action: action) {
             content()
                 .foregroundStyle(isOn ? theme.accent.color : theme.textPrimary.color)
-                .frame(width: Space.s6 + Space.s2, height: Space.s6 + Space.s2)
-                .toggleSurface(isOn, in: RoundedRectangle(cornerRadius: Radius.sm))
+                .frame(width: Space.s6 + Space.s2, height: Space.s6 + Space.s1 + Space.s1 / 2)
+                // On is a soft chip, never pressed in.
+                .background(isOn ? theme.textPrimary.color.opacity(Glass.chip) : .clear, in: Capsule())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label)

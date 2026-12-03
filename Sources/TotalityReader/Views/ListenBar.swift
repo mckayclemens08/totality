@@ -17,61 +17,17 @@ struct ListenBar: View {
 
     var body: some View {
         let theme = Theme.current
+        // The canvas's player (2026-12-03): a thin progress line, then speed, back, a solid play button,
+        // forward, and where it's up to. Everything else waits in More.
         VStack(alignment: .leading, spacing: Space.s2) {
-            HStack(alignment: .firstTextBaseline, spacing: Space.s2) {
-                Text(listen.current?.title ?? listen.opening?.title ?? "")
-                    .font(Typeface.callout)
-                    .foregroundStyle(theme.textPrimary.color)
-                    .lineLimit(1)
-                Spacer(minLength: 0)
-                if let remaining = sleepTimer.formattedRemaining {
-                    Label(remaining, systemImage: "moon.fill")
-                        .font(Typeface.micro)
-                        .foregroundStyle(theme.accent.color)
-                        .monospacedDigit()
-                        .padding(.horizontal, Space.s2)
-                        .padding(.vertical, Space.s1)
-                        .background(theme.highlight.color, in: Capsule())
-                        .accessibilityLabel("Sleep timer \(remaining)")
-                }
-                if let track = listen.current {
-                    // In a long file one sentence is less than a pixel of bar, so this shows it's moving.
-                    Text(Self.label(forSentence: listen.sentence, of: track.script.sentences.count))
-                        .font(Typeface.caption)
-                        .foregroundStyle(theme.textSecondary.color)
-                        .monospacedDigit()
-                        .accessibilityLabel("Sentence \(Self.label(forSentence: listen.sentence, of: track.script.sentences.count))")
-                } else if let loadingStatus = Self.status(listen), voiceStore.naturalFailureNotice == nil {
-                    // Keep loading text inline on the header line so the bar never jumps taller then shortens.
-                    HStack(spacing: Space.s1) {
-                        ProgressView()
-                            .controlSize(.mini)
-                        Text(loadingStatus)
-                            .font(Typeface.caption)
-                            .foregroundStyle(theme.textSecondary.color)
-                            .lineLimit(1)
-                    }
-                }
-                Button {
-                    sleepTimer.cancel()
-                    listen.stop()
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(Typeface.caption.weight(.semibold))
-                        .foregroundStyle(theme.textSecondary.color)
-                        .frame(width: Space.s6, height: Space.s6)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Stop listening")
-            }
-
-            if voiceStore.naturalFailureNotice != nil || (listen.current != nil && listen.status != nil),
+            if voiceStore.naturalFailureNotice != nil || (listen.current != nil && listen.status != nil) || listen.current == nil,
                let status = Self.status(listen) {
                 HStack(spacing: Space.s2) {
+                    if listen.current == nil { ProgressView().controlSize(.mini) }
                     Text(status)
                         .font(Typeface.caption)
                         .foregroundStyle(theme.textSecondary.color)
+                        .lineLimit(2)
                     if voiceStore.naturalFailureNotice != nil, !voiceStore.isNaturalStorageFull {
                         Button("Retry") {
                             voiceStore.retryNaturalVoice()
@@ -88,50 +44,50 @@ struct ListenBar: View {
 
             ListenProgress(value: listen.progress)
 
-            // Transport row: Chapter skip, Paragraph skip, Sentence skip, Play/Pause.
             HStack(spacing: 0) {
-                if listen.hasChapterBoundaries {
-                    compactControl("backward.end.fill", label: "Previous chapter") {
-                        listen.skipChapter(by: -1)
-                    }
-                }
-                compactControl("backward.fill", label: "Previous paragraph") {
-                    listen.skipParagraph(by: -1)
-                }
-                compactControl("gobackward", label: "Previous sentence") {
-                    listen.skip(by: -1)
-                }
-                Spacer(minLength: 0)
-                control(listen.isPaused ? "play.fill" : "pause.fill", label: listen.isPaused ? "Play" : "Pause") {
-                    listen.togglePause()
-                }
-                Spacer(minLength: 0)
-                compactControl("goforward", label: "Next sentence") {
-                    listen.skip(by: 1)
-                }
-                compactControl("forward.fill", label: "Next paragraph") {
-                    listen.skipParagraph(by: 1)
-                }
-                if listen.hasChapterBoundaries {
-                    compactControl("forward.end.fill", label: "Next chapter") {
-                        listen.skipChapter(by: 1)
-                    }
-                }
-            }
-            .foregroundStyle(theme.textPrimary.color)
-
-            // Secondary row: Read along, Voice picker, Sleep timer, Speed & Headings.
-            HStack(spacing: Space.s2) {
-                readAlongToggle
-                voiceButton
-                sleepTimerMenu
-                Spacer(minLength: 0)
                 speedMenu
+                Spacer(minLength: Space.s2)
+                compactControl("gobackward", label: "Previous sentence") { listen.skip(by: -1) }
+                Button {
+                    listen.togglePause()
+                } label: {
+                    Image(systemName: listen.isPaused ? "play.fill" : "pause.fill")
+                        .font(Typeface.headline)
+                        .foregroundStyle(theme.accentOn.color)
+                        .frame(width: Space.s7, height: Space.s7)
+                        .background(theme.accent.color, in: Circle())
+                        .contentShape(Circle())
+                }
+                .buttonStyle(SoftPress())
+                .accessibilityLabel(listen.isPaused ? "Play" : "Pause")
+                .padding(.horizontal, Space.s3)
+                compactControl("goforward", label: "Next sentence") { listen.skip(by: 1) }
+                Spacer(minLength: Space.s2)
+                VStack(alignment: .trailing, spacing: 0) {
+                    if let remaining = sleepTimer.formattedRemaining {
+                        Label(remaining, systemImage: "moon.fill")
+                            .font(Typeface.micro)
+                            .monospacedDigit()
+                            .foregroundStyle(theme.textSecondary.color)
+                            .accessibilityLabel("Sleep timer \(remaining)")
+                    }
+                    if let track = listen.current {
+                        // In a long file one sentence is less than a pixel of bar, so this shows it's moving.
+                        Text(Self.label(forSentence: listen.sentence, of: track.script.sentences.count))
+                            .font(Typeface.micro)
+                            .monospacedDigit()
+                            .foregroundStyle(theme.textSecondary.color)
+                            .lineLimit(1)
+                            .accessibilityLabel("Sentence \(Self.label(forSentence: listen.sentence, of: track.script.sentences.count))")
+                    }
+                }
+                moreMenu
             }
             .foregroundStyle(theme.textPrimary.color)
         }
-        .padding(Space.s4)
-        .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.md))
+        .padding(.horizontal, Space.s4)
+        .padding(.vertical, Space.s3)
+        .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))
         .onAppear {
             if !didRestoreSpeed {
                 didRestoreSpeed = true
@@ -149,14 +105,6 @@ struct ListenBar: View {
         }
     }
 
-    private func control(_ systemImage: String, label: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: systemImage).modifier(TapTarget())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(label)
-    }
-
     private func compactControl(_ systemImage: String, label: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: systemImage)
@@ -168,63 +116,42 @@ struct ListenBar: View {
         .accessibilityLabel(label)
     }
 
-    /// Washed as well as coloured, so on and off don't differ by colour alone.
-    private var readAlongToggle: some View {
-        Button {
-            readAlong.toggle()
-        } label: {
-            Image(systemName: "text.line.first.and.arrowtriangle.forward")
-                .foregroundStyle(readAlong ? Theme.current.accent.color : Theme.current.textPrimary.color)
-                .modifier(TapTarget())
-                .selectionWash(readAlong, in: RoundedRectangle(cornerRadius: Radius.sm))
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Read along")
-        .accessibilityValue(readAlong ? "On" : "Off")
-    }
-
-    private var voiceButton: some View {
-        Button {
-            showsVoices = true
-        } label: {
-            Image(systemName: "waveform")
-                .foregroundStyle(Theme.current.textPrimary.color)
-                .modifier(TapTarget())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Voice")
-    }
-
-    private var sleepTimerMenu: some View {
-        let theme = Theme.current
-        return Menu {
-            Section("Sleep timer") {
+    /// Read along, the voice, the sleep timer, bigger skips and Stop, kept off the bar itself.
+    private var moreMenu: some View {
+        Menu {
+            Toggle("Read along", systemImage: "text.line.first.and.arrowtriangle.forward", isOn: $readAlong)
+            Button("Voice", systemImage: "waveform") { showsVoices = true }
+            Menu("Sleep timer", systemImage: sleepTimer.isActive ? "moon.fill" : "moon") {
                 ForEach(ListenSleepTimer.timedMinutes, id: \.self) { minutes in
-                    Button("\(minutes) minutes") {
-                        sleepTimer.start(.minutes(minutes), listen: listen)
-                    }
+                    Button("\(minutes) minutes") { sleepTimer.start(.minutes(minutes), listen: listen) }
                 }
                 if listen.hasChapters {
-                    Button("End of chapter") {
-                        sleepTimer.start(.endOfChapter, listen: listen)
-                    }
+                    Button("End of chapter") { sleepTimer.start(.endOfChapter, listen: listen) }
                 }
                 if sleepTimer.isActive {
-                    Button("Off", role: .destructive) {
-                        sleepTimer.start(.off, listen: listen)
-                    }
+                    Button("Off", role: .destructive) { sleepTimer.start(.off, listen: listen) }
                 }
             }
+            Section {
+                Button("Previous paragraph", systemImage: "backward.fill") { listen.skipParagraph(by: -1) }
+                Button("Next paragraph", systemImage: "forward.fill") { listen.skipParagraph(by: 1) }
+                if listen.hasChapterBoundaries {
+                    Button("Previous chapter", systemImage: "backward.end.fill") { listen.skipChapter(by: -1) }
+                    Button("Next chapter", systemImage: "forward.end.fill") { listen.skipChapter(by: 1) }
+                }
+            }
+            Button("Stop listening", systemImage: "xmark", role: .destructive) {
+                sleepTimer.cancel()
+                listen.stop()
+            }
         } label: {
-            Image(systemName: sleepTimer.isActive ? "moon.fill" : "moon")
-                .foregroundStyle(sleepTimer.isActive ? theme.accent.color : theme.textPrimary.color)
+            Image(systemName: "ellipsis")
+                .font(Typeface.callout)
                 .modifier(TapTarget())
-                .selectionWash(sleepTimer.isActive, in: RoundedRectangle(cornerRadius: Radius.sm))
         }
         .menuStyle(.button)
         .buttonStyle(.plain)
-        .accessibilityLabel("Sleep timer")
-        .accessibilityValue(sleepTimer.formattedRemaining ?? "Off")
+        .accessibilityLabel("More listening options")
     }
 
     private var speedMenu: some View {
@@ -247,9 +174,13 @@ struct ListenBar: View {
             Toggle("Read headings", isOn: $readHeadings)
         } label: {
             Text(Self.label(forSpeed: listen.speed))
-                .font(Typeface.callout)
+                .font(Typeface.caption.weight(.medium))
                 .monospacedDigit()
-                .modifier(TapTarget())
+                .padding(.horizontal, Space.s3)
+                .frame(height: Space.s6 + Space.s1 / 2)
+                .background(Theme.current.textPrimary.color.opacity(Glass.chip), in: Capsule())
+                .frame(minHeight: Space.s7)
+                .contentShape(Rectangle())
         }
         .menuStyle(.button)
         .buttonStyle(.plain)
@@ -287,12 +218,13 @@ struct ListenProgress: View {
     var body: some View {
         let theme = Theme.current
         Capsule()
-            .fill(theme.surfaceSunken.color)
-            .frame(height: Space.s1)
+            // A faint line, never a pressed-in groove (canvas, 2026-12-03).
+            .fill(theme.textPrimary.color.opacity(Glass.chip * 1.5))
+            .frame(height: Space.s1 - Space.hairline)
             .overlay(alignment: .leading) {
                 GeometryReader { proxy in
                     Capsule()
-                        .fill(theme.accent.color)
+                        .fill(theme.textPrimary.color)
                         // Never narrower than it is tall, or the start of a long file draws as a sliver.
                         .frame(width: max(proxy.size.height, proxy.size.width * min(max(value, 0), 1)))
                 }

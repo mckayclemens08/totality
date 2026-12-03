@@ -77,10 +77,13 @@ public struct ReaderHomeView: View {
             .tint(Theme.current.accent.color)
             if model.listen.isActive {
                 ListenBar(listen: model.listen) { Task { await model.readHeadingsChanged() } }
-                    .padding(Space.s3)
-                    .background(Backdrop())
+                    .padding(.horizontal, Space.s4)
+                    .padding(.vertical, Space.s2)
             }
         }
+        // One backdrop under the pages and the player, so the player floats as glass rather than sitting
+        // in a strip of its own (canvas, 2026-12-03).
+        .background(Backdrop())
         .alert("Reader", isPresented: noticeShown) {
             Button("OK", role: .cancel) { model.notice = nil }
         } message: {

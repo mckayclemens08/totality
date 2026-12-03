@@ -492,7 +492,7 @@ struct ReaderFolderView: View {
                     .listRowInsets(EdgeInsets(top: Space.s2, leading: Space.s4, bottom: Space.s2, trailing: Space.s4))
                     .listRowBackground(Color.clear)
                     .listRowSeparator(.hidden)
-                ReaderRecent(items: model.items) { path.append(.item($0)) }
+                ReaderRecent(items: model.items, onOpen: { path.append(.item($0)) }, onSeeMore: { path.append(.library(.all)) })
                     .listRowInsets(EdgeInsets(top: Space.s2, leading: Space.s4, bottom: Space.s2, trailing: Space.s4))
                     .listRowBackground(Color.clear)
                     .listRowSeparator(.hidden)
@@ -920,6 +920,8 @@ private struct ReaderRecent: View {
 
     let items: [ReaderItem]
     let onOpen: (ReaderItem) -> Void
+    /// The whole library, from See more in the card's corner (owner, 2026-12-03).
+    let onSeeMore: () -> Void
 
     var body: some View {
         let theme = Theme.current
@@ -949,7 +951,33 @@ private struct ReaderRecent: View {
                     }
                     .buttonStyle(.plain)
                 }
+                HStack {
+                    Spacer(minLength: 0)
+                    Button(action: onSeeMore) {
+                        Label("See more", systemImage: "chevron.right")
+                            .labelStyle(TrailingIcon())
+                            .font(Typeface.caption.weight(.medium))
+                            .foregroundStyle(theme.textPrimary.color)
+                            .padding(.horizontal, Space.s3)
+                            .frame(height: Space.s6 + Space.s1 / 2)
+                            .background(theme.textPrimary.color.opacity(Glass.chip), in: Capsule())
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(SoftPress())
+                    .accessibilityHint("Opens your whole library")
+                }
+                .padding(.bottom, Space.s2)
             }
+        }
+    }
+}
+
+/// The title, then the icon after it, as in "See more ›".
+private struct TrailingIcon: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: Space.s1) {
+            configuration.title
+            configuration.icon.imageScale(.small)
         }
     }
 }

@@ -82,8 +82,9 @@ final class WritingEditorController: NSObject {
         view.allowsLinkPreview = false
         #if os(iOS)
         view.isOpaque = false
-        view.backgroundColor = Theme.current.bg.platformColor
-        view.scrollView.backgroundColor = Theme.current.bg.platformColor
+        // Clear, so the page sits on the backdrop.
+        view.backgroundColor = .clear
+        view.scrollView.backgroundColor = .clear
         view.scrollView.keyboardDismissMode = .interactive
         view.scrollView.contentInsetAdjustmentBehavior = .never
         #else
@@ -335,7 +336,7 @@ struct WritingEditorView: UIViewRepresentable {
 
     func makeUIView(context: Context) -> UIView {
         let container = UIView()
-        container.backgroundColor = Theme.current.bg.platformColor
+        container.backgroundColor = .clear
         attach(to: container)
         return container
     }
