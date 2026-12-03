@@ -417,6 +417,9 @@ private struct PDFReader: View {
         Group {
             if document != nil || large != nil {
                 pages
+                    // Pages scroll on under the clear header and the home bar, as text does.
+                    .ignoresSafeArea(edges: .vertical)
+                    .modifier(NoTopEdgeEffect())
                     .overlay(alignment: .bottom) {
                         if readAlong, along?.script.sentences.isEmpty == true {
                             Text("This PDF has no text to follow.")
@@ -641,7 +644,8 @@ private struct PDFPages: UIViewRepresentable {
         view.delegate = context.coordinator
         view.autoScales = true
         view.displayMode = .singlePageContinuous
-        view.backgroundColor = Theme.current.bg.platformColor
+        // The page sits on the backdrop with no bar band above it, as on the canvas (2026-12-03).
+        view.backgroundColor = .clear
         view.document = document
         let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(PDFLinks.tap))
         tap.cancelsTouchesInView = false
@@ -650,8 +654,23 @@ private struct PDFPages: UIViewRepresentable {
         return view
     }
 
+    /// PDFKit builds its scroll views late and deep, so they're found each update.
+    private static func clearScrolls(in view: UIView) {
+        for sub in view.subviews {
+            if let scroll = sub as? UIScrollView {
+                scroll.backgroundColor = .clear
+                if #available(iOS 26, *) {
+                    scroll.topEdgeEffect.isHidden = true
+                    scroll.bottomEdgeEffect.isHidden = true
+                }
+            }
+            clearScrolls(in: sub)
+        }
+    }
+
     func updateUIView(_ view: PDFView, context: Context) {
         (view as? ReaderPDFView)?.onAddToTasks = onAddToTasks
+        Self.clearScrolls(in: view)
         context.coordinator.open = context.environment.openURL
         if view.document !== document { view.document = document }
         context.coordinator.onPage = onPage
@@ -718,3 +737,18 @@ extension PDFLinks {
     }
 }
 #endif
+
+/// No dimmed band where the pages pass under the header (iOS 26).
+private struct NoTopEdgeEffect: ViewModifier {
+    func body(content: Content) -> some View {
+        #if os(iOS)
+        if #available(iOS 26, *) {
+            content.scrollEdgeEffectHidden(true, for: .top)
+        } else {
+            content
+        }
+        #else
+        content
+        #endif
+    }
+}

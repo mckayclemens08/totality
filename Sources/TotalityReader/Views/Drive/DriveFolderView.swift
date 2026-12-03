@@ -219,11 +219,11 @@ struct DriveRetryButton: View {
     let drive: DriveModel
 
     var body: some View {
-        Button("Try Again") {
+        // A solid pill with text in the accent's own on-colour; a system prominent button put white on white
+        // in dark mode (2026-12-03).
+        HeaderPill("Try Again", isProminent: true) {
             Task { await drive.load() }
         }
-        .buttonStyle(.borderedProminent)
-        .tint(Theme.current.accent.color)
     }
 }
 
@@ -234,18 +234,13 @@ struct DriveConnectButton: View {
 
     var body: some View {
         VStack(spacing: Space.s2) {
-            Button {
-                Task { await connect() }
-            } label: {
-                if drive.isConnecting {
-                    ProgressView()
-                } else {
-                    Text("Connect \(account)")
+            if drive.isConnecting {
+                ProgressView()
+            } else {
+                HeaderPill("Connect \(account)", isProminent: true, expands: true) {
+                    Task { await connect() }
                 }
             }
-            .buttonStyle(.borderedProminent)
-            .tint(Theme.current.accent.color)
-            .disabled(drive.isConnecting)
             if let problem = drive.problem {
                 Text(problem)
                     .font(Typeface.caption)

@@ -28,6 +28,10 @@ public enum SystemAppearance {
         if let field = font("Geist-Regular", 17, .body) {
             UITextField.appearance(whenContainedInInstancesOf: [UISearchBar.self]).font = field
         }
+        // Action sheets and alerts take the accent, the text colour itself, not the system blue (2026-12-03).
+        UIView.appearance(whenContainedInInstancesOf: [UIAlertController.self]).tintColor = UIColor { traits in
+            (traits.userInterfaceStyle == .dark ? Theme.dark : Theme.light).accent.platformColor
+        }
     }
 }
 #endif

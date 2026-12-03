@@ -34,19 +34,19 @@ struct ReaderFolderView: View {
     @State private var importOutcomes: [LibraryImportOutcome] = []
     @State private var showsImportDetails = false
     @State private var filter = ReaderFilter.all
+    @State private var choseListing = false
 
     private var theme: Theme { .current }
     private var current: ReaderItem? { folder.flatMap { id in model.library.folders.first { $0.id == id } } }
     private var title: String {
         switch listing {
-        case .books: "Books"
         case .some: "Library"
         case nil: current?.displayTitle ?? "Reader"
         }
     }
     private var isTop: Bool { folder == nil && listing == nil }
     /// The library's own top level: folders, files, the shelf and Recently Deleted.
-    private var isLibraryTop: Bool { folder == nil && listing == .all }
+    private var isLibraryTop: Bool { folder == nil && listing != nil }
     private var contents: (folders: [ReaderItem], items: [ReaderItem]) {
         model.library.contents(of: folder, sortedBy: sort)
     }
@@ -55,7 +55,15 @@ struct ReaderFolderView: View {
         // The header sits above the list rather than over it, so the list stops at its edge and the page's
         // one backdrop runs behind both without a seam (2026-12-02).
         VStack(spacing: 0) {
-            if isTop { header } else { importFeedback.padding(.horizontal, Space.s4) }
+            if isTop { header } else {
+                importFeedback.padding(.horizontal, Space.s4)
+                // The library's kinds sit at its top, above the shelf (owner, 2026-12-03).
+                if isLibraryTop {
+                    FilterPills(ReaderFilter.allCases.filter { $0 != .journal }, selection: $filter) { $0.title }
+                        .padding(.horizontal, Space.s2)
+                        .padding(.bottom, Space.s2)
+                }
+            }
             content
                 // On each folder's list, not on a document being read.
                 .pullsToRefresh(with: model.refresher)
@@ -145,6 +153,13 @@ struct ReaderFolderView: View {
             }
             .sheet(isPresented: $linkingDrive) {
                 if let drive = model.drive { DriveLinkSheet(model: drive) }
+            }
+            .onAppear {
+                // See more under Notes or Books opens the library on that kind.
+                if let listing, listing != .all, !choseListing {
+                    choseListing = true
+                    filter = listing
+                }
             }
             .task {
                 // Linked folders show on the top level as soon as the Reader opens.
@@ -274,7 +289,8 @@ struct ReaderFolderView: View {
     }
 
     private var quickSwitcherButton: some View {
-        HeaderButton("Quick Switcher", systemImage: "bolt") { switching = true }
+        // Search, by title or text (owner, 2026-12-03: a magnifying glass, not the bolt).
+        HeaderButton("Search", systemImage: "magnifyingglass") { switching = true }
             .keyboardShortcut("p", modifiers: .command)
             .disabled(isTop ? !path.isEmpty : path.last != folder.map(ReaderRoute.folder))
     }
@@ -317,10 +333,6 @@ struct ReaderFolderView: View {
             }
             importFeedback
             if importBatch == nil, let importing = model.importing { ImportBar(progress: importing) }
-            if !model.isSearching {
-                FilterPills(ReaderFilter.allCases, selection: $filter) { $0.title }
-                    .padding(.horizontal, -Space.s2)
-            }
         }
         .padding(.horizontal, Space.s4)
         .padding(.top, Space.s2)
@@ -365,9 +377,7 @@ struct ReaderFolderView: View {
                 }
                 emptyLibrary
             }
-        case .ready where isTop && filter != .all:
-            filtered
-        case .ready where listing == .books:
+        case .ready where isLibraryTop && filter != .all:
             filtered
         case .ready:
             VStack(alignment: .leading, spacing: 0) {
@@ -488,11 +498,7 @@ struct ReaderFolderView: View {
             }
             // The canvas's front of the Reader: two counts, then what was worked on last (2026-12-02).
             if isTop, !model.items.isEmpty {
-                ReaderStats(items: model.items) { path.append(.library($0)) }
-                    .listRowInsets(EdgeInsets(top: Space.s2, leading: Space.s4, bottom: Space.s2, trailing: Space.s4))
-                    .listRowBackground(Color.clear)
-                    .listRowSeparator(.hidden)
-                ReaderRecent(items: model.items, onOpen: { path.append(.item($0)) }, onSeeMore: { path.append(.library(.all)) })
+                ReaderRecent(items: model.items, onOpen: { path.append(.item($0)) }, onSeeMore: { path.append(.library($0)) })
                     .listRowInsets(EdgeInsets(top: Space.s2, leading: Space.s4, bottom: Space.s2, trailing: Space.s4))
                     .listRowBackground(Color.clear)
                     .listRowSeparator(.hidden)
@@ -505,10 +511,6 @@ struct ReaderFolderView: View {
                     .listRowBackground(Color.clear)
                     .listRowSeparator(.hidden)
             }
-            if isTop, let drive = model.drive, !drive.links.isEmpty || !drive.elsewhere.isEmpty {
-                sectionHeading("Google Drive folders").listRowBackground(Color.clear).listRowSeparator(.hidden)
-                DriveLinksSection(drive: drive)
-            }
             if isEmptyFolder && !isTop {
                 Text(folder == nil ? "Nothing at the top level." : "This folder is empty. Add a doc, or import a file here.")
                     .font(Typeface.body)
@@ -518,12 +520,12 @@ struct ReaderFolderView: View {
             }
             if isLibraryTop && !shelfFiles.isEmpty {
                 sectionHeading("On your shelf").listRowBackground(Color.clear).listRowSeparator(.hidden)
-                ForEach(shelfFiles) { entry in
-                    shelfFile(entry).modifier(CardRow())
-                        .contextMenu { shelfActions(for: entry) }
-                }
+                shelfGrid
+                    .listRowInsets(EdgeInsets(top: Space.s2, leading: Space.s4, bottom: Space.s2, trailing: Space.s4))
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
                 if !isEmptyFolder {
-                    sectionHeading("Library").listRowBackground(Color.clear).listRowSeparator(.hidden)
+                    sectionHeading("Files").listRowBackground(Color.clear).listRowSeparator(.hidden)
                 }
             }
             let entries = isTop ? [] : contents.folders + contents.items
@@ -541,6 +543,10 @@ struct ReaderFolderView: View {
                 .draggable(entry.id.uuidString)
                 .modifier(FolderDropTarget(entry: entry, model: model))
             }
+            if isLibraryTop, let drive = model.drive, !drive.links.isEmpty || !drive.elsewhere.isEmpty {
+                sectionHeading("Google Drive folders").listRowBackground(Color.clear).listRowSeparator(.hidden)
+                DriveLinksSection(drive: drive)
+            }
             if isLibraryTop { trashLink }
         }
         .listStyle(.plain)
@@ -551,7 +557,7 @@ struct ReaderFolderView: View {
     /// Books, docs, Drive, or the journal on their own, from the whole library.
     private var filtered: some View {
         List {
-            switch listing ?? filter {
+            switch filter {
             case .all:
                 EmptyView()
             case .journal:
@@ -569,7 +575,7 @@ struct ReaderFolderView: View {
                     filterEmpty("Google Drive isn't set up on this device.")
                 }
             case .books, .docs, .articles:
-                let shown = listing ?? filter
+                let shown = filter
                 let found = model.library.matching(shown, sortedBy: sort)
                 if found.isEmpty {
                     filterEmpty(shown.emptyMessage)
@@ -630,6 +636,21 @@ struct ReaderFolderView: View {
         }
     }
 
+    /// The six last opened, three to a row, as covers (owner, 2026-12-03).
+    private var shelfGrid: some View {
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: Space.s3, alignment: .top), count: 3), alignment: .leading, spacing: Space.s4) {
+            ForEach(shelfFiles.prefix(6)) { entry in
+                Button {
+                    if let item = entry.localItem { path.append(.item(item)) } else { model.requestedItem = entry.id }
+                } label: {
+                    ShelfCover(entry: entry, model: model)
+                }
+                .buttonStyle(SoftPress())
+                .contextMenu { shelfActions(for: entry) }
+            }
+        }
+    }
+
     private var grid: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Space.s3) {
@@ -642,7 +663,7 @@ struct ReaderFolderView: View {
                     if let shared = model.shared { sharedLink(shared).itemCard() }
                     status
                 }
-                if isTop, let drive = model.drive, !drive.links.isEmpty || !drive.elsewhere.isEmpty {
+                if isLibraryTop, let drive = model.drive, !drive.links.isEmpty || !drive.elsewhere.isEmpty {
                     sectionHeading("Google Drive folders")
                     VStack(alignment: .leading, spacing: Space.s2) { DriveLinksSection(drive: drive) }
                         .buttonStyle(.plain)
@@ -654,11 +675,8 @@ struct ReaderFolderView: View {
                 }
                 if isLibraryTop && !shelfFiles.isEmpty {
                     sectionHeading("On your shelf")
-                    ForEach(shelfFiles) { entry in
-                        shelfFile(entry).itemCard().buttonStyle(.plain)
-                            .contextMenu { shelfActions(for: entry) }
-                    }
-                    if !isEmptyFolder { sectionHeading("Library") }
+                    shelfGrid
+                    if !isEmptyFolder { sectionHeading("Files") }
                 }
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: Space.s8 * 2 + Space.s5), spacing: Space.s4)], spacing: Space.s4) {
                     ForEach(contents.folders + contents.items) { entry in
@@ -885,49 +903,61 @@ private struct ReaderMoveSheet: View {
     }
 }
 
-/// Notes and books, as small glass tiles with a light number, as on the canvas. The canvas's Highlights
-/// tile has nothing behind it yet, so Books stands in its place.
-private struct ReaderStats: View {
-    let items: [ReaderItem]
-    /// Notes opens the whole library, Books the books (owner, 2026-12-03).
-    let onOpen: (ReaderFilter) -> Void
+/// One book or doc on the shelf: its cover, then its name.
+private struct ShelfCover: View {
+    let entry: ShelfEntry
+    let model: ReaderModel
 
     var body: some View {
-        let notes = items.filter { $0.kind == .note }
-        let books = items.filter(\.isBook).count
-        HStack(alignment: .top, spacing: Space.s3) {
-            Button { onOpen(.all) } label: {
-                StatTile(
-                    "Notes", value: "\(notes.count)",
-                    detail: notes.map(\.updatedAt).max().map { "last edited \($0.formatted(.relative(presentation: .named)))" }
-                )
+        let theme = Theme.current
+        VStack(alignment: .leading, spacing: Space.s2) {
+            GeometryReader { geometry in
+                ReaderCover(systemImage: entry.systemImage, isAccent: entry.localItem?.isBook ?? false,
+                            width: geometry.size.width, height: geometry.size.height,
+                            toneID: entry.localItem?.id ?? entry.id, item: entry.localItem, model: model)
             }
-            .accessibilityHint("Opens your library")
-            Button { onOpen(.books) } label: {
-                StatTile("Books", value: "\(books)", detail: "in your library")
-            }
-            .accessibilityHint("Opens your books")
+            .aspectRatio(3 / 4, contentMode: .fit)
+            Text(entry.title)
+                .font(Typeface.caption.weight(.medium))
+                .foregroundStyle(theme.textPrimary.color)
+                .lineLimit(2)
+                .multilineTextAlignment(.leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
-        // Each tile its own button: in a List row, unstyled buttons merge into one tap.
-        .buttonStyle(SoftPress())
+        .accessibilityElement(children: .combine)
     }
 }
 
-/// What was worked on last, in one glass card: name, kind, and when.
+/// What was worked on last, under two headers: Notes and Books (owner, 2026-12-03). Each shows its four
+/// newest, with See more opening the whole list.
 private struct ReaderRecent: View {
     /// As many as the canvas shows.
     private static let count = 4
 
     let items: [ReaderItem]
     let onOpen: (ReaderItem) -> Void
-    /// The whole library, from See more in the card's corner (owner, 2026-12-03).
-    let onSeeMore: () -> Void
+    let onSeeMore: (ReaderFilter) -> Void
+
+    @State private var showing = ReaderFilter.docs
 
     var body: some View {
         let theme = Theme.current
-        let recent = items.filter { $0.kind != .folder }.sorted { $0.updatedAt > $1.updatedAt }.prefix(Self.count)
-        if !recent.isEmpty {
+        let recent = items.filter { showing == .books ? $0.isBook : $0.kind == .note }
+            .sorted { $0.updatedAt > $1.updatedAt }.prefix(Self.count)
+        VStack(alignment: .leading, spacing: Space.s2) {
+            HStack(spacing: Space.s4) {
+                header("Notes", .docs)
+                header("Books", .books)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, Space.s2)
             GlassGroup {
+                if recent.isEmpty {
+                    Text(showing == .books ? "No books yet." : "No notes yet.")
+                        .font(Typeface.callout)
+                        .foregroundStyle(theme.textSecondary.color)
+                        .padding(.vertical, Space.s3)
+                }
                 ForEach(Array(recent)) { item in
                     Button { onOpen(item) } label: {
                         HStack(spacing: Space.s3) {
@@ -953,7 +983,7 @@ private struct ReaderRecent: View {
                 }
                 HStack {
                     Spacer(minLength: 0)
-                    Button(action: onSeeMore) {
+                    Button { onSeeMore(showing) } label: {
                         Label("See more", systemImage: "chevron.right")
                             .labelStyle(TrailingIcon())
                             .font(Typeface.caption)
@@ -962,11 +992,26 @@ private struct ReaderRecent: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(SoftPress())
-                    .accessibilityHint("Opens your whole library")
+                    .accessibilityHint(showing == .books ? "Opens all your books" : "Opens all your notes")
                 }
                 .padding(.bottom, Space.s2)
             }
         }
+    }
+
+    private func header(_ title: String, _ filter: ReaderFilter) -> some View {
+        let theme = Theme.current
+        let isOn = showing == filter
+        return Button {
+            withMotion(Motion.snappy) { showing = filter }
+        } label: {
+            Text(title)
+                .font(Typeface.headline)
+                .foregroundStyle(isOn ? theme.textPrimary.color : theme.textTertiary.color)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(SoftPress())
+        .accessibilityAddTraits(isOn ? [.isHeader, .isSelected] : .isHeader)
     }
 }
 
