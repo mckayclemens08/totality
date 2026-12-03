@@ -122,7 +122,7 @@ on the Oracle server as sealed files, and mail between accounts doesn't use Matr
   https://claude.ai/artifact/5J4jfuzhCraxnzM8feQc7E) and asked to "get rid of the themes other than
   light/dark". This replaces the neumorphic look and the 2026-11-17 tinted themes. Settings → Appearance
   offers Light, Dark and Match iPhone; new installs follow the iPhone. A soft mono diagonal backdrop with faint
-  bands of light (owner, 2026-12-02, after first asking for solid), glass cards with a hairline light edge and one soft shadow, Geist with Geist Serif
+  bands of light (owner, 2026-12-02, after first asking for solid), glass cards with a hairline light edge (light mode only; dark has no edge, owner 2026-12-03) and one soft shadow, Geist with Geist Serif
   for large headings, thin Geist Light numerals. Placeholders stay bright enough to read.
 - **No sunken look anywhere.** No inset, inner-shadowed or pressed-in surface, at rest, selected or
   pressed (owner, 2026-11-15: "I just don't like the sunken-in look", "anywhere"; issue 132). Selected

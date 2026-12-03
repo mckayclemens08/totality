@@ -114,7 +114,7 @@ private struct GlassGroupSlice: View {
         )
         // No sheen: each slice is only one row tall, so a sheen would stop in a hard line at the next row.
         shape.fill(theme.surface.color.opacity(theme.glassFill))
-            .overlay { SliceEdge(position: position, radius: radius).stroke(theme.shadowLight.color, lineWidth: Space.hairline) }
+            .overlay { SliceEdge(position: position, radius: radius).stroke(theme.glassEdge, lineWidth: Space.hairline) }
     }
 }
 

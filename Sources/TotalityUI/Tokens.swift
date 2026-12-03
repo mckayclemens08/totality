@@ -54,6 +54,9 @@ public struct Theme: Sendable, Equatable {
     /// How opaque glass is in this palette. Dark glass is thinner, so tiles read as glass laid on the
     /// backdrop rather than slabs lifted off it (owner, 2026-12-02: dark tiles "pop out rather than glass").
     public var glassFill: Double { self == .dark ? Glass.darkFill : Glass.fill }
+    /// Glass's hairline light edge. Dark glass has none, so it sits on the backdrop instead of popping off
+    /// it (owner, 2026-12-03).
+    public var glassEdge: Color { self == .dark ? .clear : shadowLight.color }
 
     /// Mono light: pale grey ground, white glass surfaces, near-black text, and a near-black accent
     /// (buttons are black with white text). Redesign approved 2026-12-02; values in docs/design-tokens.md.
@@ -395,7 +398,7 @@ private struct NeumorphicSurface<S: Shape>: ViewModifier {
     let shape: S
 
     /// A glass surface (redesign 2026-12-02): the surface colour with a faint top sheen, a hairline light
-    /// edge, and one soft drop shadow. Still never pressed in.
+    /// edge in light mode only, and one soft drop shadow. Still never pressed in.
     func body(content: Content) -> some View {
         let theme = Theme.current
         let offset = elevation.offset
@@ -407,7 +410,7 @@ private struct NeumorphicSurface<S: Shape>: ViewModifier {
                         startPoint: .topLeading, endPoint: .center
                     ))
                 }
-                .overlay { shape.stroke(theme.shadowLight.color, lineWidth: Space.hairline) }
+                .overlay { shape.stroke(theme.glassEdge, lineWidth: Space.hairline) }
                 .shadow(color: offset == 0 ? .clear : theme.shadowDark.color, radius: offset * 3, x: 0, y: offset * 2)
         }
     }
