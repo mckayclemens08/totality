@@ -671,6 +671,8 @@ private struct PDFPages: UIViewRepresentable {
     func updateUIView(_ view: PDFView, context: Context) {
         (view as? ReaderPDFView)?.onAddToTasks = onAddToTasks
         Self.clearScrolls(in: view)
+        // PDFKit adds its scroll view once the document lays out, after this first runs.
+        DispatchQueue.main.async { Self.clearScrolls(in: view) }
         context.coordinator.open = context.environment.openURL
         if view.document !== document { view.document = document }
         context.coordinator.onPage = onPage
