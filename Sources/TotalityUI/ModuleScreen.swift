@@ -95,8 +95,9 @@ extension View {
         listRowBackground(GlassGroupSlice(position: position).padding(.horizontal, Space.s4))
             .listRowSeparator(.hidden)
             .listRowInsets(EdgeInsets(
-                top: position.roundsTop ? Space.s2 : 0, leading: Space.s4 * 2,
-                bottom: position.roundsBottom ? Space.s2 : 0, trailing: Space.s4 * 2
+                // Every row keeps room above and below, so icons never touch (flat tile content rule).
+                top: position.roundsTop ? Space.s3 : Space.s1 + Space.s1 / 2, leading: Space.s4 * 2,
+                bottom: position.roundsBottom ? Space.s3 : Space.s1 + Space.s1 / 2, trailing: Space.s4 * 2
             ))
     }
 }
