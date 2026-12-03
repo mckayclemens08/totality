@@ -14,7 +14,7 @@ https://claude.ai/artifact/5J4jfuzhCraxnzM8feQc7E). Black, white and greys only.
 angle, like the first glass mockup but much lighter, so the glass has something to sit in front of
 (owner: "monocolor with the diagonal gradient like the original glass mockup"). It's pinned to the screen,
 so every view that shows the background shows the same gradient. Glass surfaces are `surface` at
-`Glass.fill` (80%), so it shows faintly through. Cards and tiles are glass: a
+`Glass.fill` (80%) in light and `Glass.darkFill` (55%) in dark, so it shows faintly through. Dark glass is thinner, with a fainter edge and a much softer shadow, so tiles sit on the backdrop instead of popping off it (owner, 2026-12-02). Cards and tiles are glass: a
 slightly lighter fill, a soft sheen from the top-left, a one-pixel light edge, and one soft shadow below.
 Content contrast comes from type and the single accent, which is the text colour itself.
 
@@ -35,8 +35,8 @@ Two modes, Light and Dark. A person picks Light, Dark or Match iPhone in Setting
 | `backdropShade` | `#E2E2E5` | `#070708` | the deep end of the gradient |
 | `surface` | `#FAFAFA` | `#1B1B1D` | glass cards, tiles, controls |
 | `surfaceSunken` | `#E2E2E4` | `#161618` | a flat fill, never inset: progress tracks, placeholders, wells |
-| `shadowLight` | `#FFFFFF` @ 95% | `#FFFFFF` @ 12% | the glass edge and sheen |
-| `shadowDark` | `#000000` @ 8% | `#000000` @ 45% | the one soft shadow below |
+| `shadowLight` | `#FFFFFF` @ 95% | `#FFFFFF` @ 8% | the glass edge and sheen |
+| `shadowDark` | `#000000` @ 8% | `#000000` @ 18% | the one soft shadow below |
 | `textPrimary` | `#111111` (18.1:1) | `#F5F5F5` (15.8:1) | body, titles |
 | `textSecondary` | `#55555A` (7.1:1) | `#B3B3B8` (8.2:1) | captions, metadata |
 | `textTertiary` | `#6B6B70` (5.1:1) | `#8E8E93` (5.3:1) | placeholders, hints; bright enough to read |
