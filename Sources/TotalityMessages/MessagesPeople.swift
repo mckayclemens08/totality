@@ -58,6 +58,12 @@ public final class MessagesPeople {
         return profile(ofMatrixID: matrixID)?.name ?? MessagesUsername.display(matrixID)
     }
 
+    /// What to call a chat: a chat with one person goes by their name, never the server's "2 people".
+    public func title(of chat: ChatSummary) -> String {
+        guard !chat.isGroup, let person = chat.otherPerson else { return chat.title }
+        return name(ofMatrixID: person)
+    }
+
     public func phase(of username: String) -> PersonProfileView.Phase {
         if let entry = entries[username] { return entry.profile.map(PersonProfileView.Phase.found) ?? .missing }
         if failed.contains(username) { return .failed("Their profile didn't load. You may be offline.") }

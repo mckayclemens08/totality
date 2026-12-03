@@ -156,11 +156,10 @@ public struct MessagesHomeView: View {
                     VStack(alignment: .leading, spacing: Space.s2) {
                         Banner(text: summary)
                         if model.keys == .needsRecoveryKey, let onOpenAccount {
-                            Button("Set up your recovery key", action: onOpenAccount)
-                                .font(Typeface.callout)
+                            // A raised pill, so it reads as something to tap rather than a heading.
+                            HeaderPill("Set up your recovery key", systemImage: "key", action: onOpenAccount)
                         } else if model.keys == .canRestore, let onOpenAccount {
-                            Button(LockedMessage.restoreLabel, action: onOpenAccount)
-                                .font(Typeface.callout)
+                            HeaderPill(LockedMessage.restoreLabel, systemImage: "key", action: onOpenAccount)
                         }
                     }
                 }
