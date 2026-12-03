@@ -199,7 +199,7 @@ struct BackToReading: View {
                 .foregroundStyle(Theme.current.textPrimary.color)
                 .padding(.horizontal, Space.s4)
                 .padding(.vertical, Space.s3)
-                .background(Theme.current.surface.color, in: Capsule())
+                .neumorphic(.raised, in: Capsule())
         }
         .buttonStyle(.plain)
         .padding(.bottom, Space.s3)

@@ -49,7 +49,7 @@ public struct ReaderMiniPlayer: View {
             .buttonStyle(.plain)
             .padding(.horizontal, Space.s3)
             .padding(.vertical, Space.s2)
-            .background(theme.surface.color, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
+            .neumorphic(.subtle, in: RoundedRectangle(cornerRadius: Radius.md))
         }
     }
 

@@ -40,7 +40,10 @@ struct TaskRow: View {
         .padding(.vertical, isExpanded ? Space.s3 : 0)
         .padding(.leading, Space.s1)
         .padding(.trailing, Space.s4)
-        .background(Theme.current.surface.color, in: .rect(cornerRadius: Radius.md))
+        // Every task is a raised card, open or closed (redesign, 2026-11-17).
+        .background {
+            Color.clear.neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
+        }
         .motion(Motion.smooth, value: isExpanded)
     }
 

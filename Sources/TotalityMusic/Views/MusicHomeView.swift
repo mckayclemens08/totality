@@ -877,8 +877,7 @@ public struct MusicHomeView: View {
                 .padding(.horizontal, Space.s4)
                 .padding(.vertical, Space.s3)
             }
-            .background(theme.surface.color, in: .rect(cornerRadius: Radius.md))
-            .clipShape(.rect(cornerRadius: Radius.md))
+            .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
             .padding(.horizontal, Space.s4)
             .padding(.bottom, Space.s2)
         }

@@ -142,7 +142,7 @@ public struct NotificationsSettingsView: View {
             }
         }
         .padding(.vertical, Space.s1)
-        .background(Theme.current.surface.color, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
+        .neumorphic(.subtle, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
     }
 
     // MARK: Calendar defaults
@@ -272,14 +272,7 @@ public struct NotificationsSettingsView: View {
         }
         .padding(Space.s4)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Theme.current.surface.color, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
-    }
-
-    #if canImport(UIKit)
-    private func openSystemSettings() {
-        if let url = URL(string: UIApplication.openNotificationSettingsURLString) {
-            UIApplication.shared.open(url)
-        }
+        .neumorphic(.subtle, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
     }
     #endif
 
@@ -292,7 +285,7 @@ public struct NotificationsSettingsView: View {
                 .accessibilityAddTraits(.isHeader)
             VStack(alignment: .leading, spacing: 0) { content() }
                 .padding(.vertical, Space.s1)
-                .background(Theme.current.surface.color, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
+                .neumorphic(.subtle, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
         }
     }
 

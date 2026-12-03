@@ -291,7 +291,7 @@ struct WeekStrip: View {
             }
         }
         .padding(Space.s1 + Space.s1 / 2)
-        .background(Theme.current.surface.color, in: .rect(cornerRadius: Radius.md))
+        .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.lg, style: .continuous))
         .padding(.horizontal, Space.s4)
     }
 

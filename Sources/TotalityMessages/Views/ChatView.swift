@@ -538,7 +538,7 @@ struct ComposerBar<Attach: View, Field: View>: View {
             .accessibilityLabel("Send")
         }
         .padding(Space.s1 + Space.s1 / 2)
-        .background(theme.surface.color, in: .rect(cornerRadius: Radius.field))
+        .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.field, style: .continuous))
         .padding(.horizontal, Space.s4)
         .padding(.top, Space.s2)
         .padding(.bottom, Space.s3)

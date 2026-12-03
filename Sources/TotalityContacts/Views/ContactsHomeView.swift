@@ -181,7 +181,7 @@ public struct ContactsHomeView: View {
         }
         .padding(.horizontal, Space.s4)
         .padding(.vertical, Space.s1)
-        .background(theme.surface.color, in: .rect(cornerRadius: Radius.md))
+        .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))
         PrivacyLine()
     }
 

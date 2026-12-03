@@ -157,6 +157,6 @@ struct StorageBreakdown: View {
                 .fixedSize(horizontal: false, vertical: true)
         }
         .padding(Space.s3)
-        .background(theme.surface.color, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
+        .neumorphic(.subtle, in: RoundedRectangle(cornerRadius: Radius.md))
     }
 }

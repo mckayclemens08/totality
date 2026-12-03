@@ -28,7 +28,7 @@ struct ForecastCard<Content: View>: View {
         }
         .padding(Space.s3)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(theme.surface.color, in: .rect(cornerRadius: Radius.md))
+        .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))
     }
 }
 

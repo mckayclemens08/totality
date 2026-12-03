@@ -582,25 +582,13 @@ private struct VoiceCallSheet: View {
         }
         callControl(phase == .incoming ? "Decline" : "End call", symbol: "phone.down.fill", destructive: true) {
             Task { await calls.hangUp() }
-        }
-    }
-
-    private func callControl(_ title: String, symbol: String, selected: Bool = false,
-                             destructive: Bool = false, action: @escaping () -> Void) -> some View {
-        let theme = Theme.current
-        return Button(role: destructive ? .destructive : nil, action: action) {
-            VStack(spacing: Space.s2) {
-                Image(systemName: symbol)
-                    .font(Typeface.title)
-                    .foregroundStyle(selected ? theme.accentOn.color : destructive ? theme.danger.color : theme.textPrimary.color)
-                    .frame(width: Space.s8, height: Space.s8)
-                    .background(selected ? theme.accent.color : destructive ? theme.danger.color.opacity(0.16) : theme.surface.color, in: Circle())
-                    .accessibilityHidden(true)
-                Text(title)
-                    .font(Typeface.callout.weight(.semibold))
-                    .foregroundStyle(destructive ? theme.danger.color : theme.textPrimary.color)
-                    .fixedSize()
-            }
+        } label: {
+            Label(incoming ? "Decline" : "End call", systemImage: "phone.down.fill")
+                .font(Typeface.callout.weight(.semibold))
+                .foregroundStyle(Theme.current.danger.color)
+                .padding(.horizontal, Space.s4)
+                .frame(minHeight: Metric.headerButton)
+                .neumorphic(.subtle, in: Capsule())
         }
         .buttonStyle(SoftPress())
         .accessibilityAddTraits(selected ? .isSelected : [])
