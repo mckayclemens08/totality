@@ -493,7 +493,7 @@ struct VoiceCallsHome: View {
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(Space.s3)
-                        .background(theme.surface.color, in: .rect(cornerRadius: Radius.md))
+                        .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
                     }
                 }
             }
@@ -562,7 +562,6 @@ private struct VoiceCallSheet: View {
                 }
                 .frame(maxWidth: .infinity)
                 .padding(Space.s4)
-                .background(theme.bg.color)
             }
             .foregroundStyle(theme.textPrimary.color)
             .background { Backdrop().ignoresSafeArea() }
@@ -582,13 +581,25 @@ private struct VoiceCallSheet: View {
         }
         callControl(phase == .incoming ? "Decline" : "End call", symbol: "phone.down.fill", destructive: true) {
             Task { await calls.hangUp() }
-        } label: {
-            Label(incoming ? "Decline" : "End call", systemImage: "phone.down.fill")
-                .font(Typeface.callout.weight(.semibold))
-                .foregroundStyle(Theme.current.danger.color)
-                .padding(.horizontal, Space.s4)
-                .frame(minHeight: Metric.headerButton)
-                .neumorphic(.subtle, in: Capsule())
+        }
+    }
+
+    private func callControl(_ title: String, symbol: String, selected: Bool = false,
+                             destructive: Bool = false, action: @escaping () -> Void) -> some View {
+        let theme = Theme.current
+        return Button(role: destructive ? .destructive : nil, action: action) {
+            VStack(spacing: Space.s2) {
+                Image(systemName: symbol)
+                    .font(Typeface.title)
+                    .foregroundStyle(selected ? theme.accentOn.color : destructive ? theme.danger.color : theme.textPrimary.color)
+                    .frame(width: Space.s8, height: Space.s8)
+                    .background(selected ? theme.accent.color : destructive ? theme.danger.color.opacity(Glass.chip) : theme.textPrimary.color.opacity(Glass.chip), in: Circle())
+                    .accessibilityHidden(true)
+                Text(title)
+                    .font(Typeface.callout.weight(.semibold))
+                    .foregroundStyle(destructive ? theme.danger.color : theme.textPrimary.color)
+                    .fixedSize()
+            }
         }
         .buttonStyle(SoftPress())
         .accessibilityAddTraits(selected ? .isSelected : [])

@@ -58,7 +58,7 @@ public struct CalendarHomeView: View {
                     .padding(.horizontal, Space.s4)
                     .padding(.vertical, Space.s2)
                     .frame(maxWidth: .infinity, alignment: .trailing)
-                    .background(theme.bg.color)
+                    .background(Backdrop())
                     .keyboardShortcut("n", modifiers: .command)
             }
         }

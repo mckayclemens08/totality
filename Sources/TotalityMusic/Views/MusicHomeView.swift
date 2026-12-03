@@ -283,7 +283,7 @@ public struct MusicHomeView: View {
                     trackRow(track, theme: theme)
                 }
             }
-            .background(theme.surface.color, in: .rect(cornerRadius: Radius.md))
+            .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
         }
     }
 
@@ -696,7 +696,7 @@ public struct MusicHomeView: View {
                 }
             }
             .padding(.horizontal, Space.s3)
-            .background(theme.surface.color, in: .rect(cornerRadius: Radius.md))
+            .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
 
             Text("Account tokens stay in this device’s Keychain.")
                 .font(Typeface.caption)

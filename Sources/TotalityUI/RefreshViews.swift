@@ -28,7 +28,7 @@ public struct RefreshStatusLine: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, Space.s4)
                 .padding(.vertical, Space.s2)
-                .background(theme.bg.color)
+                .background(Backdrop())
         }
     }
 }

@@ -112,7 +112,7 @@ struct ComposeView: View {
                 .foregroundStyle(theme.textPrimary.color)
                 .padding(.horizontal, Space.s4)
                 .padding(.vertical, Space.s2)
-                .background(theme.bg.color)
+                .background(Backdrop())
             }
             .noticeBanner($model.notice)
             .sheet(isPresented: $choosingAudience) { audienceSheet }
@@ -205,7 +205,7 @@ struct ComposeView: View {
             }
             .padding(Space.s4)
         }
-        .background(theme.bg.color.ignoresSafeArea())
+        .background(Backdrop().ignoresSafeArea())
         .sheet(isPresented: $editingCloseFriends) { CloseFriendsView(model: model) { editingCloseFriends = false } }
     }
 

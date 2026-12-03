@@ -743,7 +743,7 @@ struct CardRow: ViewModifier {
         content
             .padding(Space.s3)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Theme.current.surface.color, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
+            .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
             .listRowInsets(EdgeInsets(top: Space.s1, leading: Space.s4, bottom: Space.s1, trailing: Space.s4))
             .listRowBackground(Color.clear)
             .listRowSeparator(.hidden)
@@ -789,7 +789,7 @@ private struct ShelfFileCard: View {
         }
         .padding(Space.s2)
         .frame(maxWidth: .infinity, minHeight: 88, alignment: .leading)
-        .background(theme.surface.color, in: shape)
+        .neumorphic(.raised, in: shape)
         .contentShape(shape)
         .accessibilityElement(children: .combine)
         .task(id: entry.id) {

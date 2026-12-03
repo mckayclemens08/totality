@@ -85,7 +85,7 @@ struct ArticlePublishingView: View {
                 }
             }
             .scrollContentBackground(.hidden)
-            .background(Theme.current.bg.color)
+            .background(Backdrop())
             .foregroundStyle(Theme.current.textPrimary.color)
             .tint(Theme.current.accent.color)
             .disabled(busy)
@@ -119,7 +119,7 @@ struct ArticlePublishingView: View {
                         .padding(Space.s5)
                         .frame(maxWidth: .infinity)
                     }
-                    .background(Theme.current.bg.color)
+                    .background(Backdrop())
                     .foregroundStyle(Theme.current.textPrimary.color)
                     .navigationTitle("Preview")
                     .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { preview = false } } }

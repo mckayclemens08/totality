@@ -125,7 +125,7 @@ struct VideoCard: View {
                     .font(Typeface.title)
                     .foregroundStyle(theme.textPrimary.color)
                     .padding(Space.s2)
-                    .background(theme.surface.color, in: Circle())
+                    .background(theme.textPrimary.color.opacity(Glass.chip), in: Circle())
                     .accessibilityHidden(true)
             }
             if load.state == .loading { ProgressView().tint(theme.accent.color) }

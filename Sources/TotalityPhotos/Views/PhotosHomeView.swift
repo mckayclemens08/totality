@@ -289,7 +289,7 @@ struct PhotoGrid<Footer: View>: View {
                             .padding(.horizontal, Space.s4)
                             .padding(.vertical, Space.s2)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(theme.bg.color)
+                            .background(Backdrop())
                             .accessibilityAddTraits(.isHeader)
                     }
                 }

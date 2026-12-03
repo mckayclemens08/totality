@@ -148,7 +148,7 @@ public struct AIHomeView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, Space.s3)
         .padding(.vertical, Space.s3)
-        .background(theme.surface.color, in: .rect(cornerRadius: Radius.sm))
+        .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.sm, style: .continuous))
         .accessibilityLabel(item.detail.isEmpty ? item.title : item.title + ", " + item.detail)
     }
 
@@ -485,7 +485,7 @@ public struct AIHomeView: View {
                 .opacity(canSend ? 1 : 0.5)
         }
         .padding(Space.s1)
-        .background(theme.surface.color, in: .rect(cornerRadius: Radius.lg))
+        .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.lg, style: .continuous))
         .padding(.horizontal, Space.s4)
         .padding(.vertical, Space.s3)
         .background(Backdrop())

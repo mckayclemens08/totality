@@ -54,7 +54,7 @@ public struct ThemePickerView: View {
                     }
                 }
             }
-            .background(theme.surface.color, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
+            .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
             .padding(Space.s4)
             .frame(maxWidth: .infinity, alignment: .topLeading)
         }

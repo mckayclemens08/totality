@@ -306,7 +306,7 @@ public struct WebHomeView: View {
             }
             .padding(.horizontal, Space.s3)
             .frame(minHeight: 44)
-            .background(theme.surface.color, in: .rect(cornerRadius: Radius.sm))
+            .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.sm, style: .continuous))
             AskTotalityButton(context: currentAskContext)
         }
         .padding(.horizontal, Space.s3)

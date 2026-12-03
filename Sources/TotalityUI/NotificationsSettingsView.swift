@@ -274,6 +274,13 @@ public struct NotificationsSettingsView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .neumorphic(.subtle, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
     }
+
+    #if canImport(UIKit)
+    private func openSystemSettings() {
+        if let url = URL(string: UIApplication.openNotificationSettingsURLString) {
+            UIApplication.shared.open(url)
+        }
+    }
     #endif
 
     private func group<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {

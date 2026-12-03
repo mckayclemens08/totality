@@ -70,7 +70,7 @@ struct SpotifyPlaybackSheet: View {
 
                     SpotifyPlaybackWebView(playback: playback, providers: providers, updatePlaying: updatePlaying) { problem = $0 }
                         .frame(height: 156)
-                        .background(theme.surface.color, in: .rect(cornerRadius: 24))
+                        .neumorphic(.raised, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
                         .clipShape(.rect(cornerRadius: 24))
 
                     if let problem {
@@ -92,7 +92,7 @@ struct SpotifyPlaybackSheet: View {
                 .padding(24)
                 .frame(maxWidth: .infinity)
             }
-            .background(theme.bg.color)
+            .background(Backdrop())
             .foregroundStyle(theme.textPrimary.color)
             .tint(theme.accent.color)
             .navigationTitle("Spotify")

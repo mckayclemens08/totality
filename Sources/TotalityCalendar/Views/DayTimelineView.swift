@@ -57,7 +57,7 @@ struct DayTimelineView: View {
                         .frame(maxWidth: .infinity, alignment: .trailing)
                         .padding(.horizontal, Space.s4)
                         .padding(.vertical, Space.s1)
-                        .background(Theme.current.bg.color)
+                        .background(Backdrop())
                     }
                 }
             }

@@ -424,11 +424,11 @@ struct PlacesMapSheet: View {
                     }
                     .pickerStyle(.segmented)
                     .padding(Space.s3)
-                    .background(theme.bg.color)
+                    .background(Backdrop())
                 }
             }
             #endif
-            .background(theme.bg.color)
+            .background(Backdrop())
             .navigationTitle("Forecast places")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)

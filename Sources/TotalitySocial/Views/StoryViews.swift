@@ -524,7 +524,7 @@ private struct VideoTrimFilmstrip: View {
                         .clipped()
                 }
             }
-            .background(theme.bg.color)
+            .background(Backdrop())
             .overlay(alignment: .leading) {
                 HStack(spacing: 0) {
                     Rectangle().fill(.black.opacity(0.48)).frame(width: start)
@@ -613,7 +613,7 @@ struct VideoPickSection: View {
                     trimMetric("End", seconds: selectedRange.end)
                 }
                 .padding(Space.s2)
-                .background(theme.surface.color, in: RoundedRectangle(cornerRadius: Radius.sm, style: .continuous))
+                .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.sm, style: .continuous))
                 HeaderPill("Preview selection", systemImage: "play.fill") { previewSelection() }
                     .disabled(selectedRange.length <= 0.3)
                 DisclosureGroup("Adjust start and end") {
@@ -680,7 +680,7 @@ struct VideoPickSection: View {
                 VideoPlayer(player: previewPlayer)
             }
             .padding(Space.s4)
-            .background(Theme.current.bg.color.ignoresSafeArea())
+            .background(Backdrop().ignoresSafeArea())
         }
     }
 

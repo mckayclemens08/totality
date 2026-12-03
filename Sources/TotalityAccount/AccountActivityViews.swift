@@ -212,7 +212,7 @@ private struct AccountActivityDetail: View {
             .frame(maxWidth: 640)
             .frame(maxWidth: .infinity)
         }
-        .background(theme.bg.color)
+        .background(Backdrop())
         .foregroundStyle(theme.textPrimary.color)
         .navigationTitle(metric.title)
     }
