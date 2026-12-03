@@ -39,8 +39,10 @@ struct MailListView: View {
                 }
             } else {
                 List {
-                    ForEach(drafts) { draft in
+                    // Drafts and conversations each sit in one glass card, as on the canvas (2026-12-02).
+                    ForEach(Array(drafts.enumerated()), id: \.element.id) { index, draft in
                         draftRow(draft)
+                            .glassGroupRow(GlassGroupPosition(index: index, count: drafts.count))
                     }
                     if model.place == .folder(.trash) {
                         Text("Mail here is deleted for good after 30 days.")
@@ -49,8 +51,15 @@ struct MailListView: View {
                             .listRowBackground(Color.clear)
                             .listRowSeparator(.hidden)
                     }
-                    ForEach(conversations) { conversation in
+                    ForEach(Array(conversations.enumerated()), id: \.element.id) { index, conversation in
                         row(conversation)
+                            .glassGroupRow(GlassGroupPosition(index: index, count: conversations.count))
+                    }
+                    if model.place == .inbox, !isSearching, model.query.isEmpty {
+                        MailStats(model: model)
+                            .listRowInsets(EdgeInsets(top: Space.s4, leading: Space.s4, bottom: 0, trailing: Space.s4))
+                            .listRowBackground(Color.clear)
+                            .listRowSeparator(.hidden)
                     }
                     if isSearching {
                         olderMail
@@ -60,8 +69,7 @@ struct MailListView: View {
                 }
                 .listStyle(.plain)
                 .scrollContentBackground(.hidden)
-                // Room above the + button for the last conversation.
-                .contentMargins(.bottom, Metric.addButton + Space.s5, for: .scrollContent)
+                .contentMargins(.bottom, Space.s6, for: .scrollContent)
                 // The spinner stays until every account has been checked.
                 .refreshable { await model.refresh() }
             }
@@ -88,9 +96,6 @@ struct MailListView: View {
         let theme = Theme.current
         return MailDraftRow(draft: draft)
             .tappable { onWrite(.resume(draft, in: model)) }
-            .listRowInsets(EdgeInsets(top: Space.s1 / 2, leading: Space.s2, bottom: Space.s1 / 2, trailing: Space.s2))
-            .listRowBackground(Color.clear)
-            .listRowSeparator(.hidden)
             .swipeActions(edge: .trailing) {
                 Button("Discard", systemImage: "trash") { discarding = draft }
                     .tint(theme.danger.color)
@@ -170,9 +175,6 @@ struct MailListView: View {
         .tappable {
             if model.isSelecting { model.toggle(conversation) } else { onOpen(conversation) }
         }
-        .listRowInsets(EdgeInsets(top: Space.s2, leading: Space.s4, bottom: Space.s2, trailing: Space.s4))
-        .listRowBackground(Color.clear)
-        .listRowSeparator(.hidden)
         .swipeActions(edge: .leading) {
             if conversation.isUnread {
                 Button("Read", systemImage: "envelope.open") { run(.markRead, conversation) }
@@ -248,20 +250,10 @@ struct MailRow: View {
                     .frame(height: Space.s6 + Space.s2)
             }
             MailAvatar(name: heading, systemImage: conversation.isUnreadable ? "lock" : nil)
-                .overlay(alignment: .topLeading) {
-                    // Unread shows as a dot as well as heavier type, so it reads without colour.
-                    if isUnread {
-                        Circle()
-                            .fill(theme.accent.color)
-                            .frame(width: Space.s3, height: Space.s3)
-                            .overlay(Circle().stroke(theme.bg.color, lineWidth: Space.hairline * 2))
-                            .offset(x: -Space.s1, y: -Space.s1)
-                    }
-                }
-            VStack(alignment: .leading, spacing: Space.s1) {
+            VStack(alignment: .leading, spacing: Space.s1 / 2) {
                 HStack(alignment: .firstTextBaseline, spacing: Space.s2) {
                     Text(heading)
-                        .font(isUnread ? Typeface.headline : Typeface.callout)
+                        .font(isUnread ? Typeface.tileRow.weight(.medium) : Typeface.tileRow)
                         .foregroundStyle(theme.textPrimary.color)
                         .lineLimit(1)
                     if conversation.messages.count > 1 {
@@ -270,12 +262,12 @@ struct MailRow: View {
                             .foregroundStyle(theme.textSecondary.color)
                             .padding(.horizontal, Space.s2)
                             .padding(.vertical, Space.s1 / 2)
-                            .background(theme.surfaceSunken.color, in: Capsule())
+                            .background(theme.textPrimary.color.opacity(Glass.chip), in: Capsule())
                     }
                     Spacer(minLength: Space.s2)
                     Text(date)
-                        .font(isUnread ? Typeface.caption.weight(.semibold) : Typeface.caption)
-                        .foregroundStyle(isUnread ? theme.accent.color : theme.textSecondary.color)
+                        .font(Typeface.tileDetail)
+                        .foregroundStyle(theme.textSecondary.color)
                         .lineLimit(1)
                 }
                 if conversation.isUnreadable {
@@ -285,7 +277,7 @@ struct MailRow: View {
                 } else {
                     HStack(alignment: .firstTextBaseline, spacing: Space.s2) {
                         Text(conversation.subject)
-                            .font(isUnread ? Typeface.callout.weight(.semibold) : Typeface.callout)
+                            .font(isUnread ? Typeface.caption.weight(.medium) : Typeface.caption)
                             .foregroundStyle(isUnread ? theme.textPrimary.color : theme.textSecondary.color)
                             .lineLimit(1)
                         Spacer(minLength: 0)
@@ -310,7 +302,7 @@ struct MailRow: View {
                                 .fixedSize()
                                 .padding(.horizontal, Space.s2)
                                 .padding(.vertical, Space.s1 / 2)
-                                .background(theme.surfaceSunken.color, in: Capsule())
+                                .background(theme.textPrimary.color.opacity(Glass.chip), in: Capsule())
                                 .accessibilityLabel("In \(outside.provider.name), \(outside.address)")
                         }
                     }
@@ -322,32 +314,23 @@ struct MailRow: View {
                         Text(conversation.latest.preview)
                             .font(Typeface.caption)
                             .foregroundStyle(theme.textSecondary.color)
-                            .lineLimit(2)
+                            .lineLimit(1)
                     }
                 }
             }
+            // Unread shows as a dot as well as heavier type, so it reads without colour.
+            Circle()
+                .fill(isUnread ? theme.textPrimary.color : .clear)
+                .frame(width: Space.s2, height: Space.s2)
+                .frame(maxHeight: .infinity)
         }
-        .padding(.horizontal, Space.s3)
         .padding(.vertical, Space.s3)
         .frame(maxWidth: .infinity, alignment: .leading)
-        // Each conversation is a raised card; the open or picked one gets a flat accent wash instead.
-        .modifier(MailRowSurface(isOn: isOpen || isSelected))
+        // Rows share the list's glass card; the open or picked one gets a flat wash.
+        .selectionWash(isOpen || isSelected, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous).inset(by: -Space.s2))
         .contentShape(RoundedRectangle(cornerRadius: Radius.md))
         .accessibilityElement(children: .combine)
         .accessibilityValue(isUnread ? "Unread" : "")
-    }
-}
-
-private struct MailRowSurface: ViewModifier {
-    let isOn: Bool
-
-    func body(content: Content) -> some View {
-        let shape = RoundedRectangle(cornerRadius: Radius.md, style: .continuous)
-        if isOn {
-            content.selectionWash(true, in: shape)
-        } else {
-            content.neumorphic(.raised, in: shape)
-        }
     }
 }
 
@@ -393,9 +376,8 @@ struct MailDraftRow: View {
                 .foregroundStyle(theme.textSecondary.color)
                 .lineLimit(2)
         }
-        .padding(Space.s3)
+        .padding(.vertical, Space.s3)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .neumorphic(.subtle, in: RoundedRectangle(cornerRadius: Radius.md))
         .accessibilityElement(children: .combine)
     }
 }
@@ -486,6 +468,22 @@ struct MailSampleNote: View {
                 await sample.use(new)
                 await model.reopen()
             }
+        }
+    }
+}
+
+/// Under the inbox, as on the canvas: how much is unread, and which accounts this mailbox gathers.
+struct MailStats: View {
+    let model: MailModel
+
+    var body: some View {
+        let unread = model.mailbox.conversations(in: .inbox).filter(\.isUnread)
+        let outside = OutsideWording.names(model.mailbox.outsideAccounts.map(\.provider))
+        HStack(alignment: .top, spacing: Space.s3) {
+            StatTile("Unread", value: "\(unread.count)", detail: unread.isEmpty ? "All caught up" : "In your inbox")
+            StatTile(
+                "Accounts", value: model.mailbox.address, detail: outside.isEmpty ? "Just Totality" : "+ \(outside)", isNumber: false
+            )
         }
     }
 }

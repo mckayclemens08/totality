@@ -54,6 +54,9 @@ public struct Theme: Sendable, Equatable {
     /// How opaque glass is in this palette. Dark glass is thinner, so tiles read as glass laid on the
     /// backdrop rather than slabs lifted off it (owner, 2026-12-02: dark tiles "pop out rather than glass").
     public var glassFill: Double { self == .dark ? Glass.darkFill : Glass.fill }
+    /// Glass's hairline light edge. Dark glass has none, so it sits on the backdrop instead of popping off
+    /// it (owner, 2026-12-03).
+    public var glassEdge: Color { self == .dark ? .clear : shadowLight.color }
 
     /// Mono light: pale grey ground, white glass surfaces, near-black text, and a near-black accent
     /// (buttons are black with white text). Redesign approved 2026-12-02; values in docs/design-tokens.md.
@@ -193,6 +196,10 @@ public enum Typeface {
     public static let display = Font.custom(serif, size: 34, relativeTo: .largeTitle)
     /// Home's greeting, the largest words in the app.
     public static let hero = Font.custom(serif, size: 44, relativeTo: .largeTitle)
+    /// A module screen's centred title in its header, like "Mail" on the glass canvas: Geist Serif.
+    public static let screenTitle = Font.custom(serif, size: 30, relativeTo: .title)
+    /// A stat tile's number, like Mail's unread count: Geist Light.
+    public static let statNumber = Font.custom(sans, size: 28, relativeTo: .title).weight(.light)
     /// A section or sheet title: Geist Serif.
     public static let title = Font.custom(serif, size: 24, relativeTo: .title2)
     public static let headline = Font.custom(sans, size: 17, relativeTo: .headline).weight(.medium)
@@ -391,7 +398,7 @@ private struct NeumorphicSurface<S: Shape>: ViewModifier {
     let shape: S
 
     /// A glass surface (redesign 2026-12-02): the surface colour with a faint top sheen, a hairline light
-    /// edge, and one soft drop shadow. Still never pressed in.
+    /// edge in light mode only, and one soft drop shadow. Still never pressed in.
     func body(content: Content) -> some View {
         let theme = Theme.current
         let offset = elevation.offset
@@ -403,7 +410,7 @@ private struct NeumorphicSurface<S: Shape>: ViewModifier {
                         startPoint: .topLeading, endPoint: .center
                     ))
                 }
-                .overlay { shape.stroke(theme.shadowLight.color, lineWidth: Space.hairline) }
+                .overlay { shape.stroke(theme.glassEdge, lineWidth: Space.hairline) }
                 .shadow(color: offset == 0 ? .clear : theme.shadowDark.color, radius: offset * 3, x: 0, y: offset * 2)
         }
     }
@@ -413,6 +420,8 @@ private struct NeumorphicSurface<S: Shape>: ViewModifier {
 public enum Glass {
     /// How strong the light sheen across the top of a surface is, as a share of the edge colour.
     public static let sheen: Double = 0.35
+    /// A small chip on glass, like a message count: the text colour at this strength.
+    public static let chip: Double = 0.12
     /// How opaque a surface is, so the backdrop gradient shows faintly through the glass. High enough
     /// that text contrast is still that of `surface`.
     public static let fill: Double = 0.8
