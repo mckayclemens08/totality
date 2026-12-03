@@ -956,12 +956,10 @@ private struct ReaderRecent: View {
                     Button(action: onSeeMore) {
                         Label("See more", systemImage: "chevron.right")
                             .labelStyle(TrailingIcon())
-                            .font(Typeface.caption.weight(.medium))
-                            .foregroundStyle(theme.textPrimary.color)
-                            .padding(.horizontal, Space.s3)
-                            .frame(height: Space.s6 + Space.s1 / 2)
-                            .background(theme.textPrimary.color.opacity(Glass.chip), in: Capsule())
-                            .contentShape(Capsule())
+                            .font(Typeface.caption)
+                            .foregroundStyle(theme.textSecondary.color)
+                            .padding(.vertical, Space.s1)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(SoftPress())
                     .accessibilityHint("Opens your whole library")
@@ -977,7 +975,7 @@ private struct TrailingIcon: LabelStyle {
     func makeBody(configuration: Configuration) -> some View {
         HStack(spacing: Space.s1) {
             configuration.title
-            configuration.icon.imageScale(.small)
+            configuration.icon.imageScale(.small).font(Typeface.micro.weight(.semibold))
         }
     }
 }
