@@ -1636,3 +1636,20 @@ private func privacyModel(_ privacy: FakePrivacy, chats: [ChatSummary] = []) asy
     #expect(await model.startChat(with: "ana_ruiz") == "!dm-ana_ruiz")
     #expect(service.openedChannels.isEmpty)
 }
+
+@MainActor
+@Test func aChatWithOnePersonGoesByTheirNameNotTheServersCount() async {
+    let people = MessagesPeople()
+    people.directory = FakeDirectory([ana])
+    await people.want(matrixIDs: ["@ana_ruiz:usetotality.com"])
+    let chat = ChatSummary(id: "!a:usetotality.com", title: "2 people", otherPerson: "@ana_ruiz:usetotality.com")
+    #expect(people.title(of: chat) == "Ana Ruiz")
+    #expect(chat.titled("Ana Ruiz").title == "Ana Ruiz")
+    #expect(chat.titled("Ana Ruiz").otherPerson == chat.otherPerson)
+    // Before the profile loads, the handle, never "2 people".
+    let unknown = ChatSummary(id: "!b:usetotality.com", title: "2 people", otherPerson: "@stranger:matrix.org")
+    #expect(people.title(of: unknown) == "stranger")
+    // A group keeps its own name.
+    let group = ChatSummary(id: "!c:usetotality.com", title: "Test Group", isGroup: true, otherPerson: "@ana_ruiz:usetotality.com")
+    #expect(people.title(of: group) == "Test Group")
+}

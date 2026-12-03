@@ -63,6 +63,7 @@ struct RootView: View {
 
     private var voiceChats: [ChatSummary] {
         messages.chats.filter { !$0.isRequest && !$0.isGroup && $0.otherPerson != nil }
+            .map { $0.titled(messages.people.title(of: $0)) }
     }
 
     private func dialVoiceChat(_ id: String) {

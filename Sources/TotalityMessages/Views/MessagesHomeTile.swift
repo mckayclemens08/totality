@@ -63,11 +63,11 @@ public struct MessagesHomeTile: View {
             HStack(spacing: -Space.s3) {
                 // Overlapped, the newest on top, each on a ring of the tile's own surface.
                 ForEach(Array(faces.chats.prefix(Self.smallFaces).enumerated()), id: \.element.id) { index, chat in
-                    PersonFace(photo: photo(of: chat), name: chat.title, diameter: Space.s6 + Space.s1)
+                    PersonFace(photo: photo(of: chat), name: model.people.title(of: chat), diameter: Space.s6 + Space.s1)
                         .padding(Space.s1 / 2)
                         .background(Circle().fill(theme.surface.color))
                         .zIndex(Double(-index))
-                        .tileLink(chat.title) { open(chat) }
+                        .tileLink(model.people.title(of: chat)) { open(chat) }
                 }
             }
             .padding(.top, Space.s3)
@@ -75,7 +75,7 @@ public struct MessagesHomeTile: View {
             Spacer(minLength: Space.s2)
             if let lead {
                 VStack(alignment: .leading, spacing: 0) {
-                    Text(lead.title)
+                    Text(model.people.title(of: lead))
                         .font(Typeface.caption.weight(.bold))
                         .foregroundStyle(theme.textPrimary.color)
                     Text(lead.unread > 0 ? Self.newLine(lead.unread) : (model.homeLastLine(of: lead) ?? ""))
@@ -83,7 +83,7 @@ public struct MessagesHomeTile: View {
                         .foregroundStyle(lead.unread > 0 ? theme.accent.color : theme.textSecondary.color)
                 }
                 .lineLimit(1)
-                .tileLink(lead.unread > 0 ? "\(lead.title), \(Self.newLine(lead.unread))" : lead.title) { open(lead) }
+                .tileLink(lead.unread > 0 ? "\(model.people.title(of: lead)), \(Self.newLine(lead.unread))" : model.people.title(of: lead)) { open(lead) }
             }
         }
     }
@@ -95,7 +95,7 @@ public struct MessagesHomeTile: View {
         return VStack(alignment: .leading, spacing: Metric.tileRowGap) {
             TileHeader("Messages", systemImage: "bubble.left")
             TileList(shown, isCentered: true) { chat in
-                MessagesTileRow(chat: chat, photo: photo(of: chat), line: line(for: chat))
+                MessagesTileRow(chat: chat, title: model.people.title(of: chat), photo: photo(of: chat), line: line(for: chat))
                     .tileLink(label(chat)) { open(chat) }
             }
         }
@@ -107,7 +107,7 @@ public struct MessagesHomeTile: View {
 
     private func label(_ chat: ChatSummary) -> String {
         let line = model.homeLastLine(of: chat).map { ": \($0)" } ?? ""
-        return (chat.unread > 0 ? "Unread, \(chat.title)" : chat.title) + line
+        return (chat.unread > 0 ? "Unread, \(model.people.title(of: chat))" : model.people.title(of: chat)) + line
     }
 }
 
@@ -131,6 +131,7 @@ private struct MessagesTileEmpty: View {
 /// One chat: its face, its name, the accent dot and line when something's new, and when.
 private struct MessagesTileRow: View {
     let chat: ChatSummary
+    let title: String
     let photo: Data?
     let line: String
 
@@ -138,9 +139,9 @@ private struct MessagesTileRow: View {
         let theme = Theme.current
         let isUnread = chat.unread > 0
         HStack(spacing: Metric.tileItemGap) {
-            PersonFace(photo: photo, name: chat.title, diameter: Space.s6 + Space.s1)
+            PersonFace(photo: photo, name: title, diameter: Space.s6 + Space.s1)
             VStack(alignment: .leading, spacing: 0) {
-                Text(chat.title)
+                Text(title)
                     .font(Typeface.tileRow.weight(isUnread ? .bold : .semibold))
                     .foregroundStyle(theme.textPrimary.color)
                 HStack(spacing: Space.s1 + Space.s1 / 2) {

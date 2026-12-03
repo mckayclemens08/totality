@@ -221,7 +221,9 @@ public struct HikingHomeView: View {
 
     private var subtitle: String? {
         switch section {
-        case .nearby: "Within \(model.units.distance(Double(OverpassTrails.radius))) · pull to refresh"
+        // With location off there's nothing to search around or refresh, so the line would mislead.
+        case .nearby: model.nearbyState == .noLocation
+            ? nil : "Within \(model.units.distance(Double(OverpassTrails.radius))) · pull to refresh"
         case .saved: "Kept on this iPhone for offline use"
         case .hikes: "Sealed on this iPhone"
         }

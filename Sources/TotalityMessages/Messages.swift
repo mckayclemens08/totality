@@ -46,6 +46,15 @@ public struct ChatSummary: Identifiable, Sendable, Equatable {
         self.unread = unread
     }
 
+    /// The same chat under another name, such as the person's name in place of the server's "2 people".
+    public func titled(_ title: String) -> ChatSummary {
+        ChatSummary(
+            id: id, title: title, isRequest: isRequest, from: from, lastMessage: lastMessage,
+            lastActivity: lastActivity, unread: unread, isGroup: isGroup, photo: photo,
+            otherPerson: otherPerson, lastSender: lastSender, isChannel: isChannel
+        )
+    }
+
     /// Newest first. Chats with no activity yet go last, in a stable order.
     public static func newestFirst(_ a: ChatSummary, _ b: ChatSummary) -> Bool {
         switch (a.lastActivity, b.lastActivity) {
