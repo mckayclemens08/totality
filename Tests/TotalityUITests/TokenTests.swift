@@ -50,7 +50,7 @@ struct TokenTests {
             }
         }
         // Placeholders live in fields, which are glass over the backdrop.
-        for background in ends.map({ mix(theme.surface, $0, Glass.fill) }) {
+        for background in ends.map({ mix(theme.surface, $0, theme.glassFill) }) {
             for text in [theme.textPrimary, theme.textSecondary, theme.textTertiary, theme.danger, theme.success] {
                 #expect(contrast(text, background) >= 4.5, "\(choice): \(String(text.hex, radix: 16)) on glass \(String(background.hex, radix: 16))")
             }

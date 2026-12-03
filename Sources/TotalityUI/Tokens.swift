@@ -51,6 +51,10 @@ public struct Theme: Sendable, Equatable {
     /// the choice changes.
     public static var current: Theme { ThemeStore.shared.palette }
 
+    /// How opaque glass is in this palette. Dark glass is thinner, so tiles read as glass laid on the
+    /// backdrop rather than slabs lifted off it (owner, 2026-12-02: dark tiles "pop out rather than glass").
+    public var glassFill: Double { self == .dark ? Glass.darkFill : Glass.fill }
+
     /// Mono light: pale grey ground, white glass surfaces, near-black text, and a near-black accent
     /// (buttons are black with white text). Redesign approved 2026-12-02; values in docs/design-tokens.md.
     public static let light = Theme(
@@ -65,7 +69,7 @@ public struct Theme: Sendable, Equatable {
     /// (buttons are white with black text).
     public static let dark = Theme(
         bg: .init(0x0E0E0F), surface: .init(0x1B1B1D), surfaceSunken: .init(0x161618),
-        shadowLight: .init(0xFFFFFF, opacity: 0.12), shadowDark: .init(0x000000, opacity: 0.45),
+        shadowLight: .init(0xFFFFFF, opacity: 0.08), shadowDark: .init(0x000000, opacity: 0.18),
         textPrimary: .init(0xF5F5F5), textSecondary: .init(0xB3B3B8), textTertiary: .init(0x8E8E93),
         accent: .init(0xF5F5F5), accentOn: .init(0x111111), danger: .init(0xFF8A80), success: .init(0x7FD1A6),
         highlight: .init(0x2C2C30), highlightStrong: .init(0x3E3E44)
@@ -392,7 +396,7 @@ private struct NeumorphicSurface<S: Shape>: ViewModifier {
         let theme = Theme.current
         let offset = elevation.offset
         content.background {
-            shape.fill(theme.surface.color.opacity(Glass.fill))
+            shape.fill(theme.surface.color.opacity(theme.glassFill))
                 .overlay {
                     shape.fill(LinearGradient(
                         colors: [theme.shadowLight.color.opacity(Glass.sheen), .clear],
@@ -412,6 +416,8 @@ public enum Glass {
     /// How opaque a surface is, so the backdrop gradient shows faintly through the glass. High enough
     /// that text contrast is still that of `surface`.
     public static let fill: Double = 0.8
+    /// The same in dark mode: thinner, so the backdrop's bands show through.
+    public static let darkFill: Double = 0.55
     /// The backdrop's light bands: where each crosses the screen's middle (a share of its height), how
     /// thick it is (also a share of the height), and how strong.
     public static let streaks: [(at: Double, thickness: Double, strength: Double)] = [
