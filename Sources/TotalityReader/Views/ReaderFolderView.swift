@@ -473,6 +473,17 @@ struct ReaderFolderView: View {
                 ContinueCard(entry: front, model: model).modifier(CardRow())
                     .contextMenu { shelfActions(for: front) }
             }
+            // The canvas's front of the Reader: two counts, then what was worked on last (2026-12-02).
+            if isTop, !model.items.isEmpty {
+                ReaderStats(items: model.items)
+                    .listRowInsets(EdgeInsets(top: Space.s2, leading: Space.s4, bottom: Space.s2, trailing: Space.s4))
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+                ReaderRecent(items: model.items) { path.append(.item($0)) }
+                    .listRowInsets(EdgeInsets(top: Space.s2, leading: Space.s4, bottom: Space.s2, trailing: Space.s4))
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+            }
             if folder == nil {
                 journalLink
                     .modifier(CardRow())
@@ -710,9 +721,11 @@ private struct ContinueCard: View {
             ReaderCover(systemImage: entry.systemImage, isAccent: true, width: Space.s8 + Space.s5,
                         height: Space.s8 * 2 - Space.s3, toneID: entry.id, item: entry.localItem, model: model)
             VStack(alignment: .leading, spacing: Space.s1) {
-                Text(model.homeIsListening ? "Listening" : "Continue Reading")
-                    .font(Typeface.caption.weight(.semibold))
-                    .foregroundStyle(theme.accent.color)
+                Text(model.homeIsListening ? "Listening" : "Continue reading")
+                    .textCase(.uppercase)
+                    .font(Typeface.tileLabel)
+                    .tracking(Typeface.tileLabelTracking)
+                    .foregroundStyle(theme.textSecondary.color)
                 Text(entry.title)
                     .font(Typeface.title)
                     .foregroundStyle(theme.textPrimary.color)
@@ -854,5 +867,64 @@ private struct ReaderMoveSheet: View {
         .disabled(!isEnabled)
         .listRowBackground(Color.clear)
         .listRowSeparator(.hidden)
+    }
+}
+
+/// Notes and books, as small glass tiles with a light number, as on the canvas. The canvas's Highlights
+/// tile has nothing behind it yet, so Books stands in its place.
+private struct ReaderStats: View {
+    let items: [ReaderItem]
+
+    var body: some View {
+        let notes = items.filter { $0.kind == .note }
+        let books = items.filter(\.isBook).count
+        HStack(alignment: .top, spacing: Space.s3) {
+            StatTile(
+                "Notes", value: "\(notes.count)",
+                detail: notes.map(\.updatedAt).max().map { "last edited \($0.formatted(.relative(presentation: .named)))" }
+            )
+            StatTile("Books", value: "\(books)", detail: "in your library")
+        }
+    }
+}
+
+/// What was worked on last, in one glass card: name, kind, and when.
+private struct ReaderRecent: View {
+    /// As many as the canvas shows.
+    private static let count = 4
+
+    let items: [ReaderItem]
+    let onOpen: (ReaderItem) -> Void
+
+    var body: some View {
+        let theme = Theme.current
+        let recent = items.filter { $0.kind != .folder }.sorted { $0.updatedAt > $1.updatedAt }.prefix(Self.count)
+        if !recent.isEmpty {
+            GlassGroup {
+                ForEach(Array(recent)) { item in
+                    Button { onOpen(item) } label: {
+                        HStack(spacing: Space.s3) {
+                            VStack(alignment: .leading, spacing: Space.s1 / 2) {
+                                Text(item.displayTitle)
+                                    .font(Typeface.tileRow.weight(.medium))
+                                    .foregroundStyle(theme.textPrimary.color)
+                                    .lineLimit(1)
+                                Text(item.typeName)
+                                    .font(Typeface.caption)
+                                    .foregroundStyle(theme.textSecondary.color)
+                                    .lineLimit(1)
+                            }
+                            Spacer(minLength: Space.s2)
+                            Text(item.updatedAt.formatted(.dateTime.month(.abbreviated).day()))
+                                .font(Typeface.tileDetail)
+                                .foregroundStyle(theme.textSecondary.color)
+                        }
+                        .padding(.vertical, Space.s3)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
     }
 }
