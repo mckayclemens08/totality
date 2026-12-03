@@ -3,7 +3,8 @@
 html {
   font: -apple-system-body;
   -webkit-text-size-adjust: 100%;
-  background: var(--tl-bg);
+  /* Clear, so the page sits on the app's backdrop like the glass canvas's note (2026-12-03). */
+  background: transparent;
   color: var(--tl-text);
   color-scheme: light;
 }
