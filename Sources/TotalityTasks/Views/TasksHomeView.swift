@@ -265,7 +265,7 @@ public struct TasksHomeView: View {
         return VStack(alignment: .leading, spacing: Space.s3) {
             HStack(spacing: Space.s3) {
                 if let onClose {
-                    HeaderButton("Home", systemImage: "circle.hexagongrid.fill", action: onClose)
+                    HeaderButton("Home", systemImage: "chevron.left", action: onClose)
                 }
                 Spacer(minLength: 0)
                 AskTotalityButton(context: AIAskContext(id: "tasks.home", module: .tasks, title: bucket.name))

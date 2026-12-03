@@ -17,42 +17,27 @@ struct MailStateView: View {
 
     var body: some View {
         let theme = Theme.current
-        VStack(spacing: Space.s3) {
-            Image(systemName: systemImage)
-                .font(Typeface.title)
-                .foregroundStyle(theme.textSecondary.color)
-                .frame(width: Space.s8 + Space.s4, height: Space.s8 + Space.s4)
-                .neumorphic(.raised, in: Circle())
-                .padding(.bottom, Space.s3)
-                .accessibilityHidden(true)
-            Text(title)
-                .font(Typeface.title)
-                .foregroundStyle(theme.textPrimary.color)
-                .multilineTextAlignment(.center)
-            Text(detail)
-                .font(Typeface.body)
-                .foregroundStyle(theme.textSecondary.color)
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
-            if !address.isEmpty {
-                AddressLine("Your address", address: address)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .padding(.top, Space.s3)
-            }
-            if let action {
-                Button(action: action.run) {
-                    Text(action.label)
-                        .font(Typeface.callout)
-                        .foregroundStyle(theme.accent.color)
-                        .padding(.horizontal, Space.s5)
-                        .padding(.vertical, Space.s3)
-                        .neumorphic(.raised, in: Capsule())
+        // The glass canvas's empty board (2026-12-02).
+        EmptyCard(title, systemImage: systemImage, detail: detail) {
+            VStack(spacing: Space.s3) {
+                if !address.isEmpty {
+                    AddressLine("Your address", address: address)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
-                .buttonStyle(.plain)
-                .padding(.top, Space.s3)
+                if let action {
+                    Button(action: action.run) {
+                        Text(action.label)
+                            .font(Typeface.callout)
+                            .foregroundStyle(theme.accent.color)
+                            .padding(.horizontal, Space.s4)
+                            .padding(.vertical, Space.s2)
+                            .neumorphic(.subtle, in: Capsule())
+                    }
+                    .buttonStyle(SoftPress())
+                }
             }
         }
-        .padding(Space.s6)
+        .padding(Space.s4)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }

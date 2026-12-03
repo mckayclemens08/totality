@@ -26,6 +26,8 @@ public struct Backdrop: View {
             }
         }
         .clipped()
+        // A screen's background runs under the status bar and the home indicator, never stopping short.
+        .ignoresSafeArea()
         .accessibilityHidden(true)
         .allowsHitTesting(false)
     }

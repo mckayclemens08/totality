@@ -32,15 +32,7 @@ public struct WeatherHomeTile: View {
     }
 
     private var quiet: some View {
-        let theme = Theme.current
-        return VStack(alignment: .leading, spacing: Space.s2) {
-            TileHeader("Weather", systemImage: "cloud.sun")
-            Spacer(minLength: 0)
-            Text(model.isEmpty ? "Add a place to see its weather" : "Getting the forecast")
-                .font(Typeface.tileDetail)
-                .foregroundStyle(theme.textSecondary.color)
-            Spacer(minLength: 0)
-        }
+        TileQuiet("Weather", line: model.isEmpty ? "Add a place to see its weather" : "Getting the forecast")
     }
 
     private func open(_ shown: WeatherModel.Shown) {

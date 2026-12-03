@@ -62,7 +62,7 @@ public struct WeatherPlaces: MergedRecord {
 
     public mutating func remove(_ id: UUID, at date: Date) {
         guard let entry = entries[id.uuidString], entry.place != nil else { return }
-        entries[id.uuidString] = Entry(place: nil, order: entry.order, changedAt: date)
+        entries[id.uuidString] = Entry(place: nil, order: entry.order, changedAt: Self.after(entry.changedAt, date))
     }
 
     /// Puts the places in this order. Any not named keep their place after them.
@@ -70,9 +70,15 @@ public struct WeatherPlaces: MergedRecord {
         for (index, id) in ids.enumerated() {
             guard var entry = entries[id.uuidString], entry.place != nil, entry.order != Double(index + 1) else { continue }
             entry.order = Double(index + 1)
-            entry.changedAt = date
+            entry.changedAt = Self.after(entry.changedAt, date)
             entries[id.uuidString] = entry
         }
+    }
+
+    /// When an edit happens: now, or just after the change it replaces if the clock hasn't moved on.
+    /// Otherwise an edit in the same instant as the one before it tied with it and could lose the merge.
+    static func after(_ previous: Date, _ date: Date) -> Date {
+        date > previous ? date : previous.addingTimeInterval(0.001)
     }
 
     public static func merged(_ one: WeatherPlaces, _ other: WeatherPlaces) -> WeatherPlaces {

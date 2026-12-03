@@ -16,31 +16,24 @@ struct MessagesStateView: View {
 
     var body: some View {
         let theme = Theme.current
-        VStack(spacing: Space.s3) {
-            Image(systemName: systemImage)
-                .font(Typeface.display)
-                .foregroundStyle(theme.textSecondary.color)
-                .accessibilityHidden(true)
-            Text(title)
-                .font(Typeface.title)
-                .foregroundStyle(theme.textPrimary.color)
-                .multilineTextAlignment(.center)
-            Text(detail)
-                .font(Typeface.body)
-                .foregroundStyle(theme.textSecondary.color)
-                .multilineTextAlignment(.center)
+        // The glass canvas's empty board (2026-12-02).
+        EmptyCard(title, systemImage: systemImage, detail: detail) {
             if busy {
-                ProgressView().padding(.top, Space.s2)
+                ProgressView()
             }
             if let action {
-                Button(action.label, action: action.run)
-                    .font(Typeface.callout)
-                    .foregroundStyle(theme.accent.color)
-                    .buttonStyle(.plain)
-                    .padding(.top, Space.s3)
+                Button(action: action.run) {
+                    Text(action.label)
+                        .font(Typeface.callout)
+                        .foregroundStyle(theme.accent.color)
+                        .padding(.horizontal, Space.s4)
+                        .padding(.vertical, Space.s2)
+                        .neumorphic(.subtle, in: Capsule())
+                }
+                .buttonStyle(SoftPress())
             }
         }
-        .padding(Space.s6)
+        .padding(Space.s4)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }

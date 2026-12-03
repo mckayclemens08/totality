@@ -33,7 +33,11 @@ public struct MailHomeView: View {
         GeometryReader { proxy in
             let isWide = proxy.size.width >= Self.wideWidth
             NavigationStack {
-                content(isWide: isWide)
+                // The header sits above the content, not over it, so one backdrop runs behind both without a seam (2026-12-02).
+                VStack(spacing: 0) {
+                    if !isWide { header }
+                    content(isWide: isWide)
+                }
                     .background(Backdrop())
                     .edgeSwipeBack(onClose)
                     .toolbar { if isWide { toolbar(isWide: isWide) } }
@@ -44,9 +48,6 @@ public struct MailHomeView: View {
                     // A phone draws Mail's own header (redesign, 2026-11-17).
                     .toolbar(isWide ? .automatic : .hidden, for: .navigationBar)
                     #endif
-                    .safeAreaInset(edge: .top, spacing: 0) {
-                        if !isWide { header }
-                    }
                     .navigationDestination(item: isWide ? .constant(nil) : $opened) { id in
                         conversationPage(id)
                     }
@@ -205,7 +206,7 @@ public struct MailHomeView: View {
         return VStack(alignment: .leading, spacing: Space.s3) {
             HStack(spacing: Space.s3) {
                 if let onClose {
-                    HeaderButton("Home", systemImage: "circle.hexagongrid.fill", action: onClose)
+                    HeaderButton("Home", systemImage: "chevron.left", action: onClose)
                 }
                 if ready {
                     HeaderButton("Mailboxes", systemImage: "tray.2.fill") { showingFolders = true }
@@ -246,7 +247,6 @@ public struct MailHomeView: View {
         }
         .padding(.horizontal, Space.s4)
         .padding(.top, Space.s2)
-        .background(Backdrop())
     }
 
     private func conversationPage(_ id: UUID) -> some View {
@@ -261,7 +261,7 @@ public struct MailHomeView: View {
             ToolbarItem(placement: .cancellationAction) {
                 HStack(spacing: Space.s3) {
                     if let onClose {
-                        ToolbarIcon("Home", systemImage: "circle.hexagongrid.fill", action: onClose)
+                        ToolbarIcon("Home", systemImage: "chevron.left", action: onClose)
                     }
                     if ready && !isWide {
                         ToolbarIcon("Mailboxes", systemImage: "tray.2.fill") { showingFolders = true }

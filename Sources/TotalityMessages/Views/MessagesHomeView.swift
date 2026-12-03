@@ -39,7 +39,11 @@ public struct MessagesHomeView: View {
     public var body: some View {
         let theme = Theme.current
         NavigationStack {
-            content
+            // The header sits above the content, not over it, so one backdrop runs behind both without a seam (2026-12-02).
+            VStack(spacing: 0) {
+                header
+                content
+            }
                 .background(Backdrop())
                 .edgeSwipeBack(onClose)
                 .navigationTitle("Messages")
@@ -49,7 +53,6 @@ public struct MessagesHomeView: View {
                 // Messages draws its own header (redesign, 2026-11-17).
                 .toolbar(.hidden, for: .navigationBar)
                 #endif
-                .safeAreaInset(edge: .top, spacing: 0) { header }
                 .navigationDestination(item: $opened) { id in
                     ChatScreen(messages: model, chatID: id, onOpenAccount: onOpenAccount)
                 }
@@ -216,7 +219,7 @@ public struct MessagesHomeView: View {
         return VStack(alignment: .leading, spacing: Space.s3) {
             HStack(spacing: Space.s3) {
                 if let onClose {
-                    HeaderButton("Home", systemImage: "circle.hexagongrid.fill", action: onClose)
+                    HeaderButton("Home", systemImage: "chevron.left", action: onClose)
                 }
                 if ready {
                     settingsMenu
@@ -247,7 +250,6 @@ public struct MessagesHomeView: View {
         .padding(.horizontal, Space.s4)
         .padding(.top, Space.s2)
         .padding(.bottom, Space.s2)
-        .background(Backdrop())
     }
 
     private var settingsMenu: some View {

@@ -141,9 +141,7 @@ public struct CalendarHomeTile: View {
 
     @ViewBuilder private func events(_ entries: [CalendarEntry]) -> some View {
         if entries.isEmpty {
-            Text("Nothing coming up")
-                .font(Typeface.callout)
-                .foregroundStyle(Theme.current.textSecondary.color)
+            TileCalm("Nothing coming up")
                 .padding(.top, Space.s1)
         } else {
             let next = model.nextEntry

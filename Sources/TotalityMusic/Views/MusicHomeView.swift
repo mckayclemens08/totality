@@ -183,7 +183,7 @@ public struct MusicHomeView: View {
     private func header(theme: Theme) -> some View {
         HStack(spacing: Space.s2) {
             if let onClose {
-                HeaderButton("Home", systemImage: "circle.hexagongrid.fill", action: onClose)
+                HeaderButton("Home", systemImage: "chevron.left", action: onClose)
             }
             Text("Music")
                 .font(Typeface.title)
