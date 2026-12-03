@@ -90,13 +90,18 @@ public struct HomeView: View {
                     .padding(.bottom, Space.s6)
                 }
                 // Tiles fade out as they scroll up under the buttons, over the one backdrop behind.
+                // The mask starts at the safe area, so nothing shows under the status bar, and is clear
+                // behind the buttons before it fades in under them.
                 .mask {
                     VStack(spacing: 0) {
-                        LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom)
-                            .frame(height: Self.topBarHeight + Space.s2)
+                        LinearGradient(
+                            stops: [.init(color: .clear, location: 0), .init(color: .clear, location: 0.55), .init(color: .black, location: 1)],
+                            startPoint: .top, endPoint: .bottom
+                        )
+                        .frame(height: Self.topBarHeight + Space.s4)
                         Color.black
                     }
-                    .ignoresSafeArea()
+                    .ignoresSafeArea(edges: .bottom)
                 }
             }
             topBar

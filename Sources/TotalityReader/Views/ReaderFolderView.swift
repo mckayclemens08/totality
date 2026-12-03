@@ -41,13 +41,15 @@ struct ReaderFolderView: View {
     }
 
     var body: some View {
-        content
-            // On each folder's list, not on a document being read.
-            .pullsToRefresh(with: model.refresher)
-            .safeAreaInset(edge: .top, spacing: 0) { RefreshStatusLine(model.refresher) }
-            .safeAreaInset(edge: .top, spacing: 0) {
-                if isTop { header } else { importFeedback.padding(.horizontal, Space.s4) }
-            }
+        // The header sits above the list rather than over it, so the list stops at its edge and the page's
+        // one backdrop runs behind both without a seam (2026-12-02).
+        VStack(spacing: 0) {
+            if isTop { header } else { importFeedback.padding(.horizontal, Space.s4) }
+            content
+                // On each folder's list, not on a document being read.
+                .pullsToRefresh(with: model.refresher)
+                .safeAreaInset(edge: .top, spacing: 0) { RefreshStatusLine(model.refresher) }
+        }
             .addButton("Add to the Reader") { adding = true }
             .background(Backdrop())
             .navigationTitle(title)
@@ -278,7 +280,7 @@ struct ReaderFolderView: View {
         VStack(alignment: .leading, spacing: Space.s3) {
             HStack(spacing: Space.s3) {
                 if let onClose {
-                    HeaderButton("Home", systemImage: "circle.hexagongrid.fill", action: onClose)
+                    HeaderButton("Home", systemImage: "chevron.left", action: onClose)
                 }
                 Spacer(minLength: 0)
                 AskTotalityButton(context: AIAskContext(id: "reader.home", module: .reader, title: "Reader"))
@@ -304,7 +306,6 @@ struct ReaderFolderView: View {
         }
         .padding(.horizontal, Space.s4)
         .padding(.top, Space.s2)
-        .background(Backdrop())
     }
 
     private func createDoc() {

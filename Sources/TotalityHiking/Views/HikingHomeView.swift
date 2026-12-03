@@ -150,7 +150,7 @@ public struct HikingHomeView: View {
     private var header: some View {
         HStack(spacing: Space.s3) {
             if let onClose {
-                HeaderButton("Home", systemImage: "circle.hexagongrid.fill", action: onClose)
+                HeaderButton("Home", systemImage: "chevron.left", action: onClose)
             }
             Spacer(minLength: 0)
             AskTotalityButton(context: AIAskContext(id: "hiking.home", module: .hiking, title: "Hiking"))
@@ -185,7 +185,10 @@ public struct HikingHomeView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.s4) {
                     ScreenTitle(title, subtitle: subtitle)
+                        .padding(.top, Space.s3)
+                    // Pills line up with the title; their own padding is room for the shadow.
                     FilterPills(Section.allCases, selection: $section) { $0.rawValue }
+                        .padding(.horizontal, -Space.s2)
                     if let notice = model.notice {
                         Text(notice)
                             .font(Typeface.caption)

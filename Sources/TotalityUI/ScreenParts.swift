@@ -167,9 +167,11 @@ public struct FilterPills<Item: Hashable>: View {
                     }
                 }
             }
-            // Room for the shadow pair, which a scroll view would clip.
             .padding(Space.s2)
         }
+        // The glass shadow is wider than any padding here; clipping it drew a hard line under the
+        // pills and cut them off before the screen's edge (2026-12-02).
+        .scrollClipDisabled()
     }
 }
 

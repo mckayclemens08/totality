@@ -56,7 +56,11 @@ public struct PhotosHomeView: View {
     public var body: some View {
         let theme = Theme.current
         NavigationStack(path: $path) {
-            content
+            // The header sits above the content, not over it, so one backdrop runs behind both without a seam (2026-12-02).
+            VStack(spacing: 0) {
+                header
+                content
+            }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(Backdrop())
                 .edgeSwipeBack(onClose)
@@ -69,7 +73,6 @@ public struct PhotosHomeView: View {
                 // Photos draws its own header (redesign, 2026-11-17).
                 .toolbar(.hidden, for: .navigationBar)
                 #endif
-                .safeAreaInset(edge: .top, spacing: 0) { header }
                 .navigationDestination(for: PhotosModel.Scope.self) { scope in
                     ScopeScreen(model: model, scope: scope) { open($0, in: scope) } onAlbumDeleted: { path.removeAll() }
                 }
@@ -134,7 +137,7 @@ public struct PhotosHomeView: View {
         return VStack(alignment: .leading, spacing: Space.s3) {
             HStack(spacing: Space.s3) {
                 if let onClose {
-                    HeaderButton("Home", systemImage: "circle.hexagongrid.fill", action: onClose)
+                    HeaderButton("Home", systemImage: "chevron.left", action: onClose)
                 }
                 Spacer(minLength: 0)
                 AskTotalityButton(context: AIAskContext(id: "photos.home", module: .photos, title: "Photos"))
@@ -161,7 +164,6 @@ public struct PhotosHomeView: View {
         }
         .padding(.horizontal, Space.s4)
         .padding(.top, Space.s2)
-        .background(Backdrop())
     }
 
     /// The accent + opens Apple's picker; while photos are adding it shows that instead.

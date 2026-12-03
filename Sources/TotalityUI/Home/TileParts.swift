@@ -180,6 +180,27 @@ public struct TileCalm: View {
     }
 }
 
+/// A whole tile with nothing to show yet: its label at the top and one calm line at the bottom, the
+/// same in every module, as on the canvas.
+public struct TileQuiet: View {
+    let title: String
+    let line: String
+
+    public init(_ title: String, line: String) {
+        self.title = title
+        self.line = line
+    }
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: Space.s2) {
+            TileHeader(title, systemImage: "")
+            Spacer(minLength: 0)
+            TileCalm(line)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+}
+
 /// A figure on a tile, like "3" tasks or "41°": thin Geist Light, never cartoonish (owner, 2026-12-02).
 public struct TileNumber: View {
     let text: String

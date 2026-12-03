@@ -237,7 +237,7 @@ public struct WebHomeView: View {
         let theme = Theme.current
         return HStack(spacing: Space.s2) {
             if let onClose {
-                HeaderButton("Home", systemImage: "circle.hexagongrid.fill", action: onClose)
+                HeaderButton("Home", systemImage: "chevron.left", action: onClose)
             }
             HStack(spacing: Space.s2) {
                 if tab.isPrivate {

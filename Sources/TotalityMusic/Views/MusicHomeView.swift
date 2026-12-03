@@ -54,7 +54,6 @@ public struct MusicHomeView: View {
             VStack(spacing: 0) {
                 header(theme: theme)
                 tabBar(theme: theme)
-                Divider().overlay(theme.shadowDark.color.opacity(0.18))
 
                 ScrollView {
                     VStack(alignment: .leading, spacing: Space.s4) {
@@ -180,22 +179,23 @@ public struct MusicHomeView: View {
         return types
     }
 
+    /// The same header as every module: buttons in a row, then the big serif title (glass canvas).
     private func header(theme: Theme) -> some View {
-        HStack(spacing: Space.s2) {
-            if let onClose {
-                HeaderButton("Home", systemImage: "circle.hexagongrid.fill", action: onClose)
+        VStack(alignment: .leading, spacing: Space.s3) {
+            HStack(spacing: Space.s3) {
+                if let onClose {
+                    HeaderButton("Home", systemImage: "chevron.left", action: onClose)
+                }
+                Spacer(minLength: 0)
+                AskTotalityButton(context: AIAskContext(id: "music.home", module: .player, title: "Music"))
+                HeaderButton("Add audio files", systemImage: "plus") {
+                    showingImporter = true
+                }
             }
-            Text("Music")
-                .font(Typeface.title)
-                .foregroundStyle(theme.textPrimary.color)
-            Spacer(minLength: 0)
-            AskTotalityButton(context: AIAskContext(id: "music.home", module: .player, title: "Music"))
-            HeaderButton("Add audio files", systemImage: "plus") {
-                showingImporter = true
-            }
+            ScreenTitle("Music")
         }
         .padding(.horizontal, Space.s4)
-        .padding(.vertical, Space.s3)
+        .padding(.top, Space.s2)
     }
 
     private func tabBar(theme: Theme) -> some View {
@@ -211,6 +211,7 @@ public struct MusicHomeView: View {
             .padding(.horizontal, Space.s4)
             .padding(.vertical, Space.s2)
         }
+        .scrollClipDisabled()
     }
 
     // MARK: Library Tab
@@ -234,6 +235,8 @@ public struct MusicHomeView: View {
                 }
             }
         }
+        // The pills' glass shadow would be clipped, drawing a hard edge (2026-12-02).
+        .scrollClipDisabled()
 
         if model.selectedSourceFilter == nil || model.selectedSourceFilter == .spotify,
            model.connections.contains(where: { $0.provider == .spotify && $0.isConnected }) {
@@ -252,28 +255,18 @@ public struct MusicHomeView: View {
 
         let tracks = model.filteredTracks
         if tracks.isEmpty {
-            VStack(alignment: .leading, spacing: Space.s3) {
-                Image(systemName: "music.note.list")
-                    .font(Typeface.title)
-                    .foregroundStyle(theme.accent.color)
-                    .accessibilityHidden(true)
-                Text(model.catalog.tracks.isEmpty ? "Your Music library is empty" : "No matching tracks")
-                    .font(Typeface.headline)
-                    .foregroundStyle(theme.textPrimary.color)
-                Text("Upload audio files (FLAC, MP3, M4A, WAV — end-to-end encrypted), add an OpenSubsonic server, or connect Apple Music, Spotify, or YouTube Music.")
-                    .font(Typeface.body)
-                    .foregroundStyle(theme.textSecondary.color)
-                    .fixedSize(horizontal: false, vertical: true)
-                HStack(spacing: Space.s2) {
-                    HeaderPill("Upload files", systemImage: "square.and.arrow.up", isProminent: true) {
-                        showingImporter = true
-                    }
-                    HeaderPill("Connections") {
-                        model.selectTab(.connections)
-                    }
+            EmptyCard(
+                model.catalog.tracks.isEmpty ? "Your library is empty" : "No matching tracks",
+                systemImage: "music.note.list",
+                detail: "Upload audio files (FLAC, MP3, M4A, WAV — end-to-end encrypted), add an OpenSubsonic server, or connect Apple Music, Spotify, or YouTube Music."
+            ) {
+                HeaderPill("Upload files", systemImage: "square.and.arrow.up", isProminent: true) {
+                    showingImporter = true
+                }
+                HeaderPill("Connections") {
+                    model.selectTab(.connections)
                 }
             }
-            .itemCard()
         } else {
             VStack(spacing: Space.s3) {
                 ForEach(tracks) { track in

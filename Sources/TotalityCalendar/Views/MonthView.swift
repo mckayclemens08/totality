@@ -5,10 +5,6 @@ struct MonthView: View {
     let model: CalendarModel
     let onOpen: (CalendarEntry) -> Void
 
-    private var columns: [GridItem] {
-        Array(repeating: GridItem(.flexible(), spacing: 0), count: 7)
-    }
-
     var body: some View {
         #if os(macOS)
         HStack(alignment: .top, spacing: Space.s4) {
@@ -29,20 +25,33 @@ struct MonthView: View {
         #endif
     }
 
+    /// Plain rows of seven: a lazy grid in a scroll view misjudged the last week's height, and the
+    /// day's list below rode up over it (2026-12-02). A month is never more than 42 cells.
     private var grid: some View {
         let theme = Theme.current
-        return LazyVGrid(columns: columns, spacing: Space.s1) {
-            ForEach(Array(model.weekdayLetters.enumerated()), id: \.offset) { _, name in
-                Text(name)
-                    .font(Typeface.micro)
-                    .foregroundStyle(theme.textSecondary.color)
-                    .accessibilityHidden(true)
+        let days = model.month.monthGrid(in: model.display)
+        let weeks = stride(from: 0, to: days.count, by: 7).map { Array(days[$0..<min($0 + 7, days.count)]) }
+        return VStack(spacing: Space.s1) {
+            HStack(spacing: 0) {
+                ForEach(Array(model.weekdayLetters.enumerated()), id: \.offset) { _, name in
+                    Text(name)
+                        .font(Typeface.micro)
+                        .foregroundStyle(theme.textSecondary.color)
+                        .frame(maxWidth: .infinity)
+                        .accessibilityHidden(true)
+                }
             }
-            ForEach(Array(model.month.monthGrid(in: model.display).enumerated()), id: \.offset) { _, day in
-                if let day {
-                    DayCell(day: day, model: model)
-                } else {
-                    Color.clear.accessibilityHidden(true)
+            ForEach(Array(weeks.enumerated()), id: \.offset) { _, week in
+                HStack(spacing: 0) {
+                    ForEach(0..<7, id: \.self) { index in
+                        if index < week.count, let day = week[index] {
+                            DayCell(day: day, model: model)
+                        } else {
+                            Color.clear
+                                .frame(maxWidth: .infinity)
+                                .accessibilityHidden(true)
+                        }
+                    }
                 }
             }
         }

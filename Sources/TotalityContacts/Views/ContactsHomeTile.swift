@@ -52,14 +52,7 @@ public struct ContactsHomeTile: View {
     }
 
     private var quiet: some View {
-        let theme = Theme.current
-        return VStack(alignment: .leading, spacing: Space.s2) {
-            TileHeader("Contacts", systemImage: "person.crop.circle")
-            Label("No contacts yet", systemImage: "person.crop.circle.badge.plus")
-                .font(Typeface.tileDetail)
-                .foregroundStyle(theme.textSecondary.color)
-                .padding(.vertical, Space.s1)
-        }
+        TileQuiet("Contacts", line: "No contacts yet")
     }
 
     // MARK: Small
@@ -102,7 +95,7 @@ public struct ContactsHomeTile: View {
                         }
                         .padding(.horizontal, Space.s2)
                         .padding(.vertical, Space.s1)
-                        .background(theme.highlight.color, in: .rect(cornerRadius: Radius.sm))
+                        .neumorphic(.subtle, in: RoundedRectangle(cornerRadius: Radius.sm, style: .continuous))
                     }
                     .buttonStyle(SoftPress())
                     .accessibilityLabel(card.shownName)

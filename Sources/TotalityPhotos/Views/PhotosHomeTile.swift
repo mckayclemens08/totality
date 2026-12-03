@@ -28,7 +28,7 @@ public struct PhotosHomeTile: View {
                 status(title: "Opening your photos")
             case .unavailable:
                 // Opening Photos says why, as the home page's other modules do.
-                Color.clear
+                TileQuiet("Photos", line: "Open to see your photos").tilePadding()
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)

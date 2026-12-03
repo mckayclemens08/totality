@@ -241,22 +241,10 @@ struct ReaderMessage: View {
     let detail: String
 
     var body: some View {
-        let theme = Theme.current
-        VStack(spacing: Space.s3) {
-            Image(systemName: systemImage)
-                .font(Typeface.display)
-                .foregroundStyle(theme.textSecondary.color)
-                .accessibilityHidden(true)
-            Text(title)
-                .font(Typeface.title)
-                .foregroundStyle(theme.textPrimary.color)
-            Text(detail)
-                .font(Typeface.body)
-                .foregroundStyle(theme.textSecondary.color)
-                .multilineTextAlignment(.center)
-        }
-        .padding(Space.s6)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        // The glass canvas's empty board (2026-12-02).
+        EmptyCard(title, systemImage: systemImage, detail: detail)
+            .padding(Space.s4)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 

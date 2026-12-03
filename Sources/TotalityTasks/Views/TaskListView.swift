@@ -36,8 +36,8 @@ struct TaskListView: View {
                 .plainRow()
         }
         .listStyle(.plain)
+        // Clear, over the page's one backdrop: a second one here drew its own seam (2026-12-02).
         .scrollContentBackground(.hidden)
-        .background(Backdrop())
         .environment(\.defaultMinListRowHeight, 0)
         .motion(Motion.smooth, value: model.tasks(in: bucket).map(\.id))
         .motion(Motion.smooth, value: expanded)
@@ -269,26 +269,9 @@ struct EmptyList: View {
     let bucket: TaskBucket
 
     var body: some View {
-        let theme = Theme.current
-        VStack(spacing: Space.s2) {
-            Image(systemName: bucket.systemImage)
-                .font(Typeface.display)
-                .foregroundStyle(theme.textSecondary.color)
-                .frame(width: Space.s8, height: Space.s8)
-                .neumorphic(.subtle, in: Circle())
-                .padding(.bottom, Space.s2)
-                .accessibilityHidden(true)
-            Text(bucket.emptyTitle)
-                .font(Typeface.headline)
-                .foregroundStyle(theme.textPrimary.color)
-            Text(bucket.emptyDetail)
-                .font(Typeface.callout.weight(.regular))
-                .foregroundStyle(theme.textSecondary.color)
-                .multilineTextAlignment(.center)
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, Space.s7)
-        .padding(.horizontal, Space.s4)
+        // The canvas's empty board: a glass card, serif title, one calm line.
+        EmptyCard(bucket.emptyTitle, systemImage: bucket.systemImage, detail: bucket.emptyDetail)
+            .padding(.vertical, Space.s4)
     }
 }
 

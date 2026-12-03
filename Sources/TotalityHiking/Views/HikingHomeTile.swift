@@ -31,15 +31,7 @@ public struct HikingHomeTile: View {
     }
 
     private func quiet(_ line: String) -> some View {
-        let theme = Theme.current
-        return VStack(alignment: .leading, spacing: Space.s2) {
-            TileHeader("Hiking", systemImage: "figure.hiking")
-            Spacer(minLength: 0)
-            Text(line)
-                .font(Typeface.tileDetail)
-                .foregroundStyle(theme.textSecondary.color)
-            Spacer(minLength: 0)
-        }
+        TileQuiet("Hiking", line: line)
     }
 
     private func recordingFace(_ recording: HikingModel.Recording) -> some View {
