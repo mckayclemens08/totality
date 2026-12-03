@@ -43,26 +43,6 @@ public struct TasksHomeView: View {
         }
         .background(Backdrop())
         .edgeSwipeBack(onClose)
-        .overlay(alignment: .bottomTrailing) {
-            if model.phase == .ready, !selection.isOn, openList == nil, !showsWaiting {
-                if showsLists {
-                    Menu {
-                        Button("New task", systemImage: "plus") { addingTo = .inbox }
-                        Button("New project", systemImage: "circle") { making = .project }
-                        Button("New area", systemImage: "square.stack") { making = .area }
-                        Button("New smart list", systemImage: "line.3.horizontal.decrease") { making = .smart }
-                    } label: {
-                        AddMark()
-                    }
-                    .accessibilityLabel("New task, list, project or area")
-                    .padding(Space.s4)
-                } else {
-                    AddButton("New task") { addingTo = bucket == .logbook ? .inbox : bucket }
-                        .padding(Space.s4)
-                        .keyboardShortcut("n", modifiers: .command)
-                }
-            }
-        }
         .overlay {
             if let id = openList {
                 ListScreen(model: model, listID: id, onBack: closeList, onOpen: { openList = $0 }, onShare: shared?.isAvailable == true ? { startSharing($0) } : nil)
@@ -259,24 +239,32 @@ public struct TasksHomeView: View {
         }
     }
 
-    /// Home and Today's options, the list's big title, and the pills.
+    /// As on the glass canvas: back, "Tasks" in the middle, then More (Ask, Today's options) and New,
+    /// with the pills under it saying which list is showing.
     private var header: some View {
         let ready = model.phase == .ready
         return VStack(alignment: .leading, spacing: Space.s3) {
-            HStack(spacing: Space.s3) {
-                if let onClose {
-                    HeaderButton("Home", systemImage: "chevron.left", action: onClose)
-                }
-                Spacer(minLength: 0)
-                AskTotalityButton(context: AIAskContext(id: "tasks.home", module: .tasks, title: bucket.name))
-                if ready, bucket == .today, !showsLists {
-                    HeaderMenu("Today options", systemImage: "ellipsis") {
-                        Toggle("Split into morning, afternoon and evening", isOn: $splitToday)
+            ModuleHeader("Tasks", onBack: onClose) {
+                if ready, !selection.isOn {
+                    HeaderMenu("More", systemImage: "ellipsis") {
+                        AskTotalityMenuButton(context: AIAskContext(id: "tasks.home", module: .tasks, title: bucket.name))
+                        if bucket == .today, !showsLists {
+                            Toggle("Split into morning, afternoon and evening", isOn: $splitToday)
+                        }
+                    }
+                    if showsLists {
+                        HeaderMenu("New", systemImage: "plus") {
+                            Button("New task", systemImage: "plus") { addingTo = .inbox }
+                            Button("New project", systemImage: "circle") { making = .project }
+                            Button("New area", systemImage: "square.stack") { making = .area }
+                            Button("New smart list", systemImage: "line.3.horizontal.decrease") { making = .smart }
+                        }
+                    } else {
+                        HeaderButton("New task", systemImage: "plus") { addingTo = bucket == .logbook ? .inbox : bucket }
+                            .keyboardShortcut("n", modifiers: .command)
                     }
                 }
             }
-            .frame(minHeight: Metric.headerButton)
-            ScreenTitle(ready ? (showsLists ? "Lists" : bucket.name) : "Tasks")
             if ready {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: Space.s2) {

@@ -30,9 +30,8 @@ struct TaskListView: View {
                 .plainRow()
             }
             content
-            // Room for the + button under the last task.
             Color.clear
-                .frame(height: Metric.addButton + Space.s5)
+                .frame(height: Space.s6)
                 .plainRow()
         }
         .listStyle(.plain)
@@ -141,7 +140,7 @@ struct TaskListView: View {
     }
 }
 
-/// Tasks as raised cards in a list: tap to open in place, swipe right to complete or left to schedule,
+/// Tasks as rows of one glass card in a list: tap to open in place, swipe right to complete or left to schedule,
 /// long press to pick several, and drag by the handle onto a list or above another task.
 struct TaskRows: View {
     let model: TasksModel
@@ -154,13 +153,13 @@ struct TaskRows: View {
     @Environment(\.taskSelection) private var selection
 
     var body: some View {
-        ForEach(tasks) { task in
+        ForEach(Array(tasks.enumerated()), id: \.element.id) { index, task in
             TaskRow(
                 model: model, task: task, bucket: bucket ?? TaskRules.bucket(of: task, today: model.today),
                 isExpanded: expanded == task.id,
                 onTap: { expanded = expanded == task.id ? nil : task.id },
                 onSchedule: { scheduling = $0 },
-                showsList: showsList
+                showsList: showsList, hasOwnCard: false
             )
             .dropsTask(above: task, in: tasks, model: model, selection: selection)
             // A long press opens this menu, and holding and moving drags instead, as everywhere on iOS.
@@ -191,8 +190,8 @@ struct TaskRows: View {
                 }
             }
             .id(task.id)
-            // Every task is a raised card, with room between them for the shadows.
-            .plainRow(vertical: Space.s1 + Space.s1 / 2)
+            // The tasks share one glass card, as on the canvas (2026-12-02).
+            .glassGroupRow(GlassGroupPosition(index: index, count: tasks.count))
             .transition(.asymmetric(insertion: .opacity, removal: .move(edge: .trailing).combined(with: .opacity)))
             .swipeActions(edge: .leading, allowsFullSwipe: true) {
                 Button {
