@@ -10,6 +10,7 @@ public struct HomeView: View {
     private let lineLink: (ModuleID, Int) -> (@MainActor () -> Void)?
     private let onOpen: (ModuleID) -> Void
     private let onSearch: () -> Void
+    private let onAsk: (() -> Void)?
     private let onAccount: (() -> Void)?
     /// Modules taken off Home. Their data stays, and links to them still open them.
     private let removed: Set<ModuleID>
@@ -20,8 +21,12 @@ public struct HomeView: View {
     @AppStorage("home.layout") private var savedLayout = Data()
     @State private var isEditing = false
     @State private var adding = false
+    /// The pill bar is frosted at the top of Home and while scrolling back up, and clear while scrolling down.
+    @State private var pillFrosted = true
+    @State private var lastScroll: CGFloat = 0
 
     private static let topBarHeight = Space.s4 + Metric.headerButton
+    private static let topID = "home.top"
 
     public init(
         modules: [ModuleEntry] = ModuleEntry.all,
@@ -34,8 +39,10 @@ public struct HomeView: View {
         onLayoutChanged: ((Data) -> Void)? = nil,
         onOpen: @escaping (ModuleID) -> Void,
         onSearch: @escaping () -> Void = {},
+        onAsk: (() -> Void)? = nil,
         onAccount: (() -> Void)? = nil
     ) {
+        self.onAsk = onAsk
         self.onAccount = onAccount
         self.removed = removed
         self.onRemove = onRemove
@@ -72,36 +79,58 @@ public struct HomeView: View {
             Backdrop().ignoresSafeArea()
             GeometryReader { proxy in
                 let width = min(proxy.size.width - Space.s4 * 2, Space.s8 * 8)
-                ScrollView {
-                    VStack(spacing: Space.s4) {
-                        heading
-                            .frame(width: width)
-                        if shown.isEmpty {
-                            EmptyHome(width: width) { adding = true }
-                        } else {
-                            BentoGrid(
-                                layout: layout, modules: shown, glances: glances, bigTile: bigTile, lineLink: lineLink,
-                                width: width, isEditing: $isEditing, onOpen: onOpen, onRemove: onRemove
+                ScrollViewReader { scroller in
+                    ScrollView {
+                        VStack(spacing: Space.s4) {
+                            heading
+                                .frame(width: width)
+                            if shown.isEmpty {
+                                EmptyHome(width: width) { adding = true }
+                            } else {
+                                BentoGrid(
+                                    layout: layout, modules: shown, glances: glances, bigTile: bigTile, lineLink: lineLink,
+                                    width: width, isEditing: $isEditing, onOpen: onOpen, onRemove: onRemove
+                                )
+                            }
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, Self.topBarHeight + Space.s4)
+                        .id(Self.topID)
+                        // Room for the last tile to scroll clear of the pill bar.
+                        .padding(.bottom, isEditing ? Space.s6 : HomePillBar.height + Space.s6)
+                    }
+                    .modifier(ScrollOffsetWatcher { offset in
+                        let frosted = HomePillBar.isFrosted(offset: offset, previous: lastScroll, wasFrosted: pillFrosted)
+                        lastScroll = offset
+                        if frosted != pillFrosted { withMotion(Motion.smooth) { pillFrosted = frosted } }
+                    })
+                    // Tiles fade out as they scroll up under the buttons, over the one backdrop behind.
+                    // The mask starts at the safe area, so nothing shows under the status bar, and is clear
+                    // behind the buttons before it fades in under them.
+                    .mask {
+                        VStack(spacing: 0) {
+                            LinearGradient(
+                                stops: [.init(color: .clear, location: 0), .init(color: .clear, location: 0.55), .init(color: .black, location: 1)],
+                                startPoint: .top, endPoint: .bottom
                             )
+                            .frame(height: Self.topBarHeight + Space.s4)
+                            Color.black
+                        }
+                        .ignoresSafeArea(edges: .bottom)
+                    }
+                    .overlay(alignment: .bottom) {
+                        if !isEditing {
+                            HomePillBar(
+                                onHome: { withMotion(Motion.smooth) { scroller.scrollTo(Self.topID, anchor: .top) } },
+                                onSearch: onSearch,
+                                onAsk: onAsk,
+                                onAccount: onAccount,
+                                isFrosted: pillFrosted
+                            )
+                            .padding(.bottom, Space.s2)
+                            .transition(.opacity)
                         }
                     }
-                    .frame(maxWidth: .infinity)
-                    .padding(.top, Self.topBarHeight + Space.s4)
-                    .padding(.bottom, Space.s6)
-                }
-                // Tiles fade out as they scroll up under the buttons, over the one backdrop behind.
-                // The mask starts at the safe area, so nothing shows under the status bar, and is clear
-                // behind the buttons before it fades in under them.
-                .mask {
-                    VStack(spacing: 0) {
-                        LinearGradient(
-                            stops: [.init(color: .clear, location: 0), .init(color: .clear, location: 0.55), .init(color: .black, location: 1)],
-                            startPoint: .top, endPoint: .bottom
-                        )
-                        .frame(height: Self.topBarHeight + Space.s4)
-                        Color.black
-                    }
-                    .ignoresSafeArea(edges: .bottom)
                 }
             }
             topBar
@@ -166,10 +195,6 @@ public struct HomeView: View {
                     DatePill(HomeGreeting.date(context.date))
                 }
                 Spacer()
-                HeaderButton("Search", systemImage: "magnifyingglass", action: onSearch)
-                if let onAccount {
-                    HeaderButton("Account", systemImage: "person.fill", action: onAccount)
-                }
             }
         }
         .padding(.horizontal, Space.s4)
@@ -209,5 +234,79 @@ enum HomeGreeting {
 
     static func date(_ date: Date) -> String {
         date.formatted(.dateTime.weekday(.wide).month(.wide).day())
+    }
+}
+
+/// Home's floating glass bar: Home (where you are), Search, Ask Totality and Account.
+/// Modules still open from their tiles.
+struct HomePillBar: View {
+    static let height = Metric.headerButton + Space.s3 * 2
+
+    let onHome: () -> Void
+    let onSearch: () -> Void
+    let onAsk: (() -> Void)?
+    let onAccount: (() -> Void)?
+    var isFrosted = true
+
+    /// Frosted near the top of the page and once scrolling heads back up; clear once it heads down.
+    /// Small jitters keep whatever it was.
+    static func isFrosted(offset: CGFloat, previous: CGFloat, wasFrosted: Bool) -> Bool {
+        if offset <= Space.s6 { return true }
+        if offset < previous - Space.s1 { return true }
+        if offset > previous + Space.s1 { return false }
+        return wasFrosted
+    }
+
+    var body: some View {
+        HStack(spacing: Space.s1) {
+            item("Home", systemImage: "house.fill", isCurrent: true, action: onHome)
+            item("Search", systemImage: "magnifyingglass", action: onSearch)
+            if let onAsk {
+                item("Ask Totality", systemImage: "sparkles", action: onAsk)
+            }
+            if let onAccount {
+                item("Account", systemImage: "person.fill", action: onAccount)
+            }
+        }
+        .padding(Space.s2)
+        // Frosted, so tiles scrolling under it blur instead of showing through.
+        .background(.regularMaterial.opacity(isFrosted ? 1 : 0), in: Capsule())
+        .neumorphic(.raised, in: Capsule())
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Main")
+    }
+
+    private func item(_ title: String, systemImage: String, isCurrent: Bool = false, action: @escaping () -> Void) -> some View {
+        let theme = Theme.current
+        return Button(action: action) {
+            Image(systemName: systemImage)
+                .font(Typeface.body.weight(.medium))
+                .foregroundStyle(isCurrent ? theme.accentOn.color : theme.textPrimary.color)
+                .frame(width: Metric.headerButton + Space.s3, height: Metric.headerButton)
+                .background {
+                    if isCurrent { Capsule().fill(theme.accent.color) }
+                }
+                .contentShape(Capsule())
+        }
+        .buttonStyle(SoftPress())
+        .accessibilityLabel(title)
+        .accessibilityAddTraits(isCurrent ? .isSelected : [])
+    }
+}
+
+/// Reports how far a scroll view has scrolled. Before iOS 18 it reports nothing, so the pill stays frosted.
+private struct ScrollOffsetWatcher: ViewModifier {
+    let onChange: (CGFloat) -> Void
+
+    func body(content: Content) -> some View {
+        if #available(iOS 18, macOS 15, *) {
+            content.onScrollGeometryChange(for: CGFloat.self) { geometry in
+                geometry.contentOffset.y + geometry.contentInsets.top
+            } action: { _, offset in
+                onChange(offset)
+            }
+        } else {
+            content
+        }
     }
 }

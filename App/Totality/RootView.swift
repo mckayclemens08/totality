@@ -526,6 +526,9 @@ struct RootView: View {
         } onSearch: {
             prepareContent()
             showingSearch = true
+        } onAsk: {
+            if reader == nil { prepareContent() }
+            askTarget = AskTotalityTarget(context: nil, summarizes: false)
         } onAccount: {
             showingAccount = true
         }
@@ -713,7 +716,7 @@ struct RootView: View {
             }
             .sheet(item: Binding(get: { isTop ? askTarget : nil }, set: { askTarget = $0 })) { target in
                 if let ai {
-                    AIHomeView(model: ai, about: target.context.map(AIContextItem.init), autoSummarize: true) { askTarget = nil }
+                    AIHomeView(model: ai, about: target.context.map(AIContextItem.init), autoSummarize: target.summarizes) { askTarget = nil }
                         .presentationBackground { Backdrop() }
                 } else {
                     contentMessage { askTarget = nil }
@@ -1542,6 +1545,8 @@ private struct OpenModule: Identifiable {
 private struct AskTotalityTarget: Identifiable {
     let id = UUID()
     let context: AIAskContext?
+    /// Asks from inside a module start by summarizing what's on screen; Home's Ask opens blank.
+    var summarizes = true
 }
 
 #if os(iOS) && canImport(MatrixRustSDK) && canImport(WebRTC)
