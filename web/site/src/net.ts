@@ -348,3 +348,25 @@ export async function getForecast(url: string): Promise<unknown | null> {
     return res.ok ? await res.json() : null;
   } catch { return null; }
 }
+
+interface PublicArticle {
+  title: string;
+  subtitle: string;
+  body: string;
+  handle: string;
+  author: string | null;
+  tags: string[];
+  published_at: string;
+  edited_at: string | null;
+}
+
+export async function publicArticle(handle: string, id: string): Promise<PublicArticle | undefined> {
+  const res = await call("/rest/v1/rpc/public_article", {
+    method: "POST",
+    headers: { apikey: config.key, "content-type": "application/json" },
+    body: JSON.stringify({ p_handle: handle, p_id: id }),
+  });
+  if (!res.ok) throw new NetError("failed");
+  const rows = await res.json() as PublicArticle[];
+  return rows[0];
+}

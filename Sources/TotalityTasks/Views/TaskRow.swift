@@ -40,10 +40,7 @@ struct TaskRow: View {
         .padding(.vertical, isExpanded ? Space.s3 : 0)
         .padding(.leading, Space.s1)
         .padding(.trailing, Space.s4)
-        // Every task is a raised card, open or closed (redesign, 2026-11-17).
-        .background {
-            Color.clear.neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
-        }
+        .background(Theme.current.surface.color, in: .rect(cornerRadius: Radius.md))
         .motion(Motion.smooth, value: isExpanded)
     }
 
@@ -54,7 +51,9 @@ struct TaskRow: View {
                 Text(task.displayTitle)
                     .font(Typeface.body)
                     .foregroundStyle(isDone && bucket != .logbook ? theme.textSecondary.color : theme.textPrimary.color)
-                    .lineLimit(2)
+                    .lineLimit(nil)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .layoutPriority(1)
                 if let line = quietLine {
                     line
                         .font(Typeface.caption)

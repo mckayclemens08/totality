@@ -1,5 +1,6 @@
 import Foundation
 import llama
+import os
 
 public enum LlamaError: LocalizedError, Sendable {
     case modelNotFound(String)
@@ -36,42 +37,42 @@ private final class LlamaCancellation: @unchecked Sendable {
     }
 }
 
-private struct SendablePointer: @unchecked Sendable {
+/// A queued inference keeps the weights alive even if the cache is cleared.
+private final class LoadedLlamaModel: @unchecked Sendable {
     let raw: OpaquePointer
+
+    init(raw: OpaquePointer) { self.raw = raw }
+
+    deinit { llama_model_free(raw) }
 }
 
 /// Manages `llama.cpp` model weights and runs C inference on a dedicated serial queue so cooperative
 /// concurrency never stalls and Stop cancels token generation right away.
 public actor LlamaRunner {
+    private static let timing = OSSignposter(subsystem: "app.totality", category: "Playback")
     private static let backendInitOnce: Void = {
         llama_backend_init()
     }()
 
-    private nonisolated(unsafe) var model: OpaquePointer?
+    private var model: LoadedLlamaModel?
     private var loadedPath: String?
+    private var loadGeneration = UUID()
     private let queue = DispatchQueue(label: "app.totality.ai.llama", qos: .userInitiated)
 
     public init() {}
 
-    deinit {
-        if let model {
-            llama_model_free(model)
-        }
-    }
-
     public func unload() {
-        if let model {
-            llama_model_free(model)
-        }
         model = nil
         loadedPath = nil
+        loadGeneration = UUID()
     }
 
     public func generate(
         modelURL: URL,
         systemPrompt: String,
         userPrompt: String,
-        maxTokens: Int = 384
+        maxTokens: Int = 384,
+        preservePlayback: Bool = false
     ) async throws -> String {
         _ = Self.backendInitOnce
         let path = modelURL.path
@@ -79,20 +80,24 @@ public actor LlamaRunner {
             throw LlamaError.modelNotFound(path)
         }
 
-        let loadedModel = SendablePointer(raw: try await ensureModel(at: path))
+        let loadedModel = try await ensureModel(at: path)
+        try Task.checkCancellation()
         let cancelFlag = LlamaCancellation()
 
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 queue.async {
                     do {
-                        let output = try Self.runInference(
-                            model: loadedModel.raw,
-                            systemPrompt: systemPrompt,
-                            userPrompt: userPrompt,
-                            maxTokens: maxTokens,
-                            cancellation: cancelFlag
-                        )
+                        let output = try withExtendedLifetime(loadedModel) {
+                            try Self.runInference(
+                                model: loadedModel.raw,
+                                systemPrompt: systemPrompt,
+                                userPrompt: userPrompt,
+                                maxTokens: maxTokens,
+                                preservePlayback: preservePlayback,
+                                cancellation: cancelFlag
+                            )
+                        }
                         continuation.resume(returning: output)
                     } catch {
                         continuation.resume(throwing: error)
@@ -104,12 +109,13 @@ public actor LlamaRunner {
         }
     }
 
-    private func ensureModel(at path: String) async throws -> OpaquePointer {
+    private func ensureModel(at path: String) async throws -> LoadedLlamaModel {
         if let model, loadedPath == path {
             return model
         }
         unload()
-        let loaded = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<SendablePointer, Error>) in
+        let generation = loadGeneration
+        let loaded = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<LoadedLlamaModel, Error>) in
             queue.async {
                 var params = llama_model_default_params()
                 #if targetEnvironment(simulator)
@@ -118,15 +124,16 @@ public actor LlamaRunner {
                 params.n_gpu_layers = 99
                 #endif
                 if let ptr = llama_model_load_from_file(path, params) {
-                    continuation.resume(returning: SendablePointer(raw: ptr))
+                    continuation.resume(returning: LoadedLlamaModel(raw: ptr))
                 } else {
                     continuation.resume(throwing: LlamaError.loadFailed)
                 }
             }
         }
-        self.model = loaded.raw
-        self.loadedPath = path
-        return loaded.raw
+        guard generation == loadGeneration else { throw CancellationError() }
+        model = loaded
+        loadedPath = path
+        return loaded
     }
 
     private static func runInference(
@@ -134,15 +141,19 @@ public actor LlamaRunner {
         systemPrompt: String,
         userPrompt: String,
         maxTokens: Int,
+        preservePlayback: Bool,
         cancellation: LlamaCancellation
     ) throws -> String {
         if cancellation.isCancelled { throw CancellationError() }
+        let interval = timing.beginInterval("Ask inference")
+        defer { timing.endInterval("Ask inference", interval) }
 
         var ctxParams = llama_context_default_params()
         let batchCapacity = 512
         ctxParams.n_ctx = 4096
         ctxParams.n_batch = UInt32(batchCapacity)
-        let threads = Int32(max(2, min(6, ProcessInfo.processInfo.processorCount - 1)))
+        let threadLimit = preservePlayback ? 2 : 6
+        let threads = Int32(max(1, min(threadLimit, ProcessInfo.processInfo.processorCount - 1)))
         ctxParams.n_threads = threads
         ctxParams.n_threads_batch = threads
 

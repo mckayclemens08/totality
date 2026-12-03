@@ -86,9 +86,12 @@ public final class SocialModel {
     public var taskMaker: (any TaskMaker)?
     /// Keeps a copy of a post in the Reader, sealed there like any note.
     public var receiver: (any ContentReceiver)?
+    @ObservationIgnored public var onOpenInReader: ((ContentRef) -> Void)?
     /// Opens the share sheet for a post: the app shows Messages' picker with it (issue 149, share to chat).
     public var onShare: (@MainActor (ShareRequest) -> Void)?
     /// Opens your chat with someone in Messages.
+    public var onListenToArticle: (@MainActor (SocialPost) -> Void)?
+    public var onWriteArticle: (@MainActor () -> Void)?
     public var onMessage: (@MainActor (String) -> Void)?
     /// Keeps a private card for someone in Contacts. Only their handle and shown name go over.
     public var contactMaker: (any ContactMaker)?
@@ -299,18 +302,34 @@ public final class SocialModel {
     /// Media upload first: readable for a public post, sealed on this device for the other two, each with
     /// its own key, which goes only into the encrypted room post.
     public func publish(_ audience: Audience, title: String, body: String, attachments: [Attachment] = []) async -> Bool {
+        guard await submitPost(audience, title: title, body: body, attachments: attachments) != nil else { return false }
+        try? await loadFollowing()
+        return true
+    }
+
+    private var pendingPostMedia: (id: UUID, author: String, media: [PostMedia])?
+
+    /// Returns the acknowledged post so the composer can open it immediately.
+    func submitPost(_ audience: Audience, title: String, body: String, attachments: [Attachment], submissionID: UUID? = nil) async -> SocialPost? {
+        let date = Date()
         let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanBody = body.trimmingCharacters(in: .whitespacesAndNewlines)
         if let problem = PostLimits.problem(title: cleanTitle, body: cleanBody, hasMedia: !attachments.isEmpty) {
             notice = problem
-            return false
+            return nil
+        }
+        guard let me else {
+            notice = "Sign in again to post."
+            return nil
         }
         let tags = PostTags.find(in: cleanTitle + " " + cleanBody)
+        let previous = pendingPostMedia.flatMap { $0.id == submissionID && $0.author == me ? $0.media : nil }
+        var media = previous ?? []
         var uploaded: [PostMedia] = []
         do {
             if audience.isEncrypted, privatePosts == nil || privateReason != nil { throw SocialError.failed(privateReason ?? "") }
-            var media: [PostMedia] = []
-            for item in attachments {
+            let filesToUpload = previous == nil ? attachments : []
+            for item in filesToUpload {
                 guard item.data.count <= MediaLimits.most(item.kind) - MediaLimits.sealOverhead else { throw SocialError.refused("That file is too big to post.") }
                 var bytes = item.data
                 var key: String?
@@ -323,22 +342,117 @@ public final class SocialModel {
                 if item.kind != .video { remember(item.data, at: path) }
             }
             if let problem = MediaLimits.problem(media, encrypted: audience.isEncrypted) { throw SocialError.refused(problem) }
+            let title = cleanTitle.isEmpty ? nil : cleanTitle
+            let id: UUID
+            let room: String?
             switch audience {
             case .everyone:
-                _ = try await server.publish(title: cleanTitle.isEmpty ? nil : cleanTitle, body: cleanBody, tags: tags, media: media)
+                do {
+                    if let submissionID {
+                        id = try await server.publish(title: title, body: cleanBody, tags: tags, media: media, submissionID: submissionID)
+                    } else {
+                        id = try await server.publish(title: title, body: cleanBody, tags: tags, media: media)
+                    }
+                } catch let failure as SocialError where failure == .missingPostReceipt || failure == .postDeliveryUnknown {
+                    guard !media.isEmpty, !Task.isCancelled,
+                          let candidates = try? await server.posts(by: me, before: nil), self.me == me,
+                          let recovered = candidates.first(where: {
+                              $0.author == me && $0.audience == .everyone && $0.media.map(\.path) == media.map(\.path)
+                          })
+                    else { throw failure }
+                    if pendingPostMedia?.id == submissionID { pendingPostMedia = nil }
+                    remember([recovered])
+                    return recovered
+                }
+                room = nil
             case .friends, .closeFriends:
                 guard let privatePosts else { throw SocialError.failed(privateReason ?? "") }
                 if audience == .friends { try await privatePosts.setMembers(Set(try await server.friends()), of: .friends) }
-                _ = try await privatePosts.publish(audience, title: cleanTitle.isEmpty ? nil : cleanTitle, body: cleanBody, tags: tags, media: media)
+                let receipt = try await privatePosts.publishWithRoom(
+                    audience, title: title, body: cleanBody, tags: tags, media: media, date: date,
+                    submissionID: submissionID
+                )
+                id = receipt.id
+                room = receipt.room
             }
-            try? await loadFollowing()
-            return true
+            let post = SocialPost(id: id, author: me, audience: audience, title: title, body: cleanBody,
+                                  tags: tags, date: date, room: room, media: media)
+            if pendingPostMedia?.id == submissionID { pendingPostMedia = nil }
+            remember([post])
+            return post
+        } catch SocialError.postDeliveryUnknown, SharedRoomError.deliveryUnknown {
+            if let submissionID, !media.isEmpty { pendingPostMedia = (submissionID, me, media) }
+            notice = SocialError.postDeliveryUnknown.message
+            return nil
+        } catch SocialError.missingPostReceipt {
+            // The server accepted this post, so its attachments must remain available.
+            if let submissionID, !media.isEmpty { pendingPostMedia = (submissionID, me, media) }
+            notice = SocialError.missingPostReceipt.message
+            return nil
         } catch {
             // Nothing half-posted stays on the server; what can't go now goes on a later load.
             await removeMedia(uploaded)
             notice = Self.message(error)
-            return false
+            return nil
         }
+    }
+
+    public func articleSubscription(_ handle: String, subscribe: Bool? = nil) async throws -> Bool {
+        try await server.articleSubscription(handle, subscribe: subscribe)
+    }
+
+    public func publishArticle(_ article: ArticleSubmission) async throws -> UUID {
+        if let problem = article.problem { throw SocialError.refused(problem) }
+        let audience = Audience(rawValue: article.audience.rawValue) ?? .everyone
+        if audience.isEncrypted {
+            guard article.markdown.utf8.count <= 32_000 else {
+                throw SocialError.refused("Encrypted articles can contain up to 32 KB of Markdown.")
+            }
+            guard privatePosts != nil, privateReason == nil else {
+                throw SocialError.refused(privateReason ?? "Encrypted publishing isn’t available on this device.")
+            }
+        }
+
+        let cover = try article.draft.cover.map { try Attachment.photo($0) }
+        var media: [PostMedia] = []
+        do {
+            if let cover {
+                var bytes = cover.data
+                var key: String?
+                if audience.isEncrypted { (bytes, key) = try MediaSeal.seal(bytes) }
+                let path = try await server.uploadMedia(bytes, contentType: audience.isEncrypted ? "application/octet-stream" : cover.contentType)
+                media = [PostMedia(kind: .photo, path: path, size: bytes.count, width: cover.width, height: cover.height, key: key, store: .totality)]
+            }
+
+            let tags = article.draft.normalizedTags ?? []
+            let id: UUID
+            if audience == .everyone {
+                id = try await server.publishArticle(title: article.title, subtitle: article.draft.subtitle, body: article.markdown,
+                                                     tags: tags, media: media, replacing: article.draft.publicationID)
+            } else {
+                guard let privatePosts else { throw SocialError.refused("Encrypted publishing is unavailable.") }
+                if audience == .friends { try await privatePosts.setMembers(Set(try await server.friends()), of: .friends) }
+                id = try await privatePosts.publishArticle(audience, title: article.title, subtitle: article.draft.subtitle,
+                    body: article.markdown, tags: tags, media: media, replacing: article.draft.publicationID)
+            }
+            try? await loadFollowing()
+            return id
+        } catch {
+            await removeMedia(media)
+            throw error
+        }
+    }
+
+    public func unpublishArticle(_ id: UUID, audience: ArticleAudience) async throws {
+        if audience == .everyone {
+            try await server.unpublishArticle(id)
+        } else {
+            guard let privatePosts, let audience = Audience(rawValue: audience.rawValue) else {
+                throw SocialError.refused("Encrypted publishing is unavailable.")
+            }
+            try await privatePosts.unpublishArticle(id, audience: audience)
+        }
+        try? await loadFollowing()
     }
 
     /// A post's photo or clip, ready to show: fetched from the bucket and, for an encrypted post, opened
@@ -765,28 +879,37 @@ public final class SocialModel {
     public func isSavedToReader(_ post: SocialPost) -> Bool { savedToReader.contains(post.id) }
     public func isSavingToReader(_ post: SocialPost) -> Bool { savingToReader.contains(post.id) }
 
-    public func saveToReader(_ post: SocialPost) async {
+    @discardableResult
+    public func saveToReader(_ post: SocialPost) async -> ContentRef? {
         guard let receiver else {
             notice = "The Reader isn't open on this phone yet."
-            return
+            return nil
         }
-        guard !savingToReader.contains(post.id) else { return }
+        guard !savingToReader.contains(post.id) else { return nil }
         if savedToReader.contains(post.id) {
             notice = "Already saved to the Reader."
-            return
+            return nil
         }
         savingToReader.insert(post.id)
         defer { savingToReader.remove(post.id) }
-        let title = post.title ?? String(post.body.prefix(60))
+        let title = String(post.headline.prefix(120))
         let tags = post.tags.isEmpty ? "" : "\n\n" + post.tags.map { "#" + $0 }.joined(separator: " ")
-        let body = post.body + tags + "\n\n— \(post.displayName) (\(Handle.display(post.author))), \(post.date.formatted(date: .abbreviated, time: .shortened)), \(post.audience.name) on Social"
+        var body = post.body + tags + "\n\n— \(post.displayName) (\(Handle.display(post.author))), \(post.date.formatted(date: .abbreviated, time: .shortened)), \(post.audience.name) on Social"
+        if !post.media.isEmpty {
+            body += "\n\nThis note contains the post text. Media stays in Social."
+        }
+        if let source = SharePolicy.link(for: post) {
+            body += "\n\n[Open original post](\(source.absoluteString))"
+        }
         do {
-            _ = try await receiver.receive(noteTitled: title, body: body)
+            let ref = try await receiver.receive(noteTitled: title, body: body)
             savedToReader.insert(post.id)
             if let me { remembered.set(savedToReader.map(\.uuidString).sorted(), forKey: "social.readerSaves." + me) }
             notice = "Saved to the Reader."
+            return ref
         } catch {
             notice = "That didn't reach the Reader. Try again."
+            return nil
         }
     }
 

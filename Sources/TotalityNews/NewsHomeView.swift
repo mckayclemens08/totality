@@ -76,7 +76,7 @@ public struct NewsHomeView: View {
             HeaderButton(section == .today ? "Back" : "Back to Today", systemImage: "chevron.left") {
                 if section == .today { onClose() } else { section = .today }
             }
-            Text(section.rawValue).font(Typeface.title).accessibilityAddTraits(.isHeader)
+            Text(section == .today ? "News" : section.rawValue).font(Typeface.title).accessibilityAddTraits(.isHeader)
         }
         .fixedSize(horizontal: true, vertical: false)
     }
@@ -98,21 +98,29 @@ public struct NewsHomeView: View {
                 .font(Typeface.caption)
                 .foregroundStyle(Theme.current.textSecondary.color)
             let articles = model.todayStories
-            if let lead = articles.first {
-                story(lead, featured: true)
+            if !articles.isEmpty {
+                let lead = articles.first { article in
+                    let feedHost = article.feedURL?.host?.lowercased()
+                    let storyHost = article.url.host?.lowercased()
+                    return feedHost != "api.weather.gov" && storyHost != "api.weather.gov"
+                }
+                if let lead { story(lead, featured: true) }
                 if articles.contains(where: { $0.throughGDELT == true }) {
                     Link("Some stories via the GDELT Project", destination: URL(string: "https://www.gdeltproject.org/")!)
                         .font(Typeface.caption)
                         .foregroundStyle(Theme.current.accent.color)
                 }
-                if articles.count > 1 {
-                    Text("More stories").font(Typeface.headline).accessibilityAddTraits(.isHeader)
-                    rows(articles.dropFirst())
+                let remaining = articles.filter { $0.id != lead?.id }
+                if !remaining.isEmpty {
+                    if lead != nil {
+                        Text("More stories").font(Typeface.headline).accessibilityAddTraits(.isHeader)
+                    }
+                    rows(remaining)
                 }
             } else if model.loading || model.loadingTopStories {
                 ProgressView().accessibilityLabel("Loading headlines")
             } else if model.notice == nil {
-                Text("No headlines yet. Pull to refresh or follow more sources.")
+                Text("Follow a publisher to see its latest stories here.")
                     .foregroundStyle(Theme.current.textSecondary.color)
                 HeaderPill("Following") { section = .following }
             }
@@ -166,18 +174,19 @@ public struct NewsHomeView: View {
         seen.formUnion(local.compactMap { NewsSource.publisher($0.url.absoluteString)?.url })
         let matching = local + model.publisherResults.filter { seen.insert($0.url).inserted }
         return VStack(alignment: .leading, spacing: Space.s3) {
-            TextField("Publisher name or website", text: $publisherQuery).raisedField()
-                .submitLabel(.search)
-                .onSubmit { Task { await model.searchPublishers(query) } }
-                .onChange(of: publisherQuery) { _, _ in model.clearPublisherSearch() }
-            if !query.isEmpty {
-                HeaderPill("Search publishers", systemImage: "magnifyingglass") {
-                    Task { await model.searchPublishers(query) }
+            Text("Publisher name search uses Wikidata as you type.")
+                .font(Typeface.caption)
+                .foregroundStyle(Theme.current.textSecondary.color)
+            TextField("Publisher name or website", text: $publisherQuery)
+                .raisedField()
+                .submitLabel(.done)
+                .onChange(of: query) { _, _ in model.clearPublisherSearch() }
+                .task(id: query) {
+                    guard query.count >= 3 else { return }
+                    do { try await Task.sleep(for: .milliseconds(450)) } catch { return }
+                    guard !Task.isCancelled else { return }
+                    await model.searchPublishers(query)
                 }
-                .disabled(model.searchingPublishers)
-                Text("Name searches use Wikidata.").font(Typeface.caption)
-                    .foregroundStyle(Theme.current.textSecondary.color)
-            }
             if model.searchingPublishers { ProgressView().accessibilityLabel("Searching publishers") }
             if let notice = model.publisherNotice {
                 Text(notice).foregroundStyle(Theme.current.textSecondary.color)
@@ -229,36 +238,31 @@ public struct NewsHomeView: View {
     }
 
     private func story(_ article: NewsArticle, featured: Bool = false) -> some View {
-        let saved = model.record.saved.contains { $0.url == article.url }
-        return HStack(alignment: .top, spacing: Space.s2) {
-            if !featured { NewsStoryArtwork(article: article, featured: false) }
-            Button {
-                onOpen(model.reference(article))
-            } label: {
-                VStack(alignment: .leading, spacing: Space.s2) {
-                    if featured { NewsStoryArtwork(article: article, featured: true) }
-                    Text(article.source)
-                        .font(Typeface.caption)
-                        .foregroundStyle(Theme.current.textSecondary.color)
-                    Text(article.title)
-                        .font(featured ? Typeface.title : Typeface.headline)
-                        .foregroundStyle(Theme.current.textPrimary.color)
-                    if !article.summary.isEmpty {
-                        Text(article.summary)
-                            .font(featured ? Typeface.body : Typeface.caption)
-                            .foregroundStyle(Theme.current.textSecondary.color)
-                            .lineLimit(featured ? 4 : 2)
+        VStack(alignment: .leading, spacing: Space.s2) {
+            HStack(alignment: .top, spacing: Space.s2) {
+                Button { onOpen(model.reference(article)) } label: {
+                    HStack(alignment: .top, spacing: Space.s3) {
+                        storyHeadline(article, featured: featured)
+                        if !featured && article.imageURL != nil {
+                            NewsStoryArtwork(article: article, featured: false)
+                        }
                     }
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
+                .buttonStyle(SoftPress())
+                storySaveButton(article)
             }
-            .buttonStyle(SoftPress())
-            HeaderButton(saved ? "Remove from Saved" : "Save article", systemImage: saved ? "bookmark.fill" : "bookmark") {
-                Task { await model.toggleSaved(article) }
+            if featured && article.imageURL != nil {
+                NewsStoryArtwork(article: article, featured: true)
+                    .onTapGesture { onOpen(model.reference(article)) }
             }
         }
-        .itemCard()
+        .padding(.bottom, Space.s3)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(Theme.current.textPrimary.color.opacity(0.08))
+                .frame(height: Space.hairline)
+                .accessibilityHidden(true)
+                .allowsHitTesting(false)
+        }
         .contextMenu {
             AskTotalityMenuButton(context: AIAskContext(
                 id: "news.\(article.url.absoluteString)",
@@ -276,6 +280,48 @@ public struct NewsHomeView: View {
                 .disabled(changingPublishers.contains(source.url))
             }
         }
+    }
+
+    private func storySaveButton(_ article: NewsArticle) -> some View {
+        let saved = model.record.saved.contains { $0.url == article.url }
+        return Button {
+            Task { await model.toggleSaved(article) }
+        } label: {
+            Image(systemName: saved ? "bookmark.fill" : "bookmark")
+                .font(Typeface.callout)
+                .foregroundStyle(saved ? Theme.current.accent.color : Theme.current.textSecondary.color)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(SoftPress())
+        .accessibilityLabel(saved ? "Remove from Saved" : "Save article")
+    }
+
+    private func storyHeadline(_ article: NewsArticle, featured: Bool) -> some View {
+        let theme = Theme.current
+        return VStack(alignment: .leading, spacing: Space.s2) {
+            Text(article.source + (article.date.map { " · " + $0.formatted(.relative(presentation: .numeric)) } ?? ""))
+                .font(Typeface.caption.weight(.semibold))
+                .foregroundStyle(theme.textSecondary.color)
+            if let severity = article.weatherSeverity {
+                Label(severity, systemImage: "exclamationmark.triangle")
+                    .font(Typeface.caption.weight(.semibold))
+                    .foregroundStyle(severity == "Extreme" || severity == "Severe" ? theme.danger.color : theme.textSecondary.color)
+            }
+            Text(article.title)
+                .font(.system(featured ? .title : .headline, design: .serif, weight: .semibold))
+                .foregroundStyle(theme.textPrimary.color)
+                .accessibilityAddTraits(.isHeader)
+            if featured && !article.summary.isEmpty {
+                Text(article.summary)
+                    .font(Typeface.callout)
+                    .foregroundStyle(theme.textSecondary.color)
+                    .lineLimit(4)
+            }
+        }
+        .multilineTextAlignment(.leading)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
     }
 
 }

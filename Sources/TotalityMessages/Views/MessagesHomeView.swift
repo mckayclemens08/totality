@@ -141,6 +141,11 @@ public struct MessagesHomeView: View {
         }
     }
 
+    private var backupCheckFailed: Bool {
+        if case .failed = model.keys { return true }
+        return false
+    }
+
     private var list: some View {
         let theme = Theme.current
         let chats = model.filtered(query)
@@ -161,12 +166,17 @@ public struct MessagesHomeView: View {
                         } else if model.keys == .canRestore, let onOpenAccount {
                             HeaderPill(LockedMessage.restoreLabel, systemImage: "key", action: onOpenAccount)
                         }
+                        if model.keys == .doesntOpen || backupCheckFailed {
+                            HeaderPill("Retry history backup", systemImage: "arrow.clockwise") {
+                                Task { await model.settleKeys() }
+                            }
+                        }
                     }
                 }
                 if !composing {
                     RequestOffer(model: model)
                 }
-                SearchBox("Search", text: $query)
+                SearchBox("Search messages", text: $query)
                 if (!model.requests.isEmpty || !model.messageRequests.isEmpty) && query.isEmpty {
                     SectionTitle("Requests")
                     ForEach(model.messageRequests) { request in
@@ -191,15 +201,18 @@ public struct MessagesHomeView: View {
                         .foregroundStyle(theme.textSecondary.color)
                         .padding(.top, Space.s4)
                 } else {
-                    // One raised card holding every chat, as on the canvas.
                     VStack(spacing: 0) {
                         ForEach(chats) { chat in
-                            Button { opened = chat.id } label: { ChatRow(chat: chat, messages: model, inCard: true) }
+                            if chat.id != chats.first?.id {
+                                Rectangle()
+                                    .fill(theme.textPrimary.color.opacity(0.08))
+                                    .frame(height: Space.hairline)
+                                    .accessibilityHidden(true)
+                            }
+                            Button { opened = chat.id } label: { ChatRow(chat: chat, messages: model, inInbox: true) }
                                 .buttonStyle(SoftPress())
                         }
                     }
-                    .padding(.vertical, Space.s1)
-                    .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
                 }
             }
             .padding(.horizontal, Space.s4)
@@ -272,8 +285,8 @@ public struct MessagesHomeView: View {
 private struct ChatRow: View {
     let chat: ChatSummary
     let messages: MessagesModel
-    /// Inside the chat list's one card, a row has no card of its own.
-    var inCard = false
+    /// The inbox uses an aligned list. Other pickers supply a raised touch surface.
+    var inInbox = false
 
     var body: some View {
         let theme = Theme.current
@@ -293,7 +306,7 @@ private struct ChatRow: View {
             VStack(alignment: .leading, spacing: Space.s1) {
                 HStack(alignment: .firstTextBaseline) {
                     Text(title)
-                        .font(unread ? Typeface.headline : Typeface.body)
+                        .font(Typeface.headline)
                         .foregroundStyle(theme.textPrimary.color)
                         .lineLimit(1)
                     Spacer(minLength: Space.s2)
@@ -305,9 +318,9 @@ private struct ChatRow: View {
                 }
                 HStack(alignment: .firstTextBaseline) {
                     Text(chat.lastLine ?? "No messages yet")
-                        .font(unread ? Typeface.caption.weight(.semibold) : Typeface.caption)
-                        .foregroundStyle(unread ? theme.accent.color : theme.textSecondary.color)
-                        .lineLimit(1)
+                        .font(Typeface.caption)
+                        .foregroundStyle(theme.textSecondary.color)
+                        .lineLimit(inInbox ? 2 : 1)
                     Spacer(minLength: Space.s2)
                     // Unread is the one accent dot, so the row needs no other colour.
                     Circle()
@@ -317,9 +330,9 @@ private struct ChatRow: View {
                 }
             }
         }
-        .padding(.horizontal, inCard ? Space.s4 : Space.s3)
+        .padding(.horizontal, inInbox ? Space.s1 : Space.s3)
         .padding(.vertical, Space.s3)
-        .modifier(OwnCard(isOn: !inCard))
+        .modifier(OwnCard(isOn: !inInbox))
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
         .accessibilityLabel(unread ? "Unread, \(title)" : title)

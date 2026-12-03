@@ -401,7 +401,7 @@ public enum MessageKeys: Equatable, Sendable {
         case .backedUp: "Your message history is backed up with your recovery key, and this device is verified."
         case .needsRecoveryKey: "Set up your recovery key to back up your message history and verify this device. Messages works without it, but a new phone won't get your history."
         case .canRestore: "Your message history is backed up. Enter your recovery key to restore it on this device."
-        case .doesntOpen: "Your message history backup didn't open with your recovery key. New messages still work, but older ones may not open on this device."
+        case .doesntOpen: "This device has a recovery key, but it couldn’t open the Messages history backup. New messages still work. Older messages may stay locked on this device."
         case .failed(let reason): reason
         }
     }

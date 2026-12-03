@@ -155,13 +155,16 @@ final class ClipPlayer {
                 player = try AVAudioPlayer(data: data)
                 length = player?.duration ?? 0
             }
+            guard player?.play() == true else {
+                problem = "This clip couldn't be played."
+                return
+            }
             problem = nil
-            player?.play()
             playing = true
             ticker = Task { [weak self] in
                 while !Task.isCancelled {
                     try? await Task.sleep(for: .milliseconds(200))
-                    guard let self, let player = self.player else { return }
+                    guard !Task.isCancelled, let self, let player = self.player else { return }
                     self.position = player.currentTime
                     if !player.isPlaying { self.playing = false; if player.currentTime == 0 { self.position = 0 }; return }
                 }
@@ -186,6 +189,9 @@ final class ClipPlayer {
     func stop() {
         pause()
         player = nil
+        position = 0
+        length = 0
+        problem = nil
     }
 }
 

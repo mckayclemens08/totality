@@ -1,15 +1,23 @@
 import SwiftUI
+import TotalityCore
 import TotalityUI
 
 /// Sign in or create an account with a username and password, and the private Account page once you have.
 /// There is no email.
 public struct AccountView: View {
     private let model: AccountModel
+    private let activity: AccountActivity?
+    private let onOpenActivity: ((ModuleID) -> Void)?
     private let onClose: () -> Void
     @State private var creating = false
 
-    public init(model: AccountModel, onClose: @escaping () -> Void) {
+    public init(
+        model: AccountModel, activity: AccountActivity? = nil,
+        onOpenActivity: ((ModuleID) -> Void)? = nil, onClose: @escaping () -> Void
+    ) {
         self.model = model
+        self.activity = activity
+        self.onOpenActivity = onOpenActivity
         self.onClose = onClose
     }
 
@@ -29,11 +37,24 @@ public struct AccountView: View {
                         }
                 }
                 #else
-                form.frame(maxHeight: .infinity, alignment: .top)
+                ScrollView { form }
                 #endif
             }
             .background(Backdrop())
             .navigationTitle("Account")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(theme.bg.color, for: .navigationBar)
+            .toolbarBackground(.visible, for: .navigationBar)
+            .toolbar {
+                ToolbarItem(placement: .principal) {
+                    Text("Account")
+                        .font(Typeface.headline)
+                        .foregroundStyle(theme.textPrimary.color)
+                        .accessibilityAddTraits(.isHeader)
+                }
+            }
+            #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Close", action: onClose)
@@ -76,7 +97,7 @@ public struct AccountView: View {
             }
             SignInForm(model: model, creating: $creating)
         case .signedIn:
-            AccountPage(model: model)
+            AccountPage(model: model, activity: activity, onOpenActivity: onOpenActivity)
         }
     }
 }

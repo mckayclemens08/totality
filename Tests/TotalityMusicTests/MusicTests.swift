@@ -168,6 +168,21 @@ struct MusicTests {
         #expect(musicPaused)
     }
 
+    @Test func spotifyPlaybackDenialsReportSpecificReasons() {
+        let cases = [
+            (#"{"error":{"status":403,"message":"Player command failed: Premium required","reason":"PREMIUM_REQUIRED"}}"#,
+             "Spotify says this account needs Premium to play here."),
+            (#"{"error":{"status":403,"message":"Insufficient client scope"}}"#,
+             "Spotify denied playback permission. Reconnect Spotify in Music settings."),
+            (#"{"error":{"status":403,"reason":"RESTRICTION_VIOLATED"}}"#,
+             "Spotify restricted this item or playback device. Try another track."),
+            ("{}", "Spotify refused to start playback in Totality (403)."),
+        ]
+        for (body, expected) in cases {
+            #expect(MusicProviderManager.spotifyPlaybackForbidden(Data(body.utf8)) == expected)
+        }
+    }
+
     @Test func spotifyPlaylistsAndPlaybackUseTheEmbeddedDevice() async throws {
         let keyStore = MusicMemoryKeyStore()
         let provider = MusicProviderManager(spotifyClientID: "fixture", spotifyStore: keyStore) { request in

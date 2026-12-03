@@ -10,8 +10,10 @@ public struct AIHomeView: View {
     private let autoSummarize: Bool
 
     @State private var didSummarize = false
+    @State private var conversation = UUID()
     @State private var prompt = ""
     @State private var showingAccess = false
+    @State private var grantingRead = false
     @State private var showingActivity = false
     @State private var showingModel = false
     @State private var editingProposalID: UUID?
@@ -24,27 +26,33 @@ public struct AIHomeView: View {
         self.autoSummarize = autoSummarize
     }
 
+    private var scopedConversation: UUID? { initialAbout != nil || autoSummarize ? conversation : nil }
+
+    private var visibleMessages: [AIMessage] {
+        guard let scopedConversation else { return model.messages }
+        return model.messages.filter { $0.conversationID == scopedConversation }
+    }
+
     public var body: some View {
         let theme = Theme.current
         NavigationStack {
             VStack(spacing: 0) {
                 header
                 privacyBanner
-                Divider().overlay(theme.shadowDark.color.opacity(0.2))
                 ScrollView {
                     VStack(alignment: .leading, spacing: Space.s4) {
                         if let about = initialAbout {
                             aboutChip(about)
-                            if model.messages.isEmpty {
+                            if visibleMessages.isEmpty {
                                 quickPromptsRow(for: about)
                             }
                         }
-                        if model.messages.isEmpty, !model.hasAnyGrant {
+                        if visibleMessages.isEmpty, initialAbout == nil, !model.hasAnyGrant {
                             emptyGrantState
-                        } else if model.messages.isEmpty {
+                        } else if visibleMessages.isEmpty, initialAbout == nil {
                             readyEmptyState
                         }
-                        ForEach(model.messages) { message in
+                        ForEach(visibleMessages) { message in
                             messageRow(message)
                         }
                         if model.phase == .thinking {
@@ -83,7 +91,7 @@ public struct AIHomeView: View {
             await model.load()
             guard autoSummarize, !didSummarize else { return }
             didSummarize = true
-            await model.summarize(initialAbout)
+            await model.summarize(initialAbout, conversationID: scopedConversation)
         }
     }
 
@@ -115,7 +123,8 @@ public struct AIHomeView: View {
             Image(systemName: "lock.shield")
                 .foregroundStyle(theme.success.color)
                 .accessibilityHidden(true)
-            Text("Runs on this iPhone. Nothing leaves the device.")
+            Text("On-device")
+                .accessibilityLabel("Runs on this device")
                 .font(Typeface.caption)
                 .foregroundStyle(theme.textSecondary.color)
             Spacer(minLength: 0)
@@ -126,12 +135,21 @@ public struct AIHomeView: View {
 
     private func aboutChip(_ item: AIContextItem) -> some View {
         let theme = Theme.current
-        return Text("About: \(item.title)\(item.detail.isEmpty ? "" : " · \(item.detail)")")
-            .font(Typeface.caption.weight(.semibold))
-            .foregroundStyle(theme.accent.color)
-            .padding(.horizontal, Space.s3)
-            .padding(.vertical, Space.s2)
-            .background(theme.highlight.color, in: Capsule())
+        return Label {
+            Text(item.title)
+                .font(Typeface.callout.weight(.semibold))
+                .multilineTextAlignment(.leading)
+        } icon: {
+            Image(systemName: "doc.text")
+                .foregroundStyle(theme.textSecondary.color)
+                .accessibilityHidden(true)
+        }
+        .foregroundStyle(theme.textPrimary.color)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, Space.s3)
+        .padding(.vertical, Space.s3)
+        .background(theme.surface.color, in: .rect(cornerRadius: Radius.sm))
+        .accessibilityLabel(item.detail.isEmpty ? item.title : item.title + ", " + item.detail)
     }
 
     private func quickPromptsRow(for item: AIContextItem) -> some View {
@@ -139,7 +157,7 @@ public struct AIHomeView: View {
             HStack(spacing: Space.s2) {
                 ForEach(Self.quickPrompts(for: item.module), id: \.self) { text in
                     HeaderPill(text, systemImage: "sparkles") {
-                        Task { await model.ask(text, about: item) }
+                        Task { await model.ask(text, about: item, conversationID: scopedConversation) }
                     }
                 }
             }
@@ -208,10 +226,10 @@ public struct AIHomeView: View {
                     }
                     Text(message.text)
                         .font(Typeface.body)
-                        .foregroundStyle(theme.accentOn.color)
+                        .foregroundStyle(theme.textPrimary.color)
                         .padding(.horizontal, Space.s4)
                         .padding(.vertical, Space.s3)
-                        .background(theme.accent.color, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
+                        .background(theme.highlight.color, in: .rect(cornerRadius: Radius.md))
                 }
             }
         } else {
@@ -219,10 +237,11 @@ public struct AIHomeView: View {
                 Text(message.text)
                     .font(Typeface.body)
                     .foregroundStyle(theme.textPrimary.color)
+                    .lineSpacing(Space.s1)
                     .fixedSize(horizontal: false, vertical: true)
-                    .itemCard()
+                    .textSelection(.enabled)
                 if !message.sourcesRead.isEmpty {
-                    DisclosureGroup("Sources") {
+                    DisclosureGroup("Sources (\(message.sourcesRead.count))") {
                         ForEach(message.sourcesRead) { usage in
                             Text(usage.label).font(Typeface.caption)
                         }
@@ -362,9 +381,20 @@ public struct AIHomeView: View {
                 .font(Typeface.body)
                 .foregroundStyle(theme.textSecondary.color)
                 .fixedSize(horizontal: false, vertical: true)
-            HeaderPill("Allow Read on \(name)", isProminent: true) {
-                Task { await model.setGrant(module, scope: .read, to: true) }
+            let retrySummary = autoSummarize && initialAbout?.module == module
+                && visibleMessages.filter { $0.role == .user }.count == 1
+            HeaderPill(retrySummary ? "Allow Read and retry summary" : "Allow Read on \(name)", isProminent: true) {
+                grantingRead = true
+                Task {
+                    defer { grantingRead = false }
+                    await model.setGrant(module, scope: .read, to: true)
+                    if retrySummary, model.grantedReadModules.contains(module), model.phase != .thinking,
+                       visibleMessages.filter({ $0.role == .user }).count == 1 {
+                        await model.summarize(initialAbout, conversationID: scopedConversation)
+                    }
+                }
             }
+            .disabled(grantingRead || model.phase == .thinking)
         }
         .itemCard()
     }
@@ -444,15 +474,18 @@ public struct AIHomeView: View {
         let theme = Theme.current
         let canSend = !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && model.phase != .thinking
         return HStack(spacing: Space.s2) {
-            TextField("Ask", text: $prompt)
+            TextField("Ask a question", text: $prompt)
                 .font(Typeface.body)
                 .foregroundStyle(theme.textPrimary.color)
-                .raisedField(.line)
+                .padding(.leading, Space.s4)
+                .frame(minHeight: 44)
                 .onSubmit { sendPrompt() }
             HeaderPill("Send", systemImage: "arrow.up", isProminent: true, iconOnly: true, action: sendPrompt)
                 .disabled(!canSend)
                 .opacity(canSend ? 1 : 0.5)
         }
+        .padding(Space.s1)
+        .background(theme.surface.color, in: .rect(cornerRadius: Radius.lg))
         .padding(.horizontal, Space.s4)
         .padding(.vertical, Space.s3)
         .background(Backdrop())
@@ -462,6 +495,6 @@ public struct AIHomeView: View {
         let text = prompt
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         prompt = ""
-        Task { await model.ask(text, about: initialAbout) }
+        Task { await model.ask(text, about: initialAbout, conversationID: scopedConversation) }
     }
 }

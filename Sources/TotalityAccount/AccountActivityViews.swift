@@ -1,0 +1,251 @@
+import Charts
+import SwiftUI
+import TotalityCore
+import TotalityUI
+
+enum ActivityMetric {
+    case reading, music
+
+    var title: String { self == .reading ? "Reading statistics" : "Listening statistics" }
+    var detail: String { self == .reading ? "Time in Reader" : "Time listening to music" }
+    var firstUse: String {
+        self == .reading ? "Time you spend reading will appear here." : "Time you spend listening to music will appear here."
+    }
+    var module: ModuleID { self == .reading ? .reader : .player }
+    var openTitle: String { self == .reading ? "Open Reader" : "Open Music" }
+    var icon: String { self == .reading ? "book" : "waveform" }
+    var tint: Color { self == .reading ? Theme.current.accent.color : Theme.current.success.color }
+
+    func total(_ day: AccountActivity.Day?) -> Double {
+        guard let day else { return 0 }
+        return self == .reading ? day.reading : day.listening
+    }
+}
+
+private enum ActivityRange: String, CaseIterable, Identifiable {
+    case week = "Week", month = "Month", halfYear = "6 Months", year = "Year"
+
+    var id: Self { self }
+    var months: Int { self == .halfYear ? 6 : 12 }
+
+    func days(ending today: Date, calendar: Calendar) -> [Date] {
+        let start: Date
+        switch self {
+        case .week: start = calendar.date(byAdding: .day, value: -6, to: today) ?? today
+        case .month: start = calendar.date(byAdding: .day, value: -29, to: today) ?? today
+        case .halfYear, .year: start = calendar.date(byAdding: .month, value: -months, to: today) ?? today
+        }
+        let count = (calendar.dateComponents([.day], from: start, to: today).day ?? 0) + 1
+        return (0..<count).compactMap { calendar.date(byAdding: .day, value: $0, to: start) }
+    }
+
+    var bucketDays: Int {
+        switch self {
+        case .week: 1
+        case .month: 3
+        case .halfYear: 14
+        case .year: 30
+        }
+    }
+}
+
+private struct ActivityBar: Identifiable {
+    let date: Date
+    let lastDate: Date
+    let seconds: Double
+    var id: Date { date }
+    var spokenDate: String {
+        let start = date.formatted(date: .abbreviated, time: .omitted)
+        guard date != lastDate else { return start }
+        return "\(start) through \(lastDate.formatted(date: .abbreviated, time: .omitted))"
+    }
+}
+
+@MainActor private func activityBars(_ range: ActivityRange, _ metric: ActivityMetric, _ activity: AccountActivity) -> (bars: [ActivityBar], days: Int) {
+    let calendar = Calendar.current
+    let dates = range.days(ending: calendar.startOfDay(for: .now), calendar: calendar)
+    let bars = stride(from: 0, to: dates.count, by: range.bucketDays).map { index in
+        let end = min(index + range.bucketDays, dates.count)
+        let total = dates[index..<end].reduce(0.0) { sum, date in
+            sum + metric.total(activity.days[AccountActivity.dayKey(date, calendar: calendar)])
+        }
+        return ActivityBar(date: dates[index], lastDate: dates[end - 1], seconds: total)
+    }
+    return (bars, dates.count)
+}
+
+private func activityDuration(_ seconds: Double) -> String {
+    guard seconds >= 60 else { return seconds > 0 ? "<1m" : "0m" }
+    let minutes = Int(seconds / 60)
+    if minutes < 60 { return "\(minutes)m" }
+    return minutes.isMultiple(of: 60) ? "\(minutes / 60)h" : "\(minutes / 60)h \(minutes % 60)m"
+}
+
+struct AccountActivityCard: View {
+    let activity: AccountActivity
+    let metric: ActivityMetric
+    let onOpenActivity: ((ModuleID) -> Void)?
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        let theme = Theme.current
+        let bars = activityBars(.week, metric, activity).bars
+        let total = bars.reduce(0) { $0 + $1.seconds }
+        NavigationLink {
+            AccountActivityDetail(activity: activity, metric: metric, onOpenActivity: onOpenActivity)
+        } label: {
+            VStack(alignment: .leading, spacing: Space.s3) {
+                HStack(alignment: .firstTextBaseline, spacing: Space.s2) {
+                    if !typeSize.isAccessibilitySize {
+                        Image(systemName: metric.icon)
+                            .font(Typeface.headline)
+                            .accessibilityHidden(true)
+                    }
+                    Text(metric.title)
+                        .font(Typeface.headline)
+                        .lineLimit(nil)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .layoutPriority(1)
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.right")
+                        .font(Typeface.caption.weight(.semibold))
+                        .foregroundStyle(theme.textSecondary.color)
+                        .accessibilityHidden(true)
+                }
+                HStack(alignment: .bottom, spacing: Space.s3) {
+                    VStack(alignment: .leading, spacing: Space.s1) {
+                        Text(total == 0 ? "No activity yet" : activityDuration(total))
+                            .font(total == 0 ? Typeface.callout : .largeTitle.weight(.semibold))
+                            .monospacedDigit()
+                        Text("Past 7 days")
+                            .font(Typeface.caption)
+                            .foregroundStyle(theme.textSecondary.color)
+                    }
+                    Spacer(minLength: Space.s2)
+                    if total > 0, !typeSize.isAccessibilitySize {
+                        let maximum = max(1, bars.map(\.seconds).max() ?? 0)
+                        HStack(alignment: .bottom, spacing: 4) {
+                            ForEach(bars) { bar in
+                                RoundedRectangle(cornerRadius: 4)
+                                    .fill(bar.seconds == 0 ? metric.tint.opacity(0.15) : metric.tint)
+                                    .frame(width: 10, height: max(3, 52 * bar.seconds / maximum))
+                            }
+                        }
+                        .accessibilityHidden(true)
+                    }
+                }
+            }
+            .foregroundStyle(theme.textPrimary.color)
+            .padding(Space.s4)
+            .accountPanel()
+        }
+        .buttonStyle(SoftPress())
+    }
+}
+
+private struct AccountActivityDetail: View {
+    let activity: AccountActivity
+    let metric: ActivityMetric
+    let onOpenActivity: ((ModuleID) -> Void)?
+    @State private var range = ActivityRange.week
+    @State private var showsDailyTotals = false
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        let theme = Theme.current
+        let series = activityBars(range, metric, activity)
+        let total = series.bars.reduce(0.0) { $0 + $1.seconds }
+        ScrollView {
+            VStack(alignment: .leading, spacing: Space.s5) {
+                Text(metric.detail).font(Typeface.title)
+                if typeSize.isAccessibilitySize {
+                    rangePicker.pickerStyle(.menu)
+                } else {
+                    rangePicker.pickerStyle(.segmented)
+                }
+
+                if total == 0 {
+                    Label(metric.firstUse, systemImage: metric.icon)
+                        .font(Typeface.callout)
+                        .foregroundStyle(theme.textSecondary.color)
+                        .itemCard()
+                } else {
+                    let layout = typeSize.isAccessibilitySize
+                        ? AnyLayout(VStackLayout(alignment: .leading, spacing: Space.s3))
+                        : AnyLayout(HStackLayout(alignment: .top, spacing: Space.s4))
+                    layout {
+                        value("Daily average", seconds: total / Double(max(1, series.days)))
+                        value("Total", seconds: total)
+                    }
+                    Chart(series.bars) { bar in
+                        BarMark(
+                            x: .value("Date", bar.date, unit: .day),
+                            y: .value("Duration", bar.seconds)
+                        )
+                        .cornerRadius(5)
+                        .foregroundStyle(metric.tint)
+                        .accessibilityLabel(bar.spokenDate)
+                        .accessibilityValue(bar.seconds > 0 && bar.seconds < 60 ? "Less than one minute" : activityDuration(bar.seconds))
+                    }
+                    .chartYAxis {
+                        AxisMarks(position: .trailing) { tick in
+                            AxisGridLine()
+                            if let seconds = tick.as(Double.self) {
+                                AxisValueLabel { Text(activityDuration(seconds)) }
+                            }
+                        }
+                    }
+                    .frame(height: 220)
+                    DisclosureGroup("Daily totals", isExpanded: $showsDailyTotals) {
+                        if showsDailyTotals { dailyTotals }
+                    }
+                    .itemCard()
+                }
+                if let onOpenActivity {
+                    HeaderPill(metric.openTitle, systemImage: metric.icon) { onOpenActivity(metric.module) }
+                }
+                Text("Activity recorded on this device")
+                    .font(Typeface.caption)
+                    .foregroundStyle(theme.textSecondary.color)
+            }
+            .padding(Space.s4)
+            .frame(maxWidth: 640)
+            .frame(maxWidth: .infinity)
+        }
+        .background(theme.bg.color)
+        .foregroundStyle(theme.textPrimary.color)
+        .navigationTitle(metric.title)
+    }
+
+    private var dailyTotals: some View {
+        let calendar = Calendar.current
+        let dates = range.days(ending: calendar.startOfDay(for: .now), calendar: calendar)
+        return LazyVStack(alignment: .leading, spacing: Space.s2) {
+            ForEach(dates.reversed(), id: \.self) { date in
+                let seconds = metric.total(activity.days[AccountActivity.dayKey(date, calendar: calendar)])
+                LabeledContent(date.formatted(date: .abbreviated, time: .omitted)) {
+                    Text(seconds > 0 && seconds < 60 ? "Less than one minute" : activityDuration(seconds))
+                        .monospacedDigit()
+                }
+                .font(Typeface.callout)
+                .accessibilityElement(children: .combine)
+            }
+        }
+        .padding(.top, Space.s2)
+    }
+
+    private var rangePicker: some View {
+        Picker("Time range", selection: $range) {
+            ForEach(ActivityRange.allCases) { Text($0.rawValue).tag($0) }
+        }
+    }
+
+    private func value(_ label: String, seconds: Double) -> some View {
+        VStack(alignment: .leading, spacing: Space.s1) {
+            Text(activityDuration(seconds)).font(.title.weight(.semibold)).monospacedDigit()
+            Text(label).font(Typeface.caption).foregroundStyle(Theme.current.textSecondary.color)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
+    }
+}

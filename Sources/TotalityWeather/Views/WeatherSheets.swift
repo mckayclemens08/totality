@@ -330,6 +330,7 @@ struct AlertSheet: View {
 struct PlacesMapSheet: View {
     @Bindable var model: WeatherModel
     let onDone: () -> Void
+    @State private var showsMap = true
 
     struct Pin: Identifiable {
         let key: String
@@ -352,36 +353,83 @@ struct PlacesMapSheet: View {
         model.forecasts[key].map { model.units.temp($0.forecast.now.temperature) } ?? "–"
     }
 
+    private var forecastList: some View {
+        let theme = Theme.current
+        return ScrollView {
+            LazyVStack(alignment: .leading, spacing: Space.s3) {
+                if pins.isEmpty {
+                    Text("Add a place or turn on your current location to see a forecast.")
+                        .foregroundStyle(theme.textSecondary.color)
+                }
+                ForEach(pins) { pin in
+                    Button {
+                        model.selected = pin.key
+                        onDone()
+                    } label: {
+                        HStack {
+                            Text(pin.name)
+                            Spacer(minLength: Space.s2)
+                            Text(pin.label).monospacedDigit()
+                        }
+                        .foregroundStyle(theme.textPrimary.color)
+                        .itemCard()
+                    }
+                    .buttonStyle(SoftPress())
+                }
+            }
+            .padding(Space.s4)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
     var body: some View {
         let theme = Theme.current
         NavigationStack {
             Group {
                 #if canImport(MapKit)
-                Map {
-                    ForEach(pins) { pin in
-                        Annotation(pin.name, coordinate: CLLocationCoordinate2D(latitude: pin.coordinate.latitude, longitude: pin.coordinate.longitude)) {
-                            Button {
-                                model.selected = pin.key
-                                onDone()
-                            } label: {
-                                Text(pin.label)
-                                    .font(Typeface.callout.weight(.bold))
-                                    .monospacedDigit()
-                                    .foregroundStyle(theme.textPrimary.color)
-                                    .padding(.horizontal, Space.s3)
-                                    .padding(.vertical, Space.s2)
-                                    .neumorphic(.raised, in: Capsule())
+                if showsMap, !pins.isEmpty {
+                    Map {
+                        ForEach(pins) { pin in
+                            Annotation(pin.name, coordinate: CLLocationCoordinate2D(latitude: pin.coordinate.latitude, longitude: pin.coordinate.longitude)) {
+                                Button {
+                                    model.selected = pin.key
+                                    onDone()
+                                } label: {
+                                    Text(pin.label)
+                                        .font(Typeface.callout.weight(.bold))
+                                        .monospacedDigit()
+                                        .foregroundStyle(theme.textPrimary.color)
+                                        .padding(.horizontal, Space.s3)
+                                        .padding(.vertical, Space.s2)
+                                        .neumorphic(.raised, in: Capsule())
+                                }
+                                .buttonStyle(SoftPress())
+                                .accessibilityLabel("\(pin.name), \(pin.label)")
                             }
-                            .buttonStyle(SoftPress())
-                            .accessibilityLabel("\(pin.name), \(pin.label)")
                         }
                     }
+                } else {
+                    forecastList
                 }
                 #else
-                Text("The map isn't available here.")
+                forecastList
                 #endif
             }
-            .navigationTitle("Map")
+            #if canImport(MapKit)
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if !pins.isEmpty {
+                    Picker("Forecast view", selection: $showsMap) {
+                        Text("Map").tag(true)
+                        Text("Places").tag(false)
+                    }
+                    .pickerStyle(.segmented)
+                    .padding(Space.s3)
+                    .background(theme.bg.color)
+                }
+            }
+            #endif
+            .background(theme.bg.color)
+            .navigationTitle("Forecast places")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif

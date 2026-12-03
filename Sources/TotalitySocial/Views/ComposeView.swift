@@ -11,13 +11,16 @@ struct ComposeView: View {
         var id: String { rawValue }
     }
 
-    let model: SocialModel
+    @Bindable var model: SocialModel
+    let onPublished: (SocialPost) -> Void
     let onClose: () -> Void
     @State private var kind: Kind = .text
     @State private var title = ""
     @State private var text = ""
     @State private var audience: Audience = .everyone
     @State private var posting = false
+    @State private var submission: (id: UUID, audience: Audience, title: String, body: String, attachments: [UUID])?
+    @State private var choosingAudience = false
     @State private var editingCloseFriends = false
     @State private var photos: [Attachment] = []
     @State private var choosingPhotos = false
@@ -39,29 +42,9 @@ struct ComposeView: View {
     var body: some View {
         let theme = Theme.current
         let tags = PostTags.find(in: title + " " + text)
-        let attachments = attachments
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.s4) {
-                    HStack {
-                        Button("Cancel", action: onClose).font(Typeface.body).foregroundStyle(theme.textSecondary.color)
-                        Spacer()
-                        Text("New post").font(Typeface.headline).foregroundStyle(theme.textPrimary.color)
-                        Spacer()
-                        HeaderPill(posting ? "Posting…" : "Post", isProminent: true) {
-                            Task {
-                                posting = true
-                                if await model.publish(audience, title: title, body: text, attachments: attachments) {
-                                    capture.discard()
-                                    video.discard()
-                                    onClose()
-                                }
-                                posting = false
-                            }
-                        }
-                        .disabled(posting || preparing || capture.state == .recording || (kind == .video && video.state != .ready)
-                                  || PostLimits.problem(title: title, body: text, hasMedia: !attachments.isEmpty) != nil)
-                    }
                     HStack(spacing: Space.s2) {
                         ForEach(Kind.allCases) { choice in
                             FilterPill(choice.rawValue, isSelected: kind == choice) { kind = choice }
@@ -74,15 +57,21 @@ struct ComposeView: View {
                     case .video: VideoPickSection(pick: video)
                     case .audio: audioSection
                     }
+                    TextField("Title (optional)", text: $title)
+                        .font(Typeface.headline)
+                        .accessibilityLabel("Optional post title")
+                        .padding(.vertical, Space.s2)
+
+                    Rectangle()
+                        .fill(theme.textSecondary.color.opacity(0.16))
+                        .frame(height: Space.hairline)
+                        .accessibilityHidden(true)
+
                     VStack(alignment: .leading, spacing: Space.s2) {
-                        Text("Title").font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
-                        TextField("Optional", text: $title).font(Typeface.headline).raisedField()
-                    }
-                    VStack(alignment: .leading, spacing: Space.s2) {
-                        Text(kind == .text ? "Post" : "Caption").font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
-                        TextField("What's on your mind? Add #tags anywhere.", text: $text, axis: .vertical)
+                        TextField(kind == .text ? "Write a post…" : "Write a caption…", text: $text, axis: .vertical)
+                            .font(Typeface.body)
                             .lineLimit(6...20)
-                            .raisedField(.block)
+                            .accessibilityLabel(kind == .text ? "Post" : "Caption")
                         HStack {
                             if !tags.isEmpty {
                                 Text(tags.map { "#" + $0 }.joined(separator: " ")).foregroundStyle(theme.accent.color)
@@ -93,34 +82,131 @@ struct ComposeView: View {
                         }
                         .font(Typeface.caption)
                     }
-                    VStack(alignment: .leading, spacing: Space.s2) {
-                        Text("Who can see this").font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
-                        ForEach(Audience.allCases) { choice in
-                            AudienceRow(
-                                audience: choice, isSelected: audience == choice,
-                                isAvailable: !choice.isEncrypted || model.privateReason == nil,
-                                count: choice == .closeFriends ? model.closeFriends.count : nil,
-                                onEdit: choice == .closeFriends && model.privateReason == nil ? { editingCloseFriends = true } : nil
-                            ) { audience = choice }
+                }
+                .padding(Space.s4)
+                // The composer closes on acknowledgment, so keep its fields tied to the draft being sent.
+                .disabled(posting)
+            }
+            .safeAreaInset(edge: .top, spacing: 0) {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: Space.s2) {
+                        cancelButton
+                        Text("New post").font(Typeface.headline)
+                        Spacer(minLength: 0)
+                        audienceButton
+                        postButton
+                    }
+                    VStack(spacing: Space.s2) {
+                        HStack {
+                            cancelButton
+                            Spacer()
+                            Text("New post").font(Typeface.headline)
                         }
-                        if let reason = model.privateReason {
-                            Text(reason).font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
+                        HStack {
+                            audienceButton
+                            Spacer(minLength: 0)
+                            postButton
                         }
                     }
                 }
-                .padding(Space.s4)
+                .foregroundStyle(theme.textPrimary.color)
+                .padding(.horizontal, Space.s4)
+                .padding(.vertical, Space.s2)
+                .background(theme.bg.color)
             }
+            .noticeBanner($model.notice)
+            .sheet(isPresented: $choosingAudience) { audienceSheet }
             .background(Backdrop().ignoresSafeArea())
             .hidesNavigationBar()
-            .sheet(isPresented: $editingCloseFriends) { CloseFriendsView(model: model) { editingCloseFriends = false } }
             .fileImporter(isPresented: $importingAudio, allowedContentTypes: [.audio]) { result in
                 if case .success(let url) = result { Task { await capture.pick(url) } }
+            }
+            .toolbar {
+                if let write = model.onWriteArticle {
+                    ToolbarItem(placement: .secondaryAction) {
+                        Button("Write an article", systemImage: "doc.text") {
+                            onClose()
+                            write()
+                        }
+                        .disabled(posting)
+                    }
+                }
             }
             .photoChooser(isPresented: $choosingPhotos, limit: MediaLimits.photos - photos.count) { await addPhotos($0) }
             .task { await takeDraft() }
         }
         .interactiveDismissDisabled(!text.isEmpty || !title.isEmpty || !photos.isEmpty || capture.clip != nil || video.source != nil)
         .onDisappear { capture.discard(); video.discard() }
+    }
+
+    private var cancelButton: some View {
+        Button("Cancel", action: onClose)
+            .font(Typeface.body)
+            .foregroundStyle(Theme.current.textSecondary.color)
+            .disabled(posting)
+    }
+
+    private var audienceButton: some View {
+        HeaderPill(audience.name, systemImage: audience.systemImage) { choosingAudience = true }
+            .disabled(posting)
+            .accessibilityLabel("Audience, \(audience.name)")
+            .accessibilityHint(audience.label)
+    }
+
+    private var postButton: some View {
+        let attachments = attachments
+        return HeaderPill(posting ? "Posting…" : "Post", isProminent: true) {
+            guard !posting else { return }
+            posting = true
+            let audience = audience
+            let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
+            let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            let attachmentIDs = attachments.map(\.id)
+            if submission?.audience != audience || submission?.title != title || submission?.body != text
+                || submission?.attachments != attachmentIDs {
+                submission = (UUID(), audience, title, text, attachmentIDs)
+            }
+            let submissionID = submission?.id
+            Task {
+                defer { posting = false }
+                if let post = await model.submitPost(audience, title: title, body: text, attachments: attachments, submissionID: submissionID) {
+                    onPublished(post)
+                }
+            }
+        }
+        .disabled(posting || preparing || capture.state == .recording
+                  || (kind != .text && attachments.isEmpty)
+                  || (kind == .video && video.state != .ready)
+                  || PostLimits.problem(title: title, body: text, hasMedia: !attachments.isEmpty) != nil)
+    }
+
+    private var audienceSheet: some View {
+        let theme = Theme.current
+        return ScrollView {
+            VStack(alignment: .leading, spacing: Space.s2) {
+                HStack {
+                    Text("Who can see this").font(Typeface.headline).foregroundStyle(theme.textPrimary.color)
+                    Spacer()
+                    HeaderPill("Done") { choosingAudience = false }
+                }
+                ForEach(Audience.allCases) { choice in
+                    AudienceRow(
+                        audience: choice, isSelected: audience == choice,
+                        isAvailable: !choice.isEncrypted || model.privateReason == nil,
+                        count: choice == .closeFriends ? model.closeFriends.count : nil,
+                        onEdit: choice == .closeFriends && model.privateReason == nil ? {
+                            editingCloseFriends = true
+                        } : nil
+                    ) { audience = choice }
+                }
+                if let reason = model.privateReason {
+                    Text(reason).font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
+                }
+            }
+            .padding(Space.s4)
+        }
+        .background(theme.bg.color.ignoresSafeArea())
+        .sheet(isPresented: $editingCloseFriends) { CloseFriendsView(model: model) { editingCloseFriends = false } }
     }
 
     // MARK: Photos
@@ -220,7 +306,7 @@ struct ComposeView: View {
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
             HStack(spacing: Space.s5) {
-                RoundIcon("arrow.counterclockwise", label: "Start over") { capture.discard() }
+                RoundIcon("arrow.counterclockwise", label: "Discard recording") { capture.discard() }
                     .disabled(capture.clip == nil && !recording)
                 Button {
                     if recording { capture.stop() } else { Task { await capture.start() } }
@@ -295,11 +381,21 @@ private struct ListenBack: View {
     @State private var player = ClipPlayer()
 
     var body: some View {
-        RoundIcon(player.playing ? "pause.fill" : "play.fill", label: player.playing ? "Pause" : "Listen back") {
-            if let clip { player.toggle(clip.data) }
+        VStack(spacing: Space.s1) {
+            RoundIcon(player.playing ? "pause.fill" : "play.fill", label: player.playing ? "Pause preview" : "Play preview") {
+                if let clip { player.toggle(clip.data) }
+            }
+            .disabled(clip == nil)
+            if let problem = player.problem {
+                Text(problem).font(Typeface.micro).foregroundStyle(Theme.current.danger.color)
+            } else if player.length > 0 {
+                Text("\(ClipTime.text(player.position)) / \(ClipTime.text(player.length))")
+                    .font(Typeface.micro.monospacedDigit())
+                    .foregroundStyle(Theme.current.textSecondary.color)
+            }
         }
-        .disabled(clip == nil)
         .onChange(of: clip?.id) { player.stop() }
+        .onDisappear { player.stop() }
     }
 }
 

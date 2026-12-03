@@ -52,8 +52,18 @@ public struct CalendarHomeView: View {
                     .padding(.trailing, Metric.headerButton + Space.s4)
             }
         }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if model.phase == .ready, path.isEmpty, model.mode == .schedule {
+                AddButton("New event") { creating = model.newDraft() }
+                    .padding(.horizontal, Space.s4)
+                    .padding(.vertical, Space.s2)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                    .background(theme.bg.color)
+                    .keyboardShortcut("n", modifiers: .command)
+            }
+        }
         .overlay(alignment: .bottomTrailing) {
-            if model.phase == .ready, path.isEmpty {
+            if model.phase == .ready, path.isEmpty, model.mode != .schedule {
                 AddButton("New event") { creating = model.newDraft() }
                     .padding(Space.s4)
                     .keyboardShortcut("n", modifiers: .command)
@@ -251,8 +261,7 @@ public struct CalendarHomeView: View {
                     }
                 }
                 .padding(.horizontal, Space.s4)
-                // Room for the + button over the last event.
-                .padding(.bottom, Metric.addButton + Space.s5)
+                .padding(.bottom, Space.s4)
             }
         }
     }
@@ -282,7 +291,7 @@ struct WeekStrip: View {
             }
         }
         .padding(Space.s1 + Space.s1 / 2)
-        .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.lg, style: .continuous))
+        .background(Theme.current.surface.color, in: .rect(cornerRadius: Radius.md))
         .padding(.horizontal, Space.s4)
     }
 

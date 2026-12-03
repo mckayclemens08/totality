@@ -149,40 +149,66 @@ public final class PhotosModel {
 
     // MARK: Loading
 
+    @ObservationIgnored private var listingTask: Task<Bool, Never>?
+
+    /// Loads the tile's library metadata without starting uploads or camera-roll backup.
+    func loadHomePreview() async {
+        guard phase == .loading, let library else { return }
+        if let cached = try? await library.cachedHomePreview(), !Task.isCancelled, phase == .loading {
+            items = cached
+        }
+        guard !Task.isCancelled else { return }
+        _ = await loadListing()
+    }
+
     public func load() async {
         guard let library else { return }
         if !Self.sweptThisLaunch, !isAdding {
             Self.sweptThisLaunch = true
             Self.removeLeftoverPlainFiles()
         }
-        do {
-            let listing = try await library.list()
-            items = listing.items
-            unreadable = listing.unreadable
-            isOffline = !listing.isCurrent
-            waitingCount = listing.items.filter(\.isWaiting).count
-            phase = .ready
-            fix = nil
-            albums = try await library.albums().albums
-        } catch PhotoError.closed {
-            // The account changed under this library, so nothing of it stays on screen.
-            items = []
-            albums = []
-            thumbnails = [:]
-            phase = .unavailable(title: "Photos are closed", detail: "These photos belong to another account. Sign in as that account to see them.")
-            fix = .openAccount
-            return
-        } catch {
-            if items.isEmpty {
-                phase = .unavailable(title: "Photos couldn't open", detail: "Something went wrong reading this device's copy. Try again in a moment.")
-                fix = .tryAgain
-            }
-            return
-        }
+        guard await loadListing(), !Task.isCancelled else { return }
+        albums = (try? await library.albums().albums) ?? albums
         usage = try? await library.usage()
         await upload()
         await loadSync()
         startSync()
+    }
+
+    private func loadListing() async -> Bool {
+        if let listingTask { return await listingTask.value }
+        guard let library else { return false }
+        let task = Task { @MainActor in
+            defer { self.listingTask = nil }
+            do {
+                let listing = try await library.list()
+                items = listing.items
+                unreadable = listing.unreadable
+                isOffline = !listing.isCurrent
+                waitingCount = items.filter(\.isWaiting).count
+                phase = .ready
+                fix = nil
+                return true
+            } catch PhotoError.closed {
+                // The account changed under this library, so nothing of it stays on screen.
+                items = []
+                albums = []
+                thumbnails = [:]
+                phase = .unavailable(title: "Photos are closed", detail: "These photos belong to another account. Sign in as that account to see them.")
+                fix = .openAccount
+            } catch {
+                if items.isEmpty {
+                    phase = .unavailable(title: "Photos couldn't open", detail: "Something went wrong reading this device's copy. Try again in a moment.")
+                    fix = .tryAgain
+                } else {
+                    isOffline = true
+                    phase = .ready
+                }
+            }
+            return false
+        }
+        listingTask = task
+        return await task.value
     }
 
     /// After "Photos couldn't open", shows the spinner again and has another go.

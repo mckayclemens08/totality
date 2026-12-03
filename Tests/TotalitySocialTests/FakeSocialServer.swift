@@ -27,6 +27,7 @@ final class FakeSocialWorld: @unchecked Sendable {
     var oldFiles: [String: Data] = [:]
     /// Set to make removals fail, as if the server were unreachable.
     var removalsFail = false
+    var omitPublicPostReceipt = false
     /// Set to make `stories()` fail, or omit `me`'s newest own story on refetch (simulating replica/sync lag).
     var storiesFail = false
     var omitLatestOwnStory = false
@@ -124,10 +125,11 @@ struct FakeSocial: SocialServer {
         guard MediaLimits.problem(media, encrypted: false) == nil, media.allSatisfy({ $0.path.hasPrefix(folder + "/") }) else {
             throw SocialError.refused("bad media")
         }
-        return world.lock.withLock {
+        return try world.lock.withLock {
             let id = UUID()
             world.posts[id] = .init(post: SocialPost(id: id, author: me, audience: .everyone, title: title, body: body, tags: tags,
                                                      date: world.tick(), media: media))
+            if world.omitPublicPostReceipt { throw SocialError.missingPostReceipt }
             return id
         }
     }

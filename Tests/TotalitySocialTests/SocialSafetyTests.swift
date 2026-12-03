@@ -128,6 +128,8 @@ import TotalityCore
         await model.saveToReader(post)
         #expect(reader.notes.first?.0 == "Kyoto ramen list")
         #expect(reader.notes.first?.1.contains("@maya") == true)
+        let source = try #require(SharePolicy.link(for: post))
+        #expect(reader.notes.first?.1.contains("[Open original post](\(source.absoluteString))") == true)
         let draft = model.taskDraft(post)
         #expect(draft.title == "Kyoto ramen list")
         #expect(draft.source.module == .social && draft.source.itemID == post.id.uuidString)
@@ -171,9 +173,10 @@ import TotalityCore
         model.receiver = reader
         await model.load()
         let post = try #require(model.forYou.first)
-        async let first: Void = model.saveToReader(post)
-        async let second: Void = model.saveToReader(post)
-        _ = await (first, second)
+        async let first = model.saveToReader(post)
+        async let second = model.saveToReader(post)
+        let results = await [first, second]
+        #expect(results.compactMap { $0 }.count == 1)
         #expect(reader.notes == 1)
         #expect(!model.isSavingToReader(post))
     }

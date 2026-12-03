@@ -202,6 +202,7 @@ describe('contact requests', () => {
     // public accounts only); article_mail reads through social_posts' row-level security; social_unpublish_article
     // touches only the caller's own articles.
     // save_home_layout touches only the caller's own account_home_layouts row via owner_id = auth.uid().
+    // Article reads honor blocks or return only already-public content. Post submission is author-scoped.
     assert.deepEqual(names, ['accept_contact', 'article_mail', 'article_subscription', 'block_contact', 'browser_check_in', 'browser_forget',
                              'browser_set_matrix_device', 'claim_handle', 'export_my_data',
                              'message_my_reach', 'message_reach', 'message_request_answer', 'message_request_send',
@@ -212,7 +213,7 @@ describe('contact requests', () => {
                              'social_people', 'social_post', 'social_posts_by', 'social_profile',
                              'social_remove_follower', 'social_report', 'social_repost_stats',
                              'social_reposts_by', 'social_reposts_feed', 'social_saved', 'social_search_people',
-                             'social_set_settings', 'social_stories', 'social_story_viewers', 'social_top_tags',
+                             'social_set_settings', 'social_stories', 'social_story_viewers', 'social_submit_post', 'social_top_tags',
                              'social_unfollow', 'social_unpublish_article', 'social_view_story'])
   })
 

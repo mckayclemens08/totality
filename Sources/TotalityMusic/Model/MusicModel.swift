@@ -30,7 +30,21 @@ public final class MusicModel {
     public var requestedItemID: String?
     /// Active YouTube video ID when playing a track through the TOS-compliant embedded WebKit player.
     public var activeYouTubeTrack: MusicTrack?
-    public var spotifyPlayback: SpotifyPlaybackRequest?
+    public var spotifyPlayback: SpotifyPlaybackRequest? {
+        didSet {
+            if spotifyPlayback?.id != oldValue?.id { spotifyIsPlaying = false }
+        }
+    }
+    private var spotifyIsPlaying = false
+
+    public var isListening: Bool {
+        player.isPlaying || spotifyIsPlaying || providers.isAppleMusicPlaying
+    }
+
+    func spotifyPlaybackChanged(_ playing: Bool, requestID: UUID) {
+        guard spotifyPlayback?.id == requestID else { return }
+        spotifyIsPlaying = playing
+    }
 
 
     public let player: MusicAudioPlayer

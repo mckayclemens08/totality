@@ -1,4 +1,5 @@
 import Foundation
+import TotalityCore
 
 /// One doc, file, or folder. All of this is encrypted at rest, because titles and filenames are content.
 public struct ReaderItem: Identifiable, Codable, Sendable, Equatable, Hashable {
@@ -27,6 +28,7 @@ public struct ReaderItem: Identifiable, Codable, Sendable, Equatable, Hashable {
     public var wordTarget: Int? = nil
     /// Set on a journal entry: its day, its time zone, and when it locked.
     public var journal: JournalStamp? = nil
+    public var article: ArticleDraft? = nil
 
     public var displayTitle: String {
         let clean = title.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -43,6 +45,7 @@ public struct ReaderItem: Identifiable, Codable, Sendable, Equatable, Hashable {
     public var typeName: String {
         switch (kind, mime) {
         case (.folder, _): "Folder"
+        case (.note, _) where article != nil: "Article draft"
         case (.note, _): "Doc"
         case (.journal, _): "Journal"
         case (_, "application/pdf"): "PDF"

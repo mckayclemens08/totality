@@ -243,7 +243,12 @@ enum ContentSetup {
         #endif
         let aiVault = AIVault(store: stores.ai, rootKey: rootKey)
         let modelsDirectory = try base().appendingPathComponent("Models", isDirectory: true)
-        let ai = AIModel(vault: aiVault, modelStore: LocalOpenModelStore.live(directory: modelsDirectory))
+        let modelStore = LocalOpenModelStore.live(directory: modelsDirectory)
+        let aiEngine = LocalOpenModelEngine(modelStore: modelStore) { [weak reader] in
+            guard let listen = reader?.listen else { return false }
+            return listen.isActive && !listen.isPaused
+        }
+        let ai = AIModel(vault: aiVault, engine: aiEngine, modelStore: modelStore)
         let musicVault = MusicVault(store: stores.music, rootKey: rootKey, cacheDirectory: try? sharedCaches())
         let subsonicKeys = try? keys(KeychainKeyStore(service: OpenSubsonicClient.service))
         let spotifyKeys = try? keys(KeychainKeyStore(service: MusicProviderManager.spotifyService))

@@ -17,6 +17,7 @@ public struct URLSessionHikingHTTP: HikingHTTP {
         configuration.urlCache = nil
         configuration.httpShouldSetCookies = false
         configuration.timeoutIntervalForRequest = 30
+        configuration.timeoutIntervalForResource = 30
         session = URLSession(configuration: configuration)
     }
 
@@ -39,7 +40,9 @@ public struct URLSessionHikingHTTP: HikingHTTP {
         let data: Data, response: URLResponse
         do {
             (data, response) = try await session.data(for: request)
-        } catch let error as URLError where [.notConnectedToInternet, .networkConnectionLost, .dataNotAllowed, .timedOut, .cannotFindHost, .cannotConnectToHost].contains(error.code) {
+        } catch let error as URLError where error.code == .cancelled {
+            throw CancellationError()
+        } catch let error as URLError where [.notConnectedToInternet, .networkConnectionLost, .dataNotAllowed].contains(error.code) {
             throw HikingError.offline
         }
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { throw HikingError.failed }
@@ -103,6 +106,7 @@ public struct OverpassTrails: Sendable {
         let form = ["data": Self.query(around: rough)]
         var last: Error = HikingError.failed
         for server in Self.servers {
+            try Task.checkCancellation()
             do {
                 let data = try await http.post(server, form: form, headers: ["User-Agent": userAgent, "Accept": "application/json"], timeout: Self.wait)
                 return try Self.parse(data, near: rough)

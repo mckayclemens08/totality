@@ -56,6 +56,7 @@ public struct SocialPost: Identifiable, Hashable, Sendable {
     public let audience: Audience
     public var title: String?
     public var body: String
+    public var articleSubtitle: String?
     public var tags: [String]
     public let date: Date
     public var edited: Bool
@@ -101,6 +102,21 @@ public struct SocialPost: Identifiable, Hashable, Sendable {
     }
 
     /// Where the entry sits in a feed: when it was reposted, or else when it was posted.
+    public var isArticle: Bool { articleSubtitle != nil }
+
+    public var publicArticleURL: URL? {
+        guard isArticle, audience == .everyone,
+              author.wholeMatch(of: /[a-zA-Z0-9_]{1,40}/) != nil else { return nil }
+        let words = (title ?? "").lowercased().split { !$0.isASCII || (!$0.isLetter && !$0.isNumber) }
+        let slug = words.prefix(8).joined(separator: "-")
+        let suffix = id.uuidString.lowercased()
+        return URL(string: "https://app.usetotality.com/@\(author)/\(slug.isEmpty ? suffix : slug + "-" + suffix)")
+    }
+
+    public var readingMinutes: Int {
+        max(1, (body.split(whereSeparator: \.isWhitespace).count + 219) / 220)
+    }
+
     public var feedDate: Date { repostedBy?.date ?? date }
 
     /// Whether this person may repost it: a public post that isn't theirs.

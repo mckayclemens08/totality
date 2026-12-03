@@ -419,7 +419,7 @@ struct ChatView: View {
         }
         ToolbarItem(placement: .primaryAction) {
             Menu {
-                Menu("Disappearing messages · \(model.disappearing.label)", systemImage: "timer") {
+                Section("Disappearing messages") {
                     disappearingChoices(model.disappearing) { setting in
                         if setting == .off {
                             Task { await model.setDisappearing(.off) }
@@ -538,7 +538,7 @@ struct ComposerBar<Attach: View, Field: View>: View {
             .accessibilityLabel("Send")
         }
         .padding(Space.s1 + Space.s1 / 2)
-        .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.field, style: .continuous))
+        .background(theme.surface.color, in: .rect(cornerRadius: Radius.field))
         .padding(.horizontal, Space.s4)
         .padding(.top, Space.s2)
         .padding(.bottom, Space.s3)

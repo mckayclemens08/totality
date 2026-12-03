@@ -34,7 +34,7 @@ enum ReaderFilter: CaseIterable, Hashable {
         switch self {
         case .books: "No books yet. Import a PDF or an EPUB with the + button."
         case .docs: "No docs yet. Start one with the + button."
-        case .articles: "No articles yet. Import an HTML file with the + button."
+        case .articles: "No articles yet. Start a draft with the + button."
         case .all, .drive, .journal: "Nothing here yet."
         }
     }
@@ -102,6 +102,8 @@ public struct ReaderLibrary: Sendable, Equatable {
         sorted(items, by: .opened)
     }
 
+    func openingDate(of item: ReaderItem) -> Date? { opened[item.id] }
+
     /// The date a list in this order shows. Opening only counts on this device, so a change from
     /// another device counts too: it means the item was opened there. So does anything never opened.
     public func date(of entry: ReaderItem, sortedBy sort: ReaderSort) -> Date {
@@ -150,8 +152,8 @@ public struct ReaderLibrary: Sendable, Equatable {
         switch filter {
         case .all: matches = items
         case .books: matches = items.filter(\.isBook)
-        case .docs: matches = items.filter(\.isDoc)
-        case .articles: matches = items.filter(\.isArticle)
+        case .docs: matches = items.filter { $0.isDoc && $0.article == nil }
+        case .articles: matches = items.filter { $0.isArticle || ($0.kind == .note && $0.article != nil) }
         case .drive, .journal: matches = []
         }
         return sorted(matches, by: sort)

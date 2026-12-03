@@ -36,6 +36,8 @@ struct ReaderFolderView: View {
     @State private var filter = ReaderFilter.all
     @State private var choseListing = false
 
+    private static let addButtonClearance = Metric.addButton + Space.s5
+
     private var theme: Theme { .current }
     private var current: ReaderItem? { folder.flatMap { id in model.library.folders.first { $0.id == id } } }
     private var title: String {
@@ -67,13 +69,31 @@ struct ReaderFolderView: View {
             content
                 // On each folder's list, not on a document being read.
                 .pullsToRefresh(with: model.refresher)
-                .safeAreaInset(edge: .top, spacing: 0) { RefreshStatusLine(model.refresher) }
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    VStack(spacing: 0) {
+                        RefreshStatusLine(model.refresher)
+                        if model.libraryRefreshFailed {
+                            HStack(spacing: Space.s2) {
+                                Label("Couldn’t refresh. Showing your saved library.", systemImage: "arrow.clockwise")
+                                    .font(Typeface.caption)
+                                    .foregroundStyle(theme.textSecondary.color)
+                                Spacer(minLength: 0)
+                                HeaderPill("Retry") { Task { await model.load() } }
+                            }
+                            .padding(.horizontal, Space.s4)
+                            .padding(.vertical, Space.s2)
+                        }
+                    }
+                }
         }
-            // The top of the Reader has Add in its header; a folder keeps the round + button.
+            // The top of the Reader has Add in its header; a folder keeps the round + button. On Articles it
+            // starts an article.
             .overlay(alignment: .bottomTrailing) {
                 if !isTop {
-                    AddButton("Add to the Reader") { adding = true }
-                        .padding(Space.s4)
+                    AddButton(filter == .articles ? "New article" : "Add to the Reader") {
+                        if filter == .articles { Task { _ = await model.openNewArticle() } } else { adding = true }
+                    }
+                    .padding(Space.s4)
                 }
             }
             .background(Backdrop())
@@ -85,6 +105,9 @@ struct ReaderFolderView: View {
             #endif
             .confirmationDialog("Add to the Reader", isPresented: $adding) {
                 Button("New doc") { createDoc() }
+                if isTop {
+                    Button("New article") { Task { _ = await model.openNewArticle() } }
+                }
                 Button("New folder") {
                     name = ""
                     namingFolder = true
@@ -452,6 +475,7 @@ struct ReaderFolderView: View {
                 }
                 .listStyle(.plain)
                 .scrollContentBackground(.hidden)
+                .contentMargins(.bottom, Self.addButtonClearance, for: .scrollContent)
             }
         }
     }
@@ -592,7 +616,7 @@ struct ReaderFolderView: View {
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
-        .contentMargins(.bottom, Metric.addButton + Space.s5, for: .scrollContent)
+        .contentMargins(.bottom, Self.addButtonClearance, for: .scrollContent)
     }
 
     private func filterEmpty(_ text: String) -> some View {
@@ -608,32 +632,13 @@ struct ReaderFolderView: View {
         return front
     }
 
-    private var shelfFiles: [ShelfEntry] {
-        let front = continueEntry?.id
-        return model.readingShelf.filter { $0.id != front }
-    }
+    private var shelfFiles: [ShelfEntry] { model.recentlyOpenedShelf }
 
     private func sectionHeading(_ title: String) -> some View {
         Text(title)
             .font(Typeface.headline)
             .foregroundStyle(theme.textPrimary.color)
             .accessibilityAddTraits(.isHeader)
-    }
-
-    @ViewBuilder private func shelfFile(_ entry: ShelfEntry) -> some View {
-        if let item = entry.localItem {
-            NavigationLink(value: ReaderRoute.item(item)) {
-                ReaderRow(item: item, snippet: item.detail, location: model.library.location(of: item), model: model)
-            }
-        } else {
-            Button { model.requestedItem = entry.id } label: {
-                Label(entry.title, systemImage: entry.systemImage)
-                    .font(Typeface.headline)
-                    .foregroundStyle(theme.textPrimary.color)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .buttonStyle(SoftPress())
-        }
     }
 
     /// The six last opened, three to a row, as covers (owner, 2026-12-03).
@@ -693,6 +698,7 @@ struct ReaderFolderView: View {
             }
             .padding(Space.s4)
         }
+        .contentMargins(.bottom, Self.addButtonClearance, for: .scrollContent)
     }
 
     private var trashLink: some View {
@@ -731,18 +737,78 @@ struct ReaderFolderView: View {
     }
 }
 
-/// One row of the library as its own raised card, spaced so the shadows show.
+/// One row of the library on a quiet theme surface.
 struct CardRow: ViewModifier {
     func body(content: Content) -> some View {
         content
-            .itemCard()
-            .listRowInsets(EdgeInsets(top: Space.s2, leading: Space.s4, bottom: Space.s2, trailing: Space.s4))
+            .padding(Space.s3)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Theme.current.surface.color, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
+            .listRowInsets(EdgeInsets(top: Space.s1, leading: Space.s4, bottom: Space.s1, trailing: Space.s4))
             .listRowBackground(Color.clear)
             .listRowSeparator(.hidden)
     }
 }
 
 /// What was opened last, with Read and Listen, at the top of the Reader.
+private struct ShelfFileCard: View {
+    let entry: ShelfEntry
+    let model: ReaderModel
+    @State private var place: ReadingPlace?
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    var body: some View {
+        let theme = Theme.current
+        let shape = RoundedRectangle(cornerRadius: Radius.md, style: .continuous)
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: Space.s2))
+            : AnyLayout(HStackLayout(alignment: .center, spacing: Space.s2))
+
+        return layout {
+            ReaderCover(systemImage: entry.systemImage, isAccent: false, width: 46, height: 64,
+                        toneID: entry.id, item: entry.localItem, model: model)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: Space.s1) {
+                Text(entry.title)
+                    .font(Typeface.callout.weight(.semibold))
+                    .foregroundStyle(theme.textPrimary.color)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
+                    .multilineTextAlignment(.leading)
+                Text(ReaderModel.whereYouAre(place) ?? entry.typeName)
+                    .font(Typeface.micro)
+                    .foregroundStyle(theme.textSecondary.color)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
+                    .multilineTextAlignment(.leading)
+                if let progress {
+                    ProgressView(value: progress)
+                        .tint(theme.accent.color)
+                        .accessibilityLabel("Reading progress")
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(Space.s2)
+        .frame(maxWidth: .infinity, minHeight: 88, alignment: .leading)
+        .background(theme.surface.color, in: shape)
+        .contentShape(shape)
+        .accessibilityElement(children: .combine)
+        .task(id: entry.id) {
+            place = nil
+            guard let item = entry.localItem else { return }
+            place = await model.places?.place(of: item.id)
+        }
+    }
+
+    private var progress: Double? {
+        switch place?.spot {
+        case .book(_, let progress)?, .doc(let progress, _)?:
+            return progress.isFinite && progress > 0 ? min(progress, 1) : nil
+        default:
+            return nil
+        }
+    }
+}
+
 private struct ContinueCard: View {
     let entry: ShelfEntry
     let model: ReaderModel

@@ -7,7 +7,8 @@ public struct ReaderListing: Sendable, Equatable {
     /// When this device last opened each item or folder.
     public let opened: [UUID: Date]
     /// Items whose metadata would not decrypt. The UI says so instead of hiding them.
-    public let unreadable: Int
+    let unreadableIDs: Set<UUID>
+    public var unreadable: Int { unreadableIDs.count }
 }
 
 public struct ReaderSearchHit: Sendable, Equatable, Identifiable {
@@ -184,25 +185,25 @@ public actor ReaderVault {
     }
 
     public func list() throws -> ReaderListing {
-        let (all, unreadable) = try everything()
+        let (all, unreadableIDs) = try everything()
         // The journal has a page of its own and never mixes with the library.
         let sorted = all.filter { $0.kind != .journal }.sorted { $0.updatedAt > $1.updatedAt }
         return ReaderListing(
             items: sorted.filter { $0.kind != .folder }, folders: sorted.filter { $0.kind == .folder },
-            opened: try openedDates(), unreadable: unreadable
+            opened: try openedDates(), unreadableIDs: unreadableIDs
         )
     }
 
-    /// Every item that opens, the journal's too, and how many didn't.
-    private func everything() throws -> ([ReaderItem], Int) {
+    /// Every item that opens, the journal's too, and the IDs that did not open.
+    private func everything() throws -> ([ReaderItem], Set<UUID>) {
         var items: [ReaderItem] = []
-        var unreadable = 0
+        var unreadable = Set<UUID>()
         for name in try store.names() where name.hasSuffix(".meta") {
             guard let id = UUID(uuidString: String(name.dropLast(".meta".count))) else { continue }
             do {
                 items.append(try item(id))
             } catch is CryptoError, is DecodingError {
-                unreadable += 1
+                unreadable.insert(id)
             }
         }
         return (items, unreadable)
@@ -278,15 +279,24 @@ public actor ReaderVault {
         try writeMeta(updated)
     }
 
-    public func createNote(title: String = "", folder: UUID? = nil) throws -> ReaderItem {
+    public func createNote(title: String = "", folder: UUID? = nil, body: String = "", article: ArticleDraft? = nil) throws -> ReaderItem {
         let now = Date()
-        let item = ReaderItem(
+        let data = Data(body.utf8)
+        var item = ReaderItem(
             id: UUID(), kind: .note, title: title, collection: nil, mime: MarkdownText.mime,
-            byteCount: 0, createdAt: now, updatedAt: now, listenPosition: 0, folderID: folder
+            byteCount: data.count, createdAt: now, updatedAt: now, listenPosition: 0, folderID: folder
         )
-        try writeBody(Data(), id: item.id)
+        item.article = article
+        try writeBody(data, id: item.id)
         try writeMeta(item)
         return item
+    }
+
+    public func updateArticle(_ id: UUID, draft: ArticleDraft?) throws {
+        var item = try item(id)
+        guard item.kind == .note else { throw ReaderError.notANote }
+        item.article = draft
+        try writeMeta(item)
     }
 
     /// Reads the latest metadata first, so saving a note never undoes a newer Listen position.
@@ -540,6 +550,19 @@ public actor ReaderVault {
         let text = try ReadableText.extract(file(of: id), mime: item(id).mime)
         textCache[id] = text
         return text
+    }
+
+    /// Keeps a request about a PDF local to its opening pages without extracting an entire book.
+    func pdfExcerpt(of id: UUID, startingAt page: Int) throws -> String {
+        guard let pdf = PDFSource.open(try file(of: id)), pdf.pageCount > 0 else { throw ReaderError.notReadable }
+        guard !pdf.isLocked else { throw ReaderError.passwordProtected }
+        let first = min(max(page, 0), pdf.pageCount - 1)
+        return (first..<min(first + 4, pdf.pageCount)).compactMap { index in
+            switch pdf {
+            case .whole(let doc): doc.page(at: index)?.string
+            case .large(let doc): doc.textPage(index)?.page.string
+            }
+        }.joined(separator: "\n")
     }
 
     public func document(of id: UUID) throws -> ReadableDocument {

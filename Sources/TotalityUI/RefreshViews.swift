@@ -27,6 +27,8 @@ public struct RefreshStatusLine: View {
                 .foregroundStyle(offline ? theme.textSecondary.color : theme.danger.color)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, Space.s4)
+                .padding(.vertical, Space.s2)
+                .background(theme.bg.color)
         }
     }
 }

@@ -41,6 +41,7 @@ public struct MusicHomeView: View {
     @State private var spotifyPlaylistIssue: String?
     @State private var loadingSpotifyPlaylists = false
     @State private var showingNowPlaying = false
+    @State private var miniArtwork: CGImage?
     @State private var oauthPKCE: MusicProviderManager.PKCEChallenge?
 
     public init(model: MusicModel, onClose: (() -> Void)? = nil) {
@@ -121,7 +122,9 @@ public struct MusicHomeView: View {
                 }
             }
             .sheet(item: Bindable(model).spotifyPlayback) { playback in
-                SpotifyPlaybackSheet(playback: playback, providers: model.providers)
+                SpotifyPlaybackSheet(playback: playback, providers: model.providers) { playing in
+                    model.spotifyPlaybackChanged(playing, requestID: playback.id)
+                }
             }
             .sheet(item: Bindable(model).activeYouTubeTrack) { track in
                 YouTubeTrackPlayerSheet(track: track) {
@@ -268,12 +271,67 @@ public struct MusicHomeView: View {
                 }
             }
         } else {
-            VStack(spacing: Space.s3) {
+            LazyVStack(spacing: 0) {
                 ForEach(tracks) { track in
+                    if track.id != tracks.first?.id {
+                        Rectangle()
+                            .fill(theme.textPrimary.color.opacity(0.08))
+                            .frame(height: Space.hairline)
+                            .padding(.leading, Space.s8)
+                            .accessibilityHidden(true)
+                    }
                     trackRow(track, theme: theme)
                 }
             }
+            .background(theme.surface.color, in: .rect(cornerRadius: Radius.md))
         }
+    }
+
+    private func libraryEmptyState(theme: Theme) -> some View {
+        let source = model.selectedSourceFilter
+        let searching = !model.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let hasSourceTracks = model.catalog.tracks.contains { source == nil || $0.source == source }
+        let connected = switch source {
+        case .appleMusic: model.connections.contains { $0.provider == .appleMusic && $0.isConnected }
+        case .spotify: model.connections.contains { $0.provider == .spotify && $0.isConnected }
+        case .youTubeMusic: model.connections.contains { $0.provider == .youTubeMusic && $0.isConnected }
+        case .openSubsonic: !model.catalog.servers.isEmpty
+        default: true
+        }
+        let heading: String
+        let detail: String
+        if let source, !connected {
+            heading = "Connect \(source.displayName)"
+            detail = "Set up this source in Connections to see what’s available."
+        } else if searching && hasSourceTracks {
+            heading = "No matching tracks"
+            detail = "Try a different song, artist, or album."
+        } else if let source {
+            heading = "No tracks in \(source.displayName)"
+            detail = source == .upload ? "Files you import will appear here." : "Tracks available from this source will appear here."
+        } else {
+            heading = "Your Music library is empty"
+            detail = "Import audio files or connect a music source to get started."
+        }
+        return VStack(alignment: .leading, spacing: Space.s2) {
+            Label(heading, systemImage: source?.systemImage ?? "music.note.list")
+                .font(Typeface.headline)
+                .foregroundStyle(theme.textPrimary.color)
+            Text(detail)
+                .font(Typeface.body)
+                .foregroundStyle(theme.textSecondary.color)
+            if searching && hasSourceTracks {
+                HeaderPill("Clear search") { model.searchQuery = "" }
+            } else if source == .upload || source == nil {
+                HeaderPill("Upload files", systemImage: "square.and.arrow.up", isProminent: true) { showingImporter = true }
+                if source == nil {
+                    HeaderPill("Connections") { model.selectTab(.connections) }
+                }
+            } else {
+                HeaderPill("Connections", isProminent: !connected) { model.selectTab(.connections) }
+            }
+        }
+        .itemCard()
     }
 
     @ViewBuilder
@@ -418,7 +476,8 @@ public struct MusicHomeView: View {
                     .contentShape(Rectangle())
             }
         }
-        .itemCard()
+        .padding(.horizontal, Space.s3)
+        .padding(.vertical, Space.s2)
     }
 
     // MARK: Playlists Tab
@@ -615,85 +674,98 @@ public struct MusicHomeView: View {
 
     // MARK: Connections Tab
 
-    @ViewBuilder
     private func connectionsContent(theme: Theme) -> some View {
-        Text("Connected accounts stay sealed in your Keychain on this device. Totality never proxies outside audio through its servers.")
-            .font(Typeface.caption)
-            .foregroundStyle(theme.textSecondary.color)
-            .fixedSize(horizontal: false, vertical: true)
-
-        ForEach(model.connections, id: \.provider) { status in
-            VStack(alignment: .leading, spacing: Space.s2) {
-                HStack(spacing: Space.s2) {
-                    Image(systemName: status.provider.systemImage)
-                        .foregroundStyle(theme.accent.color)
-                    Text(status.provider.displayName)
-                        .font(Typeface.headline)
-                        .foregroundStyle(theme.textPrimary.color)
-                    Spacer(minLength: 0)
-                    Text(status.isConnected ? "Connected" : "Not connected")
-                        .font(Typeface.caption.weight(.semibold))
-                        .foregroundStyle(status.isConnected ? theme.success.color : theme.textSecondary.color)
+        VStack(alignment: .leading, spacing: Space.s2) {
+            VStack(spacing: 0) {
+                ForEach(model.connections, id: \.provider) { status in
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: Space.s2) {
+                            connectionLabel(status, theme: theme)
+                            Spacer(minLength: Space.s2)
+                            connectionAction(status)
+                        }
+                        VStack(alignment: .leading, spacing: Space.s2) {
+                            connectionLabel(status, theme: theme)
+                            connectionAction(status)
+                        }
+                    }
+                    .padding(.vertical, Space.s2)
+                    if status.provider != model.connections.last?.provider {
+                        Divider()
+                    }
                 }
-                Text("Scopes: \(status.scopesDescription)")
-                    .font(Typeface.caption)
-                    .foregroundStyle(theme.textSecondary.color)
-                if let note = status.note {
-                    Text(note)
-                        .font(Typeface.micro)
-                        .foregroundStyle(theme.textSecondary.color)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                connectionButtons(status, theme: theme)
             }
-            .itemCard()
+            .padding(.horizontal, Space.s3)
+            .background(theme.surface.color, in: .rect(cornerRadius: Radius.md))
+
+            Text("Account tokens stay in this device’s Keychain.")
+                .font(Typeface.caption)
+                .foregroundStyle(theme.textSecondary.color)
         }
     }
 
-    @ViewBuilder
-    private func connectionButtons(_ status: StreamingConnectionStatus, theme: Theme) -> some View {
-        switch status.provider {
-        case .appleMusic:
-            HeaderPill(status.isConnected ? "Refresh Apple Music" : "Connect Apple Music", isProminent: !status.isConnected) {
-                Task { await model.connectAppleMusic() }
+    private func connectionLabel(_ status: StreamingConnectionStatus, theme: Theme) -> some View {
+        HStack(spacing: Space.s2) {
+            Image(systemName: status.provider.systemImage)
+                .font(Typeface.callout.weight(.semibold))
+                .foregroundStyle(theme.accent.color)
+                .frame(width: Space.s6, height: Space.s6)
+                .background(theme.highlight.color, in: Circle())
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(status.provider.displayName)
+                    .font(Typeface.callout.weight(.semibold))
+                    .foregroundStyle(theme.textPrimary.color)
+                Text(status.isConnected ? "Connected" : "Not connected")
+                    .font(Typeface.caption)
+                    .foregroundStyle(status.isConnected ? theme.success.color : theme.textSecondary.color)
             }
-        case .spotify:
-            HStack(spacing: Space.s2) {
-                if status.isConnected {
-                    HeaderPill("Sync Spotify", isProminent: true) {
-                        Task { await model.syncSpotify() }
+            .fixedSize(horizontal: true, vertical: false)
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    @ViewBuilder
+    private func connectionAction(_ status: StreamingConnectionStatus) -> some View {
+        if status.isConnected {
+            Menu {
+                switch status.provider {
+                case .appleMusic:
+                    Button("Refresh library", systemImage: "arrow.clockwise") {
+                        Task { await model.connectAppleMusic() }
                     }
-                    HeaderPill("Reconnect Spotify") { startSpotifyOAuth() }
-                    HeaderPill("Disconnect") {
+                case .spotify:
+                    Button("Sync library", systemImage: "arrow.clockwise") { Task { await model.syncSpotify() } }
+                    Button("Reconnect", systemImage: "link") { startSpotifyOAuth() }
+                    Button("Disconnect", systemImage: "link.badge.minus", role: .destructive) {
                         Task { await model.disconnectSpotify() }
                     }
-                } else {
-                    HeaderPill("Connect Spotify", isProminent: true) {
-                        if model.providers.spotifyClientID == nil {
-                            showingSpotifySetup = true
-                        } else {
-                            startSpotifyOAuth()
-                        }
-                    }
-                }
-            }
-        case .youTubeMusic:
-            HStack(spacing: Space.s2) {
-                if status.isConnected {
-                    HeaderPill("Sync YouTube Music", isProminent: true) {
-                        Task { await model.syncYouTubeMusic() }
-                    }
-                    HeaderPill("Disconnect") {
+                case .youTubeMusic:
+                    Button("Sync library", systemImage: "arrow.clockwise") { Task { await model.syncYouTubeMusic() } }
+                    Button("Disconnect", systemImage: "link.badge.minus", role: .destructive) {
                         Task { await model.disconnectYouTubeMusic() }
                     }
-                } else {
-                    HeaderPill("Connect YouTube Music", isProminent: true) {
-                        startYouTubeOAuth()
-                    }
+                default: EmptyView()
+                }
+            } label: {
+                Image(systemName: "ellipsis.circle")
+                    .font(Typeface.headline)
+                    .frame(minWidth: Metric.headerButton, minHeight: Metric.headerButton)
+            }
+            .accessibilityLabel("Manage \(status.provider.displayName)")
+        } else {
+            Button("Connect") {
+                switch status.provider {
+                case .appleMusic: Task { await model.connectAppleMusic() }
+                case .spotify: startSpotifyOAuth()
+                case .youTubeMusic: startYouTubeOAuth()
+                default: break
                 }
             }
-        default:
-            EmptyView()
+            .font(Typeface.callout.weight(.semibold))
+            .padding(.horizontal, Space.s2)
+            .frame(minHeight: Metric.headerButton)
+            .accessibilityLabel("Connect \(status.provider.displayName)")
         }
     }
 
@@ -757,8 +829,20 @@ public struct MusicHomeView: View {
                 .frame(height: 2)
 
                 HStack(spacing: Space.s3) {
-                    Image(systemName: track.source.systemImage)
-                        .foregroundStyle(theme.accent.color)
+                    ZStack {
+                        theme.highlight.color
+                        if let art = miniArtwork {
+                            Image(decorative: art, scale: 1)
+                                .resizable()
+                                .scaledToFill()
+                        } else {
+                            Image(systemName: track.source.systemImage)
+                                .foregroundStyle(theme.accent.color)
+                        }
+                    }
+                    .frame(width: 38, height: 38)
+                    .clipShape(.rect(cornerRadius: Space.s2))
+                    .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(track.title)
                             .font(Typeface.callout.weight(.semibold))
@@ -793,11 +877,23 @@ public struct MusicHomeView: View {
                 .padding(.horizontal, Space.s4)
                 .padding(.vertical, Space.s3)
             }
-            .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
+            .background(theme.surface.color, in: .rect(cornerRadius: Radius.md))
+            .clipShape(.rect(cornerRadius: Radius.md))
             .padding(.horizontal, Space.s4)
             .padding(.bottom, Space.s2)
         }
         .buttonStyle(.plain)
+        .task(id: model.player.artworkData) {
+            miniArtwork = model.player.artworkData.flatMap { data in
+                guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+                let options: [CFString: Any] = [
+                    kCGImageSourceCreateThumbnailFromImageAlways: true,
+                    kCGImageSourceCreateThumbnailWithTransform: true,
+                    kCGImageSourceThumbnailMaxPixelSize: 120
+                ]
+                return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+            }
+        }
     }
 }
 

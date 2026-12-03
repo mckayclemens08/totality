@@ -7,6 +7,7 @@ import TotalityUI
 /// way the library opens them, so the server sees nothing it wouldn't see when Photos opens. Recently
 /// Deleted never shows here.
 public struct PhotosHomeTile: View {
+    @State private var previewTakingLonger = false
     private let model: PhotosModel
     private let size: TileSize
     private let onOpen: @MainActor () -> Void
@@ -23,15 +24,38 @@ public struct PhotosHomeTile: View {
             switch model.phase {
             case .ready:
                 let newest = model.newest(4)
-                if newest.isEmpty { front } else { wall(newest) }
+                if !newest.isEmpty {
+                    wall(newest)
+                } else if model.isOffline {
+                    status(title: "Photos unavailable offline", loading: false)
+                } else {
+                    front
+                }
             case .loading:
-                status(title: "Opening your photos")
+                let newest = model.newest(4)
+                if newest.isEmpty {
+                    status(
+                        title: previewTakingLonger ? "Photos are taking longer" : "Opening your photos",
+                        loading: !previewTakingLonger
+                    )
+                } else {
+                    wall(newest)
+                }
             case .unavailable:
                 // Opening Photos says why, as the home page's other modules do.
                 TileQuiet("Photos", line: "Open to see your photos").tilePadding()
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .task(id: ObjectIdentifier(model)) { await model.loadHomePreview() }
+        .task(id: ObjectIdentifier(model)) {
+            previewTakingLonger = false
+            guard model.phase == .loading else { return }
+            do { try await Task.sleep(for: .seconds(4)) } catch { return }
+            if !Task.isCancelled, model.phase == .loading {
+                previewTakingLonger = true
+            }
+        }
     }
 
     @ViewBuilder private func wall(_ items: [PhotoItem]) -> some View {
@@ -96,11 +120,10 @@ public struct PhotosHomeTile: View {
 
     /// While the library opens, the tile says so. No photo shows until the library is ready, so nothing
     /// of another account's can linger here.
-    private func status(title: String) -> some View {
+    private func status(title: String, loading: Bool) -> some View {
         let theme = Theme.current
         return VStack(spacing: Space.s2) {
-            ProgressView()
-                .accessibilityHidden(true)
+            if loading { ProgressView().accessibilityHidden(true) }
             Text(title)
                 .font(Typeface.callout)
                 .foregroundStyle(theme.textSecondary.color)

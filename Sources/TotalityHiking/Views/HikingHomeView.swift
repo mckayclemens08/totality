@@ -7,6 +7,7 @@ import TotalityUI
 public struct HikingHomeView: View {
     @Bindable private var model: HikingModel
     private let onClose: (() -> Void)?
+    @State private var nearbyTakingLonger = false
     @State private var section = Section.nearby
     @State private var openTrail: TrailChoice?
     @State private var openHike: Hike?
@@ -199,7 +200,13 @@ public struct HikingHomeView: View {
                             }
                     }
                     switch section {
-                    case .nearby: nearby
+                    case .nearby:
+                        nearby.task(id: model.nearbyState) {
+                            nearbyTakingLonger = false
+                            guard model.nearbyState == .loading else { return }
+                            do { try await Task.sleep(for: .seconds(4)) } catch { return }
+                            if model.nearbyState == .loading, !Task.isCancelled { nearbyTakingLonger = true }
+                        }
                     case .saved: savedList
                     case .hikes: hikeList
                     }
@@ -235,22 +242,45 @@ public struct HikingHomeView: View {
     private var nearby: some View {
         let theme = Theme.current
         switch model.nearbyState {
-        case .idle, .loading where model.nearby.isEmpty:
-            loadingCards
-        case .noLocation:
+        case .idle where model.nearby.isEmpty, .loading where model.nearby.isEmpty:
+            if nearbyTakingLonger {
+                HikingMessage(systemImage: "map", title: "Nearby is taking longer",
+                              detail: "You can open Saved or Hikes while the search continues.")
+            } else {
+                loadingCards
+            }
+        case .noLocation where model.nearby.isEmpty:
             HikingMessage(
                 systemImage: "location.slash", title: "Location is off for Totality",
                 detail: "Turn it on in Settings › Privacy › Location Services to see trails nearby and record hikes. Your saved trails still open."
             )
+        case .locationUnavailable where model.nearby.isEmpty:
+            HikingMessage(systemImage: "location.slash", title: "Couldn't find your location",
+                          detail: "Try again somewhere with a clearer view of the sky. Your saved trails and hikes still open.")
+            HeaderPill("Try again", systemImage: "arrow.clockwise") { Task { await model.pull() } }
         case .offline where model.nearby.isEmpty:
             HikingMessage(systemImage: "wifi.slash", title: "You're offline", detail: "Trails nearby need a connection. Your saved trails and hikes still open, and recording works with no signal.")
         case .failed where model.nearby.isEmpty:
-            HikingMessage(systemImage: "exclamationmark.arrow.triangle.2.circlepath", title: "Trails couldn't load", detail: "OpenStreetMap's free servers are busy or didn't answer. Pull down to try again.")
+            HikingMessage(systemImage: "exclamationmark.arrow.triangle.2.circlepath", title: "Trails couldn't load", detail: "The trail service is busy or didn’t answer.")
+            HeaderPill("Try again", systemImage: "arrow.clockwise") { Task { await model.pull() } }
         default:
+            if model.nearbyState == .noLocation {
+                Label("Location is off. Showing the last trail list.", systemImage: "location.slash")
+                    .font(Typeface.caption)
+                    .foregroundStyle(theme.textSecondary.color)
+            }
+            if model.nearbyState == .locationUnavailable {
+                Label("Couldn't find your location. This is the last list.", systemImage: "location.slash")
+                    .font(Typeface.caption)
+                    .foregroundStyle(theme.textSecondary.color)
+            }
             if model.nearbyState == .offline || model.nearbyState == .failed {
                 Label(model.nearbyState == .offline ? "You're offline. This is the last list." : "Couldn't refresh. This is the last list.", systemImage: "wifi.slash")
                     .font(Typeface.caption)
                     .foregroundStyle(theme.textSecondary.color)
+            }
+            if model.nearbyState == .locationUnavailable || model.nearbyState == .failed {
+                HeaderPill("Try again", systemImage: "arrow.clockwise") { Task { await model.pull() } }
             }
             if model.nearby.isEmpty {
                 HikingMessage(systemImage: "map", title: "No named trails nearby", detail: "OpenStreetMap has no named hiking trails within this distance.")
@@ -280,7 +310,7 @@ public struct HikingHomeView: View {
                 HStack(spacing: Space.s3) {
                     Text(units.distance(trail.metres)).foregroundStyle(theme.textPrimary.color)
                     if let climb = model.trail(trail.id)?.climb { Text(units.climb(climb)) }
-                    if let here = model.here { Text("\(units.distance(trail.distance(from: here))) away") }
+                    if model.nearbyState == .ready, let here = model.here { Text("\(units.distance(trail.distance(from: here))) away") }
                     if let group = model.group(named: model.trail(trail.id)?.groupID) { Text(group.name) }
                     if model.isSaved(trail) { Label("Saved", systemImage: "arrow.down.circle.fill").labelStyle(.titleAndIcon) }
                 }

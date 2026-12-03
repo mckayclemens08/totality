@@ -12,26 +12,93 @@ public struct SpotifyPlaybackRequest: Identifiable, Sendable {
     let title: String
     let subtitle: String
     let source: Source
+
+    var artwork: URL? {
+        guard case .playlist(let playlist) = source else { return nil }
+        return playlist.artwork
+    }
+
+    var spotifyURL: URL? {
+        let components: [String]
+        switch source {
+        case .tracks(let uris):
+            guard let uri = uris.first else { return nil }
+            components = uri.split(separator: ":").map(String.init)
+        case .playlist(let playlist):
+            components = ["spotify", "playlist", playlist.id]
+        }
+        guard components.count == 3, components[0] == "spotify",
+              ["track", "playlist"].contains(components[1]),
+              components[2].wholeMatch(of: /[A-Za-z0-9]+/) != nil else { return nil }
+        return URL(string: "https://open.spotify.com/\(components[1])/\(components[2])")
+    }
 }
 
 struct SpotifyPlaybackSheet: View {
     let playback: SpotifyPlaybackRequest
     let providers: MusicProviderManager
+    let updatePlaying: (Bool) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var problem: String?
 
     var body: some View {
+        let theme = Theme.current
         NavigationStack {
-            VStack(alignment: .leading, spacing: 16) {
-                Text(playback.title).font(Typeface.title)
-                Text(playback.subtitle).foregroundStyle(.secondary)
-                if let problem {
-                    Text(problem).foregroundStyle(.secondary)
+            ScrollView {
+                VStack(spacing: 18) {
+                    AsyncImage(url: playback.artwork) { phase in
+                        if let image = phase.image {
+                            image.resizable().scaledToFill()
+                        } else {
+                            Image(systemName: "waveform")
+                                .font(.system(size: 36, weight: .medium))
+                                .foregroundStyle(theme.accent.color)
+                        }
+                    }
+                    .frame(width: 92, height: 92)
+                    .background(theme.highlight.color)
+                    .clipShape(.rect(cornerRadius: 24))
+                    .accessibilityHidden(true)
+
+                    VStack(spacing: 5) {
+                        Text(playback.title).font(.title2.weight(.semibold))
+                        if !playback.subtitle.isEmpty && playback.subtitle.caseInsensitiveCompare("Spotify") != .orderedSame {
+                            Text(playback.subtitle).font(Typeface.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    .multilineTextAlignment(.center)
+
+                    SpotifyPlaybackWebView(playback: playback, providers: providers, updatePlaying: updatePlaying) { problem = $0 }
+                        .frame(height: 156)
+                        .background(theme.surface.color, in: .rect(cornerRadius: 24))
+                        .clipShape(.rect(cornerRadius: 24))
+
+                    if let problem {
+                        VStack(spacing: 10) {
+                            Text(problem)
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                                .multilineTextAlignment(.center)
+                            if let url = playback.spotifyURL {
+                                Link(destination: url) {
+                                    Label("Open in Spotify", systemImage: "arrow.up.right")
+                                }
+                                .buttonStyle(.bordered)
+                            }
+                        }
+                    }
                 }
-                SpotifyPlaybackWebView(playback: playback, providers: providers) { problem = $0 }
+                .frame(maxWidth: 420)
+                .padding(24)
+                .frame(maxWidth: .infinity)
             }
-            .padding()
+            .background(theme.bg.color)
+            .foregroundStyle(theme.textPrimary.color)
+            .tint(theme.accent.color)
             .navigationTitle("Spotify")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } }
             }
@@ -43,15 +110,17 @@ struct SpotifyPlaybackSheet: View {
 private final class SpotifyPlaybackBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
     let playback: SpotifyPlaybackRequest
     let providers: MusicProviderManager
+    let updatePlaying: (Bool) -> Void
     let updateProblem: (String?) -> Void
     weak var webView: WKWebView?
     private var start: Task<Void, Never>?
     private var tokenRequest: Task<Void, Never>?
     private var disposed = false
 
-    init(playback: SpotifyPlaybackRequest, providers: MusicProviderManager, updateProblem: @escaping (String?) -> Void) {
+    init(playback: SpotifyPlaybackRequest, providers: MusicProviderManager, updatePlaying: @escaping (Bool) -> Void, updateProblem: @escaping (String?) -> Void) {
         self.playback = playback
         self.providers = providers
+        self.updatePlaying = updatePlaying
         self.updateProblem = updateProblem
     }
 
@@ -63,6 +132,12 @@ private final class SpotifyPlaybackBridge: NSObject, WKScriptMessageHandler, WKN
         #endif
         configuration.userContentController.add(self, name: "spotifyPlayer")
         let view = WKWebView(frame: .zero, configuration: configuration)
+        #if os(iOS)
+        view.isOpaque = false
+        view.backgroundColor = .clear
+        view.scrollView.backgroundColor = .clear
+        #endif
+        view.underPageBackgroundColor = .clear
         view.navigationDelegate = self
         webView = view
         view.loadHTMLString(Self.page, baseURL: Self.origin)
@@ -108,17 +183,25 @@ private final class SpotifyPlaybackBridge: NSObject, WKScriptMessageHandler, WKN
             guard start == nil, let device = body["device"], !device.isEmpty, device.count <= 128 else { return }
             start = Task {
                 defer { start = nil }
+                updateProblem(nil)
                 do {
                     switch playback.source {
                     case .tracks(let uris): try await providers.startSpotifyPlayback(uris: uris, deviceID: device)
                     case .playlist(let playlist): try await providers.startSpotifyPlayback(playlist: playlist, deviceID: device)
                     }
                     try Task.checkCancellation()
-                    updateProblem(nil)
+                    webView?.evaluateJavaScript("finishStart(true)", completionHandler: nil)
                 } catch {
-                    if !disposed { updateProblem(error.localizedDescription) }
+                    if !disposed {
+                        webView?.evaluateJavaScript("finishStart(false)", completionHandler: nil)
+                        updateProblem(error.localizedDescription)
+                    }
                 }
             }
+        case "start_timeout": updateProblem("Spotify didn’t confirm playback. Try again or open the selection in Spotify.")
+        case "disconnected": updateProblem("Spotify disconnected this playback device.")
+        case "playing": updatePlaying(body["value"] == "true")
+        case "clear": updateProblem(nil)
         case "premium": updateProblem("Spotify Premium is required for in-app playback.")
         case "authentication": updateProblem("Reconnect Spotify in Music settings and allow in-app playback.")
         case "unsupported": updateProblem("Spotify couldn’t initialize playback in this iOS web view.")
@@ -128,26 +211,42 @@ private final class SpotifyPlaybackBridge: NSObject, WKScriptMessageHandler, WKN
     }
 
     private static let origin = URL(string: "https://app.usetotality.com/")!
-    private static let page = """
+    private static var page: String {
+        let theme = Theme.current
+        func css(_ color: ColorToken) -> String { String(format: "#%06X", color.hex) }
+        return """
     <!doctype html><html lang="en"><meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' https://sdk.scdn.co; style-src 'unsafe-inline'; connect-src https://*.spotify.com https://*.scdn.co wss://*.spotify.com; frame-src https://sdk.scdn.co https://*.spotify.com; media-src https: blob:; worker-src blob:;">
     <style>
-    :root { color-scheme: light dark; font: 17px -apple-system, system-ui; }
-    body { margin: 12px 0; }
-    button { padding: 12px 18px; border-radius: 12px; border: 1px solid GrayText; font: inherit; }
-    main { display: grid; gap: 14px; }
-    #controls { display: flex; flex-wrap: wrap; gap: 8px; }
-    #seek { width: 95%; }
+    :root { color-scheme: light dark; font: 14px -apple-system, system-ui; }
+    body { margin: 0; background: transparent; color: \(css(theme.textPrimary)); }
+    main { display: grid; justify-items: center; gap: 8px; padding: 14px 16px; }
+    #status { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    #controls { display: flex; align-items: center; justify-content: center; gap: 18px; }
+    button { width: 44px; height: 44px; border: 0; border-radius: 50%;
+        background: transparent; color: \(css(theme.textPrimary)); display: grid; place-items: center; }
+    button:disabled { opacity: 0.32; }
+    button svg { width: 22px; height: 22px; fill: currentColor; }
+    #play { width: 52px; height: 52px; background: \(css(theme.accent)); color: \(css(theme.accentOn)); }
+    #seek { width: 100%; margin: 0; height: 24px; accent-color: \(css(theme.accent)); }
+    [hidden] { display: none !important; }
     </style>
     <main>
       <output id="status" role="status">Connecting to Spotify…</output>
       <div id="controls">
-        <button id="previous" type="button" disabled>Previous</button>
-        <button id="play" type="button" disabled>Play</button>
-        <button id="next" type="button" disabled>Next</button>
+        <button id="previous" type="button" aria-label="Previous track" disabled>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5h2v14H5zm14 0v14L8 12z"/></svg>
+        </button>
+        <button id="play" type="button" aria-label="Play" disabled>
+          <svg id="play-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4l14 8-14 8z"/></svg>
+          <svg id="pause-icon" viewBox="0 0 24 24" aria-hidden="true" hidden><path d="M6 4h4v16H6zm8 0h4v16h-4z"/></svg>
+        </button>
+        <button id="next" type="button" aria-label="Next track" disabled>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17 5h2v14h-2zM5 5l11 7-11 7z"/></svg>
+        </button>
       </div>
-      <input id="seek" type="range" aria-label="Playback position" min="0" max="1" value="0" disabled>
+      <input id="seek" type="range" aria-label="Playback position" min="0" max="1" value="0" disabled hidden>
     </main>
     <script>
       const notify = (event, extra = {}) => window.webkit.messageHandlers.spotifyPlayer.postMessage({event, ...extra});
@@ -156,7 +255,7 @@ private final class SpotifyPlaybackBridge: NSObject, WKScriptMessageHandler, WKN
       const previous = document.getElementById('previous');
       const next = document.getElementById('next');
       const seek = document.getElementById('seek');
-      let player, device, state, tokenCallbacks = [];
+      let player, device, state, startTimer, tokenCallbacks = [];
       function supplyToken(token) {
         const callbacks = tokenCallbacks;
         tokenCallbacks = [];
@@ -172,14 +271,16 @@ private final class SpotifyPlaybackBridge: NSObject, WKScriptMessageHandler, WKN
         });
         player.addListener('ready', ({device_id}) => {
           device = device_id;
-          status.value = 'Ready to play in Totality';
+          status.value = 'Ready to play';
           play.disabled = false;
         });
         player.addListener('not_ready', () => {
           device = null;
-          state = null;
+          updateState(null);
           play.disabled = true;
+          clearTimeout(startTimer);
           status.value = 'Spotify player disconnected';
+          notify('disconnected');
         });
         player.addListener('player_state_changed', updateState);
         player.addListener('initialization_error', () => notify('unsupported'));
@@ -191,44 +292,87 @@ private final class SpotifyPlaybackBridge: NSObject, WKScriptMessageHandler, WKN
       };
       function updateState(value) {
         state = value;
-        play.textContent = value && !value.paused ? 'Pause' : 'Play';
+        const playing = Boolean(value && !value.paused);
+        notify('playing', {value: String(playing)});
+        if (playing) notify('clear');
+        play.setAttribute('aria-label', playing ? 'Pause' : 'Play');
+        document.getElementById('play-icon').toggleAttribute('hidden', playing);
+        document.getElementById('pause-icon').toggleAttribute('hidden', !playing);
+        seek.hidden = !value;
         previous.disabled = !value || value.disallows?.skipping_prev === true;
         next.disabled = !value || value.disallows?.skipping_next === true;
         seek.disabled = !value || value.disallows?.seeking === true;
         if (!value) return;
+        clearTimeout(startTimer);
+        play.disabled = !device;
         status.value = value.track_window.current_track.name;
         seek.max = value.duration || 1;
         if (document.activeElement !== seek) seek.value = value.position;
       }
+      function finishStart(accepted) {
+        clearTimeout(startTimer);
+        play.disabled = !device || (accepted && !state);
+        if (state || !device) return;
+        status.value = accepted ? 'Starting playback…' : 'Playback could not start';
+        if (accepted) {
+          startTimer = setTimeout(() => {
+            if (state || !device) return;
+            play.disabled = false;
+            status.value = 'Waiting for Spotify timed out';
+            notify('start_timeout');
+          }, 8000);
+        }
+      }
       play.onclick = async () => {
         try {
           await player.activateElement();
-          if (state) await player.togglePlay();
-          else if (device) notify('play', {device});
+          if (state) {
+            notify('clear');
+            await player.togglePlay();
+          }
+          else if (device) {
+            play.disabled = true;
+            status.value = 'Starting playback…';
+            notify('play', {device});
+          }
         } catch { notify('playback'); }
       };
       previous.onclick = () => player.previousTrack().catch(() => notify('playback'));
       next.onclick = () => player.nextTrack().catch(() => notify('playback'));
       seek.onchange = () => player.seek(Number(seek.value)).catch(() => notify('playback'));
-      setInterval(() => {
-        if (state && !state.paused && document.activeElement !== seek) {
-          seek.value = Math.min(Number(seek.value) + 1000, Number(seek.max));
+      let readingPosition = false;
+      setInterval(async () => {
+        const current = state;
+        if (!current || current.paused || readingPosition || document.activeElement === seek) return;
+        readingPosition = true;
+        try {
+          const reported = await player.getCurrentState();
+          if (state === current && reported && document.activeElement !== seek &&
+              reported.track_window.current_track.uri === current.track_window.current_track.uri) {
+            seek.value = reported.position;
+          }
+        } catch {
+          // Keep the last confirmed position until the player can report again.
+        } finally {
+          readingPosition = false;
         }
       }, 1000);
     </script>
     <script src="https://sdk.scdn.co/spotify-player.js" onerror="notify('unsupported')"></script>
     </html>
     """
+    }
 }
 
 #if os(iOS)
 private struct SpotifyPlaybackWebView: UIViewRepresentable {
     let playback: SpotifyPlaybackRequest
     let providers: MusicProviderManager
+    let updatePlaying: (Bool) -> Void
     let updateProblem: (String?) -> Void
 
     func makeCoordinator() -> SpotifyPlaybackBridge {
-        SpotifyPlaybackBridge(playback: playback, providers: providers, updateProblem: updateProblem)
+        SpotifyPlaybackBridge(playback: playback, providers: providers, updatePlaying: updatePlaying, updateProblem: updateProblem)
     }
 
     func makeUIView(context: Context) -> WKWebView { context.coordinator.makeView() }
@@ -239,10 +383,11 @@ private struct SpotifyPlaybackWebView: UIViewRepresentable {
 private struct SpotifyPlaybackWebView: NSViewRepresentable {
     let playback: SpotifyPlaybackRequest
     let providers: MusicProviderManager
+    let updatePlaying: (Bool) -> Void
     let updateProblem: (String?) -> Void
 
     func makeCoordinator() -> SpotifyPlaybackBridge {
-        SpotifyPlaybackBridge(playback: playback, providers: providers, updateProblem: updateProblem)
+        SpotifyPlaybackBridge(playback: playback, providers: providers, updatePlaying: updatePlaying, updateProblem: updateProblem)
     }
 
     func makeNSView(context: Context) -> WKWebView { context.coordinator.makeView() }

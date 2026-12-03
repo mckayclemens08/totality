@@ -13,6 +13,7 @@ public struct MessagesHomeTile: View {
     private let model: MessagesModel
     private let size: TileSize
     private let onOpen: @MainActor () -> Void
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     /// `onOpen` brings Messages up after a chat has been asked for.
     public init(model: MessagesModel, size: TileSize, onOpen: @escaping @MainActor () -> Void = {}) {
@@ -28,6 +29,8 @@ public struct MessagesHomeTile: View {
                     TileHeader("Messages", systemImage: "bubble.left")
                     MessagesTileEmpty(hasRequests: !model.requests.isEmpty)
                 }
+            } else if dynamicTypeSize.isAccessibilitySize, let chat = model.chats.first {
+                accessiblePreview(chat)
             } else {
                 switch size {
                 case .small: small
@@ -50,6 +53,32 @@ public struct MessagesHomeTile: View {
 
     private static func newLine(_ count: Int) -> String {
         count == 1 ? "1 new message" : "\(count) new messages"
+    }
+
+    private func accessiblePreview(_ chat: ChatSummary) -> some View {
+        let theme = Theme.current
+        let detail = line(for: chat)
+        let status = chat.unread > 0 ? Self.newLine(chat.unread) : "Open conversation"
+        return VStack(alignment: .leading, spacing: Metric.tileRowGap) {
+            TileHeader("Messages", systemImage: "bubble.left")
+            ViewThatFits(in: .vertical) {
+                VStack(alignment: .leading, spacing: Space.s1) {
+                    Text(chat.title)
+                        .font(Typeface.headline)
+                        .foregroundStyle(theme.textPrimary.color)
+                    Text(detail)
+                        .font(Typeface.tileDetail)
+                        .foregroundStyle(chat.unread > 0 ? theme.accent.color : theme.textSecondary.color)
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                Text(status)
+                    .font(Typeface.tileDetail)
+                    .foregroundStyle(chat.unread > 0 ? theme.accent.color : theme.textSecondary.color)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+            .tileLink(chat.unread > 0 ? "\(chat.title), \(status)" : label(chat)) { open(chat) }
+        }
     }
 
     // MARK: Small: faces and the newest
@@ -113,16 +142,21 @@ public struct MessagesHomeTile: View {
 
 private struct MessagesTileEmpty: View {
     let hasRequests: Bool
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         let theme = Theme.current
+        let title = hasRequests ? "Message request" : "No chats yet"
         VStack(alignment: .leading, spacing: Space.s1) {
-            Text(hasRequests ? "A message request is waiting" : "No conversations yet")
+            Text(title)
                 .font(Typeface.headline)
                 .foregroundStyle(theme.textPrimary.color)
-            Text(hasRequests ? "Open Messages to see who it's from." : "Start one with someone's username.")
-                .font(Typeface.tileDetail)
-                .foregroundStyle(theme.textSecondary.color)
+                .fixedSize(horizontal: false, vertical: true)
+            if !dynamicTypeSize.isAccessibilitySize {
+                Text(hasRequests ? "Open Messages to see who it's from." : "Start one with someone's username.")
+                    .font(Typeface.tileDetail)
+                    .foregroundStyle(theme.textSecondary.color)
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
     }

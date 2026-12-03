@@ -11,6 +11,7 @@ struct ListenBar: View {
     @AppStorage(ListenSkips.readHeadingsKey) private var readHeadings = false
     @State private var sleepTimer = ListenSleepTimer()
     @State private var showsVoices = false
+    @State private var showsSpeed = false
     @State private var didRestoreSpeed = false
 
     private let voiceStore = ListenVoiceStore.shared
@@ -20,7 +21,7 @@ struct ListenBar: View {
         // The canvas's player (2026-12-03): a thin progress line, then speed, back, a solid play button,
         // forward, and where it's up to. Everything else waits in More.
         VStack(alignment: .leading, spacing: Space.s2) {
-            if voiceStore.naturalFailureNotice != nil || (listen.current != nil && listen.status != nil) || listen.current == nil,
+            if listen.isPreparing || voiceStore.naturalFailureNotice != nil || (listen.current != nil && listen.status != nil) || listen.current == nil,
                let status = Self.status(listen) {
                 HStack(spacing: Space.s2) {
                     if listen.current == nil { ProgressView().controlSize(.mini) }
@@ -45,21 +46,29 @@ struct ListenBar: View {
             ListenProgress(value: listen.progress)
 
             HStack(spacing: 0) {
-                speedMenu
+                speedButton
                 Spacer(minLength: Space.s2)
                 compactControl("gobackward", label: "Previous sentence") { listen.skip(by: -1) }
-                Button {
-                    listen.togglePause()
-                } label: {
-                    Image(systemName: listen.isPaused ? "play.fill" : "pause.fill")
-                        .font(Typeface.headline)
-                        .foregroundStyle(theme.accentOn.color)
-                        .frame(width: Space.s7, height: Space.s7)
-                        .background(theme.accent.color, in: Circle())
-                        .contentShape(Circle())
+                Group {
+                    if listen.isPreparing {
+                        ProgressView()
+                            .frame(width: Space.s7, height: Space.s7)
+                            .accessibilityLabel("Preparing playback")
+                    } else {
+                        Button {
+                            listen.togglePause()
+                        } label: {
+                            Image(systemName: listen.isPaused ? "play.fill" : "pause.fill")
+                                .font(Typeface.headline)
+                                .foregroundStyle(theme.accentOn.color)
+                                .frame(width: Space.s7, height: Space.s7)
+                                .background(theme.accent.color, in: Circle())
+                                .contentShape(Circle())
+                        }
+                        .buttonStyle(SoftPress())
+                        .accessibilityLabel(listen.isPaused ? "Play" : "Pause")
+                    }
                 }
-                .buttonStyle(SoftPress())
-                .accessibilityLabel(listen.isPaused ? "Play" : "Pause")
                 .padding(.horizontal, Space.s3)
                 compactControl("goforward", label: "Next sentence") { listen.skip(by: 1) }
                 Spacer(minLength: Space.s2)
@@ -103,6 +112,9 @@ struct ListenBar: View {
         .sheet(isPresented: $showsVoices) {
             VoicePickerSheet(listen: listen, store: voiceStore)
         }
+        .sheet(isPresented: $showsSpeed) {
+            speedSheet
+        }
     }
 
     private func compactControl(_ systemImage: String, label: String, action: @escaping () -> Void) -> some View {
@@ -121,6 +133,10 @@ struct ListenBar: View {
         Menu {
             Toggle("Read along", systemImage: "text.line.first.and.arrowtriangle.forward", isOn: $readAlong)
             Button("Voice", systemImage: "waveform") { showsVoices = true }
+            Toggle("Read headings", systemImage: "textformat.size", isOn: Binding(
+                get: { readHeadings },
+                set: { readHeadings = $0; onReadHeadings() }
+            ))
             Menu("Sleep timer", systemImage: sleepTimer.isActive ? "moon.fill" : "moon") {
                 ForEach(ListenSleepTimer.timedMinutes, id: \.self) { minutes in
                     Button("\(minutes) minutes") { sleepTimer.start(.minutes(minutes), listen: listen) }
@@ -140,7 +156,7 @@ struct ListenBar: View {
                     Button("Next chapter", systemImage: "forward.end.fill") { listen.skipChapter(by: 1) }
                 }
             }
-            Button("Stop listening", systemImage: "xmark", role: .destructive) {
+            Button(listen.isPreparing ? "Cancel preparation" : "Stop listening", systemImage: "xmark", role: .destructive) {
                 sleepTimer.cancel()
                 listen.stop()
             }
@@ -154,25 +170,8 @@ struct ListenBar: View {
         .accessibilityLabel("More listening options")
     }
 
-    private var speedMenu: some View {
-        Menu {
-            Section("Speed") {
-                ForEach(ListenPreferences.availableSpeeds, id: \.self) { speed in
-                    Button {
-                        ListenPreferences.saveSpeed(speed)
-                        listen.setSpeed(speed)
-                    } label: {
-                        if abs(listen.speed - speed) < 0.001 {
-                            Label(Self.label(forSpeed: speed), systemImage: "checkmark")
-                        } else {
-                            Text(Self.label(forSpeed: speed))
-                        }
-                    }
-                }
-            }
-            // Off, chapter and section titles are left out, with a short pause in their place.
-            Toggle("Read headings", isOn: $readHeadings)
-        } label: {
+    private var speedButton: some View {
+        Button { showsSpeed = true } label: {
             Text(Self.label(forSpeed: listen.speed))
                 .font(Typeface.caption.weight(.medium))
                 .monospacedDigit()
@@ -182,10 +181,77 @@ struct ListenBar: View {
                 .frame(minHeight: Space.s7)
                 .contentShape(Rectangle())
         }
-        .menuStyle(.button)
         .buttonStyle(.plain)
-        .accessibilityLabel("Speed and headings")
-        .onChange(of: readHeadings) { onReadHeadings() }
+        .accessibilityLabel("Playback speed")
+        .accessibilityValue(Self.label(forSpeed: listen.speed))
+    }
+
+    private var speedSheet: some View {
+        let theme = Theme.current
+        return VStack(spacing: Space.s2) {
+            HStack {
+                Text("Playback speed")
+                    .font(Typeface.headline)
+                    .accessibilityAddTraits(.isHeader)
+                Spacer()
+                Button("Done") { showsSpeed = false }
+                    .foregroundStyle(theme.accent.color)
+                    .modifier(TapTarget())
+            }
+            ScrollView {
+                VStack(spacing: 0) {
+                    ForEach(ListenPreferences.availableSpeeds, id: \.self) { speed in
+                        let selected = abs(listen.speed - speed) < 0.001
+                        Button {
+                            ListenPreferences.saveSpeed(speed)
+                            listen.setSpeed(speed)
+                            showsSpeed = false
+                        } label: {
+                            HStack {
+                                Text(Self.label(forSpeed: speed)).monospacedDigit()
+                                Spacer()
+                                if selected {
+                                    Image(systemName: "checkmark")
+                                        .foregroundStyle(theme.accent.color)
+                                        .accessibilityHidden(true)
+                                }
+                            }
+                            .font(Typeface.body)
+                            .frame(minHeight: Metric.headerButton)
+                            .padding(.horizontal, Space.s3)
+                            .background(selected ? theme.highlight.color : Color.clear, in: RoundedRectangle(cornerRadius: Radius.sm))
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityAddTraits(selected ? [.isSelected] : [])
+                    }
+                }
+            }
+        }
+        .foregroundStyle(theme.textPrimary.color)
+        .padding(Space.s4)
+        .background(Backdrop())
+        #if os(iOS)
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+        #else
+        .frame(minWidth: 320, idealHeight: 390)
+        #endif
+    }
+
+    private var headingsButton: some View {
+        Button {
+            readHeadings.toggle()
+            onReadHeadings()
+        } label: {
+            Image(systemName: "textformat.size")
+                .foregroundStyle(readHeadings ? Theme.current.accent.color : Theme.current.textPrimary.color)
+                .modifier(TapTarget())
+                .selectionWash(readHeadings, in: RoundedRectangle(cornerRadius: Radius.sm))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Read headings")
+        .accessibilityValue(readHeadings ? "On" : "Off")
     }
 
     /// The voice's own word comes first. Before there's a track, the bar says what it's waiting for.

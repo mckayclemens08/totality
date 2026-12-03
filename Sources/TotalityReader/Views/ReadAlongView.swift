@@ -106,7 +106,7 @@ struct ReadAlongView: View {
                 if let sentence = ReadAlongLink.sentence(in: url) { go(to: sentence, on: page) }
                 return .handled
             })
-            .overlay(alignment: .bottom) {
+            .safeAreaInset(edge: .bottom, spacing: 0) {
                 if highlight != nil, !isFollowing {
                     BackToReading { isFollowing = true }
                 }
@@ -199,7 +199,7 @@ struct BackToReading: View {
                 .foregroundStyle(Theme.current.textPrimary.color)
                 .padding(.horizontal, Space.s4)
                 .padding(.vertical, Space.s3)
-                .neumorphic(.raised, in: Capsule())
+                .background(Theme.current.surface.color, in: Capsule())
         }
         .buttonStyle(.plain)
         .padding(.bottom, Space.s3)

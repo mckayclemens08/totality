@@ -25,6 +25,9 @@ test('a Social background follows ownership, publication, and two-way block rule
     assert.equal(await swap(maren, null, null), false)
     assert.deepEqual(await read(tobias), [{ name: key }])
     assert.deepEqual(await read(null), [])
+    assert.deepEqual(await read(tobias, 'object.get_authenticated_info'), [{ name: key }])
+    assert.deepEqual(await read(null, 'object.get_authenticated_info'), [])
+    assert.deepEqual(await read(tobias, 'object.list'), [])
     assert.deepEqual(await read(tobias, 'object.sign'), [])
     await as(db, maren, q => q(
       "select public.block_contact($1)", [tobias.id]))
