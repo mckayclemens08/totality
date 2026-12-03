@@ -20,20 +20,19 @@ private struct EdgeSwipeBack: ViewModifier {
 
     func body(content: Content) -> some View {
         #if os(iOS)
-        if let action {
-            // The page doesn't follow the finger: home isn't drawn underneath, so it would uncover a blank.
-            content
-                .overlay(alignment: .leading) {
-                    // A thin strip on the edge, so a swipe there never reaches rows or their swipe actions.
-                    Color.clear
-                        .frame(width: Self.edge)
-                        .contentShape(Rectangle())
-                        .gesture(swipe(then: action))
-                        .accessibilityHidden(true)
-                }
-        } else {
-            content
-        }
+        // One structure whether or not there's an action. Switching between two branches would rebuild
+        // `content` from scratch, and a view that hosts a shared UIKit view (the Web page) would lose it.
+        // The page doesn't follow the finger: home isn't drawn underneath, so it would uncover a blank.
+        content
+            .overlay(alignment: .leading) {
+                // A thin strip on the edge, so a swipe there never reaches rows or their swipe actions.
+                Color.clear
+                    .frame(width: action == nil ? 0 : Self.edge)
+                    .contentShape(Rectangle())
+                    .gesture(swipe(then: action ?? {}), including: action == nil ? .none : .all)
+                    .allowsHitTesting(action != nil)
+                    .accessibilityHidden(true)
+            }
         #else
         content
         #endif
