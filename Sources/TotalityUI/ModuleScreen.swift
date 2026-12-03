@@ -63,7 +63,7 @@ public struct GlassGroup<Content: View>: View {
     }
 
     public var body: some View {
-        VStack(spacing: 0) { content }
+        VStack(alignment: .leading, spacing: 0) { content }
             .padding(.horizontal, Space.s4)
             .padding(.vertical, Space.s2)
             .frame(maxWidth: .infinity, alignment: .leading)

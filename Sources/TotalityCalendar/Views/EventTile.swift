@@ -28,37 +28,35 @@ struct EventTile: View {
 
     var body: some View {
         let theme = Theme.current
-        // The time sits beside the card, and the card holds the event (redesign, 2026-11-17).
-        HStack(alignment: .top, spacing: Space.s3) {
-            Text(time)
-                .font(Typeface.caption)
-                .monospacedDigit()
-                .foregroundStyle(isNext ? theme.accent.color : theme.textSecondary.color)
-                // One line, wide enough for "11:50 AM"; a larger text size shrinks it rather than wrap.
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
-                .frame(width: Space.s8, alignment: .trailing)
-                .padding(.top, Space.s4)
-            VStack(alignment: .leading, spacing: Space.s1) {
+        // A row of the day's glass card, as on the canvas (2026-12-02): a dot, the event and its time,
+        // and Next on the one coming up.
+        HStack(spacing: Space.s3) {
+            Circle()
+                .fill(isNext ? theme.accent.color : theme.textSecondary.color)
+                .frame(width: Space.s2, height: Space.s2)
+            VStack(alignment: .leading, spacing: Space.s1 / 2) {
                 Text(entry.title)
-                    .font(Typeface.headline)
+                    .font(Typeface.tileRow.weight(.medium))
                     .foregroundStyle(theme.textPrimary.color)
                     .lineLimit(2)
-                if !caption.isEmpty {
-                    Text(caption)
-                        .font(Typeface.caption)
-                        .foregroundStyle(theme.textSecondary.color)
-                        .lineLimit(1)
-                }
-                if isNext {
-                    Text("Next")
-                        .font(Typeface.caption.weight(.semibold))
-                        .foregroundStyle(theme.accent.color)
-                        .padding(.top, Space.s1)
-                }
+                Text(caption.isEmpty ? time : "\(time) · \(caption)")
+                    .font(Typeface.caption)
+                    .monospacedDigit()
+                    .foregroundStyle(theme.textSecondary.color)
+                    .lineLimit(1)
             }
-            .itemCard()
+            Spacer(minLength: Space.s2)
+            if isNext {
+                Text("Next")
+                    .font(Typeface.micro)
+                    .foregroundStyle(theme.textPrimary.color)
+                    .padding(.horizontal, Space.s2 + Space.s1 / 2)
+                    .frame(height: Space.s5)
+                    .background(theme.textPrimary.color.opacity(Glass.chip), in: Capsule())
+            }
         }
+        .padding(.vertical, Space.s3)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .combine)
         .accessibilityValue(isNext ? "Next event" : "")
     }

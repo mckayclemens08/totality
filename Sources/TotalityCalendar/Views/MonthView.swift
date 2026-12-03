@@ -55,27 +55,34 @@ struct MonthView: View {
                 }
             }
         }
+        // The month sits in a glass card, as on the canvas.
+        .padding(Space.s3)
+        .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))
     }
 
     private var selectedDay: some View {
         let theme = Theme.current
         let entries = model.entries(on: model.selectedDay)
         let next = model.nextEntry?.id
-        return VStack(alignment: .leading, spacing: Space.s3) {
-            Text(model.heading(for: model.selectedDay))
-                .font(Typeface.callout)
+        // The chosen day's events in one glass card, under its name, as on the canvas.
+        return GlassGroup {
+            Text(model.heading(for: model.selectedDay).uppercased())
+                .font(Typeface.tileLabel)
+                .tracking(Typeface.tileLabelTracking)
                 .foregroundStyle(theme.textSecondary.color)
+                .padding(.top, Space.s2)
             if entries.isEmpty {
                 Text("Nothing on this day.")
-                    .font(Typeface.body)
+                    .font(Typeface.tileRow)
                     .foregroundStyle(theme.textSecondary.color)
+                    .padding(.vertical, Space.s3)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
             ForEach(entries) { entry in
                 EventTile(entry: entry, isNext: entry.id == next)
                     .tappable { onOpen(entry) }
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
