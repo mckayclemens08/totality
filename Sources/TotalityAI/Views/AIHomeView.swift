@@ -8,6 +8,7 @@ public struct AIHomeView: View {
     private let initialAbout: AIContextItem?
     private let onClose: (() -> Void)?
     private let autoSummarize: Bool
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     @State private var didSummarize = false
     @State private var conversation = UUID()
@@ -34,36 +35,43 @@ public struct AIHomeView: View {
     }
 
     public var body: some View {
-        let theme = Theme.current
         NavigationStack {
             VStack(spacing: 0) {
                 header
-                privacyBanner
+                if model.phase != .idle, model.phase != .loading {
+                    privacyBanner
+                }
                 ScrollView {
-                    VStack(alignment: .leading, spacing: Space.s4) {
-                        if let about = initialAbout {
-                            aboutChip(about)
-                            if visibleMessages.isEmpty {
-                                quickPromptsRow(for: about)
+                    VStack(alignment: .leading, spacing: Metric.tileGap) {
+                        if model.phase == .idle || model.phase == .loading {
+                            loadingCard
+                        } else {
+                            if let about = initialAbout {
+                                aboutChip(about)
+                                if visibleMessages.isEmpty {
+                                    quickPromptsRow(for: about)
+                                }
+                            } else if visibleMessages.isEmpty {
+                                if model.hasAnyGrant {
+                                    readyEmptyState
+                                } else {
+                                    emptyGrantState
+                                }
+                            }
+                            ForEach(visibleMessages) { message in
+                                messageRow(message)
+                            }
+                            if model.phase == .thinking {
+                                thinkingCard
+                            }
+                            if let missing = model.missingGrant {
+                                missingPermissionCard(for: missing)
+                            }
+                            if !model.localModelStatus.isReady {
+                                modelNoticeCard
                             }
                         }
-                        if visibleMessages.isEmpty, initialAbout == nil, !model.hasAnyGrant {
-                            emptyGrantState
-                        } else if visibleMessages.isEmpty, initialAbout == nil {
-                            readyEmptyState
-                        }
-                        ForEach(visibleMessages) { message in
-                            messageRow(message)
-                        }
-                        if model.phase == .thinking {
-                            thinkingCard
-                        }
-                        if let missing = model.missingGrant {
-                            missingPermissionCard(for: missing)
-                        }
-                        if !model.localModelStatus.isReady {
-                            modelNoticeCard
-                        }
+                        conversationTools
                     }
                     .padding(Space.s4)
                 }
@@ -96,41 +104,45 @@ public struct AIHomeView: View {
     }
 
     private var header: some View {
-        let theme = Theme.current
-        return HStack(spacing: Space.s2) {
-            if let onClose {
-                HeaderButton("Back", systemImage: "chevron.left", action: onClose)
-            }
-            Text("Ask Totality")
-                .font(Typeface.title)
-                .foregroundStyle(theme.textPrimary.color)
-                .lineLimit(1)
-                .minimumScaleFactor(0.75)
-                .allowsTightening(true)
-            Spacer(minLength: 0)
-            HeaderButton("Activity log", systemImage: "clock.arrow.circlepath") { showingActivity = true }
-            HeaderButton("Access", systemImage: "hand.raised") { showingAccess = true }
-            HeaderButton("Model and privacy", systemImage: "cpu") { showingModel = true }
+        ModuleHeader("Ask Totality", backTitle: "Back", onBack: onClose) {
+            HeaderButton("Access settings", systemImage: "lock") { showingAccess = true }
         }
         .padding(.horizontal, Space.s4)
         .padding(.top, Space.s3)
-        .padding(.bottom, Space.s2)
+        .padding(.bottom, Metric.tileGap)
     }
 
     private var privacyBanner: some View {
-        let theme = Theme.current
-        return HStack(spacing: Space.s2) {
-            Image(systemName: "lock.shield")
-                .foregroundStyle(theme.success.color)
-                .accessibilityHidden(true)
-            Text("On-device")
-                .accessibilityLabel("Runs on this device")
-                .font(Typeface.caption)
-                .foregroundStyle(theme.textSecondary.color)
-            Spacer(minLength: 0)
+        let modules = model.orderedGrants.filter(\.read).map(\.name).joined(separator: ", ")
+        let access = modules.isEmpty ? "No read access" : "Can read: \(modules)"
+        return GlassChip("\(access) · runs on this device", wraps: true)
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, Space.s4)
+    }
+
+    private var conversationTools: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: Space.s2) { toolButtons(expands: false) }
+            VStack(spacing: Space.s2) { toolButtons(expands: true) }
         }
-        .padding(.horizontal, Space.s4)
-        .padding(.bottom, Space.s2)
+    }
+
+    @ViewBuilder
+    private func toolButtons(expands: Bool) -> some View {
+        HeaderPill("Activity log", systemImage: "clock.arrow.circlepath", expands: expands) { showingActivity = true }
+        HeaderPill("Model and privacy", systemImage: "cpu", expands: expands) { showingModel = true }
+    }
+
+    private var loadingCard: some View {
+        HStack(spacing: Space.s2) {
+            ProgressView()
+                .tint(Theme.current.accent.color)
+                .accessibilityHidden(true)
+            Text("Loading your conversation…")
+                .font(Typeface.callout)
+                .foregroundStyle(Theme.current.textSecondary.color)
+        }
+        .itemCard()
     }
 
     private func aboutChip(_ item: AIContextItem) -> some View {
@@ -184,14 +196,14 @@ public struct AIHomeView: View {
                 .font(Typeface.title)
                 .foregroundStyle(theme.accent.color)
                 .accessibilityHidden(true)
-            Text("It can't see anything yet")
+            Text("No modules connected")
                 .font(Typeface.headline)
                 .foregroundStyle(theme.textPrimary.color)
-            Text("Choose which modules it may read, and which ones it may suggest changes in. Anything it wants to send, post or delete always asks you first.")
+            Text("Choose which modules Ask Totality can read and where it can suggest changes. Sending, posting, paying and deleting always require your approval.")
                 .font(Typeface.body)
                 .foregroundStyle(theme.textSecondary.color)
                 .fixedSize(horizontal: false, vertical: true)
-            HeaderPill("Choose what it can use", systemImage: "slider.horizontal.3", isProminent: true) {
+            HeaderPill("Choose what it can use", systemImage: "slider.horizontal.3", isProminent: true, expands: true) {
                 showingAccess = true
             }
         }
@@ -201,10 +213,10 @@ public struct AIHomeView: View {
     private var readyEmptyState: some View {
         let theme = Theme.current
         return VStack(alignment: .leading, spacing: Space.s2) {
-            Text("Ready on this iPhone")
+            Text("No messages yet")
                 .font(Typeface.headline)
                 .foregroundStyle(theme.textPrimary.color)
-            Text("Ask about your granted modules, summarize what you missed, or draft a reply or task for your OK.")
+            Text("Ask about the modules you've allowed, get a summary, or draft a reply or task for approval.")
                 .font(Typeface.body)
                 .foregroundStyle(theme.textSecondary.color)
                 .fixedSize(horizontal: false, vertical: true)
@@ -216,144 +228,163 @@ public struct AIHomeView: View {
     private func messageRow(_ message: AIMessage) -> some View {
         let theme = Theme.current
         if message.role == .user {
-            HStack {
-                Spacer(minLength: Space.s5)
-                VStack(alignment: .trailing, spacing: Space.s1) {
-                    if let about = message.aboutLabel {
-                        Text("About: \(about)")
-                            .font(Typeface.caption)
-                            .foregroundStyle(theme.textSecondary.color)
-                    }
-                    Text(message.text)
-                        .font(Typeface.body)
-                        .foregroundStyle(theme.textPrimary.color)
-                        .padding(.horizontal, Space.s4)
-                        .padding(.vertical, Space.s3)
-                        .background(theme.highlight.color, in: .rect(cornerRadius: Radius.md))
+            VStack(alignment: .trailing, spacing: Space.s1) {
+                if let about = message.aboutLabel {
+                    Text("About: \(about)")
+                        .font(Typeface.caption)
+                        .foregroundStyle(theme.textSecondary.color)
                 }
-            }
-        } else {
-            VStack(alignment: .leading, spacing: Space.s3) {
                 Text(message.text)
-                    .font(Typeface.body)
-                    .foregroundStyle(theme.textPrimary.color)
-                    .lineSpacing(Space.s1)
+                    .font(Typeface.tileRow)
+                    .foregroundStyle(theme.accentOn.color)
+                    .multilineTextAlignment(.leading)
                     .fixedSize(horizontal: false, vertical: true)
-                    .textSelection(.enabled)
-                if !message.sourcesRead.isEmpty {
-                    DisclosureGroup("Sources (\(message.sourcesRead.count))") {
-                        ForEach(message.sourcesRead) { usage in
-                            Text(usage.label).font(Typeface.caption)
-                        }
-                    }
-                    .font(Typeface.caption)
-                    .foregroundStyle(theme.textSecondary.color)
-                }
+                    .padding(.horizontal, Space.s4)
+                    .padding(.vertical, Space.s3)
+                    .background(theme.accent.color, in: UnevenRoundedRectangle(
+                        topLeadingRadius: Radius.card, bottomLeadingRadius: Radius.card,
+                        bottomTrailingRadius: Metric.tileBleed, topTrailingRadius: Radius.card
+                    ))
+            }
+            .frame(maxWidth: .infinity, alignment: .trailing)
+            .padding(.leading, dynamicTypeSize.isAccessibilitySize ? Space.s3 : Space.s8)
+        } else {
+            VStack(alignment: .leading, spacing: Metric.tileGap) {
+                replyCard(message)
                 if let proposal = message.proposal {
                     proposalCard(messageID: message.id, proposal: proposal)
                 }
             }
+            .padding(.trailing, dynamicTypeSize.isAccessibilitySize ? Space.s3 : Space.s6 + Space.s2)
         }
+    }
+
+    private func replyCard(_ message: AIMessage) -> some View {
+        let theme = Theme.current
+        return VStack(alignment: .leading, spacing: Space.s2) {
+            Text(message.text)
+                .font(Typeface.tileRow)
+                .foregroundStyle(theme.textPrimary.color)
+                .lineSpacing(Space.s1)
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+            if let source = message.sourcesRead.first {
+                let label = message.sourcesRead.count == 1 ? source.label : "Sources read (\(message.sourcesRead.count))"
+                DisclosureGroup {
+                    ForEach(message.sourcesRead) { usage in
+                        Text(usage.label)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                } label: {
+                    GlassChip(label, wraps: true)
+                }
+                .font(Typeface.caption)
+                .foregroundStyle(theme.textSecondary.color)
+                .tint(theme.textSecondary.color)
+            }
+        }
+        .padding(Metric.tileGap)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .neumorphic(.raised, in: UnevenRoundedRectangle(
+            topLeadingRadius: Radius.card, bottomLeadingRadius: Metric.tileBleed,
+            bottomTrailingRadius: Radius.card, topTrailingRadius: Radius.card
+        ))
     }
 
     private func proposalCard(messageID: UUID, proposal: AIProposedAction) -> some View {
         let theme = Theme.current
         let isEditing = editingProposalID == messageID
-        return VStack(alignment: .leading, spacing: Space.s3) {
-            HStack {
-                Text(proposal.title)
-                    .font(Typeface.headline)
-                    .foregroundStyle(theme.textPrimary.color)
-                Spacer(minLength: 0)
-                Text(statusBadge(proposal.status))
-                    .font(Typeface.caption.weight(.semibold))
-                    .foregroundStyle(statusColor(proposal.status, theme: theme))
-                    .padding(.horizontal, Space.s2)
-                    .padding(.vertical, Space.s1 / 2)
-                    .background(theme.highlight.color, in: Capsule())
-            }
-            if let recipient = proposal.recipientOrTarget {
-                Text("To \(recipient)" + (proposal.subtitle.map { " · \($0)" } ?? ""))
-                    .font(Typeface.caption)
-                    .foregroundStyle(theme.textSecondary.color)
+        let moduleName = model.grants[proposal.module]?.name ?? proposal.module.rawValue.capitalized
+        let label = Text("Proposed · \(moduleName)")
+            .font(Typeface.tileLabel)
+            .tracking(Typeface.tileLabelTracking)
+            .textCase(.uppercase)
+            .foregroundStyle(theme.textSecondary.color)
+        return VStack(alignment: .leading, spacing: Space.s2) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: Space.s2) {
+                    label.fixedSize(horizontal: true, vertical: false)
+                    Spacer(minLength: 0)
+                    GlassChip(statusBadge(proposal.status))
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+                VStack(alignment: .leading, spacing: Space.s1) {
+                    label
+                    GlassChip(statusBadge(proposal.status), wraps: true)
+                }
             }
             if isEditing {
                 TextEditor(text: $editedBody)
                     .font(Typeface.body)
-                    .frame(minHeight: 96)
-                    .padding(Space.s2)
-                    .background(theme.surface.color, in: RoundedRectangle(cornerRadius: Radius.sm, style: .continuous))
+                    .foregroundStyle(theme.textPrimary.color)
+                    .scrollContentBackground(.hidden)
+                    .frame(minHeight: Space.s8 + Space.s6)
+                    .raisedField(.block)
+                    .accessibilityLabel("Edit proposal")
             } else {
                 Text(proposal.body)
                     .font(Typeface.body)
                     .foregroundStyle(theme.textPrimary.color)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            if proposal.status == .pending {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: Space.s2) {
-                        HeaderPill(proposal.kind.requiresExplicitSendWarning ? "Approve and send" : "Approve", isProminent: true) {
-                            let overrideBody = isEditing ? editedBody : nil
-                            editingProposalID = nil
-                            Task { await model.approve(messageID: messageID, editedBody: overrideBody) }
-                        }
-                        HeaderPill(isEditing ? "Cancel edit" : "Edit") {
-                            if isEditing {
-                                editingProposalID = nil
-                            } else {
-                                editedBody = proposal.body
-                                editingProposalID = messageID
-                            }
-                        }
-                        Button("Not now") {
-                            editingProposalID = nil
-                            Task { await model.decline(messageID: messageID) }
-                        }
-                        .font(Typeface.callout)
-                        .foregroundStyle(theme.textSecondary.color)
+            HStack(spacing: Space.s2) {
+                VStack(alignment: .leading, spacing: Space.s1) {
+                    Text(proposal.title)
+                    if let recipient = proposal.recipientOrTarget {
+                        Text("To \(recipient)" + (proposal.subtitle.map { " · \($0)" } ?? ""))
+                    } else if let subtitle = proposal.subtitle {
+                        Text(subtitle)
                     }
-                    VStack(alignment: .leading, spacing: Space.s2) {
-                        HeaderPill(proposal.kind.requiresExplicitSendWarning ? "Approve and send" : "Approve", isProminent: true, expands: true) {
-                            let overrideBody = isEditing ? editedBody : nil
+                }
+                .font(Typeface.caption)
+                .foregroundStyle(theme.textSecondary.color)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                if proposal.status == .pending {
+                    Button {
+                        if isEditing {
                             editingProposalID = nil
-                            Task { await model.approve(messageID: messageID, editedBody: overrideBody) }
+                        } else {
+                            editedBody = proposal.body
+                            editingProposalID = messageID
                         }
-                        HStack(spacing: Space.s2) {
-                            HeaderPill(isEditing ? "Cancel edit" : "Edit") {
-                                if isEditing {
-                                    editingProposalID = nil
-                                } else {
-                                    editedBody = proposal.body
-                                    editingProposalID = messageID
-                                }
-                            }
-                            Button("Not now") {
-                                editingProposalID = nil
-                                Task { await model.decline(messageID: messageID) }
-                            }
+                    } label: {
+                        Text(isEditing ? "Cancel edit" : "Edit")
                             .font(Typeface.callout)
-                            .foregroundStyle(theme.textSecondary.color)
-                        }
+                            .foregroundStyle(theme.textPrimary.color)
+                            .frame(minWidth: Metric.headerButton, minHeight: Metric.headerButton)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(SoftPress())
+                }
+            }
+            if proposal.status == .pending {
+                let actions = dynamicTypeSize.isAccessibilitySize || proposal.kind.requiresExplicitSendWarning
+                    ? AnyLayout(VStackLayout(spacing: Space.s2))
+                    : AnyLayout(HStackLayout(spacing: Space.s2))
+                actions {
+                    HeaderPill(proposal.kind.requiresExplicitSendWarning ? "Approve and send" : "Approve", isProminent: true, expands: true) {
+                        let overrideBody = isEditing ? editedBody : nil
+                        editingProposalID = nil
+                        Task { await model.approve(messageID: messageID, editedBody: overrideBody) }
+                    }
+                    HeaderPill("Decline", expands: true) {
+                        editingProposalID = nil
+                        Task { await model.decline(messageID: messageID) }
                     }
                 }
             }
         }
-        .itemCard()
+        .padding(Metric.tileGap)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.tile))
     }
 
     private func statusBadge(_ status: AIProposedAction.Status) -> String {
         switch status {
-        case .pending: "Needs your OK"
+        case .pending: "Needs approval"
         case .approved: "Approved"
         case .declined: "Declined"
-        }
-    }
-
-    private func statusColor(_ status: AIProposedAction.Status, theme: Theme) -> Color {
-        switch status {
-        case .pending: theme.accent.color
-        case .approved: theme.success.color
-        case .declined: theme.textSecondary.color
         }
     }
 
@@ -361,7 +392,9 @@ public struct AIHomeView: View {
         let theme = Theme.current
         return HStack(spacing: Space.s3) {
             ProgressView()
-            Text("Thinking on this iPhone…")
+                .tint(theme.accent.color)
+                .accessibilityHidden(true)
+            Text("Thinking on this device…")
                 .font(Typeface.callout)
                 .foregroundStyle(theme.textSecondary.color)
             Spacer(minLength: 0)
@@ -474,18 +507,15 @@ public struct AIHomeView: View {
         let theme = Theme.current
         let canSend = !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && model.phase != .thinking
         return HStack(spacing: Space.s2) {
-            TextField("Ask a question", text: $prompt)
-                .font(Typeface.body)
+            TextField("Ask Totality", text: $prompt, prompt: placeholder("Ask anything"))
+                .font(Typeface.tileRow)
                 .foregroundStyle(theme.textPrimary.color)
-                .padding(.leading, Space.s4)
-                .frame(minHeight: 44)
+                .raisedField()
                 .onSubmit { sendPrompt() }
             HeaderPill("Send", systemImage: "arrow.up", isProminent: true, iconOnly: true, action: sendPrompt)
                 .disabled(!canSend)
                 .opacity(canSend ? 1 : 0.5)
         }
-        .padding(Space.s1)
-        .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.lg, style: .continuous))
         .padding(.horizontal, Space.s4)
         .padding(.vertical, Space.s3)
         .background(Backdrop())
