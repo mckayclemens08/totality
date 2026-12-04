@@ -30,9 +30,8 @@ struct TaskListView: View {
                 .plainRow()
             }
             content
-            // Room for the + button under the last task.
             Color.clear
-                .frame(height: Metric.addButton + Space.s5)
+                .frame(height: Space.s6)
                 .plainRow()
         }
         .listStyle(.plain)
@@ -91,6 +90,12 @@ struct TaskListView: View {
         } else {
             rows(tasks)
         }
+        // Nothing done and nothing due would read "0 of 0", so the tile waits for something to count.
+        if model.weekTally.of > 0 {
+            WeekTile(byDay: model.doneByDay, tally: model.weekTally)
+                .padding(.top, Space.s4)
+                .plainRow()
+        }
     }
 
     @ViewBuilder private var upcoming: some View {
@@ -141,7 +146,7 @@ struct TaskListView: View {
     }
 }
 
-/// Tasks as raised cards in a list: tap to open in place, swipe right to complete or left to schedule,
+/// Tasks as rows of one glass card in a list: tap to open in place, swipe right to complete or left to schedule,
 /// long press to pick several, and drag by the handle onto a list or above another task.
 struct TaskRows: View {
     let model: TasksModel
@@ -154,13 +159,13 @@ struct TaskRows: View {
     @Environment(\.taskSelection) private var selection
 
     var body: some View {
-        ForEach(tasks) { task in
+        ForEach(Array(tasks.enumerated()), id: \.element.id) { index, task in
             TaskRow(
                 model: model, task: task, bucket: bucket ?? TaskRules.bucket(of: task, today: model.today),
                 isExpanded: expanded == task.id,
                 onTap: { expanded = expanded == task.id ? nil : task.id },
                 onSchedule: { scheduling = $0 },
-                showsList: showsList
+                showsList: showsList, hasOwnCard: false
             )
             .dropsTask(above: task, in: tasks, model: model, selection: selection)
             // A long press opens this menu, and holding and moving drags instead, as everywhere on iOS.
@@ -191,8 +196,8 @@ struct TaskRows: View {
                 }
             }
             .id(task.id)
-            // Every task is a raised card, with room between them for the shadows.
-            .plainRow(vertical: Space.s1 + Space.s1 / 2)
+            // The tasks share one glass card, as on the canvas (2026-12-02).
+            .glassGroupRow(GlassGroupPosition(index: index, count: tasks.count))
             .transition(.asymmetric(insertion: .opacity, removal: .move(edge: .trailing).combined(with: .opacity)))
             .swipeActions(edge: .leading, allowsFullSwipe: true) {
                 Button {
@@ -282,5 +287,43 @@ extension View {
         listRowBackground(Color.clear)
             .listRowSeparator(.hidden)
             .listRowInsets(EdgeInsets(top: vertical, leading: Space.s4, bottom: vertical, trailing: Space.s4))
+    }
+}
+
+/// "Done this week · 18 of 22", with a bar for each of the last seven days, as on the canvas.
+struct WeekTile: View {
+    let byDay: [Int]
+    let tally: (done: Int, of: Int)
+
+    var body: some View {
+        let theme = Theme.current
+        let most = max(byDay.max() ?? 0, 1)
+        HStack(alignment: .center) {
+            VStack(alignment: .leading, spacing: Space.s1) {
+                Text("DONE THIS WEEK")
+                    .font(Typeface.tileLabel)
+                    .tracking(Typeface.tileLabelTracking)
+                    .foregroundStyle(theme.textSecondary.color)
+                Text("\(tally.done) of \(tally.of)")
+                    .font(Typeface.headline)
+                    .monospacedDigit()
+                    .foregroundStyle(theme.textPrimary.color)
+            }
+            Spacer(minLength: Space.s3)
+            HStack(alignment: .bottom, spacing: Space.s1) {
+                ForEach(Array(byDay.enumerated()), id: \.offset) { _, count in
+                    Capsule()
+                        .fill(theme.textPrimary.color.opacity(count == 0 ? Glass.chip : 0.5))
+                        .frame(width: Space.s2, height: max(Space.s1, Space.s6 * CGFloat(count) / CGFloat(most)))
+                }
+            }
+            .frame(height: Space.s6, alignment: .bottom)
+            .accessibilityHidden(true)
+        }
+        .padding(.horizontal, Space.s4)
+        .padding(.vertical, Space.s4)
+        .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Done this week, \(tally.done) of \(tally.of)")
     }
 }

@@ -2,8 +2,8 @@ import SwiftUI
 import TotalityCore
 import TotalityUI
 
-/// Contacts' screen, as on the approved canvas (artboards Contacts and ContactsEmpty): Home, Search and New in
-/// the header, the title with the count, favourites, the next birthday, the labels, then everyone.
+/// Contacts' screen, as on the glass canvas (artboards Contacts and ContactsEmpty): Home and New in the
+/// header, the search box, favourites in a tile, the next birthday, the labels, then everyone under letters.
 public struct ContactsHomeView: View {
     @Bindable private var model: ContactsModel
     private let onClose: (() -> Void)?
@@ -75,7 +75,6 @@ public struct ContactsHomeView: View {
             Spacer(minLength: 0)
             AskTotalityButton(context: AIAskContext(id: "contacts.home", module: .contacts, title: "Contacts"))
             if model.phase == .ready, !model.isEmpty {
-                HeaderButton("Search contacts", systemImage: "magnifyingglass") { showsSearch = true }
                 HeaderMenu("More", systemImage: "ellipsis") {
                     Button("Choose from iPhone Contacts", systemImage: "iphone") { Task { await chooseFromPhone() } }
                     Button("Recently Deleted", systemImage: "trash") { showsDeleted = true }
@@ -111,6 +110,7 @@ public struct ContactsHomeView: View {
                     if model.isEmpty { emptyState } else { list }
                 }
                 .padding(.horizontal, Space.s4)
+                .padding(.top, Space.s3)
                 .padding(.bottom, Space.s6)
             }
             .refreshable { await model.refresher.refresh(.pulled) }
@@ -122,20 +122,23 @@ public struct ContactsHomeView: View {
     @ViewBuilder
     private var list: some View {
         let theme = Theme.current
-        HStack(alignment: .firstTextBaseline, spacing: Space.s3) {
-            Text(model.label ?? "Contacts")
-                .font(Typeface.display)
-                .foregroundStyle(theme.textPrimary.color)
-                .accessibilityAddTraits(.isHeader)
-            Text("\(model.shown.count)")
-                .font(Typeface.caption)
-                .foregroundStyle(theme.textSecondary.color)
-            Spacer(minLength: 0)
-            if model.label != nil, !model.groupAddresses.isEmpty {
-                HeaderPill("Mail all \(model.groupAddresses.count)", isProminent: true) {
-                    model.onMail?(Array(model.groupAddresses.prefix(ContactsModel.mailLimit)))
+        SearchBoxButton { showsSearch = true }
+        if let label = model.label {
+            HStack(alignment: .firstTextBaseline, spacing: Space.s3) {
+                Text(label)
+                    .font(Typeface.display)
+                    .foregroundStyle(theme.textPrimary.color)
+                    .accessibilityAddTraits(.isHeader)
+                Text("\(model.shown.count)")
+                    .font(Typeface.caption)
+                    .foregroundStyle(theme.textSecondary.color)
+                Spacer(minLength: 0)
+                if !model.groupAddresses.isEmpty {
+                    HeaderPill("Mail all \(model.groupAddresses.count)", isProminent: true) {
+                        model.onMail?(Array(model.groupAddresses.prefix(ContactsModel.mailLimit)))
+                    }
+                    .disabled(model.onMail == nil)
                 }
-                .disabled(model.onMail == nil)
             }
         }
         if let progress = model.progress {
@@ -164,19 +167,18 @@ public struct ContactsHomeView: View {
                 .font(Typeface.caption)
                 .foregroundStyle(theme.danger.color)
         }
-        LazyVStack(spacing: 0) {
-            ForEach(model.shown) { card in
-                if card.id != model.shown.first?.id {
-                    Rectangle()
-                        .fill(theme.textPrimary.color.opacity(0.08))
-                        .frame(height: Space.hairline)
-                        .accessibilityHidden(true)
+        LazyVStack(alignment: .leading, spacing: 0) {
+            ForEach(model.sections) { section in
+                SectionLetter(text: section.letter)
+                    .padding(.top, section == model.sections.first ? Space.s2 : Space.s3)
+                    .accessibilityLabel("Section \(section.letter)")
+                ForEach(section.cards) { card in
+                    Button { opened = card } label: {
+                        ContactRow(card: card, summary: ContactSearch.summary(card, upcoming: model.upcoming(for: card), calendar: model.calendar))
+                    }
+                    .buttonStyle(SoftPress())
+                    .contextMenu { rowMenu(card) }
                 }
-                Button { opened = card } label: {
-                    ContactRow(card: card, summary: ContactSearch.summary(card, upcoming: model.upcoming(for: card), calendar: model.calendar))
-                }
-                .buttonStyle(SoftPress())
-                .contextMenu { rowMenu(card) }
             }
         }
         .padding(.horizontal, Space.s4)

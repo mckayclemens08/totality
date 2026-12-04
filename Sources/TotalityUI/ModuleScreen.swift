@@ -63,7 +63,7 @@ public struct GlassGroup<Content: View>: View {
     }
 
     public var body: some View {
-        VStack(spacing: 0) { content }
+        VStack(alignment: .leading, spacing: 0) { content }
             .padding(.horizontal, Space.s4)
             .padding(.vertical, Space.s2)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -186,5 +186,26 @@ public struct StatTile: View {
         .frame(maxWidth: .infinity, minHeight: Space.s8 * 2, alignment: .topLeading)
         .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))
         .accessibilityElement(children: .combine)
+    }
+}
+
+/// A small glass chip with a word or two, like "Week 49" or "in 40 min" on the canvas.
+public struct GlassChip: View {
+    let text: String
+
+    public init(_ text: String) {
+        self.text = text
+    }
+
+    public var body: some View {
+        let theme = Theme.current
+        Text(text)
+            .font(Typeface.micro)
+            .monospacedDigit()
+            .foregroundStyle(theme.textPrimary.color)
+            .lineLimit(1)
+            .padding(.horizontal, Space.s2 + Space.s1 / 2)
+            .frame(height: Space.s5)
+            .background(theme.textPrimary.color.opacity(Glass.chip), in: Capsule())
     }
 }

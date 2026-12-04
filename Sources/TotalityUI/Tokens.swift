@@ -214,6 +214,9 @@ public enum Typeface {
     public static let micro = Font.custom(sans, size: 11, relativeTo: .caption2).weight(.medium)
     /// A big number, like a count or a time: Geist Light, never heavy (owner, 2026-12-02).
     public static let number = Font.custom(sans, size: 34, relativeTo: .largeTitle).weight(.light)
+    /// One number that is the whole point of a screen, like Weather's temperature on the glass canvas:
+    /// Geist at its lightest.
+    public static let heroNumber = Font.custom(sans, size: 88, relativeTo: .largeTitle).weight(.ultraLight)
     /// A tile's label row, like "Mail · 3 new".
     /// A tile's label, set in capitals with a little tracking (`tileLabelTracking`), as on the canvas.
     public static let tileLabel = Font.custom(sans, size: 11, relativeTo: .caption2).weight(.medium)

@@ -51,7 +51,8 @@ struct HourColumn: View {
                 .font(Typeface.callout)
                 .frame(height: Space.s5)
             Text(units.temp(hour.temperature))
-                .font(Typeface.headline)
+                // Light, as the canvas sets its hours.
+                .font(Typeface.headline.weight(.light))
                 .monospacedDigit()
                 .foregroundStyle(theme.textPrimary.color)
             Text(chance >= 10 ? "\(chance)%" : " ")
@@ -213,7 +214,7 @@ struct NextHourCard: View {
         }
         .padding(.horizontal, Space.s4)
         .padding(.vertical, Space.s3)
-        .background(RoundedRectangle(cornerRadius: Radius.md, style: .continuous).fill(theme.highlight.color))
+        .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))
         .accessibilityElement(children: .combine)
     }
 }

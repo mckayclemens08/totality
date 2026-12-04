@@ -201,19 +201,22 @@ public struct MessagesHomeView: View {
                         .foregroundStyle(theme.textSecondary.color)
                         .padding(.top, Space.s4)
                 } else {
-                    VStack(spacing: 0) {
+                    // One glass card holding every chat, as on the canvas.
+                    GlassGroup {
                         ForEach(chats) { chat in
-                            if chat.id != chats.first?.id {
-                                Rectangle()
-                                    .fill(theme.textPrimary.color.opacity(0.08))
-                                    .frame(height: Space.hairline)
-                                    .accessibilityHidden(true)
-                            }
-                            Button { opened = chat.id } label: { ChatRow(chat: chat, messages: model, inInbox: true) }
+                            Button { opened = chat.id } label: { ChatRow(chat: chat, messages: model, inCard: true) }
                                 .buttonStyle(SoftPress())
                         }
                     }
                 }
+                // Group names and photos aren't encrypted, so this says messages, not everything.
+                Label("Messages are end-to-end encrypted", systemImage: "lock.fill")
+                    .font(Typeface.micro)
+                    .foregroundStyle(theme.textPrimary.color)
+                    .padding(.horizontal, Space.s3)
+                    .frame(height: Space.s5)
+                    .background(theme.textPrimary.color.opacity(Glass.chip), in: Capsule())
+                    .frame(maxWidth: .infinity)
             }
             .padding(.horizontal, Space.s4)
             .padding(.vertical, Space.s3)
@@ -223,40 +226,17 @@ public struct MessagesHomeView: View {
         }
     }
 
-    /// Home and settings on the left, camera and compose on the right, the big title, and what's
-    /// encrypted. Group names and photos aren't, so the line says messages, not everything.
+    /// As on the glass canvas: back, "Messages" in the middle, then More (settings, camera, Ask) and New.
     private var header: some View {
-        let theme = Theme.current
         let ready = model.phase == .ready
-        return VStack(alignment: .leading, spacing: Space.s3) {
-            HStack(spacing: Space.s3) {
-                if let onClose {
-                    HeaderButton("Home", systemImage: "chevron.left", action: onClose)
+        return ModuleHeader("Messages", onBack: onClose) {
+            if ready {
+                settingsMenu
+                HeaderMenu("New", systemImage: "square.and.pencil") {
+                    Button("New message", systemImage: "square.and.pencil") { composing = true }
+                    Button("New group", systemImage: "person.3") { makingGroup = true }
+                    Button("New broadcast channel", systemImage: "megaphone") { makingChannel = true }
                 }
-                if ready {
-                    settingsMenu
-                }
-                Spacer(minLength: 0)
-                AskTotalityButton(context: AIAskContext(id: "messages.home", module: .messages, title: "Messages"))
-                if ready {
-                    #if os(iOS)
-                    if CameraPicker.isAvailable && !model.chats.isEmpty {
-                        HeaderButton("Camera", systemImage: "camera.fill") { showingCamera = true }
-                    }
-                    #endif
-                    HeaderMenu("New", systemImage: "square.and.pencil") {
-                        Button("New message", systemImage: "square.and.pencil") { composing = true }
-                        Button("New group", systemImage: "person.3") { makingGroup = true }
-                        Button("New broadcast channel", systemImage: "megaphone") { makingChannel = true }
-                    }
-                }
-            }
-            .frame(minHeight: Metric.headerButton)
-            VStack(alignment: .leading, spacing: Space.s1) {
-                ScreenTitle("Messages")
-                Label("Messages are end-to-end encrypted", systemImage: "lock.fill")
-                    .font(Typeface.caption)
-                    .foregroundStyle(theme.textSecondary.color)
             }
         }
         .padding(.horizontal, Space.s4)
@@ -265,7 +245,14 @@ public struct MessagesHomeView: View {
     }
 
     private var settingsMenu: some View {
-        HeaderMenu("Messages settings", systemImage: "gearshape.fill") {
+        HeaderMenu("More", systemImage: "ellipsis") {
+            #if os(iOS)
+            if CameraPicker.isAvailable && !model.chats.isEmpty {
+                Button("Camera", systemImage: "camera") { showingCamera = true }
+            }
+            #endif
+            AskTotalityMenuButton(context: AIAskContext(id: "messages.home", module: .messages, title: "Messages"))
+            Divider()
             Button("Who can message me", systemImage: "person.crop.circle.badge.checkmark") { showingPrivacy = true }
             Button("Blocked people", systemImage: "hand.raised") { showingBlocked = true }
             Toggle("Send read receipts and typing", isOn: $shareReadAndTyping)
@@ -285,8 +272,8 @@ public struct MessagesHomeView: View {
 private struct ChatRow: View {
     let chat: ChatSummary
     let messages: MessagesModel
-    /// The inbox uses an aligned list. Other pickers supply a raised touch surface.
-    var inInbox = false
+    /// Inside the chat list's one card, a row has no card of its own.
+    var inCard = false
 
     var body: some View {
         let theme = Theme.current
@@ -306,13 +293,13 @@ private struct ChatRow: View {
             VStack(alignment: .leading, spacing: Space.s1) {
                 HStack(alignment: .firstTextBaseline) {
                     Text(title)
-                        .font(Typeface.headline)
+                        .font(unread ? Typeface.tileRow.weight(.medium) : Typeface.tileRow)
                         .foregroundStyle(theme.textPrimary.color)
                         .lineLimit(1)
                     Spacer(minLength: Space.s2)
                     if let time = chat.lastActivity {
                         Text(MessagesTime.short(time))
-                            .font(Typeface.caption)
+                            .font(Typeface.tileDetail)
                             .foregroundStyle(theme.textSecondary.color)
                     }
                 }
@@ -320,19 +307,21 @@ private struct ChatRow: View {
                     Text(chat.lastLine ?? "No messages yet")
                         .font(Typeface.caption)
                         .foregroundStyle(theme.textSecondary.color)
-                        .lineLimit(inInbox ? 2 : 1)
-                    Spacer(minLength: Space.s2)
-                    // Unread is the one accent dot, so the row needs no other colour.
-                    Circle()
-                        .fill(unread ? theme.accent.color : Color.clear)
-                        .frame(width: Space.s2, height: Space.s2)
-                        .accessibilityHidden(true)
+                        .lineLimit(1)
                 }
             }
+            // How many are unread, in a solid badge, as on the canvas.
+            Text(unread ? "\(chat.unread)" : "")
+                .font(Typeface.micro.weight(.semibold))
+                .foregroundStyle(theme.accentOn.color)
+                .padding(.horizontal, Space.s1 + Space.s1 / 2)
+                .frame(minWidth: Space.s5 - Space.s1, minHeight: Space.s5 - Space.s1)
+                .background(unread ? theme.accent.color : .clear, in: Capsule())
+                .accessibilityHidden(true)
         }
-        .padding(.horizontal, inInbox ? Space.s1 : Space.s3)
+        .padding(.horizontal, inCard ? 0 : Space.s3)
         .padding(.vertical, Space.s3)
-        .modifier(OwnCard(isOn: !inInbox))
+        .modifier(OwnCard(isOn: !inCard))
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
         .accessibilityLabel(unread ? "Unread, \(title)" : title)

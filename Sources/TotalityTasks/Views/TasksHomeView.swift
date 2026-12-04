@@ -43,26 +43,6 @@ public struct TasksHomeView: View {
         }
         .background(Backdrop())
         .edgeSwipeBack(onClose)
-        .overlay(alignment: .bottomTrailing) {
-            if model.phase == .ready, !selection.isOn, openList == nil, !showsWaiting {
-                if showsLists {
-                    Menu {
-                        Button("New task", systemImage: "plus") { addingTo = .inbox }
-                        Button("New project", systemImage: "circle") { making = .project }
-                        Button("New area", systemImage: "square.stack") { making = .area }
-                        Button("New smart list", systemImage: "line.3.horizontal.decrease") { making = .smart }
-                    } label: {
-                        AddMark()
-                    }
-                    .accessibilityLabel("New task, list, project or area")
-                    .padding(Space.s4)
-                } else {
-                    AddButton("New task") { addingTo = bucket == .logbook ? .inbox : bucket }
-                        .padding(Space.s4)
-                        .keyboardShortcut("n", modifiers: .command)
-                }
-            }
-        }
         .overlay {
             if let id = openList {
                 ListScreen(model: model, listID: id, onBack: closeList, onOpen: { openList = $0 }, onShare: shared?.isAvailable == true ? { startSharing($0) } : nil)
@@ -259,48 +239,113 @@ public struct TasksHomeView: View {
         }
     }
 
-    /// Home and Today's options, the list's big title, and the pills.
+    /// As on the glass canvas: back, "Tasks" in the middle, then More (Ask, Today's options) and New,
+    /// with the pills under it saying which list is showing.
     private var header: some View {
         let ready = model.phase == .ready
         return VStack(alignment: .leading, spacing: Space.s3) {
-            HStack(spacing: Space.s3) {
-                if let onClose {
-                    HeaderButton("Home", systemImage: "chevron.left", action: onClose)
-                }
-                Spacer(minLength: 0)
-                AskTotalityButton(context: AIAskContext(id: "tasks.home", module: .tasks, title: bucket.name))
-                if ready, bucket == .today, !showsLists {
-                    HeaderMenu("Today options", systemImage: "ellipsis") {
-                        Toggle("Split into morning, afternoon and evening", isOn: $splitToday)
+            ModuleHeader("Tasks", onBack: onClose) {
+                if ready, !selection.isOn {
+                    HeaderMenu("More", systemImage: "ellipsis") {
+                        AskTotalityMenuButton(context: AIAskContext(id: "tasks.home", module: .tasks, title: bucket.name))
+                        if bucket == .today, !showsLists {
+                            Toggle("Split into morning, afternoon and evening", isOn: $splitToday)
+                        }
                     }
                 }
             }
-            .frame(minHeight: Metric.headerButton)
-            ScreenTitle(ready ? (showsLists ? "Lists" : bucket.name) : "Tasks")
             if ready {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: Space.s2) {
-                        FilterPill("Lists", isSelected: showsLists) {
-                            withMotion(Motion.snappy) { showsLists = true }
-                        }
-                        ForEach(Self.pillOrder) { item in
-                            FilterPill(pillTitle(item), isSelected: !showsLists && bucket == item) {
-                                withMotion(Motion.snappy) {
-                                    showsLists = false
-                                    bucket = item
-                                }
-                            }
-                            .accessibilityLabel(pillLabel(item))
-                        }
+                // The canvas's controls (2026-12-02): what's due, then the list showing as one solid
+                // button that opens the others, and New beside it.
+                VStack(spacing: Space.s3) {
+                    if !showsLists, let summary = dueSummary {
+                        Text(summary)
+                            .font(Typeface.micro)
+                            .monospacedDigit()
+                            .foregroundStyle(Theme.current.textPrimary.color)
+                            .padding(.horizontal, Space.s2 + Space.s1 / 2)
+                            .frame(height: Space.s5)
+                            .background(Theme.current.textPrimary.color.opacity(Glass.chip), in: Capsule())
                     }
-                    // Room for the shadow pair, which a scroll view would clip.
-                    .padding(Space.s2)
+                    HStack(spacing: Space.s2) {
+                        listMenu
+                        newButton
+                    }
                 }
-                .padding(.horizontal, -Space.s2)
+                .frame(maxWidth: .infinity)
+                .padding(.bottom, Space.s2)
             }
         }
         .padding(.horizontal, Space.s4)
         .padding(.top, Space.s2)
+    }
+
+    /// "3 due today · 1 overdue", or nothing when Today is clear.
+    private var dueSummary: String? {
+        let due = model.count(.today)
+        let overdue = model.overdue
+        guard due > 0 || overdue > 0 else { return nil }
+        return overdue > 0 ? "\(due) due today · \(overdue) overdue" : "\(due) due today"
+    }
+
+    /// The list showing, as one solid button; it opens Lists and every built-in list.
+    private var listMenu: some View {
+        let theme = Theme.current
+        return Menu {
+            Button { withMotion(Motion.snappy) { showsLists = true } } label: {
+                if showsLists { Label("Lists", systemImage: "checkmark") } else { Text("Lists") }
+            }
+            Divider()
+            ForEach(Self.pillOrder) { item in
+                Button {
+                    withMotion(Motion.snappy) {
+                        showsLists = false
+                        bucket = item
+                    }
+                } label: {
+                    if !showsLists, bucket == item { Label(pillTitle(item), systemImage: "checkmark") } else { Text(pillTitle(item)) }
+                }
+                .accessibilityLabel(pillLabel(item))
+            }
+        } label: {
+            HStack(spacing: Space.s2) {
+                Text(showsLists ? "Lists" : bucket.name)
+                    .font(Typeface.callout.weight(.medium))
+                Image(systemName: "chevron.down")
+                    .font(Typeface.caption.weight(.semibold))
+                    .accessibilityHidden(true)
+            }
+            .foregroundStyle(theme.accentOn.color)
+            .padding(.horizontal, Space.s5)
+            .frame(height: Metric.headerButton)
+            .background(theme.accent.color, in: Capsule())
+            .contentShape(Capsule())
+        }
+        .accessibilityLabel("List: \(showsLists ? "Lists" : bucket.name)")
+    }
+
+    /// New beside the list: a task, or on Lists a choice of task, project, area or smart list.
+    @ViewBuilder private var newButton: some View {
+        let label = Image(systemName: "plus")
+            .font(Typeface.headline)
+            .foregroundStyle(Theme.current.textPrimary.color)
+            .frame(width: Metric.headerButton + Space.s5, height: Metric.headerButton)
+            .neumorphic(.raised, in: Capsule())
+            .contentShape(Capsule())
+        if showsLists {
+            Menu {
+                Button("New task", systemImage: "plus") { addingTo = .inbox }
+                Button("New project", systemImage: "circle") { making = .project }
+                Button("New area", systemImage: "square.stack") { making = .area }
+                Button("New smart list", systemImage: "line.3.horizontal.decrease") { making = .smart }
+            } label: { label }
+                .accessibilityLabel("New")
+        } else {
+            Button { addingTo = bucket == .logbook ? .inbox : bucket } label: { label }
+                .buttonStyle(.plain)
+                .accessibilityLabel("New task")
+                .keyboardShortcut("n", modifiers: .command)
+        }
     }
 
     /// "Today · 4": Inbox and Today show what's in them, as the old list of lists did.

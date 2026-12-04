@@ -12,6 +12,8 @@ struct TaskRow: View {
     let onSchedule: (ScheduleTarget) -> Void
     /// Off inside the task's own project or area, where its name would only repeat the title.
     var showsList = true
+    /// False inside a list, where the rows share one glass card.
+    var hasOwnCard = true
     @Environment(\.taskSelection) private var selection
 
     private var isSelecting: Bool { selection?.isOn ?? false }
@@ -40,9 +42,11 @@ struct TaskRow: View {
         .padding(.vertical, isExpanded ? Space.s3 : 0)
         .padding(.leading, Space.s1)
         .padding(.trailing, Space.s4)
-        // Every task is a raised card, open or closed (redesign, 2026-11-17).
+        // A task on its own is a raised card. In a list, the rows share one glass card (2026-12-02).
         .background {
-            Color.clear.neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
+            if hasOwnCard {
+                Color.clear.neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
+            }
         }
         .motion(Motion.smooth, value: isExpanded)
     }
