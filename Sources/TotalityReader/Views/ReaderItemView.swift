@@ -419,8 +419,9 @@ private struct PDFReader: View {
         Group {
             if document != nil || large != nil {
                 pages
-                    // Pages scroll on under the clear header and the home bar, as text does.
-                    .ignoresSafeArea(edges: .vertical)
+                    // Pages start below the header, on the backdrop as on the canvas: a white page under the
+                    // title left it unreadable. They still run on under the home bar.
+                    .ignoresSafeArea(edges: .bottom)
                     .modifier(NoTopEdgeEffect())
                     .safeAreaInset(edge: .bottom, spacing: 0) {
                         if readAlong, along?.script.sentences.isEmpty == true {
