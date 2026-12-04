@@ -28,16 +28,16 @@ struct MailAttachmentView: View {
                     .font(Typeface.body)
                     .foregroundStyle(theme.textSecondary.color)
                     .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 0) {
-                    Text(attachment.name)
-                        .font(Typeface.callout)
-                        .foregroundStyle(theme.textPrimary.color)
-                        .lineLimit(1)
-                    Text(detail)
-                        .font(Typeface.caption)
-                        .foregroundStyle(theme.textSecondary.color)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: Space.s2) {
+                        filename
+                        fileSize
+                    }
+                    VStack(alignment: .leading, spacing: Space.s1) {
+                        filename
+                        fileSize
+                    }
                 }
-                Spacer(minLength: 0)
                 if model.canSaveToReader {
                     Button {
                         Task { await model.saveToReader(attachment) }
@@ -54,17 +54,31 @@ struct MailAttachmentView: View {
             }
             .contentShape(Rectangle())
             .tappable(toggle)
+            if attachment.preview == nil {
+                Text("This kind of file can't be previewed.")
+                    .font(Typeface.tileDetail)
+                    .foregroundStyle(theme.textSecondary.color)
+            }
             if isOpen, let data {
                 MailAttachmentPreview(kind: attachment.preview, data: data)
             }
         }
         .padding(Space.s3)
-        .neumorphic(.subtle, in: RoundedRectangle(cornerRadius: Radius.md))
+        .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.md))
     }
 
-    private var detail: String {
-        let size = attachment.size.formatted(.byteCount(style: .file))
-        return attachment.preview == nil ? "\(size). This kind of file can't be previewed." : size
+    private var filename: some View {
+        Text(attachment.name)
+            .font(Typeface.caption)
+            .foregroundStyle(Theme.current.textPrimary.color)
+            .lineLimit(1)
+            .truncationMode(.middle)
+    }
+
+    private var fileSize: some View {
+        Text(attachment.size.formatted(.byteCount(style: .file)))
+            .font(Typeface.tileDetail)
+            .foregroundStyle(Theme.current.textSecondary.color)
     }
 
     private func toggle() {

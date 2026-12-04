@@ -15,15 +15,9 @@ struct MailMessageView: View {
 
     var body: some View {
         let theme = Theme.current
-        VStack(alignment: .leading, spacing: Space.s3) {
-            HStack(spacing: Space.s2) {
-                header
-                if isOpen && !message.isUnreadable {
-                    AskTotalityButton(context: askContext)
-                }
-            }
+        VStack(alignment: .leading, spacing: Metric.tileGap) {
+            senderCard
             if isOpen {
-                if showingDetails { details }
                 notes
                 MailBodyView(message: message, model: model, onOpenLink: onOpenLink)
                 ForEach(message.attachments) { attachment in
@@ -37,9 +31,21 @@ struct MailMessageView: View {
                 }
             }
         }
-        .padding(Space.s4)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .neumorphic(isOpen ? .raised : .subtle, in: RoundedRectangle(cornerRadius: Radius.lg))
+    }
+
+    private var senderCard: some View {
+        VStack(alignment: .leading, spacing: Space.s3) {
+            HStack(spacing: Space.s2) {
+                header
+                if isOpen && !message.isUnreadable {
+                    AskTotalityButton(context: askContext)
+                }
+            }
+            if isOpen && showingDetails { details }
+        }
+        .padding(Metric.tileGap)
+        .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.tile))
     }
 
     private var askContext: AIAskContext {
@@ -55,21 +61,23 @@ struct MailMessageView: View {
 
     private var header: some View {
         let theme = Theme.current
+        let date = MailDate.short(message.date, now: model.today)
         return HStack(alignment: .center, spacing: Space.s3) {
-            MailAvatar(name: message.from.displayName, size: isOpen ? Space.s6 + Space.s2 : Space.s6)
+            PersonFace(photo: nil, name: message.from.displayName, diameter: isOpen ? Metric.headerButton : Space.s6)
             VStack(alignment: .leading, spacing: Space.s1) {
                 Text(message.from.displayName)
                     .font(Typeface.headline)
                     .foregroundStyle(theme.textPrimary.color)
-                    .lineLimit(1)
+                    .lineLimit(isOpen ? nil : 1)
                 if isOpen {
+                    let people = ListFormatter.localizedString(byJoining: message.to.map(\.displayName))
+                    let recipients = people.isEmpty ? "No recipients listed" : "To \(people)"
                     Button {
                         withMotion(Motion.snappy) { showingDetails.toggle() }
                     } label: {
-                        Text("To \(ListFormatter.localizedString(byJoining: message.to.map(\.displayName)))")
-                            .font(Typeface.caption)
+                        Text("\(recipients) · \(date)")
+                            .font(Typeface.tileDetail)
                             .foregroundStyle(theme.textSecondary.color)
-                            .lineLimit(1)
                     }
                     .buttonStyle(.plain)
                     .accessibilityHint("Shows the full addresses")
@@ -81,9 +89,11 @@ struct MailMessageView: View {
                 }
             }
             Spacer(minLength: 0)
-            Text(MailDate.short(message.date, now: model.today))
-                .font(Typeface.caption)
-                .foregroundStyle(theme.textSecondary.color)
+            if !isOpen {
+                Text(date)
+                    .font(Typeface.caption)
+                    .foregroundStyle(theme.textSecondary.color)
+            }
         }
         .tappable(onToggle)
     }
@@ -96,16 +106,23 @@ struct MailMessageView: View {
             detail("To", message.to)
             if !message.cc.isEmpty { detail("Cc", message.cc) }
             Text(message.date.formatted(date: .complete, time: .shortened))
-                .font(Typeface.caption)
+                .font(Typeface.tileDetail)
                 .foregroundStyle(theme.textSecondary.color)
         }
         .textSelection(.enabled)
     }
 
     private func detail(_ label: String, _ people: [MailAddress]) -> some View {
-        Text("\(label): \(people.map(\.address).joined(separator: ", "))")
-            .font(Typeface.caption)
-            .foregroundStyle(Theme.current.textSecondary.color)
+        HStack(alignment: .firstTextBaseline, spacing: Space.s2) {
+            Text(label)
+                .font(Typeface.tileLabel)
+                .tracking(Typeface.tileLabelTracking)
+                .textCase(.uppercase)
+            Text(people.isEmpty ? "No address listed" : people.map(\.address).joined(separator: ", "))
+                .font(Typeface.tileDetail)
+        }
+        .foregroundStyle(Theme.current.textSecondary.color)
+        .accessibilityElement(children: .combine)
     }
 
     @ViewBuilder private var notes: some View {
@@ -123,7 +140,7 @@ struct MailMessageView: View {
     }
 }
 
-/// A short inset note inside a message.
+/// A short notice displayed alongside mail content.
 struct MailStrip: View {
     let systemImage: String
     let text: String
@@ -168,9 +185,10 @@ struct MailBodyView: View {
     }
 
     private func plain(_ text: String) -> some View {
-        Text(MailText.linked(text))
+        Text(text.isEmpty ? AttributedString("This message has no text.") : MailText.linked(text))
             .font(Typeface.body)
-            .foregroundStyle(Theme.current.textPrimary.color)
+            .lineSpacing(Space.s1)
+            .foregroundStyle(text.isEmpty ? Theme.current.textSecondary.color : Theme.current.textPrimary.color)
             .tint(Theme.current.accent.color)
             .textSelection(.enabled)
             .environment(\.openURL, OpenURLAction { url in
@@ -194,9 +212,17 @@ struct MailBodyView: View {
                     }
                     .id(rules.allowsImages)
             } else if didPrepare, rules == nil {
-                plain(fallback)
+                if fallback.isEmpty {
+                    Text("This message couldn’t be displayed.")
+                        .font(Typeface.body)
+                        .foregroundStyle(Theme.current.textSecondary.color)
+                } else {
+                    plain(fallback)
+                }
             } else {
-                ProgressView()
+                ProgressView("Loading message…")
+                    .font(Typeface.caption)
+                    .foregroundStyle(Theme.current.textSecondary.color)
                     .frame(maxWidth: .infinity)
             }
         }

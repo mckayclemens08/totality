@@ -61,7 +61,7 @@ public struct MailHomeView: View {
                     .toolbar(isWide ? .automatic : .hidden, for: .navigationBar)
                     #endif
                     .navigationDestination(item: isWide ? .constant(nil) : $opened) { id in
-                        conversationPage(id)
+                        conversationPage(id, isPushed: true)
                     }
             }
             .tint(theme.accent.color)
@@ -278,8 +278,10 @@ public struct MailHomeView: View {
         Self.pillPlaces.contains(model.place) ? Self.pillPlaces : Self.pillPlaces + [model.place]
     }
 
-    private func conversationPage(_ id: UUID) -> some View {
-        MailConversationView(id: id, model: model, onOpenLink: onOpenLink, onWrite: { composing = $0 }) { opened = nil }
+    private func conversationPage(_ id: UUID, isPushed: Bool = false) -> some View {
+        MailConversationView(id: id, model: model, isPushed: isPushed, onOpenLink: onOpenLink, onWrite: { composing = $0 }) {
+            opened = nil
+        }
     }
 
     /// Each side is one item of fixed-size icons (ToolbarIcon), so the buttons sit together instead of iPhone giving
