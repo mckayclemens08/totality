@@ -278,14 +278,38 @@ struct ProgressTrack: View {
     }
 }
 
-/// The top of a grid card for a post with media: its first photo with a count, or the audio tile.
-struct GridCover: View {
+/// A For You preview with the feed's full-width media and a paired preview for two photos.
+struct FeedMediaPreview: View {
     let model: SocialModel
     let post: SocialPost
 
     var body: some View {
+        if post.video == nil, post.photos.count == 2 {
+            HStack(spacing: Metric.tileBleed) {
+                ForEach(Array(post.photos.enumerated()), id: \.offset) { index, photo in
+                    PostPhoto(model: model, item: photo, side: 600)
+                        .frame(minWidth: 0, maxWidth: .infinity)
+                        .frame(height: Space.s8 * 2 + Space.s5)
+                        .clipShape(RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
+                        .accessibilityLabel("Photo \(index + 1) of \(post.photos.count)")
+                }
+            }
+        } else {
+            GridCover(model: model, post: post, inFeed: true)
+        }
+    }
+}
+
+/// The top of a grid card for a post with media: its first photo with a count, or the audio tile.
+struct GridCover: View {
+    let model: SocialModel
+    let post: SocialPost
+    var inFeed = false
+    var portrait = false
+
+    var body: some View {
         let theme = Theme.current
-        let shape = RoundedRectangle(cornerRadius: Radius.sm, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: inFeed ? Radius.md : Radius.sm, style: .continuous)
         if let video = post.video {
             // The grid shows a video's cover and its length; it plays once the post is open.
             Group {
@@ -295,7 +319,8 @@ struct GridCover: View {
                     Rectangle().fill(theme.surface.color)
                 }
             }
-            .aspectRatio(0.8, contentMode: .fit)
+            .aspectRatio(inFeed ? nil : (portrait ? 3.0 / 4 : 0.8), contentMode: .fit)
+            .frame(height: inFeed ? Space.s8 * 4 : nil)
             .frame(maxWidth: .infinity)
             .clipShape(shape)
             .overlay {
@@ -313,7 +338,8 @@ struct GridCover: View {
         } else if let first = post.photos.first {
             let ratio = Double(first.height ?? 1) / Double(max(first.width ?? 1, 1))
             PostPhoto(model: model, item: first, side: 600)
-                .aspectRatio(1 / min(max(ratio, 0.75), 1.33), contentMode: .fit)
+                .aspectRatio(inFeed ? nil : (portrait ? 3.0 / 4 : CGFloat(1 / min(max(ratio, 0.75), 1.33))), contentMode: .fit)
+                .frame(height: inFeed ? (post.isArticle ? Space.s8 * 3 : Space.s8 * 4) : nil)
                 .frame(maxWidth: .infinity)
                 .clipShape(shape)
                 .overlay(alignment: .topTrailing) {
@@ -321,8 +347,8 @@ struct GridCover: View {
                         Label("\(post.photos.count)", systemImage: "square.on.square")
                             .font(Typeface.micro.weight(.semibold))
                             .foregroundStyle(theme.textPrimary.color)
-                            .padding(.horizontal, Space.s2).padding(.vertical, 2)
-                            .background(theme.surface.color.opacity(0.85), in: Capsule())
+                            .padding(.horizontal, Space.s2).padding(.vertical, Space.s1)
+                            .background(theme.surface.color, in: Capsule())
                             .padding(Space.s2)
                     }
                 }

@@ -55,11 +55,11 @@ struct StoryFace: View {
                 }
             }
             .accessibilityElement()
-            .accessibilityLabel(ring == nil ? name : "\(name), \(ring!.allViewed ? "story seen" : "new story")")
+            .accessibilityLabel(ring.map { "\(name), \($0.allViewed ? "story seen" : "new story")" } ?? name)
     }
 }
 
-/// The row of story circles at the top of Following. Yours comes first, with a + for a new story.
+/// The feed's row of story circles, starting with your own.
 struct StoryRowView: View {
     let model: SocialModel
     let onOpen: (String) -> Void
@@ -71,7 +71,7 @@ struct StoryRowView: View {
         let meKey = model.me?.lowercased()
         let mine = meKey.flatMap { key in rings.first { $0.author.lowercased() == key } }
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(alignment: .top, spacing: Space.s3) {
+            HStack(alignment: .top, spacing: Metric.tileGap) {
                 VStack(spacing: Space.s1) {
                     Button {
                         if let mine { onOpen(mine.author) } else { onNew() }
@@ -79,41 +79,31 @@ struct StoryRowView: View {
                         StoryFace(photo: model.me.flatMap { model.photos[$0] }, name: model.me ?? "You", ring: mine, diameter: Space.s7 + Space.s1)
                     }
                     .buttonStyle(SoftPress())
-                    .overlay(alignment: .bottomTrailing) {
-                        Button(action: onNew) {
-                            Image(systemName: "plus")
-                                .font(.system(size: 10, weight: .bold))
-                                .foregroundStyle(theme.accentOn.color)
-                                .frame(width: 18, height: 18)
-                                .background(theme.accent.color, in: Circle())
-                                .overlay { Circle().strokeBorder(theme.bg.color, lineWidth: 2) }
-                                .frame(width: Metric.headerButton, height: Metric.headerButton, alignment: .bottomTrailing)
-                                .offset(x: 2, y: 2)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(SoftPress())
-                        .accessibilityLabel("New story")
-                    }
                     .accessibilityLabel(mine == nil ? "New story" : "Your story")
-                    Text("Your story").font(Typeface.micro).foregroundStyle(theme.textSecondary.color).lineLimit(1)
+                    Text("Your story").font(Typeface.tileDetail).foregroundStyle(theme.textSecondary.color)
                 }
                 .frame(width: Space.s8)
+                .multilineTextAlignment(.center)
                 ForEach(rings.filter { $0.author.lowercased() != meKey }) { ring in
                     Button { onOpen(ring.author) } label: {
                         VStack(spacing: Space.s1) {
                             StoryFace(photo: model.photos[ring.author], name: ring.name, ring: ring, diameter: Space.s7 + Space.s1)
-                            Text(ring.author).font(Typeface.micro).foregroundStyle(theme.textSecondary.color).lineLimit(1)
+                            Text(ring.author).font(Typeface.tileDetail).foregroundStyle(theme.textSecondary.color).lineLimit(1)
                             if let audience = ring.stories.last?.audience, audience.isEncrypted {
-                                Text(audience.name).font(Typeface.micro).foregroundStyle(theme.success.color).lineLimit(1)
+                                Text(audience.name)
+                                    .font(Typeface.tileLabel)
+                                    .tracking(Typeface.tileLabelTracking)
+                                    .textCase(.uppercase)
+                                    .foregroundStyle(theme.textSecondary.color)
                             }
                         }
                         .frame(width: Space.s8)
+                        .multilineTextAlignment(.center)
                     }
                     .buttonStyle(SoftPress())
                 }
             }
-            .padding(.vertical, Space.s2)
-            .padding(.horizontal, Space.s1)
+            .padding(.vertical, Space.s1)
         }
     }
 }

@@ -45,62 +45,76 @@ enum SocialTab: CaseIterable, Identifiable, Hashable {
     }
 }
 
-/// The raised bar itself. The chosen tab is raised and in the accent, never pressed in; the + is the
-/// accent round that used to float at the bottom right.
+/// A floating glass capsule with the current tab highlighted and compose in the middle.
 struct SocialTabBar: View {
     let selected: SocialTab
+    let feedTitle: String
     let me: String?
     let onSelect: (SocialTab) -> Void
 
     var body: some View {
-        HStack(spacing: 0) {
-            ForEach(SocialTab.allCases) { tab in
-                Group {
-                    if tab == .newPost {
-                        AddButton(tab.title) { onSelect(tab) }
-                    } else {
-                        TabItem(tab: tab, isSelected: tab == selected) { onSelect(tab) }
-                            .disabled(tab.destination(me: me) == nil)
-                    }
-                }
-                .frame(maxWidth: .infinity)
-            }
+        ViewThatFits(in: .horizontal) {
+            capsule(showsTitle: true)
+            capsule(showsTitle: false)
         }
-        .padding(.horizontal, Space.s1)
-        .frame(height: Metric.tabBar)
-        .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.lg, style: .continuous))
         .padding(.horizontal, Space.s4)
         .padding(.top, Space.s2)
         .padding(.bottom, Space.s1)
+        .frame(maxWidth: .infinity)
+    }
+
+    private func capsule(showsTitle: Bool) -> some View {
+        HStack(spacing: Space.s1) {
+            ForEach(SocialTab.allCases) { tab in
+                if tab == .newPost {
+                    AddButton(tab.title) { onSelect(tab) }
+                } else {
+                    TabItem(
+                        tab: tab,
+                        title: tab == .feed ? feedTitle : tab.title,
+                        showsTitle: showsTitle && tab == selected,
+                        isSelected: tab == selected
+                    ) { onSelect(tab) }
+                    .disabled(tab.destination(me: me) == nil)
+                }
+            }
+        }
+        .padding(Space.s1)
+        .neumorphic(.raised, in: Capsule())
     }
 }
 
 private struct TabItem: View {
     let tab: SocialTab
+    let title: String
+    let showsTitle: Bool
     let isSelected: Bool
     let action: () -> Void
 
     var body: some View {
         let theme = Theme.current
         Button(action: action) {
-            VStack(spacing: Space.s1) {
-                Image(systemName: tab.systemImage)
-                    .font(Typeface.headline.weight(isSelected ? .bold : .regular))
-                Text(tab.title)
-                    .font(Typeface.micro.weight(isSelected ? .bold : .semibold))
-                    .lineLimit(1)
-            }
-            .foregroundStyle(isSelected ? theme.accent.color : theme.textSecondary.color)
-            .frame(width: Metric.tabItemWidth, height: Metric.tabItemHeight)
-            .background {
-                if isSelected {
-                    Color.clear.neumorphic(.subtle, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
+            Group {
+                if showsTitle {
+                    Text(title)
+                        .font(Typeface.tileRow.weight(.medium))
+                        .fixedSize()
+                        .padding(.horizontal, Space.s3)
+                } else {
+                    Image(systemName: tab.systemImage)
+                        .font(Typeface.headline)
+                        .frame(width: Metric.headerButton)
                 }
             }
-            .contentShape(RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
+            .foregroundStyle(isSelected ? theme.accentOn.color : theme.textPrimary.color)
+            .frame(minHeight: Metric.headerButton)
+            .background {
+                if isSelected { Capsule().fill(theme.accent.color) }
+            }
+            .contentShape(Capsule())
         }
         .buttonStyle(SoftPress())
-        .accessibilityLabel(tab.title)
+        .accessibilityLabel(title)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }
@@ -111,7 +125,6 @@ struct SavedPostsView: View {
     let open: (SocialHomeView.Route) -> Void
 
     var body: some View {
-        let theme = Theme.current
         ScrollView {
             VStack(alignment: .leading, spacing: Space.s4) {
                 ScreenTitle("Saved")

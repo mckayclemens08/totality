@@ -2,7 +2,7 @@ import SwiftUI
 import TotalityCore
 import TotalityUI
 
-/// Where Social opens: For You, a two-column grid of public posts, and Following, everyone you follow
+/// Where Social opens: For You shows public posts, and Following shows posts from people you follow,
 /// newest first, with Friends and Close-friends posts mixed in (the approved canvas, issue 149).
 public struct SocialHomeView: View {
     @Bindable var model: SocialModel
@@ -29,7 +29,6 @@ public struct SocialHomeView: View {
     }
 
     public var body: some View {
-        let theme = Theme.current
         NavigationStack(path: $path) {
             tabScreen
             .background(Backdrop().ignoresSafeArea())
@@ -38,7 +37,7 @@ public struct SocialHomeView: View {
             // Swiping in from the left edge goes back to the app's home, as in every other module.
             .edgeSwipeBack(onClose)
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                SocialTabBar(selected: tab, me: model.me, onSelect: select)
+                SocialTabBar(selected: tab, feedTitle: model.feed.name, me: model.me, onSelect: select)
             }
             .navigationDestination(for: Route.self) { route in
                 switch route {
@@ -153,89 +152,105 @@ public struct SocialHomeView: View {
     }
 
     private var header: some View {
-        HStack(spacing: Space.s3) {
-            HeaderButton("Home", systemImage: "square.grid.2x2", action: onClose)
-            Spacer(minLength: 0)
-            ForEach(SocialModel.Feed.allCases) { feed in
-                FeedTab(title: feed.name, isSelected: model.feed == feed) { model.feed = feed }
-            }
-            Spacer(minLength: 0)
-            AskTotalityButton(context: AIAskContext(id: "social.home", module: .social, title: "Social"))
+        ModuleHeader("Social", backTitle: "Back to home", onBack: onClose) {
+            HeaderButton("Add to story", systemImage: "plus") { newStory = true }
+                .disabled(model.me == nil)
         }
         .padding(.horizontal, Space.s4)
         .padding(.top, Space.s2)
-        .padding(.bottom, Space.s3)
+    }
+
+    private var feedControls: some View {
+        HStack(spacing: Space.s2) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: Space.s2) {
+                    ForEach(SocialModel.Feed.allCases) { feed in
+                        FeedTab(title: feed.name, isSelected: model.feed == feed) { model.feed = feed }
+                    }
+                }
+                .padding(.horizontal, Space.s1)
+            }
+            AskTotalityButton(context: AIAskContext(id: "social.home", module: .social, title: "Social"))
+        }
+    }
+
+    private var content: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: Metric.tileGap) {
+                if model.me != nil {
+                    StoryRowView(model: model, onOpen: openStories) { newStory = true }
+                }
+                feedControls
+                feedContent
+            }
+            .padding(.horizontal, Space.s4)
+            .padding(.vertical, Space.s3)
+        }
+        .refreshable { await model.refresh() }
     }
 
     @ViewBuilder
-    private var content: some View {
+    private var feedContent: some View {
         switch model.phase {
         case .loading where model.posts.isEmpty:
-            LoadingGrid()
+            FeedLoadingCard()
         case .failed(let message) where model.posts.isEmpty:
-            ProblemView(systemImage: "exclamationmark.triangle", title: "Social didn't load", detail: message) { Task { await model.refresh() } }
+            ProblemView(systemImage: "exclamationmark.triangle", title: "Social didn't load", detail: message) {
+                Task { await model.refresh() }
+            }
+            .frame(maxWidth: .infinity)
         case .unavailable(let message):
             ProblemView(systemImage: "person.crop.circle.badge.exclamationmark", title: "Sign in to use Social", detail: message, retry: nil)
+                .frame(maxWidth: .infinity)
         default:
-            ScrollView {
-                VStack(spacing: Space.s3) {
-                    if model.phase == .offline { OfflineLine { Task { await model.refresh() } } }
-                    HStack(spacing: Space.s2) {
-                        FilterPill("All posts", isSelected: !readsOnly) { readsOnly = false }
-                        FilterPill("Reads", isSelected: readsOnly) { readsOnly = true }
-                        Spacer()
-                    }
-                    if model.feed == .forYou {
-                        if !model.tags.isEmpty || model.tag != nil { tagChips }
-                        if visibleForYou.isEmpty && model.isLoading {
-                            LoadingGrid()
-                        } else if visibleForYou.isEmpty {
-                            if readsOnly {
-                                emptyReads(following: false)
-                            } else {
-                                EmptyFeed(
-                                    systemImage: "sparkles", title: "Nothing new right now",
-                                    detail: model.tag.map { "No new posts tagged #\($0)." }
-                                        ?? "You've seen every recent public post. Check back later, or post something yourself."
-                                )
-                            }
-                        } else {
-                            PostGrid(model: model, posts: visibleForYou, photos: model.photos, onShow: model.didShow) { open(.post($0.id)) }
-                        }
-                    } else {
-                        // Stories sit in a row of rings at the top of Following (owner, 2026-11-17).
-                        StoryRowView(model: model, onOpen: openStories) { newStory = true }
-                        Rectangle()
-                            .fill(Theme.current.textPrimary.color.opacity(0.08))
-                            .frame(height: Space.hairline)
-                            .accessibilityHidden(true)
-                        if visibleFollowing.isEmpty && model.isLoading {
-                            LoadingGrid()
-                        } else if visibleFollowing.isEmpty {
-                            if readsOnly {
-                                emptyReads(following: true)
-                            } else {
-                                EmptyFeed(
-                                    systemImage: "person.badge.plus", title: "Nothing here yet",
-                                    detail: "Follow people from For You or search, and their posts show up here, newest first."
-                                )
-                            }
-                        } else {
-                            ForEach(visibleFollowing) { post in
-                                FollowingCard(model: model, post: post, photo: model.photos[post.author], ring: model.ring(for: post.author),
-                                              onAuthor: { open(.profile(post.author)) }) {
-                                    open(.post(post.id))
-                                } onDoubleTap: {
-                                    Task { await model.like(post) }
-                                }
-                            }
-                        }
-                    }
+            if model.phase == .offline { OfflineLine { Task { await model.refresh() } } }
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: Space.s2) {
+                    FilterPill("All posts", isSelected: !readsOnly) { readsOnly = false }
+                    FilterPill("Reads", isSelected: readsOnly) { readsOnly = true }
                 }
-                .padding(.horizontal, Space.s4)
-                .padding(.bottom, Space.s4)
+                .padding(Space.s1)
             }
-            .refreshable { await model.refresh() }
+            .scrollClipDisabled()
+            if model.feed == .forYou, !model.tags.isEmpty || model.tag != nil { tagChips }
+            feedPosts
+        }
+    }
+
+    @ViewBuilder
+    private var feedPosts: some View {
+        let following = model.feed == .following
+        let posts = following ? visibleFollowing : visibleForYou
+
+        if posts.isEmpty && model.isLoading {
+            FeedLoadingCard()
+        } else if posts.isEmpty && readsOnly {
+            emptyReads(following: following)
+        } else if posts.isEmpty {
+            if following {
+                EmptyFeed(
+                    systemImage: "person.badge.plus", title: "No posts here yet",
+                    detail: "Posts from people you follow will show up here, newest first. Find people in For You or Search."
+                )
+            } else {
+                EmptyFeed(
+                    systemImage: "sparkles", title: "No new posts yet",
+                    detail: model.tag.map { "No new posts tagged #\($0)." }
+                        ?? "New public posts will show up here. You can also start a post of your own."
+                )
+            }
+        } else {
+            ForEach(posts) { post in
+                FeedPostCard(
+                    model: model,
+                    post: post,
+                    previewsMedia: !following,
+                    onAuthor: { open(.profile(post.author)) },
+                    onOpen: { open(.post(post.id)) }
+                )
+                .onAppear { if !following { model.didShow(post) } }
+                .id("\(model.feed.rawValue)-\(post.id.uuidString)")
+            }
         }
     }
 
@@ -278,8 +293,8 @@ public struct SocialHomeView: View {
     }
 }
 
-/// A feed's name in the header, underlined in the accent when it's the one showing.
-struct FeedTab: View {
+/// A feed selector, underlined in the accent when it's the one showing.
+private struct FeedTab: View {
     let title: String
     let isSelected: Bool
     let action: () -> Void
@@ -288,8 +303,12 @@ struct FeedTab: View {
         let theme = Theme.current
         Button(action: action) {
             Text(title)
-                .font(Typeface.headline)
+                .font(Typeface.tileLabel)
+                .tracking(Typeface.tileLabelTracking)
+                .textCase(.uppercase)
                 .foregroundStyle(isSelected ? theme.textPrimary.color : theme.textSecondary.color)
+                .fixedSize()
+                .padding(.horizontal, Space.s2)
                 .padding(.vertical, Space.s1)
                 .overlay(alignment: .bottom) {
                     if isSelected { Capsule().fill(theme.accent.color).frame(height: Metric.selectionOutline).offset(y: Space.s1) }
@@ -302,25 +321,49 @@ struct FeedTab: View {
     }
 }
 
-/// The Lemon8-style two columns. Posts alternate between them, so the newest stay near the top of both.
+/// A grid of post cards, with two staggered columns on the feed and My Profile.
 struct PostGrid: View {
+    enum Layout {
+        case feed, ownProfile, otherProfile
+    }
+
     let model: SocialModel
     let posts: [SocialPost]
     let photos: [String: Data]
+    var layout = Layout.feed
     let onShow: (SocialPost) -> Void
     let onOpen: (SocialPost) -> Void
+    @Environment(\.dynamicTypeSize) private var typeSize
 
+    @ViewBuilder
     var body: some View {
-        HStack(alignment: .top, spacing: Space.s3) {
-            ForEach(0..<2, id: \.self) { column in
-                LazyVStack(spacing: Space.s3) {
-                    ForEach(Array(posts.enumerated()).filter { $0.offset % 2 == column }.map(\.element)) { post in
-                        GridCard(model: model, post: post) { onOpen(post) }
-                            .onAppear { onShow(post) }
+        if layout != .feed && typeSize.isAccessibilitySize {
+            LazyVStack(spacing: Space.s3) {
+                ForEach(posts) { card($0) }
+            }
+            .padding(.horizontal, layout == .otherProfile ? Space.s4 : 0)
+        } else if layout == .otherProfile {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: Space.s1, alignment: .top), count: 3),
+                      alignment: .leading, spacing: Space.s1) {
+                ForEach(posts) { card($0) }
+            }
+        } else {
+            let gap = layout == .ownProfile ? Metric.tileItemGap : Space.s3
+            HStack(alignment: .top, spacing: gap) {
+                ForEach(0..<2, id: \.self) { column in
+                    LazyVStack(spacing: gap) {
+                        ForEach(Array(posts.enumerated()).filter { $0.offset % 2 == column }.map(\.element)) { post in
+                            card(post)
+                        }
                     }
                 }
             }
         }
+    }
+
+    private func card(_ post: SocialPost) -> some View {
+        GridCard(model: model, post: post, layout: layout) { onOpen(post) }
+            .onAppear { onShow(post) }
     }
 }
 
@@ -328,107 +371,155 @@ struct PostGrid: View {
 struct GridCard: View {
     let model: SocialModel
     let post: SocialPost
+    var layout = PostGrid.Layout.feed
     let action: () -> Void
     @AppStorage(LikeCountsPreference.key) private var hideEverywhere = false
 
     var body: some View {
         let theme = Theme.current
+        let profileCard = layout != .feed
+        let compact = layout == .otherProfile
+        let radius = compact ? Radius.sm : (profileCard ? Radius.tile : Radius.md)
+        let padding = compact ? Space.s1 : (profileCard && !post.media.isEmpty ? Space.s2 : Space.s3)
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
         VStack(alignment: .leading, spacing: Space.s2) {
-                if !post.media.isEmpty { GridCover(model: model, post: post) }
-                if let by = post.repostedBy { RepostedLine(by: by, me: model.me) }
-                if post.audience != .everyone { AudienceTag(audience: post.audience) }
-                if let title = post.title, !title.isEmpty {
-                    Text(title).font(post.isArticle ? .system(.title3, design: .serif, weight: .bold) : Typeface.headline).foregroundStyle(theme.textPrimary.color).lineLimit(3)
-                    if post.isArticle {
-                        ArticleFeedSummary(post: post)
-                    } else if !post.body.isEmpty {
-                        Text(post.body).font(Typeface.caption).foregroundStyle(theme.textSecondary.color).lineLimit(4)
-                    }
-                } else if !post.body.isEmpty || post.media.isEmpty {
-                    Text(post.body).font(Typeface.body).foregroundStyle(theme.textPrimary.color).lineLimit(post.media.isEmpty ? 8 : 3)
-                }
-                TagLine(model: model, tags: post.tags)
-                HStack {
-                    Text(Handle.display(post.author)).lineLimit(1)
-                    Spacer(minLength: Space.s1)
-                    Label(LikeText.count(post, hideEverywhere: hideEverywhere), systemImage: post.liked ? "heart.fill" : "heart")
-                        .labelStyle(.titleAndIcon)
-                }
-                .font(Typeface.micro)
-                .foregroundStyle(theme.textSecondary.color)
-            }
-            .padding(Space.s3)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
-            .contentShape(RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
-            .likesOnDoubleTap(onOpen: action) { Task { await model.like(post) } }
-            .accessibilityElement(children: .combine)
-            .accessibilityHint("Opens the post. Double tap likes it.")
-    }
-}
-
-/// One post in Following: author, audience, text, and the like and comment counts.
-struct FollowingCard: View {
-    let model: SocialModel
-    let post: SocialPost
-    let photo: Data?
-    /// Their live stories, which ring their photo; tapping the photo then plays them.
-    var ring: StoryRing?
-    let onAuthor: () -> Void
-    let onOpen: () -> Void
-    /// A double tap on the text: only ever adds the like.
-    let onDoubleTap: () -> Void
-
-    var body: some View {
-        let theme = Theme.current
-        VStack(alignment: .leading, spacing: Space.s3) {
+            if !post.media.isEmpty { GridCover(model: model, post: post, portrait: compact) }
             if let by = post.repostedBy { RepostedLine(by: by, me: model.me) }
-            HStack(spacing: Space.s3) {
-                Button(action: onAuthor) {
-                    HStack(spacing: Space.s3) {
-                        StoryFace(photo: photo, name: post.displayName, ring: ring, diameter: Space.s6 + Space.s1)
-                            .onTapGesture { if ring != nil { model.requestedStories = post.author } else { onAuthor() } }
-                        VStack(alignment: .leading, spacing: 0) {
-                            Text(post.displayName).font(Typeface.headline).foregroundStyle(theme.textPrimary.color)
-                            Text("\(Handle.display(post.author)) · \(post.date.formatted(.relative(presentation: .numeric)))\(post.audience == .everyone ? "" : " · " + post.audience.name)")
-                                .font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
-                                .accessibilityLabel("\(Handle.display(post.author)), \(post.audience.label)")
-                        }
-                    }
-                }
-                .buttonStyle(SoftPress())
-                Spacer(minLength: 0)
-                PostTopIcons(model: model, post: post)
-            }
-            if !post.media.isEmpty {
-                PostMediaView(model: model, post: post, photoHeight: post.isArticle ? 190 : 240)
-            }
-            VStack(alignment: .leading, spacing: Space.s2) {
-                if let title = post.title {
-                    Text(title)
-                        .font(post.isArticle ? .system(.title2, design: .serif, weight: .bold) : Typeface.headline)
-                        .foregroundStyle(theme.textPrimary.color)
-                }
+            if post.audience != .everyone { AudienceTag(audience: post.audience) }
+            if let title = post.title, !title.isEmpty {
+                Text(title).font(post.isArticle && !profileCard ? .system(.title3, design: .serif, weight: .bold) : Typeface.headline)
+                    .foregroundStyle(theme.textPrimary.color).lineLimit(3)
                 if post.isArticle {
                     ArticleFeedSummary(post: post)
                 } else if !post.body.isEmpty {
-                    Text(post.body).font(Typeface.body).foregroundStyle(theme.textPrimary.color).lineLimit(10)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Text(post.body).font(Typeface.caption).foregroundStyle(theme.textSecondary.color).lineLimit(4)
+                }
+            } else if !post.body.isEmpty || post.media.isEmpty {
+                Text(post.body).font(profileCard && !post.media.isEmpty ? Typeface.caption : Typeface.body)
+                    .foregroundStyle(theme.textPrimary.color).lineLimit(post.media.isEmpty ? 8 : 3)
+            }
+            TagLine(model: model, tags: post.tags)
+            HStack {
+                Text(Handle.display(post.author)).lineLimit(1)
+                Spacer(minLength: Space.s1)
+                Label(LikeText.count(post, hideEverywhere: hideEverywhere), systemImage: post.liked ? "heart.fill" : "heart")
+                    .labelStyle(.titleAndIcon)
+            }
+            .font(Typeface.micro)
+            .foregroundStyle(theme.textSecondary.color)
+        }
+        .padding(padding)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .neumorphic(.raised, in: shape)
+        .contentShape(shape)
+        .likesOnDoubleTap(onOpen: action) { Task { await model.like(post) } }
+        .accessibilityElement(children: .combine)
+        .accessibilityHint("Opens the post. Double tap likes it.")
+    }
+}
+
+/// A feed card places the audience with the author, then leads with media or text.
+private struct FeedPostCard: View {
+    let model: SocialModel
+    let post: SocialPost
+    let previewsMedia: Bool
+    let onAuthor: () -> Void
+    let onOpen: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Space.s2) {
+            if let by = post.repostedBy { RepostedLine(by: by, me: model.me) }
+            authorRow
+            if post.media.isEmpty {
+                postText
+                actions
+            } else {
+                if previewsMedia {
+                    FeedMediaPreview(model: model, post: post)
+                        .likesOnDoubleTap(onOpen: onOpen, onLike: like)
+                } else {
+                    PostMediaView(model: model, post: post, photoHeight: post.isArticle ? Space.s8 * 3 : Space.s8 * 4)
+                }
+                actions
+                if post.title != nil || post.isArticle || !post.body.isEmpty { postText }
+            }
+            TagLine(model: model, tags: post.tags)
+        }
+        .padding(Space.s3)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))
+    }
+
+    private var authorRow: some View {
+        let theme = Theme.current
+        let ring = model.ring(for: post.author)
+        let timestamp = post.date.formatted(.relative(presentation: .numeric))
+        let handle = Handle.display(post.author)
+        return HStack(spacing: Space.s2) {
+            if let ring {
+                Button {
+                    model.requestedStories = post.author
+                } label: {
+                    StoryFace(photo: model.photos[post.author], name: post.displayName, ring: ring, diameter: Space.s6)
+                }
+                .buttonStyle(SoftPress())
+            } else {
+                Button(action: onAuthor) {
+                    PersonFace(photo: model.photos[post.author], name: post.displayName, diameter: Space.s6 + Space.s1)
+                }
+                .buttonStyle(SoftPress())
+                .accessibilityLabel("Open \(post.displayName)'s profile")
+            }
+            Button(action: onAuthor) {
+                VStack(alignment: .leading, spacing: Space.hairline) {
+                    Text(post.displayName)
+                        .font(Typeface.tileRow.weight(.medium))
+                        .foregroundStyle(theme.textPrimary.color)
+                        .lineLimit(1)
+                    ViewThatFits(in: .horizontal) {
+                        Text("\(handle) · \(timestamp)")
+                            .fixedSize(horizontal: true, vertical: false)
+                        Text(timestamp)
+                    }
+                    .font(Typeface.tileDetail)
+                    .foregroundStyle(theme.textSecondary.color)
+                    .lineLimit(1)
+                    .accessibilityLabel("\(handle), \(timestamp)")
                 }
             }
-            .likesOnDoubleTap(onOpen: onOpen, onLike: onDoubleTap)
-            TagLine(model: model, tags: post.tags)
-            PostPlainActions(model: model, post: post, onComments: onOpen)
+            .buttonStyle(SoftPress())
+            .frame(maxWidth: .infinity, alignment: .leading)
+            AudienceTag(audience: post.audience, asPill: true)
+            PostMoreMenu(model: model, post: post)
         }
-        .padding(.vertical, Space.s2)
-        .padding(.bottom, Space.s3)
-        .overlay(alignment: .bottom) {
-            Rectangle()
-                .fill(theme.textPrimary.color.opacity(0.08))
-                .frame(height: Space.hairline)
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
+    }
+
+    private var postText: some View {
+        VStack(alignment: .leading, spacing: Space.s2) {
+            if let title = post.title, !title.isEmpty {
+                Text(title)
+                    .font(post.isArticle ? Typeface.title : Typeface.headline)
+                    .lineLimit(previewsMedia ? 3 : nil)
+            }
+            if post.isArticle {
+                ArticleFeedSummary(post: post)
+            } else if !post.body.isEmpty {
+                Text(post.body)
+                    .font(post.media.isEmpty ? Typeface.title : Typeface.tileRow)
+                    .lineLimit(previewsMedia ? (post.media.isEmpty ? 8 : 3) : 10)
+            }
         }
+        .foregroundStyle(Theme.current.textPrimary.color)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .likesOnDoubleTap(onOpen: onOpen, onLike: like)
+    }
+
+    private var actions: some View {
+        PostPlainActions(model: model, post: post, onComments: onOpen, inFeed: true)
+    }
+
+    private func like() {
+        Task { await model.like(post) }
     }
 }
 
@@ -484,13 +575,44 @@ private struct RepostLabelStyle: LabelStyle {
 /// Who can see a post, with the lock for the encrypted two.
 struct AudienceTag: View {
     let audience: Audience
+    var asPill = false
 
     var body: some View {
         let theme = Theme.current
-        Label(audience.name, systemImage: audience.systemImage)
-            .font(Typeface.micro)
-            .foregroundStyle(audience.isEncrypted ? theme.success.color : theme.textSecondary.color)
-            .accessibilityLabel(audience.label)
+        if asPill {
+            Label(audience.name, systemImage: audience.systemImage)
+                .font(Typeface.tileLabel)
+                .tracking(Typeface.tileLabelTracking)
+                .textCase(.uppercase)
+                .foregroundStyle(theme.textPrimary.color)
+                .padding(.horizontal, Space.s2)
+                .padding(.vertical, Space.s1)
+                .background(theme.highlight.color, in: Capsule())
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityLabel(audience.label)
+        } else {
+            Label(audience.name, systemImage: audience.systemImage)
+                .font(Typeface.micro)
+                .foregroundStyle(audience.isEncrypted ? theme.success.color : theme.textSecondary.color)
+                .accessibilityLabel(audience.label)
+        }
+    }
+}
+
+private struct FeedLoadingCard: View {
+    var body: some View {
+        let theme = Theme.current
+        HStack(spacing: Space.s3) {
+            ProgressView()
+                .tint(theme.accent.color)
+                .accessibilityHidden(true)
+            Text("Loading posts…")
+                .font(Typeface.callout)
+                .foregroundStyle(theme.textSecondary.color)
+        }
+        .padding(Space.s4)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))
     }
 }
 

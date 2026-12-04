@@ -59,8 +59,7 @@ struct FollowListView: View {
 
     /// The screen. Renders pass `scrolling: false`, because ImageRenderer draws a ScrollView blank.
     func page(scrolling: Bool) -> some View {
-        let theme = Theme.current
-        return VStack(spacing: Space.s3) {
+        VStack(spacing: Space.s3) {
             header
             tabs
             SearchBox(list.showingFollowers ? "Search followers" : "Search following", text: $query)
@@ -85,7 +84,8 @@ struct FollowListView: View {
         return HStack(spacing: Space.s3) {
             HeaderButton("Back", systemImage: "chevron.left") { dismiss() }
             VStack(spacing: 0) {
-                Text(profile?.name ?? username).font(Typeface.headline).foregroundStyle(theme.textPrimary.color)
+                Text(profile?.name ?? username).font(Typeface.title).foregroundStyle(theme.textPrimary.color)
+                    .accessibilityAddTraits(.isHeader)
                 Text(Handle.display(username)).font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
             }
             .lineLimit(1)
@@ -101,7 +101,7 @@ struct FollowListView: View {
             ListTab(title: count(profile?.following, "Following"), isSelected: !list.showingFollowers) { list.showingFollowers = false }
         }
         .padding(Space.s1)
-        .neumorphic(.subtle, in: Capsule())
+        .neumorphic(.raised, in: Capsule())
     }
 
     private func count(_ value: Int?, _ label: String) -> String {
@@ -133,7 +133,7 @@ struct FollowListView: View {
                             .onAppear { if person == list.people.last { Task { await list.loadMore() } } }
                     }
                 }
-                // Room for the cards' shadow pair, which the scroll view would otherwise clip.
+                // Leave room for the cards' shadows at the edge of the scroll view.
                 .padding(.vertical, Space.s2)
             }
         }
@@ -185,21 +185,12 @@ struct FollowListView: View {
             .accessibilityElement(children: .combine)
             relationshipButton(relationship, person)
             if list.isMine {
-                Button { acting = person } label: {
-                    Image(systemName: "ellipsis")
-                        .font(Typeface.body.weight(.semibold))
-                        .foregroundStyle(theme.textSecondary.color)
-                        .frame(width: Metric.headerButton, height: Metric.headerButton)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(SoftPress())
-                .accessibilityLabel("More for \(person.name)")
+                HeaderButton("More for \(person.name)", systemImage: "ellipsis") { acting = person }
             }
         }
         .padding(.vertical, Space.s2)
-        .padding(.leading, Space.s3)
-        .padding(.trailing, list.isMine ? 0 : Space.s2)
-        .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
+        .padding(.horizontal, Space.s3)
+        .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))
     }
 
     /// The small tags under a row's @username. Close friend comes only from your own Close-friends set,
@@ -283,16 +274,18 @@ private struct ListTab: View {
     var body: some View {
         let theme = Theme.current
         Button(action: action) {
-            Text(title)
-                .font(Typeface.callout.weight(.semibold))
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
+            Text(title.uppercased())
+                .font(Typeface.tileLabel)
+                .tracking(Typeface.tileLabelTracking)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, Space.s1)
                 .foregroundStyle(isSelected ? theme.accentOn.color : theme.textSecondary.color)
                 .frame(maxWidth: .infinity, minHeight: Metric.headerButton - Space.s1)
                 .background { if isSelected { Capsule().fill(theme.accent.color) } }
                 .contentShape(Capsule())
         }
         .buttonStyle(SoftPress())
+        .accessibilityLabel(title)
         .accessibilityAddTraits(isSelected ? [.isSelected, .isButton] : .isButton)
     }
 }
