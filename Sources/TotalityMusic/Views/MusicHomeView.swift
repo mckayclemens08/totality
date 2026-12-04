@@ -41,6 +41,7 @@ public struct MusicHomeView: View {
     @State private var spotifyPlaylistIssue: String?
     @State private var loadingSpotifyPlaylists = false
     @State private var showingNowPlaying = false
+    @State private var pendingPlayerTrack: (track: MusicTrack, queue: [MusicTrack])?
     @State private var miniArtwork: CGImage?
     @State private var oauthPKCE: MusicProviderManager.PKCEChallenge?
 
@@ -96,8 +97,23 @@ public struct MusicHomeView: View {
                     if shouldLaunch { startSpotifyOAuth() }
                 }
             }
-            .sheet(isPresented: $showingNowPlaying) {
-                NowPlayingSheet(model: model) { showingNowPlaying = false }
+            .sheet(isPresented: $showingNowPlaying, onDismiss: {
+                if let selection = pendingPlayerTrack {
+                    pendingPlayerTrack = nil
+                    Task { await model.play(selection.track, in: selection.queue) }
+                }
+            }) {
+                NowPlayingSheet(model: model, onClose: { showingNowPlaying = false }) { track in
+                    let queue = model.queue
+                    switch track.source {
+                    case .spotify, .youTubeMusic:
+                        // These providers present their own player sheets from Music.
+                        pendingPlayerTrack = (track, queue)
+                        showingNowPlaying = false
+                    default:
+                        Task { await model.play(track, in: queue) }
+                    }
+                }
             }
             .sheet(item: $selectedPlaylist) { playlist in
                 PlaylistDetailSheet(model: model, playlist: playlist) {
@@ -160,7 +176,10 @@ public struct MusicHomeView: View {
                     Task { await model.createPlaylist(name: name) }
                 }
             }
-            .alert("Music", isPresented: Binding(get: { model.notice != nil }, set: { if !$0 { model.notice = nil } })) {
+            .alert("Music", isPresented: Binding(
+                get: { !showingNowPlaying && model.notice != nil },
+                set: { if !$0 && !showingNowPlaying { model.notice = nil } }
+            )) {
                 Button("OK", role: .cancel) { model.notice = nil }
             } message: {
                 Text(model.notice ?? "")
@@ -1152,158 +1171,6 @@ private struct SpotifyPlaylistSheet: View {
             return
         } catch {
             issue = error.localizedDescription
-        }
-    }
-}
-
-private struct NowPlayingSheet: View {
-    @Bindable var model: MusicModel
-    let onClose: () -> Void
-
-    var body: some View {
-        let theme = Theme.current
-        NavigationStack {
-            VStack(spacing: Space.s4) {
-                Spacer(minLength: 0)
-                if let track = model.player.currentTrack {
-                    RoundedRectangle(cornerRadius: Radius.lg, style: .continuous)
-                        .fill(theme.highlight.color)
-                        .aspectRatio(1, contentMode: .fit)
-                        .frame(maxWidth: Space.s8 * 5)
-                        .overlay {
-                            if let bytes = model.player.artworkData,
-                               let source = CGImageSourceCreateWithData(bytes as CFData, nil),
-                               let art = CGImageSourceCreateImageAtIndex(source, 0, nil) {
-                                GeometryReader { proxy in
-                                    Image(decorative: art, scale: 1)
-                                        .resizable()
-                                        .scaledToFill()
-                                        .frame(width: proxy.size.width, height: proxy.size.height)
-                                        .clipShape(.rect(cornerRadius: Radius.lg))
-                                }
-                            } else {
-                                Image(systemName: track.source.systemImage)
-                                    .font(Typeface.heroNumber)
-                                    .foregroundStyle(theme.accent.color)
-                            }
-                        }
-                        .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.lg, style: .continuous))
-
-                    VStack(alignment: .leading, spacing: Space.s1) {
-                        Text(track.title)
-                            .font(Typeface.title)
-                            .foregroundStyle(theme.textPrimary.color)
-                        Text(track.subtitle)
-                            .font(Typeface.body)
-                            .foregroundStyle(theme.textSecondary.color)
-                        Text("\(track.formatLabel) · \(track.source.privacyBadge)")
-                            .font(Typeface.caption.weight(.medium))
-                            .foregroundStyle(theme.success.color)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-
-                    Slider(
-                        value: Binding(
-                            get: { model.player.progress },
-                            set: { model.player.seek(to: $0) }
-                        ),
-                        in: 0...1
-                    )
-                    .tint(theme.accent.color)
-
-                    HStack {
-                        Text(MusicTrack.playbackTimeText(model.player.currentTime))
-                        Spacer()
-                        let remaining = MusicTrack.playbackTimeText(max(0, model.player.duration - model.player.currentTime))
-                        Text("−\(remaining)")
-                            .accessibilityLabel("\(remaining) remaining")
-                    }
-                    .font(Typeface.caption)
-                    .foregroundStyle(theme.textSecondary.color)
-                    .monospacedDigit()
-
-                    HStack(spacing: Space.s5) {
-                        Button {
-                            model.isShuffled.toggle()
-                        } label: {
-                            Image(systemName: "shuffle")
-                                .foregroundStyle(model.isShuffled ? theme.accent.color : theme.textSecondary.color)
-                        }
-                        .buttonStyle(SoftPress())
-
-                        Button {
-                            Task { await model.skipPrevious() }
-                        } label: {
-                            Image(systemName: "backward.fill")
-                                .font(Typeface.title)
-                                .foregroundStyle(theme.textPrimary.color)
-                        }
-                        .buttonStyle(SoftPress())
-
-                        Button {
-                            model.player.togglePause()
-                        } label: {
-                            Image(systemName: model.player.isPlaying ? "pause.fill" : "play.fill")
-                                .font(Typeface.title)
-                                .foregroundStyle(theme.accentOn.color)
-                                .frame(width: Space.s8, height: Space.s8)
-                                .background(theme.accent.color, in: Circle())
-                        }
-                        .buttonStyle(SoftPress())
-
-                        Button {
-                            Task { await model.skipNext() }
-                        } label: {
-                            Image(systemName: "forward.fill")
-                                .font(Typeface.title)
-                                .foregroundStyle(theme.textPrimary.color)
-                        }
-                        .buttonStyle(SoftPress())
-
-                        Button {
-                            model.repeatMode = switch model.repeatMode {
-                            case .off: .all
-                            case .all: .one
-                            case .one: .off
-                            }
-                        } label: {
-                            Image(systemName: model.repeatMode == .one ? "repeat.1" : "repeat")
-                                .foregroundStyle(model.repeatMode == .off ? theme.textSecondary.color : theme.accent.color)
-                        }
-                        .buttonStyle(SoftPress())
-                    }
-
-                    HStack(spacing: Space.s3) {
-                        Menu {
-                            ForEach(MusicAudioPlayer.speeds, id: \.self) { rate in
-                                Button("\(rate.formatted(.number.precision(.fractionLength(0...2))))×") {
-                                    model.player.setSpeed(rate)
-                                }
-                            }
-                        } label: {
-                            HeaderPill("Speed: \(model.player.speed.formatted(.number.precision(.fractionLength(0...2))))×") {}
-                        }
-                        AskTotalityButton(context: AIAskContext(
-                            id: track.id.uuidString,
-                            module: .player,
-                            title: track.title,
-                            detail: track.subtitle
-                        ))
-                    }
-                }
-                Spacer(minLength: 0)
-            }
-            .padding(Space.s5)
-            .background(Backdrop())
-            .navigationTitle("Now Playing")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done", action: onClose)
-                }
-            }
         }
     }
 }
