@@ -2,7 +2,7 @@ import SwiftUI
 import TotalityCore
 import TotalityUI
 
-/// One event. The person's own events can be changed here. Device events are only shown.
+/// One event, with edit and delete actions for Totality events and editable Google events.
 struct EventDetailView: View {
     let entry: CalendarEntry
     let model: CalendarModel
@@ -15,14 +15,17 @@ struct EventDetailView: View {
     @State private var googleProblem: String?
     @State private var alarmDraft: AlarmDraft?
     @State private var alarmSet: String?
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.askTotality) private var askTotality
     @Environment(\.webAuthenticationSession) private var webAuthenticationSession
 
     /// An hour before a timed event that's still ahead, through the Clock (issue 204).
     private var alarmOffer: AlarmDraft? {
-        guard model.alarmMaker != nil, !entry.isAllDay, entry.start > Date() else { return nil }
+        let now = model.currentDate
+        guard model.alarmMaker != nil, !entry.isAllDay, entry.start > now else { return nil }
         let early = entry.start.addingTimeInterval(-3600)
         return AlarmDraft(
-            label: entry.title, fireDate: early > Date() ? early : entry.start,
+            label: entry.title, fireDate: early > now ? early : entry.start,
             source: TaskSource(module: .calendar, itemID: entry.id, title: entry.title)
         )
     }
@@ -44,18 +47,45 @@ struct EventDetailView: View {
         return []
     }
 
-    private var when: String {
+    private var dateLine: String {
         let timing = Date.FormatStyle(date: .complete, time: .omitted)
         if let occurrence, occurrence.event.isAllDay {
             let own = occurrence.event.ownCalendar
-            let first = CalendarDay(occurrence.start, in: own).start(in: model.display).formatted(timing)
-            let last = CalendarDay(occurrence.end, in: own).start(in: model.display).formatted(timing)
-            return first == last ? "\(first), all day" : "\(first) to \(last), all day"
+            let first = CalendarDay(occurrence.start, in: own)
+            let last = CalendarDay(occurrence.end, in: own)
+            let start = model.written(first, timing)
+            return first == last ? start : "\(start) to \(model.written(last, timing))"
         }
-        if entry.isAllDay { return "\(entry.start.formatted(timing)), all day" }
-        let start = entry.start.formatted(date: .complete, time: .shortened)
-        let sameDay = model.display.isDate(entry.start, inSameDayAs: entry.end)
-        return "\(start) to \(entry.end.formatted(date: sameDay ? .omitted : .complete, time: .shortened))"
+        return model.written(entry.start, timing)
+    }
+
+    private var timeLine: String {
+        if entry.isAllDay { return "All day" }
+        let time = Date.FormatStyle(date: .omitted, time: .shortened)
+        let start = model.written(entry.start, time)
+        if entry.start == entry.end { return start }
+        if model.display.isDate(entry.start, inSameDayAs: entry.end) {
+            if entry.end > entry.start {
+                let interval = Date.IntervalFormatStyle(
+                    time: .shortened, calendar: model.display, timeZone: model.display.timeZone
+                )
+                return (entry.start..<entry.end).formatted(interval)
+            }
+            return "\(start) – \(model.written(entry.end, time))"
+        }
+        let end = model.written(entry.end, Date.FormatStyle(date: .complete, time: .shortened))
+        return "\(start) to \(end)"
+    }
+
+    private var calendarName: String? {
+        switch entry.source {
+        case .own:
+            "Totality"
+        case .device(let event):
+            event.calendarTitle.isEmpty ? (google == nil ? "Device calendar" : "Google Calendar") : event.calendarTitle
+        case .linked:
+            nil
+        }
     }
 
     private var notes: String {
@@ -67,105 +97,42 @@ struct EventDetailView: View {
     }
 
     var body: some View {
-        let theme = Theme.current
-        ScrollView {
-            VStack(alignment: .leading, spacing: Space.s3) {
-                HStack(alignment: .top, spacing: Space.s2) {
-                    Text(entry.title)
-                        .font(Typeface.title)
-                        .foregroundStyle(theme.textPrimary.color)
-                    Spacer(minLength: 0)
-                    AskTotalityButton(context: AIAskContext(
-                        id: entry.id, module: .calendar, title: entry.title, detail: when,
-                        body: String(notes.prefix(1_400)), date: entry.start
-                    ))
-                }
-                Label(when, systemImage: "clock")
-                if !entry.location.isEmpty { Label(entry.location, systemImage: "mappin.and.ellipse") }
-                if let rule = occurrence?.event.repeatRule {
-                    Label(rule.description(in: model.display), systemImage: "repeat")
-                }
-                if !alertNames.isEmpty {
-                    Label(alertNames.joined(separator: "\n"), systemImage: "bell")
-                }
-                if let offer = alarmOffer {
-                    Button { alarmDraft = offer } label: {
-                        Label("Set an alarm", systemImage: "alarm")
-                    }
-                    .foregroundStyle(theme.accent.color)
-                }
-                if let alarmSet {
-                    Text(alarmSet).font(Typeface.caption)
-                }
-                if !notes.isEmpty {
-                    Text(notes)
-                        .font(Typeface.body)
-                        .foregroundStyle(theme.textPrimary.color)
-                        .textSelection(.enabled)
-                        .padding(.top, Space.s2)
-                }
-                if let occurrence {
-                    ForEach(occurrence.event.attachments, id: \.id) { ref in
-                        AttachmentRow(ref: ref, model: model, onOpen: onOpen)
-                    }
-                } else if case .device(let event) = entry.source {
-                    switch event.origin {
-                    case .device:
-                        Label("From your \(event.calendarTitle) calendar. It's read-only here, and Totality doesn't encrypt it.", systemImage: "calendar")
-                            .padding(.top, Space.s2)
-                    case .google(let account, let link):
-                        Label(GoogleCalendarWording.origin(event.calendarTitle, canEdit: event.google?.canEdit == true), systemImage: "calendar")
-                            .padding(.top, Space.s2)
-                        if event.google?.canAllowEditing == true {
-                            Text(GoogleCalendarWording.allowEditing)
-                            Button("Allow editing for \(account)") {
-                                let session = webAuthenticationSession
-                                Task {
-                                    await model.allowGoogleEditing(account) { page, scheme in
-                                        try await session.authenticate(using: page, callbackURLScheme: scheme, preferredBrowserSession: .shared)
-                                    }
-                                }
-                            }
-                            .disabled(model.isConnectingGoogle)
-                            .foregroundStyle(Theme.current.accent.color)
-                        }
-                        if let link {
-                            Link(destination: link) {
-                                Label("Open in Google Calendar", systemImage: "arrow.up.right.square")
-                            }
-                            .foregroundStyle(Theme.current.accent.color)
+        VStack(spacing: Space.s3) {
+            header
+                .padding(.horizontal, Space.s4)
+                .padding(.top, Space.s2)
+            ScrollView {
+                VStack(alignment: .leading, spacing: Metric.tileGap) {
+                    summary
+                    if !entry.location.isEmpty {
+                        GlassGroup {
+                            Label(entry.location, systemImage: "mappin.and.ellipse")
+                                .padding(.vertical, Space.s2)
                         }
                     }
+                    details
+                    notesCard
+                    if let occurrence, !occurrence.event.attachments.isEmpty {
+                        textCard("Attachments") {
+                            ForEach(occurrence.event.attachments, id: \.id) { ref in
+                                AttachmentRow(ref: ref, model: model, onOpen: onOpen)
+                            }
+                        }
+                    }
+                    actions
                 }
+                .font(Typeface.tileRow)
+                .foregroundStyle(Theme.current.textPrimary.color)
+                .padding(.horizontal, Space.s4)
+                .padding(.bottom, Space.s4)
             }
-            .font(Typeface.callout)
-            .foregroundStyle(theme.textSecondary.color)
-            .padding(Space.s5)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.lg))
-            .padding(Space.s4)
         }
         .background(Backdrop())
+        .edgeSwipeBack { dismiss() }
+        .navigationBarBackButtonHidden()
         #if os(iOS)
-        .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.hidden, for: .navigationBar)
         #endif
-        .toolbar {
-            if occurrence != nil {
-                ToolbarItem(placement: .primaryAction) {
-                    Button("Edit") { editing = true }
-                }
-                ToolbarItem(placement: .destructiveAction) {
-                    ToolbarIcon("Delete", systemImage: "trash.fill") { confirmingDelete = true }
-                }
-            } else if google?.canEdit == true {
-                ToolbarItem(placement: .primaryAction) {
-                    Button("Edit") { editingGoogle = true }
-                }
-                ToolbarItem(placement: .destructiveAction) {
-                    ToolbarIcon("Delete", systemImage: "trash.fill", isEnabled: !model.isSendingToGoogle) { confirmingGoogleDelete = true }
-                }
-            }
-        }
         .setAlarmSheet($alarmDraft, maker: model.alarmMaker) { made in alarmSet = made.line }
         .sheet(isPresented: $editingGoogle) {
             if let google {
@@ -224,6 +191,169 @@ struct EventDetailView: View {
         }
     }
 
+    private var header: some View {
+        let canSetAlarm = alarmOffer != nil
+        return HStack(spacing: Space.s2) {
+            HeaderButton("Back", systemImage: "chevron.left") { dismiss() }
+            Spacer(minLength: 0)
+            if askTotality != nil || canSetAlarm {
+                HeaderMenu("More", systemImage: "ellipsis") {
+                    AskTotalityMenuButton(context: AIAskContext(
+                        id: entry.id, module: .calendar, title: entry.title, detail: "\(dateLine), \(timeLine)",
+                        body: String(notes.prefix(1_400)), date: entry.start
+                    ))
+                    if canSetAlarm {
+                        Button("Set an alarm", systemImage: "alarm") { alarmDraft = alarmOffer }
+                    }
+                }
+            }
+        }
+    }
+
+    private var summary: some View {
+        let time = timeLine
+        return VStack(alignment: .leading, spacing: Space.s3) {
+            if let calendarName {
+                GlassChip(calendarName)
+            }
+            ScreenTitle(entry.title)
+            VStack(alignment: .leading, spacing: Space.s1) {
+                Text(dateLine)
+                    .font(Typeface.body)
+                if entry.isAllDay {
+                    timeText(time)
+                } else {
+                    SwiftUI.TimelineView(.everyMinute) { context in
+                        let countdown = EventTiming.countdown(to: entry.start, from: context.date)
+                        timeText(countdown.map { "\(time) · \($0)" } ?? time)
+                    }
+                }
+            }
+        }
+    }
+
+    private func timeText(_ text: String) -> some View {
+        Text(text)
+            .foregroundStyle(Theme.current.textSecondary.color)
+    }
+
+    @ViewBuilder private var details: some View {
+        if calendarName != nil || alarmSet != nil {
+            GlassGroup {
+                if occurrence != nil || google != nil {
+                    let alerts = alertNames
+                    detailRow("Alerts", alerts.isEmpty ? (google == nil ? "None" : "None set here") : alerts.joined(separator: ", "))
+                }
+                if let occurrence {
+                    detailRow("Repeat", occurrence.event.repeatRule?.description(in: model.display) ?? "Never")
+                    detailRow("Calendar", "Totality · encrypted")
+                } else if case .device(let event) = entry.source {
+                    deviceDetails(event)
+                }
+                if let alarmSet {
+                    Text(alarmSet)
+                        .font(Typeface.caption)
+                        .foregroundStyle(Theme.current.textSecondary.color)
+                        .padding(.vertical, Space.s2)
+                }
+            }
+        }
+    }
+
+    private func detailRow(_ label: String, _ value: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: Space.s2) {
+            Text(label)
+            Text(value)
+                .font(Typeface.caption)
+                .foregroundStyle(Theme.current.textSecondary.color)
+                .multilineTextAlignment(.trailing)
+                .frame(maxWidth: .infinity, alignment: .trailing)
+        }
+        .padding(.vertical, Space.s2)
+        .frame(minHeight: Metric.headerButton)
+        .accessibilityElement(children: .combine)
+    }
+
+    @ViewBuilder private func deviceDetails(_ event: DeviceEvent) -> some View {
+        switch event.origin {
+        case .device:
+            detailRow("Calendar", "Read-only here. Totality doesn't encrypt this event.")
+        case .google(let account, let link):
+            if let google {
+                detailRow("Repeat", google.repeats ? "Repeats in Google Calendar" : "Never")
+            }
+            detailRow("Calendar", GoogleCalendarWording.origin(event.calendarTitle, canEdit: event.google?.canEdit == true))
+            if event.google?.canAllowEditing == true || link != nil {
+                VStack(alignment: .leading, spacing: Space.s2) {
+                    if event.google?.canAllowEditing == true {
+                        Text(GoogleCalendarWording.allowEditing)
+                            .font(Typeface.caption)
+                            .foregroundStyle(Theme.current.textSecondary.color)
+                        Button("Allow editing for \(account)") {
+                            let session = webAuthenticationSession
+                            Task {
+                                await model.allowGoogleEditing(account) { page, scheme in
+                                    try await session.authenticate(using: page, callbackURLScheme: scheme, preferredBrowserSession: .shared)
+                                }
+                            }
+                        }
+                        .disabled(model.isConnectingGoogle)
+                        if model.isConnectingGoogle {
+                            ProgressView("Connecting to Google")
+                        }
+                    }
+                    if let link {
+                        Link(destination: link) {
+                            Label("Open in Google Calendar", systemImage: "arrow.up.right.square")
+                        }
+                    }
+                }
+                .padding(.vertical, Space.s2)
+                .tint(Theme.current.accent.color)
+            }
+        }
+    }
+
+    private var notesCard: some View {
+        textCard("Notes") {
+            if notes.isEmpty {
+                Text("No notes yet.")
+                    .foregroundStyle(Theme.current.textSecondary.color)
+            } else {
+                Text(notes)
+                    .textSelection(.enabled)
+            }
+        }
+    }
+
+    private func textCard<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: Space.s2) {
+            Text(title.uppercased())
+                .font(Typeface.tileLabel)
+                .tracking(Typeface.tileLabelTracking)
+                .foregroundStyle(Theme.current.textSecondary.color)
+                .accessibilityAddTraits(.isHeader)
+            content()
+        }
+        .padding(Space.s4)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))
+    }
+
+    @ViewBuilder private var actions: some View {
+        if occurrence != nil || google?.canEdit == true {
+            HStack(spacing: Space.s2) {
+                HeaderPill("Edit", isProminent: true, expands: true) {
+                    if occurrence != nil { editing = true } else { editingGoogle = true }
+                }
+                HeaderPill("Delete…", expands: true) {
+                    if occurrence != nil { confirmingDelete = true } else { confirmingGoogleDelete = true }
+                }
+                .disabled(occurrence == nil && model.isSendingToGoogle)
+            }
+        }
+    }
+
     private func delete(_ occurrence: EventOccurrence, _ scope: EditScope) {
         Task {
             await model.delete(occurrence, scope: scope)
@@ -266,8 +396,10 @@ private struct AttachmentRow: View {
                 .buttonStyle(.plain)
             } else if checked {
                 Label("\(ref.preview.title) is no longer here.", systemImage: "questionmark.folder")
+                    .foregroundStyle(theme.textSecondary.color)
             } else {
-                Label(ref.preview.title, systemImage: "doc")
+                ProgressView("Checking \(ref.preview.title)…")
+                    .foregroundStyle(theme.textSecondary.color)
             }
         }
         .padding(.top, Space.s1)
