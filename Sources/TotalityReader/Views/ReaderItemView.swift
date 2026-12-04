@@ -27,6 +27,7 @@ struct ReaderItemView: View {
     @AppStorage(BookPage.plainTextKey) private var plainText = false
     @AppStorage(BookPage.scrollKey) private var scrolls = false
     @Environment(\.askTotality) private var askTotality
+    @State private var showingTypography = false
 
     private var isBook: Bool { item.kind == .file && BookPage.opens(item.mime) }
 
@@ -45,8 +46,8 @@ struct ReaderItemView: View {
         }
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(.ultraThinMaterial, for: .navigationBar)
-        .toolbarBackground(.visible, for: .navigationBar)
+        // No bar band: the page runs up under clear glass buttons, as on the canvas (2026-12-03).
+        .toolbarBackground(.hidden, for: .navigationBar)
         #endif
         .task(id: item.id) {
             // Listen pressed on the home tile for something that had to open first.
@@ -54,28 +55,52 @@ struct ReaderItemView: View {
             model.listenWhenOpened = false
             await model.startListening(to: item.id)
         }
+        .sheet(isPresented: $showingTypography) { ReadingTypographySheet() }
         .addToTasksSheet(Bindable(model).taskDraft, maker: model.taskMaker) { made in model.notice = made.line }
         .toolbar {
-            if let askTotality {
-                ToolbarItem(placement: .primaryAction) {
-                    ToolbarIcon("Ask Totality", systemImage: "sparkles") {
-                        askTotality(AIAskContext(
-                            id: item.id.uuidString,
-                            module: .reader,
-                            title: item.displayTitle,
-                            detail: item.typeName,
-                            date: item.updatedAt
-                        ))
+            // The canvas's reading header: the title and its kind in the middle. A doc shows its own big
+            // title on the page instead.
+            if item.kind != .note {
+                ToolbarItem(placement: .principal) {
+                    VStack(spacing: 0) {
+                        Text(item.displayTitle)
+                            .font(Typeface.callout.weight(.medium))
+                            .foregroundStyle(Theme.current.textPrimary.color)
+                            .lineLimit(1)
+                        Text(item.typeName)
+                            .font(Typeface.micro)
+                            .foregroundStyle(Theme.current.textSecondary.color)
+                            .lineLimit(1)
                     }
+                    .accessibilityElement(children: .combine)
                 }
             }
-            ToolbarItem(placement: .primaryAction) {
-                ToolbarIcon("Listen", systemImage: "headphones") {
-                    Task { await model.startListening(to: item.id) }
+            // Text settings, the canvas's "Aa", for text that reflows. A doc has its own writing tools.
+            if item.kind != .note, item.mime != "application/pdf" {
+                ToolbarItem(placement: .primaryAction) {
+                    Button { showingTypography = true } label: {
+                        Text("Aa").font(Typeface.callout)
+                    }
+                    .accessibilityLabel("Text settings")
                 }
             }
             ToolbarItem(placement: .primaryAction) {
                 Menu {
+                    // Listen and Ask live here, so the header keeps to one or two glass buttons.
+                    Button("Listen", systemImage: "headphones") {
+                        Task { await model.startListening(to: item.id) }
+                    }
+                    if let askTotality {
+                        Button("Ask Totality", systemImage: "sparkles") {
+                            askTotality(AIAskContext(
+                                id: item.id.uuidString,
+                                module: .reader,
+                                title: item.displayTitle,
+                                detail: item.typeName,
+                                date: item.updatedAt
+                            ))
+                        }
+                    }
                     Button("Add to Listen queue", systemImage: "text.badge.plus") {
                         Task { await model.addToQueue(item.id) }
                     }
@@ -329,13 +354,17 @@ private struct VisibleFileBlockFramesKey: PreferenceKey {
 
 private struct BlockText: View {
     let block: FileBlock
+    @AppStorage(ReadingTypography.fontKey) private var fontScale = ReadingTypography.defaults.fontScale
+    @AppStorage(ReadingTypography.lineKey) private var lineHeight = ReadingTypography.defaults.lineHeight
 
     var body: some View {
         let theme = Theme.current
+        // Serif reading text, as on the canvas, sized and spaced by the reader's own text settings.
+        let size = Typeface.readingSize * fontScale
         Text(block.text)
-            .font(block.isHeading ? Typeface.title : Typeface.body)
+            .font(block.isHeading ? Typeface.title : Typeface.reading(scale: fontScale))
             .foregroundStyle(theme.textPrimary.color)
-            .lineSpacing(Space.s1)
+            .lineSpacing(max(0, size * (lineHeight - 1.2)))
             .textSelection(.enabled)
             .accessibilityAddTraits(block.isHeading ? .isHeader : [])
     }
@@ -388,6 +417,10 @@ private struct PDFReader: View {
         Group {
             if document != nil || large != nil {
                 pages
+                    // Pages start below the header, on the backdrop as on the canvas: a white page under the
+                    // title left it unreadable. They still run on under the home bar.
+                    .ignoresSafeArea(edges: .bottom)
+                    .modifier(NoTopEdgeEffect())
                     .overlay(alignment: .bottom) {
                         if readAlong, along?.script.sentences.isEmpty == true {
                             Text("This PDF has no text to follow.")
@@ -612,7 +645,8 @@ private struct PDFPages: UIViewRepresentable {
         view.delegate = context.coordinator
         view.autoScales = true
         view.displayMode = .singlePageContinuous
-        view.backgroundColor = Theme.current.bg.platformColor
+        // The page sits on the backdrop with no bar band above it, as on the canvas (2026-12-03).
+        view.backgroundColor = .clear
         view.document = document
         let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(PDFLinks.tap))
         tap.cancelsTouchesInView = false
@@ -621,8 +655,25 @@ private struct PDFPages: UIViewRepresentable {
         return view
     }
 
+    /// PDFKit builds its scroll views late and deep, so they're found each update.
+    private static func clearScrolls(in view: UIView) {
+        for sub in view.subviews {
+            if let scroll = sub as? UIScrollView {
+                scroll.backgroundColor = .clear
+                if #available(iOS 26, *) {
+                    scroll.topEdgeEffect.isHidden = true
+                    scroll.bottomEdgeEffect.isHidden = true
+                }
+            }
+            clearScrolls(in: sub)
+        }
+    }
+
     func updateUIView(_ view: PDFView, context: Context) {
         (view as? ReaderPDFView)?.onAddToTasks = onAddToTasks
+        Self.clearScrolls(in: view)
+        // PDFKit adds its scroll view once the document lays out, after this first runs.
+        DispatchQueue.main.async { Self.clearScrolls(in: view) }
         context.coordinator.open = context.environment.openURL
         if view.document !== document { view.document = document }
         context.coordinator.onPage = onPage
@@ -689,3 +740,18 @@ extension PDFLinks {
     }
 }
 #endif
+
+/// No dimmed band where the pages pass under the header (iOS 26).
+private struct NoTopEdgeEffect: ViewModifier {
+    func body(content: Content) -> some View {
+        #if os(iOS)
+        if #available(iOS 26, *) {
+            content.scrollEdgeEffectHidden(true, for: .top)
+        } else {
+            content
+        }
+        #else
+        content
+        #endif
+    }
+}

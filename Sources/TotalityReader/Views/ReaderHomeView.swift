@@ -14,12 +14,14 @@ enum ReaderRoute: Hashable {
     /// Docs shared with other Totality users (issue 228), and one of them by its room.
     case shared
     case sharedDoc(String)
+    /// The library or the books, from the front's Notes and Books tiles.
+    case library(ReaderFilter)
 
     var opens: UUID? {
         switch self {
         case .folder(let id): id
         case .item(let item): item.id
-        case .trash, .drive, .driveFile, .journal, .shared, .sharedDoc: nil
+        case .trash, .drive, .driveFile, .journal, .shared, .sharedDoc, .library: nil
         }
     }
 }
@@ -55,6 +57,8 @@ public struct ReaderHomeView: View {
                             ReaderItemView(item: item, model: model)
                         case .journal(let day):
                             JournalView(model: model, showing: day)
+                        case .library(let listing):
+                            ReaderFolderView(folder: nil, model: model, path: $path, searching: $searching, onClose: nil, listing: listing)
                         case .trash:
                             ReaderTrashView(model: model)
                         case .drive(let location):
@@ -73,10 +77,13 @@ public struct ReaderHomeView: View {
             .tint(Theme.current.accent.color)
             if model.listen.isActive {
                 ListenBar(listen: model.listen) { Task { await model.readHeadingsChanged() } }
-                    .padding(Space.s3)
-                    .background(Backdrop())
+                    .padding(.horizontal, Space.s4)
+                    .padding(.vertical, Space.s2)
             }
         }
+        // One backdrop under the pages and the player, so the player floats as glass rather than sitting
+        // in a strip of its own (canvas, 2026-12-03).
+        .background(Backdrop())
         .alert("Reader", isPresented: noticeShown) {
             Button("OK", role: .cancel) { model.notice = nil }
         } message: {

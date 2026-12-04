@@ -200,6 +200,11 @@ public enum Typeface {
     public static let screenTitle = Font.custom(serif, size: 30, relativeTo: .title)
     /// A stat tile's number, like Mail's unread count: Geist Light.
     public static let statNumber = Font.custom(sans, size: 28, relativeTo: .title).weight(.light)
+    /// Reading text in the Reader, as on the glass canvas: Geist Serif, scaled by the reader's own size.
+    public static let readingSize: CGFloat = 19
+    public static func reading(scale: Double = 1) -> Font {
+        Font.custom(serif, size: readingSize * scale, relativeTo: .body)
+    }
     /// A section or sheet title: Geist Serif.
     public static let title = Font.custom(serif, size: 24, relativeTo: .title2)
     public static let headline = Font.custom(sans, size: 17, relativeTo: .headline).weight(.medium)

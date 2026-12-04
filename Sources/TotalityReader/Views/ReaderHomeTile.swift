@@ -41,8 +41,9 @@ public struct ReaderHomeTile: View {
             case .large: large
             }
         }
+        // Plain glass like every other tile, as on the canvas: the old accent wash read as a grey block
+        // in light mode and stood out in dark.
         .tilePadding()
-        .tileTint()
         .task(id: model.frontOfShelf?.id) { await model.loadHomePlace() }
     }
 
