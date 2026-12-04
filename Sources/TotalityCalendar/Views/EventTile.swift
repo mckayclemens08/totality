@@ -6,6 +6,8 @@ import TotalityUI
 struct EventTile: View {
     let entry: CalendarEntry
     let isNext: Bool
+    /// Given on the day card, where each row ends with Done, "in 40 min" or its time, as on the canvas.
+    var now: Date?
 
     private var isOwn: Bool {
         if case .own = entry.source { true } else { false }
@@ -26,39 +28,69 @@ struct EventTile: View {
         return parts.joined(separator: " · ")
     }
 
+    /// On the day card the range already says when ("9:00 – 9:15 AM · Zoom"); elsewhere the start leads.
+    private var subtitle: String {
+        if caption.isEmpty { return time }
+        return now == nil || entry.isAllDay ? "\(time) · \(caption)" : caption
+    }
+
+    private var isOver: Bool {
+        guard let now else { return false }
+        return entry.end <= now && !entry.isAllDay
+    }
+
+    /// Done, "Now", "in 40 min" within the hour, or else the start time.
+    private var status: String? {
+        guard let now else { return nil }
+        if entry.isAllDay { return "All day" }
+        if entry.end <= now { return "Done" }
+        if entry.start <= now { return "Now" }
+        let minutes = Int(entry.start.timeIntervalSince(now) / 60)
+        if minutes < 60 { return "in \(max(minutes, 1)) min" }
+        return entry.start.formatted(date: .omitted, time: .shortened)
+    }
+
+    private var isSoon: Bool {
+        guard let status else { return false }
+        return status == "Now" || status.hasPrefix("in ")
+    }
+
     var body: some View {
         let theme = Theme.current
-        // The time sits beside the card, and the card holds the event (redesign, 2026-11-17).
-        HStack(alignment: .top, spacing: Space.s3) {
-            Text(time)
-                .font(Typeface.caption)
-                .monospacedDigit()
-                .foregroundStyle(isNext ? theme.accent.color : theme.textSecondary.color)
-                // One line, wide enough for "11:50 AM"; a larger text size shrinks it rather than wrap.
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
-                .frame(width: Space.s8, alignment: .trailing)
-                .padding(.top, Space.s4)
-            VStack(alignment: .leading, spacing: Space.s1) {
+        // A row of the day's glass card, as on the canvas (2026-12-02): a thin bar, the event and its
+        // time, and where it stands. Bars of events that are over are faint.
+        HStack(spacing: Space.s3) {
+            Capsule()
+                .fill(isOver ? theme.textPrimary.color.opacity(Glass.chip * 3) : theme.textPrimary.color)
+                .frame(width: Space.s1 - Space.hairline, height: Space.s6 + Space.s1 / 2)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: Space.s1 / 2) {
                 Text(entry.title)
-                    .font(Typeface.headline)
+                    .font(Typeface.tileRow.weight(.medium))
                     .foregroundStyle(theme.textPrimary.color)
                     .lineLimit(2)
-                if !caption.isEmpty {
-                    Text(caption)
-                        .font(Typeface.caption)
-                        .foregroundStyle(theme.textSecondary.color)
-                        .lineLimit(1)
-                }
-                if isNext {
-                    Text("Next")
-                        .font(Typeface.caption.weight(.semibold))
-                        .foregroundStyle(theme.accent.color)
-                        .padding(.top, Space.s1)
-                }
+                Text(subtitle)
+                    .font(Typeface.caption)
+                    .monospacedDigit()
+                    .foregroundStyle(theme.textSecondary.color)
+                    .lineLimit(1)
             }
-            .itemCard()
+            Spacer(minLength: Space.s2)
+            if let status {
+                if isSoon {
+                    GlassChip(status)
+                } else {
+                    Text(status)
+                        .font(Typeface.caption)
+                        .monospacedDigit()
+                        .foregroundStyle(theme.textSecondary.color)
+                }
+            } else if isNext {
+                GlassChip("Next")
+            }
         }
+        .padding(.vertical, Space.s2 + Space.s1 / 2)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .combine)
         .accessibilityValue(isNext ? "Next event" : "")
     }

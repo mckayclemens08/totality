@@ -15,9 +15,10 @@ struct MonthView: View {
         .padding(.horizontal, Space.s4)
         #else
         ScrollView {
-            VStack(alignment: .leading, spacing: Space.s4) {
+            VStack(alignment: .leading, spacing: Space.s3) {
                 grid
                 selectedDay
+                if model.selectedDay == model.today { front }
             }
             .padding(.horizontal, Space.s4)
             .padding(.bottom, Space.s4)
@@ -32,6 +33,23 @@ struct MonthView: View {
         let days = model.month.monthGrid(in: model.display)
         let weeks = stride(from: 0, to: days.count, by: 7).map { Array(days[$0..<min($0 + 7, days.count)]) }
         return VStack(spacing: Space.s1) {
+            #if os(iOS)
+            // The month's name and its week, as on the canvas; Today when another day is chosen.
+            HStack {
+                Text(model.title.uppercased())
+                    .font(Typeface.tileLabel)
+                    .tracking(Typeface.tileLabelTracking)
+                    .foregroundStyle(theme.textSecondary.color)
+                    .accessibilityAddTraits(.isHeader)
+                Spacer(minLength: Space.s2)
+                if model.isShowingToday {
+                    GlassChip("Week \(model.selectedWeek)")
+                } else {
+                    HeaderPill("Today") { withMotion(Motion.snappy) { model.showToday() } }
+                }
+            }
+            .padding(.bottom, Space.s2)
+            #endif
             HStack(spacing: 0) {
                 ForEach(Array(model.weekdayLetters.enumerated()), id: \.offset) { _, name in
                     Text(name)
@@ -55,27 +73,94 @@ struct MonthView: View {
                 }
             }
         }
+        // The month sits in a glass card, as on the canvas.
+        .padding(Space.s3)
+        .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))
     }
 
     private var selectedDay: some View {
         let theme = Theme.current
         let entries = model.entries(on: model.selectedDay)
         let next = model.nextEntry?.id
-        return VStack(alignment: .leading, spacing: Space.s3) {
-            Text(model.heading(for: model.selectedDay))
-                .font(Typeface.callout)
+        // The chosen day's events in one glass card, under its name, as on the canvas.
+        return GlassGroup {
+            Text(model.heading(for: model.selectedDay).uppercased())
+                .font(Typeface.tileLabel)
+                .tracking(Typeface.tileLabelTracking)
                 .foregroundStyle(theme.textSecondary.color)
+                .padding(.top, Space.s2)
             if entries.isEmpty {
                 Text("Nothing on this day.")
-                    .font(Typeface.body)
+                    .font(Typeface.tileRow)
                     .foregroundStyle(theme.textSecondary.color)
+                    .padding(.vertical, Space.s3)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
             ForEach(entries) { entry in
-                EventTile(entry: entry, isNext: entry.id == next)
+                EventTile(entry: entry, isNext: entry.id == next, now: model.selectedDay == model.today ? model.currentDate : nil)
                     .tappable { onOpen(entry) }
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+extension MonthView {
+    /// Under today: tomorrow, the free time left, and what's next after that, as the canvas's front shows.
+    @ViewBuilder var front: some View {
+        let theme = Theme.current
+        HStack(alignment: .top, spacing: Space.s3) {
+            tomorrowTile
+            if let free = model.freeToday {
+                StatTile("Free today", value: Self.duration(free), detail: "between events")
+            } else {
+                StatTile("Free today", value: "All of it", detail: "nothing else on", isNumber: false)
+            }
+        }
+        if let coming = model.comingUp {
+            VStack(alignment: .leading, spacing: Space.s1) {
+                Text("COMING UP")
+                    .font(Typeface.tileLabel)
+                    .tracking(Typeface.tileLabelTracking)
+                    .foregroundStyle(theme.textSecondary.color)
+                Text(coming.entry.title)
+                    .font(Typeface.tileRow.weight(.medium))
+                    .foregroundStyle(theme.textPrimary.color)
+                    .lineLimit(2)
+                    .padding(.top, Space.s1)
+                Text(model.written(coming.day, .dateTime.weekday(.wide).month(.wide).day()))
+                    .font(Typeface.caption)
+                    .foregroundStyle(theme.textSecondary.color)
+            }
+            .padding(Space.s4)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))
+            .accessibilityElement(children: .combine)
+            .tappable { onOpen(coming.entry) }
+        }
+    }
+
+    private var tomorrowTile: some View {
+        let entries = model.tomorrowEntries
+        let first = entries.filter { !$0.isAllDay }.min { $0.start < $1.start }
+        let word = entries.count == 1 ? "event" : "events"
+        let detail: String
+        if entries.isEmpty {
+            detail = "nothing on"
+        } else if let first {
+            detail = "\(word) · first at \(first.start.formatted(date: .omitted, time: .shortened))"
+        } else {
+            detail = "\(word) · all day"
+        }
+        return StatTile("Tomorrow", value: "\(entries.count)", detail: detail)
+            .tappable { model.choose(model.tomorrow) }
+    }
+
+    /// "3h 20m", or "45m" under an hour.
+    static func duration(_ seconds: TimeInterval) -> String {
+        let minutes = Int(seconds / 60)
+        let hours = minutes / 60
+        if hours == 0 { return "\(minutes)m" }
+        return minutes % 60 == 0 ? "\(hours)h" : "\(hours)h \(minutes % 60)m"
     }
 }
 

@@ -49,14 +49,6 @@ public struct CalendarHomeView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .neumorphic(.subtle, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
                     .padding(.horizontal, Space.s4)
-                    .padding(.trailing, Metric.headerButton + Space.s4)
-            }
-        }
-        .overlay(alignment: .bottomTrailing) {
-            if model.phase == .ready, path.isEmpty {
-                AddButton("New event") { creating = model.newDraft() }
-                    .padding(Space.s4)
-                    .keyboardShortcut("n", modifiers: .command)
             }
         }
         .sheet(isPresented: isCreating) {
@@ -88,6 +80,12 @@ public struct CalendarHomeView: View {
         .pullsToRefresh(with: model.refresher)
     }
 
+    #if os(iOS)
+    private static let monthNamesItself = true
+    #else
+    private static let monthNamesItself = false
+    #endif
+
     private var isCreating: Binding<Bool> {
         Binding(get: { creating != nil }, set: { if !$0 { creating = nil } })
     }
@@ -96,21 +94,11 @@ public struct CalendarHomeView: View {
         Binding(get: { model.notice != nil }, set: { if !$0 { model.notice = nil } })
     }
 
-    /// Home, back to today, and the view menu, which also reaches Google and device calendars.
+    /// As on the glass canvas: back, "Calendar" in the middle, then the view menu (which also reaches
+    /// Google and device calendars, and Ask) and New event. Today shows under it when another day is open.
     private var buttons: some View {
-        HStack(spacing: Space.s3) {
-            if let onClose {
-                HeaderButton("Home", systemImage: "chevron.left", action: onClose)
-            }
-            Spacer(minLength: 0)
-            AskTotalityButton(context: AIAskContext(id: "calendar.home", module: .calendar, title: "Calendar"))
+        ModuleHeader("Calendar", onBack: onClose) {
             if model.phase == .ready {
-                if !model.isShowingToday {
-                    HeaderPill("Today") {
-                        movingForward = model.selectedDay < model.today
-                        withMotion(Motion.snappy) { model.showToday() }
-                    }
-                }
                 HeaderMenu("View", systemImage: model.mode.toolbarImage) {
                     Picker("View", selection: $model.mode) {
                         ForEach(CalendarModel.Mode.allCases, id: \.self) { mode in
@@ -119,7 +107,10 @@ public struct CalendarHomeView: View {
                     }
                     Divider()
                     Button("Calendars", systemImage: "calendar.badge.checkmark") { showingSources = true }
+                    AskTotalityMenuButton(context: AIAskContext(id: "calendar.home", module: .calendar, title: "Calendar"))
                 }
+                HeaderButton("New event", systemImage: "plus") { creating = model.newDraft() }
+                    .keyboardShortcut("n", modifiers: .command)
             }
         }
         .padding(.horizontal, Space.s4)
@@ -147,7 +138,8 @@ public struct CalendarHomeView: View {
             )
         case .ready:
             VStack(spacing: Space.s3) {
-                header
+                // On the phone the month's card names it, as on the canvas.
+                if !Self.monthNamesItself || model.mode != .month { header }
                 if model.mode == .day { WeekStrip(model: model) }
                 if model.mode == .day || model.mode == .week, let forecast = model.dayForecast {
                     DayForecastChip(forecast: forecast)
@@ -180,10 +172,23 @@ public struct CalendarHomeView: View {
         }
     }
 
+    /// The period showing, like "December 2026", and Today when another day is open.
     private var header: some View {
-        ScreenTitle(model.title)
-            .lineLimit(1)
-            .minimumScaleFactor(0.7)
+        HStack(spacing: Space.s2) {
+            Text(model.title)
+                .font(Typeface.title)
+                .foregroundStyle(Theme.current.textPrimary.color)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+                .accessibilityAddTraits(.isHeader)
+            Spacer(minLength: 0)
+            if !model.isShowingToday {
+                HeaderPill("Today") {
+                    movingForward = model.selectedDay < model.today
+                    withMotion(Motion.snappy) { model.showToday() }
+                }
+            }
+        }
             .accessibilityAction(named: "Previous") { move(by: -1) }
             .accessibilityAction(named: "Next") { move(by: 1) }
             #if os(macOS)
@@ -236,9 +241,11 @@ public struct CalendarHomeView: View {
                 LazyVStack(alignment: .leading, spacing: Space.s3, pinnedViews: .sectionHeaders) {
                     ForEach(days, id: \.day) { day in
                         Section {
-                            ForEach(day.entries) { entry in
-                                EventTile(entry: entry, isNext: entry.id == next)
-                                    .tappable { path.append(entry) }
+                            GlassGroup {
+                                ForEach(day.entries) { entry in
+                                    EventTile(entry: entry, isNext: entry.id == next)
+                                        .tappable { path.append(entry) }
+                                }
                             }
                         } header: {
                             Text(scheduleHeading(day.day, count: day.entries.count))
@@ -251,8 +258,7 @@ public struct CalendarHomeView: View {
                     }
                 }
                 .padding(.horizontal, Space.s4)
-                // Room for the + button over the last event.
-                .padding(.bottom, Metric.addButton + Space.s5)
+                .padding(.bottom, Space.s6)
             }
         }
     }
@@ -282,7 +288,7 @@ struct WeekStrip: View {
             }
         }
         .padding(Space.s1 + Space.s1 / 2)
-        .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.lg, style: .continuous))
+        .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))
         .padding(.horizontal, Space.s4)
     }
 
