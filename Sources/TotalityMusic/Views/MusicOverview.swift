@@ -15,7 +15,9 @@ struct MusicOverview: View {
         let theme = Theme.current
         VStack(spacing: Space.s3) {
             nowPlaying(theme)
-            upNext(theme)
+            MusicUpNext(model: model, limit: 3) { track in
+                Task { await model.play(track, in: model.queue) }
+            }
             HStack(spacing: Space.s3) {
                 Button(action: openPlaylists) {
                     StatTile(
@@ -115,10 +117,17 @@ struct MusicOverview: View {
         .clipShape(.rect(cornerRadius: Radius.md))
         .accessibilityHidden(true)
     }
+}
 
-    private func upNext(_ theme: Theme) -> some View {
-        let upcoming = model.queue.dropFirst(model.queueIndex + 1).prefix(3)
-        return GlassGroup {
+struct MusicUpNext: View {
+    let model: MusicModel
+    var limit: Int = .max
+    let onPlay: (MusicTrack) -> Void
+
+    var body: some View {
+        let theme = Theme.current
+        let upcoming = model.queue.dropFirst(model.queueIndex + 1).prefix(limit)
+        GlassGroup {
             HStack {
                 tileLabel("Up next", theme)
                 Spacer(minLength: Space.s2)
@@ -147,7 +156,7 @@ struct MusicOverview: View {
                         }
                         Spacer(minLength: 0)
                         HeaderPill("Play \(track.title)", systemImage: "play.fill", isProminent: true, iconOnly: true) {
-                            Task { await model.play(track, in: model.queue) }
+                            onPlay(track)
                         }
                     }
                 }
