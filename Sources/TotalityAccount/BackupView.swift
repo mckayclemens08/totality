@@ -12,13 +12,16 @@ struct BackupView: View {
     var body: some View {
         let theme = Theme.current
         ScrollView {
-            VStack(alignment: .leading, spacing: Space.s4) {
-                content
-                if let notice = model.notice {
-                    Text(notice)
-                        .font(Typeface.caption)
-                        .foregroundStyle(theme.danger.color)
+            GlassGroup {
+                VStack(alignment: .leading, spacing: Space.s4) {
+                    content
+                    if let notice = model.notice {
+                        Text(notice)
+                            .font(Typeface.caption)
+                            .foregroundStyle(theme.danger.color)
+                    }
                 }
+                .padding(.vertical, Space.s2)
             }
             .padding(Space.s4)
             .frame(maxWidth: .infinity, alignment: .topLeading)
@@ -53,7 +56,9 @@ struct BackupView: View {
     @ViewBuilder private var content: some View {
         switch model.phase {
         case .checking:
-            ProgressView()
+            ProgressView("Checking your recovery key")
+                .font(Typeface.callout)
+                .foregroundStyle(Theme.current.textSecondary.color)
                 .frame(maxWidth: .infinity)
         case .unavailable:
             AccountDetail(text: "Your backup couldn't be checked. You may be offline.")
@@ -66,13 +71,14 @@ struct BackupView: View {
             releaseButton
         case .showingKey(let key):
             AccountDetail(text: "Save this now, in a password manager and on paper. Don't rely on a screenshot or your Notes.")
-            Text(key)
-                .font(Typeface.code)
-                .foregroundStyle(Theme.current.textPrimary.color)
-                .opacity(keyOpacity)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(Space.s4)
-                .neumorphic(.subtle, in: RoundedRectangle(cornerRadius: Radius.md))
+            VStack(alignment: .leading, spacing: Space.s2) {
+                AccountSectionLabel("Recovery key")
+                Text(key)
+                    .font(Typeface.code)
+                    .foregroundStyle(Theme.current.textPrimary.color)
+                    .opacity(keyOpacity)
+            }
+            .itemCard()
             Button("Copy for 2 minutes") { RecoveryKeyClipboard.copy(key) }
                 .font(Typeface.callout)
             warning
@@ -88,6 +94,7 @@ struct BackupView: View {
         case .working:
             ProgressView("Working. Keep Totality open.")
                 .font(Typeface.callout)
+                .foregroundStyle(Theme.current.textSecondary.color)
                 .frame(maxWidth: .infinity)
         case .needsKey:
             AccountDetail(text: "Your account already has a recovery key. Enter it to add this device. Anything already on this device stays, and moves over to the shared key.")

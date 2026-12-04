@@ -16,7 +16,12 @@ struct PairBrowserScreen: View {
             VStack(alignment: .leading, spacing: Space.s4) {
                 switch model.phase {
                 case .scanning: scanner
-                case .checking, .sending: ProgressView().frame(maxWidth: .infinity, minHeight: 200)
+                case .checking, .sending:
+                    ProgressView(model.phase == .checking ? "Checking the code" : "Adding your browser")
+                        .font(Typeface.callout)
+                        .foregroundStyle(theme.textSecondary.color)
+                        .frame(maxWidth: .infinity, minHeight: Space.s8 * 3)
+                        .itemCard()
                 case .confirming(let label, let code): confirm(label: label, code: code)
                 case .done: finished
                 case .failed(let message): failure(message)
@@ -34,56 +39,67 @@ struct PairBrowserScreen: View {
     }
 
     private var scanner: some View {
-        let theme = Theme.current
-        return VStack(alignment: .leading, spacing: Space.s3) {
+        VStack(alignment: .leading, spacing: Space.s3) {
             #if canImport(UIKit)
             CodeScanner { text in Task { await model.scanned(text) } }
-                .frame(height: 280)
-                .clipShape(RoundedRectangle(cornerRadius: Radius.lg, style: .continuous))
+                .frame(height: Space.s8 * 4)
+                .clipShape(RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
                 .accessibilityLabel("Camera for scanning the code on your computer")
             #endif
-            Text("Point at the code on your computer. Open \(PairBrowserModel.website) and sign in to see it.")
-                .font(Typeface.body)
-                .foregroundStyle(theme.textSecondary.color)
+            AccountDetail(text: "Open \(PairBrowserModel.website) on your computer and sign in. Point your iPhone at the code on the screen.")
         }
+        .itemCard()
     }
 
     private func confirm(label: String, code: String) -> some View {
         let theme = Theme.current
         return VStack(alignment: .leading, spacing: Space.s4) {
-            VStack(alignment: .leading, spacing: Space.s3) {
-                Text("Check before you approve").font(Typeface.caption.weight(.semibold)).foregroundStyle(theme.accent.color)
+            GlassGroup {
+                AccountSectionLabel("Check before you approve")
+                    .padding(.top, Space.s2)
                 detail("Website", PairBrowserModel.website)
                 detail("Browser", label)
                 detail("Code on screen", code)
             }
-            .padding(Space.s4)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .neumorphic(.subtle, in: RoundedRectangle(cornerRadius: Radius.lg, style: .continuous))
             AccountButton(title: "Approve", isWorking: false) { Task { await model.approve() } }
-            Button("It's not me") { model.decline() }
-                .font(Typeface.callout.weight(.semibold))
-                .foregroundStyle(theme.textPrimary.color)
-                .frame(maxWidth: .infinity, minHeight: Metric.headerButton)
-                .neumorphic(.subtle, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
-                .buttonStyle(SoftPress())
+            Button {
+                model.decline()
+            } label: {
+                Text("It's not me")
+                    .font(Typeface.callout)
+                    .foregroundStyle(theme.textPrimary.color)
+                    .padding(.horizontal, Space.s4)
+                    .padding(.vertical, Space.s2)
+                    .frame(maxWidth: .infinity, minHeight: Metric.headerButton)
+                    .neumorphic(.raised, in: Capsule())
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(SoftPress())
         }
     }
 
     private func detail(_ title: String, _ value: String) -> some View {
-        HStack {
+        HStack(spacing: Space.s2) {
             Text(title).foregroundStyle(Theme.current.textSecondary.color)
-            Spacer()
-            Text(value).fontWeight(.semibold).foregroundStyle(Theme.current.textPrimary.color).multilineTextAlignment(.trailing)
+            Spacer(minLength: 0)
+            Text(value)
+                .foregroundStyle(Theme.current.textPrimary.color)
+                .multilineTextAlignment(.trailing)
         }
-        .font(Typeface.body)
+        .font(Typeface.tileRow)
+        .padding(.vertical, Space.s2)
+        .frame(minHeight: Metric.headerButton)
+        .accessibilityElement(children: .combine)
     }
 
     private var finished: some View {
         VStack(alignment: .leading, spacing: Space.s3) {
-            Text("Browser added").font(Typeface.title)
+            Text("Browser added")
+                .font(Typeface.title)
+                .foregroundStyle(Theme.current.textPrimary.color)
             AccountDetail(text: "It will open on your computer in a moment. You can see it and remove it any time under Devices.")
         }
+        .itemCard()
     }
 
     private func failure(_ message: String) -> some View {
@@ -91,6 +107,7 @@ struct PairBrowserScreen: View {
             AccountDetail(text: message)
             AccountButton(title: "Try again", isWorking: false) { model.restart() }
         }
+        .itemCard()
     }
 }
 

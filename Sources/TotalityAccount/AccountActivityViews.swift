@@ -14,7 +14,6 @@ enum ActivityMetric {
     var module: ModuleID { self == .reading ? .reader : .player }
     var openTitle: String { self == .reading ? "Open Reader" : "Open Music" }
     var icon: String { self == .reading ? "book" : "waveform" }
-    var tint: Color { self == .reading ? Theme.current.accent.color : Theme.current.success.color }
 
     func total(_ day: AccountActivity.Day?) -> Double {
         guard let day else { return 0 }
@@ -94,50 +93,51 @@ struct AccountActivityCard: View {
         NavigationLink {
             AccountActivityDetail(activity: activity, metric: metric, onOpenActivity: onOpenActivity)
         } label: {
-            VStack(alignment: .leading, spacing: Space.s3) {
-                HStack(alignment: .firstTextBaseline, spacing: Space.s2) {
-                    if !typeSize.isAccessibilitySize {
-                        Image(systemName: metric.icon)
-                            .font(Typeface.headline)
+            GlassGroup {
+                VStack(alignment: .leading, spacing: Space.s3) {
+                    HStack(alignment: .firstTextBaseline, spacing: Space.s2) {
+                        if !typeSize.isAccessibilitySize {
+                            Image(systemName: metric.icon)
+                                .font(Typeface.headline)
+                                .accessibilityHidden(true)
+                        }
+                        AccountSectionLabel(metric.title)
+                            .lineLimit(nil)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .layoutPriority(1)
+                        Spacer(minLength: 0)
+                        Image(systemName: "chevron.right")
+                            .font(Typeface.caption.weight(.semibold))
+                            .foregroundStyle(theme.textSecondary.color)
                             .accessibilityHidden(true)
                     }
-                    Text(metric.title)
-                        .font(Typeface.headline)
-                        .lineLimit(nil)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .layoutPriority(1)
-                    Spacer(minLength: 0)
-                    Image(systemName: "chevron.right")
-                        .font(Typeface.caption.weight(.semibold))
-                        .foregroundStyle(theme.textSecondary.color)
-                        .accessibilityHidden(true)
-                }
-                HStack(alignment: .bottom, spacing: Space.s3) {
-                    VStack(alignment: .leading, spacing: Space.s1) {
-                        Text(total == 0 ? "No activity yet" : activityDuration(total))
-                            .font(total == 0 ? Typeface.callout : .largeTitle.weight(.semibold))
-                            .monospacedDigit()
-                        Text("Past 7 days")
-                            .font(Typeface.caption)
-                            .foregroundStyle(theme.textSecondary.color)
-                    }
-                    Spacer(minLength: Space.s2)
-                    if total > 0, !typeSize.isAccessibilitySize {
-                        let maximum = max(1, bars.map(\.seconds).max() ?? 0)
-                        HStack(alignment: .bottom, spacing: 4) {
-                            ForEach(bars) { bar in
-                                RoundedRectangle(cornerRadius: 4)
-                                    .fill(bar.seconds == 0 ? metric.tint.opacity(0.15) : metric.tint)
-                                    .frame(width: 10, height: max(3, 52 * bar.seconds / maximum))
-                            }
+                    HStack(alignment: .bottom, spacing: Space.s3) {
+                        VStack(alignment: .leading, spacing: Space.s1) {
+                            Text(total == 0 ? "No activity yet" : activityDuration(total))
+                                .font(total == 0 ? Typeface.callout : Typeface.statNumber)
+                                .monospacedDigit()
+                            Text("Past 7 days")
+                                .font(Typeface.caption)
+                                .foregroundStyle(theme.textSecondary.color)
                         }
-                        .accessibilityHidden(true)
+                        Spacer(minLength: Space.s2)
+                        if total > 0, !typeSize.isAccessibilitySize {
+                            let maximum = max(1, bars.map(\.seconds).max() ?? 0)
+                            HStack(alignment: .bottom, spacing: Space.s1) {
+                                ForEach(bars) { bar in
+                                    Capsule()
+                                        .fill(bar.seconds == 0 ? theme.highlightStrong.color : theme.accent.color)
+                                        .frame(width: Space.s2, height: max(Space.s1, Space.s7 * bar.seconds / maximum))
+                                }
+                            }
+                            .accessibilityHidden(true)
+                        }
                     }
                 }
+                .foregroundStyle(theme.textPrimary.color)
+                .padding(.vertical, Space.s2)
+                .contentShape(Rectangle())
             }
-            .foregroundStyle(theme.textPrimary.color)
-            .padding(Space.s4)
-            .accountPanel()
         }
         .buttonStyle(SoftPress())
     }
@@ -174,16 +174,16 @@ private struct AccountActivityDetail: View {
                         ? AnyLayout(VStackLayout(alignment: .leading, spacing: Space.s3))
                         : AnyLayout(HStackLayout(alignment: .top, spacing: Space.s4))
                     layout {
-                        value("Daily average", seconds: total / Double(max(1, series.days)))
-                        value("Total", seconds: total)
+                        StatTile("Daily average", value: activityDuration(total / Double(max(1, series.days))))
+                        StatTile("Total", value: activityDuration(total))
                     }
                     Chart(series.bars) { bar in
                         BarMark(
                             x: .value("Date", bar.date, unit: .day),
                             y: .value("Duration", bar.seconds)
                         )
-                        .cornerRadius(5)
-                        .foregroundStyle(metric.tint)
+                        .cornerRadius(Space.s1)
+                        .foregroundStyle(theme.accent.color)
                         .accessibilityLabel(bar.spokenDate)
                         .accessibilityValue(bar.seconds > 0 && bar.seconds < 60 ? "Less than one minute" : activityDuration(bar.seconds))
                     }
@@ -191,11 +191,16 @@ private struct AccountActivityDetail: View {
                         AxisMarks(position: .trailing) { tick in
                             AxisGridLine()
                             if let seconds = tick.as(Double.self) {
-                                AxisValueLabel { Text(activityDuration(seconds)) }
+                                AxisValueLabel {
+                                    Text(activityDuration(seconds))
+                                        .font(Typeface.micro)
+                                        .foregroundStyle(theme.textSecondary.color)
+                                }
                             }
                         }
                     }
-                    .frame(height: 220)
+                    .frame(height: Space.s8 * 3)
+                    .itemCard()
                     DisclosureGroup("Daily totals", isExpanded: $showsDailyTotals) {
                         if showsDailyTotals { dailyTotals }
                     }
@@ -209,7 +214,7 @@ private struct AccountActivityDetail: View {
                     .foregroundStyle(theme.textSecondary.color)
             }
             .padding(Space.s4)
-            .frame(maxWidth: 640)
+            .frame(maxWidth: Metric.formWidth)
             .frame(maxWidth: .infinity)
         }
         .background(Backdrop())
@@ -238,14 +243,5 @@ private struct AccountActivityDetail: View {
         Picker("Time range", selection: $range) {
             ForEach(ActivityRange.allCases) { Text($0.rawValue).tag($0) }
         }
-    }
-
-    private func value(_ label: String, seconds: Double) -> some View {
-        VStack(alignment: .leading, spacing: Space.s1) {
-            Text(activityDuration(seconds)).font(.title.weight(.semibold)).monospacedDigit()
-            Text(label).font(Typeface.caption).foregroundStyle(Theme.current.textSecondary.color)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityElement(children: .combine)
     }
 }

@@ -13,26 +13,27 @@ struct SignInForm: View {
     @State private var confirmation = ""
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Space.s4) {
-            SignInModePicker(creating: $creating) {
-                confirmation = ""
-                model.notice = nil
-            }
-            usernameField
-            passwordField("Password", text: $password)
-            if creating {
-                passwordField("Confirm password", text: $confirmation)
-                AccountDetail(text: "Totality has no email for you, so a forgotten password can't be reset here. Keep it somewhere safe. Your username can't be changed later.")
-            }
-            AccountButton(title: creating ? "Create account" : "Sign in", isWorking: model.isWorking, action: submit)
+        let theme = Theme.current
+        VStack(spacing: Metric.tileGap) {
+            heading
+                .padding(.bottom, Space.s6)
+            formCard
             if let notice = model.notice {
                 Text(notice)
                     .font(Typeface.caption)
-                    .foregroundStyle(Theme.current.danger.color)
+                    .foregroundStyle(theme.danger.color)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     .fixedSize(horizontal: false, vertical: true)
                     .id(SignInForm.noticeID)
             }
+            Text("Your password goes only to Totality's account server, over an encrypted connection, and is never kept on this device.")
+                .font(Typeface.tileDetail)
+                .foregroundStyle(theme.textSecondary.color)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, Space.s1)
         }
+        .frame(maxWidth: Metric.formWidth)
         .onSubmit(submit)
         .onChange(of: model.phase) { forgetPasswords() }
         .onDisappear(perform: forgetPasswords)
@@ -40,9 +41,86 @@ struct SignInForm: View {
 
     static let noticeID = "notice"
 
+    private var heading: some View {
+        let theme = Theme.current
+        return VStack(spacing: Space.s2) {
+            Text(creating ? "Create account" : "Totality")
+                .font(Typeface.hero)
+                .foregroundStyle(theme.textPrimary.color)
+                .accessibilityAddTraits(.isHeader)
+            Text(creating
+                 ? "Choose a username and a password of at least \(AccountModel.minimumPasswordLength) characters."
+                 : "Everything, in one place.")
+                .font(Typeface.tileRow)
+                .foregroundStyle(theme.textSecondary.color)
+        }
+        .multilineTextAlignment(.center)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var formCard: some View {
+        let theme = Theme.current
+        return VStack(alignment: .leading, spacing: Space.s3) {
+            usernameField
+            passwordField("Password", text: $password)
+            if creating {
+                passwordField("Confirm password", text: $confirmation)
+                Text("Keep your password somewhere safe. You can't reset it here if you forget it. Your username can't be changed later.")
+                    .font(Typeface.caption)
+                    .foregroundStyle(theme.textSecondary.color)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            primaryButton
+            Button {
+                withMotion(Motion.snappy) { creating.toggle() }
+                confirmation = ""
+                model.notice = nil
+            } label: {
+                Text(creating ? "Back to sign in" : "Create an account")
+                    .font(Typeface.caption)
+                    .underline()
+                    .foregroundStyle(theme.textPrimary.color)
+                    .multilineTextAlignment(.center)
+                    .padding(.vertical, Space.s2)
+                    .frame(maxWidth: .infinity, minHeight: Metric.headerButton)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(SoftPress())
+        }
+        .padding(Space.s4)
+        .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.lg, style: .continuous))
+    }
+
+    private var primaryButton: some View {
+        let theme = Theme.current
+        let title = creating ? "Create account" : "Sign in"
+        return Button(action: submit) {
+            HStack(spacing: Space.s2) {
+                if model.isWorking {
+                    ProgressView()
+                        .tint(theme.accentOn.color)
+                        .accessibilityHidden(true)
+                }
+                Text(model.isWorking ? "Please wait…" : title)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .font(Typeface.callout)
+            .foregroundStyle(theme.accentOn.color)
+            .padding(.vertical, Space.s2)
+            .padding(.horizontal, Space.s4)
+            .frame(maxWidth: .infinity, minHeight: Space.s7)
+            .background(theme.accent.color, in: Capsule())
+            .contentShape(Capsule())
+        }
+        .buttonStyle(SoftPress())
+        .disabled(model.isWorking)
+    }
+
     private var usernameField: some View {
         TextField("Username", text: $username, prompt: placeholder("Username"))
-            .font(Typeface.body)
+            .font(Typeface.tileRow)
+            .foregroundStyle(Theme.current.textPrimary.color)
             .autocorrectionDisabled()
             // At sign-up iOS would offer an email address or Hide My Email, and neither is a username.
             .textContentType(creating ? nil : .username)
@@ -54,7 +132,8 @@ struct SignInForm: View {
 
     private func passwordField(_ prompt: String, text: Binding<String>) -> some View {
         SecureField(prompt, text: text, prompt: placeholder(prompt))
-            .font(Typeface.body)
+            .font(Typeface.tileRow)
+            .foregroundStyle(Theme.current.textPrimary.color)
             #if os(iOS)
             // iOS's strong-password fill needs Associated Domains, which the free Apple plan can't
             // have. On a sign-up form it would cover these fields and drop what's typed, even with
@@ -83,46 +162,6 @@ struct SignInForm: View {
     }
 }
 
-/// Sign in or Create account. The chosen side is an accent fill on a raised track, never pressed in.
-struct SignInModePicker: View {
-    @Binding var creating: Bool
-    let onChange: () -> Void
-
-    var body: some View {
-        HStack(spacing: Space.s1) {
-            side("Sign in", isOn: !creating) { set(false) }
-            side("Create account", isOn: creating) { set(true) }
-        }
-        .padding(Space.s1)
-        .neumorphic(.subtle, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
-    }
-
-    private func side(_ title: String, isOn: Bool, action: @escaping () -> Void) -> some View {
-        let theme = Theme.current
-        return Button(action: action) {
-            Text(title)
-                .font(Typeface.callout)
-                .foregroundStyle(isOn ? theme.accentOn.color : theme.textSecondary.color)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, Space.s2)
-                .background {
-                    if isOn {
-                        RoundedRectangle(cornerRadius: Radius.sm, style: .continuous).fill(theme.accent.color)
-                    }
-                }
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(isOn ? .isSelected : [])
-    }
-
-    private func set(_ value: Bool) {
-        guard creating != value else { return }
-        withMotion(Motion.snappy) { creating = value }
-        onChange()
-    }
-}
-
 /// The page a device opens to before anyone has signed in on it, or after signing out (owner,
 /// 2026-11-25). Once someone signs in here, the app opens straight to Home from then on.
 public struct SignInPage: View {
@@ -134,45 +173,28 @@ public struct SignInPage: View {
     }
 
     public var body: some View {
-        let theme = Theme.current
-        ScrollViewReader { proxy in
-            ScrollView {
-                VStack(spacing: Space.s5) {
-                    VStack(spacing: Space.s3) {
-                        BrandMark(size: Space.s8)
-                        Text(creating ? "Make your account" : "Welcome to Totality")
-                            .font(Typeface.title)
-                            .foregroundStyle(theme.textPrimary.color)
-                            .multilineTextAlignment(.center)
-                        Text(creating
-                             ? "Choose a username and a password of at least \(AccountModel.minimumPasswordLength) characters."
-                             : "Your notes, mail, messages and plans in one place.")
-                            .font(Typeface.body)
-                            .foregroundStyle(theme.textSecondary.color)
-                            .multilineTextAlignment(.center)
-                            .fixedSize(horizontal: false, vertical: true)
+        GeometryReader { geometry in
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(spacing: 0) {
+                        Spacer(minLength: Space.s5)
+                        SignInForm(model: model, creating: $creating)
+                        Spacer(minLength: Space.s5)
                     }
-                    .padding(.top, Space.s7)
-                    SignInForm(model: model, creating: $creating)
-                    Text("Your password goes only to Totality's account server, over an encrypted connection, and is never kept on this device.")
-                        .font(Typeface.caption)
-                        .foregroundStyle(theme.textSecondary.color)
-                        .multilineTextAlignment(.center)
-                        .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, Space.s4 + Space.s1)
+                    .padding(.bottom, Space.s6)
+                    .frame(maxWidth: .infinity, minHeight: geometry.size.height)
                 }
-                .padding(Space.s5)
-                .frame(maxWidth: Metric.formWidth)
-                .frame(maxWidth: .infinity)
-            }
-            #if os(iOS)
-            .scrollDismissesKeyboard(.interactively)
-            #endif
-            .onChange(of: model.notice) {
-                guard model.notice != nil else { return }
-                withMotion(Motion.snappy) { proxy.scrollTo(SignInForm.noticeID, anchor: .bottom) }
+                #if os(iOS)
+                .scrollDismissesKeyboard(.interactively)
+                #endif
+                .onChange(of: model.notice) {
+                    guard model.notice != nil else { return }
+                    withMotion(Motion.snappy) { proxy.scrollTo(SignInForm.noticeID, anchor: .bottom) }
+                }
             }
         }
         .background(Backdrop().ignoresSafeArea())
-        .tint(theme.accent.color)
+        .tint(Theme.current.accent.color)
     }
 }
