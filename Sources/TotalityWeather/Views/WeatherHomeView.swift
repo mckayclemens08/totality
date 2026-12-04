@@ -149,6 +149,8 @@ public struct WeatherHomeView: View {
             if shown.isHere, model.locationAccess == .denied {
                 locationDenied
             }
+            // With a forecast the hero card names the place, as on the canvas; until then the name waits here.
+            if model.forecast(for: shown) == nil {
             VStack(alignment: .leading, spacing: 0) {
                 if shown.isHere {
                     Label("Current location", systemImage: "location.fill")
@@ -160,8 +162,9 @@ public struct WeatherHomeView: View {
                     .foregroundStyle(theme.textPrimary.color)
                     .accessibilityAddTraits(.isHeader)
             }
+            }
             if let forecast = model.forecast(for: shown) {
-                forecastBody(forecast, place: shown.name, date: date)
+                forecastBody(forecast, place: shown.name, isHere: shown.isHere, date: date)
             } else {
                 loadingCards
             }
@@ -169,30 +172,46 @@ public struct WeatherHomeView: View {
     }
 
     @ViewBuilder
-    private func forecastBody(_ forecast: Forecast, place: String, date: Date) -> some View {
+    private func forecastBody(_ forecast: Forecast, place: String, isHere: Bool, date: Date) -> some View {
         let theme = Theme.current
         let units = model.units
         let today = forecast.today(at: date)
-        HStack(alignment: .center, spacing: Space.s4) {
+        // The canvas's hero card (2026-12-02): the place as a pill, the temperature large and light, then
+        // the sky and the day's range.
+        VStack(spacing: Space.s2) {
+            Label {
+                Text(place)
+            } icon: {
+                if isHere { Image(systemName: "location.fill") }
+            }
+            .font(Typeface.micro)
+            .foregroundStyle(theme.textPrimary.color)
+            .lineLimit(1)
+            .padding(.horizontal, Space.s3)
+            .frame(height: Space.s5 + Space.s1)
+            .background(theme.textPrimary.color.opacity(Glass.chip), in: Capsule())
+            .accessibilityAddTraits(.isHeader)
             Text(units.temp(forecast.now.temperature))
-                .font(.system(size: Space.s8 + Space.s2, weight: .bold, design: .default))
+                .font(Typeface.heroNumber)
                 .monospacedDigit()
+                .tracking(-Space.s1)
                 .foregroundStyle(theme.textPrimary.color)
-            VStack(alignment: .leading, spacing: Space.s1) {
-                Image(systemName: forecast.now.condition.systemImage(isDaylight: forecast.now.isDaylight))
-                    .font(Typeface.title)
-                    .foregroundStyle(theme.accent.color)
-                Text(forecast.now.condition.name)
-                    .font(Typeface.headline)
-                    .foregroundStyle(theme.textPrimary.color)
-                if let today {
-                    Text("H \(units.temp(today.high))  L \(units.temp(today.low)) · Feels like \(units.temp(forecast.now.feelsLike))")
-                        .font(Typeface.caption)
-                        .monospacedDigit()
-                        .foregroundStyle(theme.textSecondary.color)
-                }
+                .lineLimit(1)
+                .minimumScaleFactor(0.5)
+            Label(forecast.now.condition.name, systemImage: forecast.now.condition.systemImage(isDaylight: forecast.now.isDaylight))
+                .font(Typeface.body)
+                .foregroundStyle(theme.textPrimary.color)
+            if let today {
+                Text("H \(units.temp(today.high))  L \(units.temp(today.low)) · Feels like \(units.temp(forecast.now.feelsLike))")
+                    .font(Typeface.caption)
+                    .monospacedDigit()
+                    .foregroundStyle(theme.textSecondary.color)
             }
         }
+        .padding(.vertical, Space.s5)
+        .padding(.horizontal, Space.s4)
+        .frame(maxWidth: .infinity)
+        .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))
         .accessibilityElement(children: .combine)
 
         NextHourCard(summary: NextHour.summary(of: forecast, at: date, units: units))
