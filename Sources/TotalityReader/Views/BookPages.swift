@@ -470,7 +470,9 @@ struct BookPagesReader: View {
                 )
                     .overlay {
                         if controller.phase == .starting {
-                            ProgressView()
+                            ProgressView("Opening document")
+                                .font(Typeface.callout)
+                                .foregroundStyle(theme.textSecondary.color)
                                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                                 .background(Backdrop())
                         } else if controller.textLength == 0, controller.chapters.count == 1 {
@@ -506,24 +508,7 @@ struct BookPagesReader: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Backdrop())
         .navigationTitle(item.displayTitle)
-        .toolbar {
-            if controller.chapters.count > 1 {
-                ToolbarItem(placement: .primaryAction) {
-                    Menu {
-                        ForEach(Array(controller.chapters.enumerated()), id: \.offset) { index, chapter in
-                            if let title = chapter.title {
-                                Button(title) {
-                                    controller.isFollowing = false
-                                    controller.show(chapter: index)
-                                }
-                            }
-                        }
-                    } label: {
-                        ToolbarGlyph(systemImage: "list.bullet").accessibilityLabel("Chapters")
-                    }
-                }
-            }
-        }
+        .preference(key: ReaderSectionTitle.self, value: chapterName.isEmpty ? nil : chapterName)
         .onChange(of: highlight) { controller.mark(highlight) }
         .onChange(of: scrolls) { controller.scrolls = scrolls }
         .task(id: scriptKey) {
@@ -638,28 +623,58 @@ struct BookPagesReader: View {
 
     /// Where the person is in the book, and buttons to turn the page.
     private var pageBar: some View {
-        let theme = Theme.current
-        return HStack(spacing: Space.s3) {
+        HStack(spacing: Space.s3) {
             ToolbarIcon("Previous page", systemImage: "chevron.left") { Task { await controller.turn(-1) } }
                 .disabled(controller.phase != .ready || (controller.chapter == 0 && controller.page <= 1))
-            VStack(spacing: 0) {
-                if !chapterName.isEmpty {
-                    Text(chapterName)
-                        .font(Typeface.caption)
-                        .foregroundStyle(theme.textPrimary.color)
-                        .lineLimit(1)
+            Group {
+                if controller.phase == .ready, controller.chapters.count > 1,
+                   controller.chapters.contains(where: { $0.title != nil }) {
+                    Menu {
+                        ForEach(Array(controller.chapters.enumerated()), id: \.offset) { index, chapter in
+                            if let title = chapter.title {
+                                Button(title) {
+                                    controller.isFollowing = false
+                                    controller.show(chapter: index)
+                                }
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: Space.s1) {
+                            pagePosition
+                            Image(systemName: "chevron.down")
+                                .accessibilityHidden(true)
+                        }
+                        .frame(minHeight: Metric.headerButton)
+                        .contentShape(Rectangle())
+                    }
+                    .menuIndicator(.hidden)
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Chapters")
+                    .accessibilityValue(pagePositionText)
+                } else if controller.phase == .ready {
+                    pagePosition
                 }
-                Text(scrolls ? "About \(controller.page) of \(controller.pages)" : "Page \(controller.page) of \(controller.pages)")
-                    .font(Typeface.caption)
-                    .foregroundStyle(theme.textSecondary.color)
-                    .monospacedDigit()
             }
             .frame(maxWidth: .infinity)
             ToolbarIcon("Next page", systemImage: "chevron.right") { Task { await controller.turn(1) } }
                 .disabled(controller.phase != .ready || (controller.chapter == controller.chapters.count - 1 && controller.page >= controller.pages))
         }
+        .frame(minHeight: Metric.headerButton)
         .padding(.horizontal, Space.s4)
         .padding(.vertical, Space.s2)
         .background(Backdrop())
+    }
+
+    private var pagePositionText: String {
+        scrolls ? "About \(controller.page) of \(controller.pages)" : "Page \(controller.page) of \(controller.pages)"
+    }
+
+    private var pagePosition: some View {
+        Text(pagePositionText)
+            .font(Typeface.tileLabel)
+            .tracking(Typeface.tileLabelTracking)
+            .textCase(.uppercase)
+            .foregroundStyle(Theme.current.textSecondary.color)
+            .monospacedDigit()
     }
 }

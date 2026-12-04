@@ -60,7 +60,9 @@ struct ReadAlongView: View {
                     detail: "There's nothing to read aloud here yet."
                 )
             } else {
-                ProgressView()
+                ProgressView("Getting text ready")
+                    .font(Typeface.callout)
+                    .foregroundStyle(Theme.current.textSecondary.color)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -91,7 +93,7 @@ struct ReadAlongView: View {
         let highlight = highlight
         return ScrollViewReader { reader in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: Space.s3) {
+                LazyVStack(alignment: .leading, spacing: Space.s4) {
                     ForEach(page.paragraphs) { paragraph in
                         ReadAlongParagraph(page: page, paragraph: paragraph, highlight: page.touches(paragraph, highlight) ? highlight : nil)
                             .id(paragraph.id)
@@ -99,6 +101,7 @@ struct ReadAlongView: View {
                 }
                 .frame(maxWidth: Space.s8 * 10, alignment: .leading)
                 .padding(Space.s4)
+                .padding(.horizontal, Space.s2)
                 .frame(maxWidth: .infinity)
                 .background(ScrollWatcher { isFollowing = false })
             }
@@ -160,11 +163,11 @@ private struct ReadAlongParagraph: View {
     var body: some View {
         let theme = Theme.current
         Text(attributed)
-            .font(paragraph.isHeading ? Typeface.title : Typeface.body)
+            .font(paragraph.isHeading ? Typeface.title : Typeface.reading())
             .foregroundStyle(theme.textPrimary.color)
             // A link would otherwise take the accent colour, and every sentence is a link.
             .tint(theme.textPrimary.color)
-            .lineSpacing(Space.s1)
+            .lineSpacing(Space.s2)
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityAddTraits(paragraph.isHeading ? .isHeader : [])
             // On iOS 17 the sentence links never receive a tap in this scroll view without a gesture here.
