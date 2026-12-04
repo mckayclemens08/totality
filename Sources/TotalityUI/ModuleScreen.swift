@@ -152,15 +152,26 @@ private struct SliceEdge: Shape {
 /// unread count.
 public struct StatTile: View {
     let label: String
-    let value: String
+    let value: Text
+    let valueFont: Font
     let detail: String?
-    let isNumber: Bool
+    let isCompact: Bool
 
     public init(_ label: String, value: String, detail: String? = nil, isNumber: Bool = true) {
         self.label = label
-        self.value = value
+        self.value = Text(value)
+        self.valueFont = isNumber ? Typeface.statNumber : Typeface.tileRow
         self.detail = detail
-        self.isNumber = isNumber
+        self.isCompact = false
+    }
+
+    /// A short stat tile for a grid of live readings, with inline units where needed.
+    public init(_ label: String, compactValue: Text, emphasized: Bool = false) {
+        self.label = label
+        self.value = compactValue.monospacedDigit()
+        self.valueFont = emphasized ? Typeface.number : Typeface.statNumber
+        self.detail = nil
+        self.isCompact = true
     }
 
     public var body: some View {
@@ -170,8 +181,8 @@ public struct StatTile: View {
                 .font(Typeface.tileLabel)
                 .tracking(Typeface.tileLabelTracking)
                 .foregroundStyle(theme.textSecondary.color)
-            Text(value)
-                .font(isNumber ? Typeface.statNumber : Typeface.tileRow)
+            value
+                .font(valueFont)
                 .foregroundStyle(theme.textPrimary.color)
                 .lineLimit(1)
                 .minimumScaleFactor(0.6)
@@ -182,8 +193,8 @@ public struct StatTile: View {
                     .lineLimit(2)
             }
         }
-        .padding(Space.s4)
-        .frame(maxWidth: .infinity, minHeight: Space.s8 * 2, alignment: .topLeading)
+        .padding(isCompact ? Metric.tileGap : Space.s4)
+        .frame(maxWidth: .infinity, minHeight: isCompact ? Space.s8 + Space.s5 : Space.s8 * 2, alignment: .topLeading)
         .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))
         .accessibilityElement(children: .combine)
     }
@@ -192,20 +203,30 @@ public struct StatTile: View {
 /// A small glass chip with a word or two, like "Week 49" or "in 40 min" on the canvas.
 public struct GlassChip: View {
     let text: String
+    let showsStatusDot: Bool
 
-    public init(_ text: String) {
+    public init(_ text: String, showsStatusDot: Bool = false) {
         self.text = text
+        self.showsStatusDot = showsStatusDot
     }
 
     public var body: some View {
         let theme = Theme.current
-        Text(text)
-            .font(Typeface.micro)
-            .monospacedDigit()
-            .foregroundStyle(theme.textPrimary.color)
-            .lineLimit(1)
-            .padding(.horizontal, Space.s2 + Space.s1 / 2)
-            .frame(height: Space.s5)
-            .background(theme.textPrimary.color.opacity(Glass.chip), in: Capsule())
+        HStack(spacing: Metric.tileBleed) {
+            if showsStatusDot {
+                Circle()
+                    .fill(theme.textPrimary.color)
+                    .frame(width: Metric.tileBleed, height: Metric.tileBleed)
+                    .accessibilityHidden(true)
+            }
+            Text(text)
+                .font(Typeface.micro)
+                .monospacedDigit()
+                .foregroundStyle(theme.textPrimary.color)
+                .lineLimit(1)
+        }
+        .padding(.horizontal, Metric.tileItemGap)
+        .frame(minHeight: Space.s5)
+        .background(theme.textPrimary.color.opacity(Glass.chip), in: Capsule())
     }
 }

@@ -108,83 +108,45 @@ struct RecordingView: View {
     let model: HikingModel
     let onClose: () -> Void
     @State private var confirmsDiscard = false
+    @State private var isFinishing = false
 
     var body: some View {
-        let theme = Theme.current
-        VStack(spacing: Space.s4) {
-            HStack {
-                Button("Hide", action: onClose)
+        VStack(spacing: 0) {
+            header
+                .padding(.horizontal, Space.s4 + Space.s1)
+                .padding(.top, Space.s1)
+            if isFinishing {
+                ProgressView("Saving your hike…")
                     .font(Typeface.body)
-                    .foregroundStyle(theme.textSecondary.color)
-                Spacer()
-                if let recording = model.recording {
-                    Label(recording.track.isPaused ? "Paused" : "Recording", systemImage: recording.track.isPaused ? "pause.circle" : "record.circle")
-                        .font(Typeface.tileLabel)
-                        .foregroundStyle(recording.track.isPaused ? theme.textSecondary.color : theme.danger.color)
-                }
-            }
-            if let recording = model.recording {
-                TimelineView(.periodic(from: .now, by: 1)) { _ in
-                    Text(HikeUnits.duration(recording.track.movingSeconds))
-                        .font(Typeface.display)
-                        .monospacedDigit()
-                        .foregroundStyle(theme.textPrimary.color)
-                }
-                Text(recording.title)
-                    .font(Typeface.headline)
-                    .foregroundStyle(theme.textSecondary.color)
-                HStack(spacing: Space.s3) {
-                    StatBox(value: model.units.distance(recording.track.metres), label: "Distance")
-                    StatBox(value: model.units.climb(recording.track.climb), label: "Climb")
-                    StatBox(value: model.units.pace(seconds: recording.track.movingSeconds, metres: recording.track.metres), label: "Pace")
-                }
-                if let height = recording.track.lastFix?.elevation {
-                    Text("Altitude \(model.units.height(height))")
-                        .font(Typeface.caption)
-                        .monospacedDigit()
-                        .foregroundStyle(theme.textSecondary.color)
-                }
-                RouteMap(lines: (recording.trail?.lines ?? []) + recording.track.kept, here: recording.track.lastFix, followsHere: true)
-                    .frame(maxHeight: .infinity)
-                Label("Works with no signal. Where you are stays on this iPhone.", systemImage: "checkmark.shield")
-                    .font(Typeface.caption)
-                    .foregroundStyle(theme.success.color)
-                HStack(spacing: Space.s3) {
-                    Button {
-                        if recording.track.isPaused { model.resume() } else { model.pause() }
-                    } label: {
-                        Text(recording.track.isPaused ? "Resume" : "Pause")
-                            .font(Typeface.headline)
-                            .foregroundStyle(theme.textPrimary.color)
-                            .frame(maxWidth: .infinity)
-                            .padding(Space.s4)
-                            .neumorphic(.raised, in: Capsule())
+                    .foregroundStyle(Theme.current.textPrimary.color)
+                    .tint(Theme.current.textPrimary.color)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if let recording = model.recording {
+                ScrollView {
+                    VStack(spacing: Metric.tileGap) {
+                        route(recording)
+                        stats(recording.track)
+                        actions(recording.track)
+                        Text("Recording works without signal. Your hike is saved on this device when you finish.")
+                            .font(Typeface.tileDetail)
+                            .foregroundStyle(Theme.current.textSecondary.color)
+                            .multilineTextAlignment(.center)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Button("Discard this hike", role: .destructive) { confirmsDiscard = true }
+                            .font(Typeface.caption)
+                            .foregroundStyle(Theme.current.danger.color)
+                            .frame(minHeight: Metric.headerButton)
                     }
-                    Button {
-                        Task {
-                            await model.finish()
-                            onClose()
-                        }
-                    } label: {
-                        Text("Finish")
-                            .font(Typeface.headline)
-                            .foregroundStyle(theme.accentOn.color)
-                            .frame(maxWidth: .infinity)
-                            .padding(Space.s4)
-                            .background(Capsule().fill(theme.accent.color))
-                    }
+                    .padding(.horizontal, Space.s4 + Space.s1)
+                    .padding(.top, Metric.tileGap)
+                    .padding(.bottom, Space.s5)
                 }
-                .buttonStyle(SoftPress())
-                Button("Discard this hike", role: .destructive) { confirmsDiscard = true }
-                    .font(Typeface.caption)
-                    .foregroundStyle(theme.danger.color)
             } else {
-                Spacer()
-                HikingMessage(systemImage: "figure.hiking", title: "Not recording", detail: "Tap Record on Hiking to start.")
-                Spacer()
+                HikingMessage(systemImage: "figure.hiking", title: "No hike in progress", detail: "Go back to Hiking and tap Record to start.")
+                    .padding(Space.s4)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .padding(Space.s4)
         .background(Backdrop())
         .confirmationDialog("Discard this hike?", isPresented: $confirmsDiscard, titleVisibility: .visible) {
             Button("Discard", role: .destructive) {
@@ -192,8 +154,114 @@ struct RecordingView: View {
                 onClose()
             }
         } message: {
-            Text("The track so far isn't saved.")
+            Text("The track recorded so far will be lost.")
         }
+    }
+
+    private var header: some View {
+        HStack(spacing: Space.s2) {
+            HeaderButton("Back to Hiking", systemImage: "chevron.left", action: onClose)
+            Group {
+                if let recording = model.recording, !isFinishing {
+                    let status = recording.track.isPaused ? "Paused" : "Recording"
+                    GlassChip("\(status) · \(recording.title)", showsStatusDot: true)
+                        .accessibilityLabel("\(status), \(recording.title)")
+                }
+            }
+            .frame(maxWidth: .infinity)
+            Spacer(minLength: Metric.headerButton)
+                .frame(width: Metric.headerButton)
+        }
+    }
+
+    private func route(_ recording: HikingModel.Recording) -> some View {
+        let track = recording.track
+        return VStack(spacing: Space.s2) {
+            RouteMap(
+                lines: (recording.trail?.lines ?? []) + track.kept,
+                here: track.lastFix, followsHere: true, cornerRadius: Radius.tile
+            )
+            .frame(height: Space.s8 * 4 + Space.s7)
+            TimelineView(.periodic(from: .now, by: 1)) { _ in
+                let locationIsOff = model.locationAccess == .denied
+                VStack(spacing: Space.s1) {
+                    if locationIsOff {
+                        mapCaption("Location access is off. Allow it for Totality in Settings to record your route.")
+                    } else if track.lastFix == nil, !track.isPaused {
+                        mapCaption("Waiting for your location…")
+                    }
+                    if let height = track.lastFix?.elevation {
+                        let label = locationIsOff ? "Last known altitude" : "Altitude"
+                        mapCaption("\(label) \(model.units.height(height))")
+                    }
+                }
+            }
+        }
+    }
+
+    private func mapCaption(_ message: String) -> some View {
+        Text(message)
+            .font(Typeface.caption)
+            .monospacedDigit()
+            .foregroundStyle(Theme.current.textSecondary.color)
+            .multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func stats(_ track: TrackBuilder) -> some View {
+        let units = model.units
+        let metres = track.metres
+        let pace = units.pace(seconds: track.movingSeconds, metres: metres)
+        let paceValue = pace == "–" ? Text("\(Text("No pace yet").font(Typeface.tileRow))") : measurement(pace)
+        return Grid(horizontalSpacing: Space.s3, verticalSpacing: Space.s3) {
+            GridRow {
+                StatTile("Distance", compactValue: measurement(units.distance(metres)), emphasized: true)
+                StatTile("Time", compactValue: Text(HikeUnits.duration(track.movingSeconds)), emphasized: true)
+            }
+            GridRow {
+                StatTile("Climbed", compactValue: measurement(units.height(track.climb)))
+                StatTile("Pace", compactValue: paceValue)
+            }
+        }
+    }
+
+    private func measurement(_ formatted: String) -> Text {
+        guard let separator = formatted.lastIndex(of: " ") else { return Text(formatted) }
+        let number = formatted[..<separator]
+        let unit = formatted[formatted.index(after: separator)...]
+        return Text("\(Text(number)) \(Text(unit).font(Typeface.tileRow))")
+    }
+
+    private func actions(_ track: TrackBuilder) -> some View {
+        let theme = Theme.current
+        return HStack(spacing: Space.s2) {
+            Button {
+                if track.isPaused { model.resume() } else { model.pause() }
+            } label: {
+                actionLabel(track.isPaused ? "Resume" : "Pause")
+                    .foregroundStyle(theme.accentOn.color)
+                    .background(theme.accent.color, in: Capsule())
+            }
+            Button {
+                isFinishing = true
+                Task {
+                    await model.finish()
+                    onClose()
+                }
+            } label: {
+                actionLabel("Finish")
+                    .foregroundStyle(theme.textPrimary.color)
+                    .neumorphic(.raised, in: Capsule())
+            }
+        }
+        .buttonStyle(SoftPress())
+    }
+
+    private func actionLabel(_ title: String) -> some View {
+        Text(title)
+            .font(Typeface.callout)
+            .frame(maxWidth: .infinity, minHeight: Metric.headerButton + Space.s2)
+            .contentShape(Capsule())
     }
 }
 
