@@ -204,10 +204,12 @@ public struct StatTile: View {
 public struct GlassChip: View {
     let text: String
     let showsStatusDot: Bool
+    let wraps: Bool
 
-    public init(_ text: String, showsStatusDot: Bool = false) {
+    public init(_ text: String, showsStatusDot: Bool = false, wraps: Bool = false) {
         self.text = text
         self.showsStatusDot = showsStatusDot
+        self.wraps = wraps
     }
 
     public var body: some View {
@@ -223,9 +225,12 @@ public struct GlassChip: View {
                 .font(Typeface.micro)
                 .monospacedDigit()
                 .foregroundStyle(theme.textPrimary.color)
-                .lineLimit(1)
+                .lineLimit(wraps ? nil : 1)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: wraps)
         }
         .padding(.horizontal, Metric.tileItemGap)
+        .padding(.vertical, wraps ? Space.s1 : 0)
         .frame(minHeight: Space.s5)
         .background(theme.textPrimary.color.opacity(Glass.chip), in: Capsule())
     }
