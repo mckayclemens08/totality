@@ -2,55 +2,74 @@ import SwiftUI
 import TotalityCore
 import TotalityUI
 
-// The private Account page (Social canvas, Account board, owner 2026-11-17). Social's profile is the one
-// public profile; this page is only ever seen by its owner and holds the settings. Every group and row is
-// raised, never pressed in (issue 132). Each setting still works the way it did on the old Settings screen.
-
-/// The signed-in Account page: a way to the public profile, then the settings in groups.
+/// The private Account page, with a link to the public profile and grouped settings.
 struct AccountPage: View {
     let model: AccountModel
+    let username: String
     let activity: AccountActivity?
     let onOpenActivity: ((ModuleID) -> Void)?
+    let onClose: () -> Void
+    @State private var editing = false
 
     var body: some View {
+        VStack(spacing: 0) {
+            ModuleHeader("Account", backTitle: "Close Account", onBack: onClose) {
+                HeaderButton("Edit profile", systemImage: "pencil") { editing = true }
+                    .disabled(model.profile == nil)
+            }
+            .padding(.horizontal, Space.s4)
+            .padding(.top, Space.s2)
+
+            ScrollViewReader { proxy in
+                ScrollView {
+                    settings
+                        .padding(.horizontal, Space.s4)
+                        .padding(.vertical, Metric.tileGap)
+                }
+                .onChange(of: model.notice) {
+                    guard model.notice != nil else { return }
+                    withMotion(Motion.snappy) { proxy.scrollTo(SignInForm.noticeID, anchor: .bottom) }
+                }
+            }
+        }
+        .background(Backdrop())
+        .navigationTitle("Account")
+        #if os(iOS)
+        .toolbar(.hidden, for: .navigationBar)
+        #endif
+        .navigationDestination(isPresented: $editing) {
+            EditProfileView(model: model) { editing = false }
+        }
+    }
+
+    private var settings: some View {
         let theme = Theme.current
-        VStack(alignment: .leading, spacing: Space.s5) {
-            Label("Only you see this page", systemImage: "lock.fill")
-                .font(Typeface.caption)
-                .foregroundStyle(theme.textSecondary.color)
-                .labelStyle(OnlyYouLabelStyle())
-
-            NavigationLink { ProfileScreen(model: model) } label: { ProfileCard(model: model) }
-                .buttonStyle(SoftPress())
-
-            if let activity {
-                AccountActivityCard(activity: activity, metric: .reading, onOpenActivity: onOpenActivity)
-                AccountActivityCard(activity: activity, metric: .music, onOpenActivity: onOpenActivity)
+        return VStack(alignment: .leading, spacing: Metric.tileGap) {
+            NavigationLink { ProfileScreen(model: model) } label: {
+                ProfileCard(profile: model.profile, username: username)
             }
+            .buttonStyle(SoftPress())
 
-            SettingsGroup("Look") {
-                NavigationLink { ThemePickerView() } label: {
-                    SettingsRow("Appearance", value: ThemeStore.shared.choice.name)
-                }
-                settingsDivider
-                NavigationLink { NotificationsSettingsView() } label: {
-                    SettingsRow("Notifications", value: NotificationHub.shared.preferences.quietHoursOn ? "Quiet hours on" : nil)
-                }
-            }
-
-            SettingsGroup("Keys and devices") {
+            SettingsGroup("Security") {
                 if let backup = model.backup {
                     NavigationLink { BackupView(model: backup) } label: {
                         SettingsRow("Recovery key", value: Self.recoveryValue(backup.phase))
                     }
-                    settingsDivider
                 }
                 NavigationLink { DevicesScreen(model: model) } label: {
                     SettingsRow("Devices", value: model.deviceRegistered ? "This device added" : "Not added")
                 }
-                settingsDivider
                 NavigationLink { SyncScreen(model: model) } label: {
                     SettingsRow("Sync", value: Self.syncValue(model.sync))
+                }
+            }
+
+            SettingsGroup("App") {
+                NavigationLink { ThemePickerView() } label: {
+                    SettingsRow("Appearance", value: ThemeStore.shared.choice.name)
+                }
+                NavigationLink { NotificationsSettingsView() } label: {
+                    SettingsRow("Notifications", value: NotificationHub.shared.preferences.quietHoursOn ? "Quiet hours on" : nil)
                 }
             }
 
@@ -62,16 +81,25 @@ struct AccountPage: View {
                 }
             }
 
+            if let activity {
+                AccountActivityCard(activity: activity, metric: .reading, onOpenActivity: onOpenActivity)
+                AccountActivityCard(activity: activity, metric: .music, onOpenActivity: onOpenActivity)
+            }
+
+            Label("Only you see this page", systemImage: "lock.fill")
+                .font(Typeface.caption)
+                .foregroundStyle(theme.textSecondary.color)
+
             SignOutButton(isWorking: model.isWorking) { Task { await model.signOut() } }
+
+            if let notice = model.notice {
+                Text(notice)
+                    .font(Typeface.caption)
+                    .foregroundStyle(theme.danger.color)
+                    .id(SignInForm.noticeID)
+            }
         }
         .buttonStyle(.plain)
-    }
-
-    private var settingsDivider: some View {
-        Rectangle()
-            .fill(Theme.current.textPrimary.color.opacity(0.08))
-            .frame(height: Space.hairline)
-            .accessibilityHidden(true)
     }
 
     private static func recoveryValue(_ phase: BackupModel.Phase) -> String? {
@@ -96,44 +124,53 @@ struct AccountPage: View {
     }
 }
 
-private struct OnlyYouLabelStyle: LabelStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        HStack(spacing: Space.s2) {
-            configuration.icon.accessibilityHidden(true)
-            configuration.title
-        }
-    }
-}
-
 /// The raised card that leads to the public profile.
 private struct ProfileCard: View {
-    let model: AccountModel
+    let profile: Profile?
+    let username: String
 
     var body: some View {
         let theme = Theme.current
-        HStack(spacing: Space.s3) {
-            ProfilePicture(url: model.profile?.avatarURL, diameter: Metric.headerButton)
-            VStack(alignment: .leading, spacing: Space.hairline * 2) {
-                Text("Your profile")
-                    .font(Typeface.headline)
-                    .foregroundStyle(theme.textPrimary.color)
-                Text(subtitle)
-                    .font(Typeface.caption)
-                    .foregroundStyle(theme.textSecondary.color)
+        let name = profile?.displayName ?? username
+        GlassGroup {
+            HStack(spacing: Metric.tileGap) {
+                if let url = profile?.avatarURL {
+                    ProfilePicture(url: url, diameter: Metric.headerButton)
+                        .accessibilityHidden(true)
+                } else {
+                    PersonFace(photo: nil, name: name, diameter: Metric.headerButton)
+                }
+                VStack(alignment: .leading, spacing: Space.s1) {
+                    Text(profile?.displayName ?? "Your profile")
+                        .font(Typeface.headline)
+                        .foregroundStyle(theme.textPrimary.color)
+                    Text("@\(username) · \(MailDomain.address(for: username))")
+                        .font(Typeface.caption)
+                        .foregroundStyle(theme.textSecondary.color)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                Chevron()
             }
-            Spacer(minLength: 0)
-            Chevron()
+            .padding(.vertical, Space.s2)
+            .contentShape(Rectangle())
         }
-        .padding(.vertical, Space.s3)
-        .padding(.horizontal, Space.s4)
-        .accountPanel()
         .accessibilityElement(children: .combine)
+        .accessibilityHint("Opens your public profile")
     }
+}
 
-    private var subtitle: String {
-        if let profile = model.profile { return "@\(profile.username)" }
-        if case .signedIn(let username) = model.phase { return "@\(username)" }
-        return "What everyone else sees"
+struct AccountSectionLabel: View {
+    let title: String
+
+    init(_ title: String) { self.title = title }
+
+    var body: some View {
+        Text(title)
+            .font(Typeface.tileLabel)
+            .tracking(Typeface.tileLabelTracking)
+            .textCase(.uppercase)
+            .foregroundStyle(Theme.current.textSecondary.color)
+            .accessibilityAddTraits(.isHeader)
     }
 }
 
@@ -148,16 +185,10 @@ private struct SettingsGroup<Content: View>: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Space.s2) {
-            Text(title)
-                .font(Typeface.headline)
-                .foregroundStyle(Theme.current.textPrimary.color)
-                .padding(.horizontal, Space.s1)
-                .accessibilityAddTraits(.isHeader)
-            VStack(spacing: 0) {
-                content
-            }
-            .accountPanel()
+        GlassGroup {
+            AccountSectionLabel(title)
+                .padding(.top, Space.s2)
+            content
         }
     }
 }
@@ -181,32 +212,22 @@ private struct SettingsRow: View {
                 : AnyLayout(HStackLayout(spacing: Space.s3))
             layout {
                 Text(title)
-                    .font(Typeface.body)
+                    .font(Typeface.tileRow)
                     .foregroundStyle(theme.textPrimary.color)
                 if !typeSize.isAccessibilitySize { Spacer(minLength: Space.s2) }
                 if let value {
                     Text(value)
-                        .font(Typeface.callout)
+                        .font(Typeface.caption)
                         .foregroundStyle(theme.textSecondary.color)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             Chevron()
         }
-        .padding(.vertical, Space.s3)
-        .padding(.horizontal, Space.s4)
+        .padding(.vertical, Space.s2)
         .frame(minHeight: Metric.headerButton)
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
-    }
-}
-
-extension View {
-    func accountPanel() -> some View {
-        let theme = Theme.current
-        let shape = RoundedRectangle(cornerRadius: Radius.md, style: .continuous)
-        return background(theme.surface.color, in: shape)
-            .contentShape(shape)
     }
 }
 
@@ -219,7 +240,7 @@ private struct Chevron: View {
     }
 }
 
-/// Sign out, raised with danger-coloured words.
+/// The full-width glass action at the bottom of Account.
 private struct SignOutButton: View {
     let isWorking: Bool
     let action: () -> Void
@@ -229,18 +250,18 @@ private struct SignOutButton: View {
         Button(action: action) {
             Group {
                 if isWorking {
-                    ProgressView()
+                    ProgressView("Signing out")
                 } else {
                     Text("Sign out")
                 }
             }
-            .font(Typeface.callout.weight(.semibold))
-            .foregroundStyle(theme.danger.color)
-            .frame(maxWidth: .infinity)
-            .padding(Space.s3)
-            .frame(minHeight: Metric.headerButton)
-            .contentShape(RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
-            .neumorphic(.subtle, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
+            .font(Typeface.callout)
+            .foregroundStyle(theme.textPrimary.color)
+            .padding(.horizontal, Space.s4)
+            .padding(.vertical, Space.s2)
+            .frame(maxWidth: .infinity, minHeight: Metric.headerButton)
+            .neumorphic(.raised, in: Capsule())
+            .contentShape(Capsule())
         }
         .buttonStyle(SoftPress())
         .disabled(isWorking)
@@ -256,7 +277,6 @@ struct ProfileScreen: View {
     @State private var sharing = false
 
     var body: some View {
-        let theme = Theme.current
         ScrollView {
             VStack(alignment: .leading, spacing: Space.s4) {
                 ProfileSummary(model: model, onEdit: { editing = true }, onShare: { sharing = true })
@@ -291,10 +311,12 @@ private struct DevicesScreen: View {
                 BrowsersSection(model: browsers)
             }
             if let pairing = model.pairing {
-                NavigationLink { PairBrowserScreen(model: pairing) } label: {
-                    SettingsRow("Pair a browser", value: nil)
+                GlassGroup {
+                    NavigationLink { PairBrowserScreen(model: pairing) } label: {
+                        SettingsRow("Pair a browser", value: nil)
+                    }
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
             }
         }
         .refreshable { await model.browsers?.load() }
@@ -307,29 +329,28 @@ private struct BrowsersSection: View {
     @State private var confirming: WebBrowser?
 
     var body: some View {
-        let theme = Theme.current
-        VStack(alignment: .leading, spacing: Space.s2) {
-            Text("Browsers")
-                .font(Typeface.caption)
-                .foregroundStyle(theme.textSecondary.color)
-                .padding(.horizontal, Space.s1)
-                .accessibilityAddTraits(.isHeader)
-            switch model.phase {
-            case .loading:
-                ProgressView().frame(maxWidth: .infinity).padding(Space.s4)
-            case .failed(let text):
-                AccountDetail(text: text)
-            case .loaded(let list) where list.isEmpty:
-                AccountDetail(text: "No browsers are signed in. Pair one to use Totality on a computer.")
-            case .loaded(let list):
-                VStack(spacing: 0) {
-                    ForEach(list) { browser in row(browser) }
+        GlassGroup {
+            VStack(alignment: .leading, spacing: Space.s2) {
+                AccountSectionLabel("Browsers")
+                switch model.phase {
+                case .loading:
+                    ProgressView("Loading connected browsers")
+                        .font(Typeface.callout)
+                        .foregroundStyle(Theme.current.textSecondary.color)
+                        .frame(maxWidth: .infinity)
+                case .failed(let text):
+                    AccountDetail(text: text)
+                case .loaded(let list) where list.isEmpty:
+                    AccountDetail(text: "No browsers are signed in. Pair one to use Totality on a computer.")
+                case .loaded(let list):
+                    VStack(spacing: 0) {
+                        ForEach(list) { browser in row(browser) }
+                    }
+                    AccountDetail(text: "Every browser you paired. Removing one signs it out of the website and ends Messages there.")
                 }
-                .padding(.horizontal, Space.s4)
-                .neumorphic(.subtle, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
-                AccountDetail(text: "Every browser you paired. Removing one signs it out of the website and ends Messages there.")
+                if let message = model.message { AccountDetail(text: message) }
             }
-            if let message = model.message { AccountDetail(text: message) }
+            .padding(.vertical, Space.s2)
         }
         .task { await model.load() }
         .confirmationDialog(confirming.map { "Remove \($0.label)?" } ?? "", isPresented: Binding(get: { confirming != nil }, set: { if !$0 { confirming = nil } }), titleVisibility: .visible, presenting: confirming) { browser in
@@ -344,10 +365,10 @@ private struct BrowsersSection: View {
         let theme = Theme.current
         return HStack(spacing: Space.s3) {
             Image(systemName: "laptopcomputer")
-                .font(.system(size: 22))
+                .font(Typeface.headline)
                 .foregroundStyle(theme.accent.color)
                 .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: Space.s1) {
                 Text(browser.label).font(Typeface.body.weight(.semibold)).foregroundStyle(theme.textPrimary.color)
                 Text(BrowsersModel.lastActive(browser.lastSeen) + (browser.matrixDevice == nil ? "" : " · Messages on"))
                     .font(Typeface.caption)
@@ -356,13 +377,14 @@ private struct BrowsersSection: View {
             Spacer(minLength: Space.s2)
             if model.removing == browser.id {
                 ProgressView()
+                    .accessibilityLabel("Removing \(browser.label)")
             } else {
                 Button("Remove") { confirming = browser }
                     .font(Typeface.callout.weight(.semibold))
                     .foregroundStyle(theme.accent.color)
                     .padding(.horizontal, Space.s3)
                     .padding(.vertical, Space.s2)
-                    .neumorphic(.subtle, in: Capsule())
+                    .neumorphic(.raised, in: Capsule())
                     .disabled(model.removing != nil)
                     .accessibilityLabel("Remove \(browser.label)")
             }
@@ -412,7 +434,6 @@ private struct DetailScreen<Content: View>: View {
     }
 
     var body: some View {
-        let theme = Theme.current
         ScrollView {
             VStack(alignment: .leading, spacing: Space.s4) { content }
                 .padding(Space.s4)
