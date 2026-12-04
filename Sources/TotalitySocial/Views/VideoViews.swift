@@ -1,5 +1,6 @@
 import AVFoundation
 import AVKit
+import Combine
 import SwiftUI
 import TotalityUI
 #if os(iOS)
@@ -12,6 +13,7 @@ import UIKit
 final class VideoLoad {
     enum State: Equatable { case waiting, loading, ready(URL), failed(String) }
     private(set) var state: State = .waiting
+    private(set) var attempt = UUID()
 
     func load(_ item: PostMedia, from model: SocialModel) async {
         switch state {
@@ -19,12 +21,15 @@ final class VideoLoad {
         default: break
         }
         state = .loading
-        do { state = .ready(try await model.videoFile(item)) } catch {
-            state = .failed((error as? SocialError)?.message ?? "This video didn't load.")
+        do {
+            let file = try await model.videoFile(item)
+            state = .ready(file)
+        } catch {
+            state = Task.isCancelled ? .waiting : .failed((error as? SocialError)?.message ?? "This video didn't load.")
         }
     }
 
-    func retry() { state = .waiting }
+    func retry() { state = .waiting; attempt = UUID() }
 }
 
 /// A player drawn straight into the view, with no controls of its own: the card decides what a tap does.
@@ -98,7 +103,9 @@ struct VideoCard: View {
     @State private var load = VideoLoad()
     @State private var player: AVQueuePlayer?
     @State private var looper: AVPlayerLooper?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var muted = true
+    @State private var playingFrames = false
     @State private var onScreen = false
 
     var body: some View {
@@ -106,7 +113,21 @@ struct VideoCard: View {
         let shape = RoundedRectangle(cornerRadius: Radius.md, style: .continuous)
         ZStack {
             if let cover { PostPhoto(model: model, item: cover) } else { Rectangle().fill(theme.surface.color) }
-            if let player { PlayerSurface(player: player) }
+            if let player {
+                PlayerSurface(player: player)
+                    .opacity(playingFrames ? 1 : 0)
+                    .onReceive(player.publisher(for: \.timeControlStatus, options: [.initial, .new])) {
+                        playingFrames = $0 == .playing
+                    }
+            }
+            if reduceMotion, player != nil, !playingFrames {
+                Image(systemName: "play.circle.fill")
+                    .font(Typeface.title)
+                    .foregroundStyle(theme.textPrimary.color)
+                    .padding(Space.s2)
+                    .background(theme.textPrimary.color.opacity(Glass.chip), in: Circle())
+                    .accessibilityHidden(true)
+            }
             if load.state == .loading { ProgressView().tint(theme.accent.color) }
             if case .failed(let message) = load.state {
                 Button { load.retry() } label: {
@@ -136,24 +157,31 @@ struct VideoCard: View {
         .contentShape(shape)
         .onTapGesture {
             guard let player else { return }
-            muted.toggle()
-            PlaybackSession.use(sound: !muted)
-            player.isMuted = muted
+            if reduceMotion && !playingFrames {
+                player.play()
+            } else {
+                muted.toggle()
+                PlaybackSession.use(sound: !muted)
+                player.isMuted = muted
+            }
         }
         .accessibilityElement()
         .accessibilityLabel("Video, \(ClipTime.text(item.duration ?? 0))")
         .accessibilityValue(muted ? "Muted" : "Sound on")
-        .accessibilityHint("Double-tap to turn the sound \(muted ? "on" : "off")")
+        .accessibilityHint(reduceMotion && !playingFrames ? "Double-tap to play" : "Double-tap to turn the sound \(muted ? "on" : "off")")
         .accessibilityAddTraits(.isButton)
-        .onAppear { onScreen = true; player?.play() }
+        .onAppear {
+            onScreen = true
+            if !reduceMotion { player?.play() }
+        }
         .onDisappear {
             onScreen = false
             player?.pause()
             if !muted { muted = true; player?.isMuted = true }
         }
-        .task(id: load.state == .waiting && onScreen) {
-            guard onScreen else { return }
+        .task(id: load.attempt) {
             await load.load(item, from: model)
+            guard !Task.isCancelled else { return }
             start()
         }
     }
@@ -165,8 +193,7 @@ struct VideoCard: View {
         queue.preventsDisplaySleepDuringVideoPlayback = false
         looper = AVPlayerLooper(player: queue, templateItem: AVPlayerItem(url: url))
         player = queue
-        PlaybackSession.use(sound: false)
-        if onScreen { queue.play() }
+        if onScreen && !reduceMotion { queue.play() }
     }
 }
 
@@ -195,7 +222,7 @@ struct StoryVideo: View {
             let player = AVPlayer(url: url)
             PlaybackSession.use(sound: true)
             self.player = player
-            player.play()
+            if !paused { player.play() }
             onReady()
         }
         .onChange(of: paused) { _, paused in if paused { player?.pause() } else { player?.play() } }

@@ -42,6 +42,7 @@ struct NewsArticle: Codable, Hashable, Identifiable, Sendable {
     var feedURL: URL? = nil
     var throughGDELT: Bool? = nil
     var imageURL: URL? = nil
+    var weatherSeverity: String? = nil
 }
 
 enum NewsError: Error {
@@ -107,7 +108,13 @@ struct NewsNetwork: NewsFetching {
                 NewsArticle(title: $0.title, summary: "", source: source.name, url: $0.url, date: $0.date, feedURL: source.url, throughGDELT: true, imageURL: $0.imageURL)
             }
         }
-        let data = try await download(source.url, accept: "application/atom+xml, application/rss+xml, application/xml, text/xml")
+        var feedURL = source.url
+        if feedURL.host?.lowercased() == "api.weather.gov", feedURL.path == "/alerts/active",
+           var components = URLComponents(url: feedURL, resolvingAgainstBaseURL: false) {
+            components.path = "/alerts/active.atom"
+            feedURL = components.url ?? feedURL
+        }
+        let data = try await download(feedURL, accept: "application/atom+xml, application/rss+xml, application/xml, text/xml")
         return try NewsXML.read(data, source: source)
     }
 

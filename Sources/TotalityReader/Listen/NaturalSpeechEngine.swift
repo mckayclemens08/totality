@@ -1,5 +1,6 @@
 import AVFoundation
 import FluidAudio
+import os
 
 /// Turns text into audio samples. Nothing here leaves the device: only the model is ever downloaded.
 protocol VoiceSynthesizer: Sendable {
@@ -37,6 +38,7 @@ protocol VoiceOutput: AnyObject {
 /// phone, so the next one is made ahead of time. Otherwise every sentence would end in a long pause.
 @MainActor
 final class NaturalSpeechEngine: SpeechEngine {
+    private static let timing = OSSignposter(subsystem: "app.totality", category: "Playback")
     /// Short enough for a word highlight to keep up at twice the speed.
     private static let positionPause = Duration.milliseconds(50)
     /// One failed sentence is about that sentence. Two in a row is about the voice.
@@ -107,7 +109,11 @@ final class NaturalSpeechEngine: SpeechEngine {
         guard !isReady else { return nil }
         if let loading { return loading }
         let synthesizer = self.synthesizer
-        let task = Task { try await synthesizer.prepare() }
+        let task = Task {
+            let interval = Self.timing.beginInterval("Reader voice initialization")
+            defer { Self.timing.endInterval("Reader voice initialization", interval) }
+            try await synthesizer.prepare()
+        }
         loading = task
         if warmUpsLeft == nil { warmUpsLeft = synthesizer.warmUpLines }
         Task { [weak self] in
@@ -161,6 +167,8 @@ final class NaturalSpeechEngine: SpeechEngine {
         loading = Task { throw VoiceLoadError.storageFull }
     }
 
+    static let preparingStatus = "Getting the voice ready."
+
     func speak(_ text: String, speed: Double) {
         stop()
         isExpecting = false
@@ -174,7 +182,7 @@ final class NaturalSpeechEngine: SpeechEngine {
         let load = load()
         if load != nil {
             isWaiting = true
-            onStatus?("Getting the voice ready.")
+            onStatus?(Self.preparingStatus)
         }
         making = Task { [weak self] in
             do {
@@ -188,10 +196,14 @@ final class NaturalSpeechEngine: SpeechEngine {
                 self?.failed(text, notice: "Michael's voice didn't load, so this is the system voice.", turn: current)
                 return
             }
+            guard !Task.isCancelled else { return }
             self?.isReady = true
+            let interval = Self.timing.beginInterval("Reader sentence audio preparation")
+            defer { Self.timing.endInterval("Reader sentence audio preparation", interval) }
             do {
                 if let split {
                     let opening = try await synthesizer.speech(for: split.opening)
+                    guard !Task.isCancelled else { return }
                     // Only now, so the rest can't hold up the opening.
                     let rest = Rest(
                         text: split.rest, shift: split.shift, speed: speed,
@@ -316,6 +328,7 @@ final class NaturalSpeechEngine: SpeechEngine {
             failed(text, notice: nil, turn: turn)
             return
         }
+        Self.timing.emitEvent("Reader buffer scheduled")
         isPlaying = true
         if isPaused { output.pause() }
         playing = (text.utf16.count, speech.marks, shift)
@@ -332,12 +345,15 @@ final class NaturalSpeechEngine: SpeechEngine {
 
     private func played(turn: Int) {
         guard turn == self.turn else { return }
+        if isPlaying { Self.timing.emitEvent("Reader buffer completed") }
         position?.cancel()
         position = nil
         isPlaying = false
         if let rest {
             self.rest = nil
             making = Task { [weak self] in
+                let interval = Self.timing.beginInterval("Reader continuation buffer wait")
+                defer { Self.timing.endInterval("Reader continuation buffer wait", interval) }
                 do {
                     let speech = try await rest.speech.value
                     self?.made(speech, text: rest.text, speed: rest.speed, turn: turn, shift: rest.shift)
@@ -475,11 +491,43 @@ final class KokoroSynthesizer: VoiceSynthesizer {
     }
 }
 
+#if os(iOS)
+private final class ReaderAudioSessionTrace {
+    private static let timing = OSSignposter(subsystem: "app.totality", category: "Playback")
+    private let observers: [NSObjectProtocol]
+
+    init() {
+        let center = NotificationCenter.default
+        observers = [
+            center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: nil) { notification in
+                let type = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
+                if type == AVAudioSession.InterruptionType.began.rawValue {
+                    Self.timing.emitEvent("Reader audio interruption began")
+                } else if type == AVAudioSession.InterruptionType.ended.rawValue {
+                    Self.timing.emitEvent("Reader audio interruption ended")
+                }
+            },
+            center.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: nil) { notification in
+                let reason = notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt ?? 0
+                Self.timing.emitEvent("Reader audio route changed", "\(reason)")
+            },
+        ]
+    }
+
+    deinit {
+        for observer in observers { NotificationCenter.default.removeObserver(observer) }
+    }
+}
+#endif
+
 /// Plays Kokoro's 24 kHz mono audio, faster or slower without changing the pitch.
 @MainActor
 final class EngineVoiceOutput: VoiceOutput {
     private static let sampleRate = 24_000.0
 
+    #if os(iOS)
+    private let sessionTrace = ReaderAudioSessionTrace()
+    #endif
     private let engine = AVAudioEngine()
     private let player = AVAudioPlayerNode()
     private let pace = AVAudioUnitTimePitch()
@@ -523,8 +571,11 @@ final class EngineVoiceOutput: VoiceOutput {
         }
         #if os(iOS)
         // Without this, the ring switch silences Listen.
-        try AVAudioSession.sharedInstance().setCategory(.playback, mode: .spokenAudio)
-        try AVAudioSession.sharedInstance().setActive(true)
+        let session = AVAudioSession.sharedInstance()
+        if session.category != .playback || session.mode != .spokenAudio || !session.categoryOptions.isEmpty {
+            try session.setCategory(.playback, mode: .spokenAudio)
+        }
+        try session.setActive(true)
         #endif
         if sampleRate != self.sampleRate {
             engine.stop()

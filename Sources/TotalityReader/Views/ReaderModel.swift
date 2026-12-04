@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import os
 import TotalityCore
 
 /// What the Reader screens show. All work happens in the vault.
@@ -11,22 +12,46 @@ public final class ReaderModel {
     }
 
     private static let glanceTitles = 5
+    private static let playbackTiming = OSSignposter(subsystem: "app.totality", category: "Playback")
 
     public private(set) var phase = Phase.loading
     public private(set) var library = ReaderLibrary()
     public private(set) var trash: [TrashedItem] = []
     public private(set) var unreadable = 0
+    public private(set) var libraryRefreshFailed = false
     public private(set) var hits: [ReaderSearchHit] = []
     public var query = ""
     /// An item another module asked to open. The home screen takes it from here.
-    public var requestedItem: UUID?
+    public var requestedItem: UUID? {
+        didSet {
+            guard requestedItem != nil else { return }
+            requestedDriveHit = nil
+            linkedItem = nil
+            linkedHeading = nil
+        }
+    }
     /// Set with `requestedItem` when the home tile's Listen needs the item open first, as a Drive file
     /// does. The item's page starts Listen when it opens and clears this.
     public var listenWhenOpened = false
     /// A Drive file home search found, by its result's ID. The home screen takes it from here.
-    public var requestedDriveHit: String?
+    public var requestedDriveHit: String? {
+        didSet {
+            guard requestedDriveHit != nil else { return }
+            requestedItem = nil
+            linkedItem = nil
+            linkedHeading = nil
+            listenWhenOpened = false
+        }
+    }
     /// A doc a wiki link leads to. It opens on top of the doc the link is in, so Back returns there.
-    public var linkedItem: UUID?
+    public var linkedItem: UUID? {
+        didSet {
+            guard linkedItem != nil else { return }
+            requestedItem = nil
+            requestedDriveHit = nil
+            listenWhenOpened = false
+        }
+    }
     /// A heading a wiki link named, for the doc it leads to to jump to once it opens.
     public var linkedHeading: LinkedHeading?
     /// True once this device syncs, which decides what the screen can truthfully say about recovery.
@@ -138,21 +163,30 @@ public final class ReaderModel {
             // Sync does this too, but "30 days" has to hold on a device that's offline.
             try? await vault.emptyOldTrash()
             let listing = try await vault.list()
-            library = ReaderLibrary(items: listing.items, folders: listing.folders, opened: listing.opened)
-            // Links and opened files can arrive from another device with the library.
-            await drive?.load()
-            if let id = prepared?.id, !listing.items.contains(where: { $0.id == id }) { forgetPrepared(id) }
+            let loadedTrash = try await vault.trashed()
             let wasTrashed = Set(trash.map(\.item.id))
-            trash = try await vault.trashed()
+            let retainedItems = library.items.filter { listing.unreadableIDs.contains($0.id) }
+            let retainedFolders = library.folders.filter { listing.unreadableIDs.contains($0.id) }
+            let items = listing.items + retainedItems
+            library = ReaderLibrary(items: items, folders: listing.folders + retainedFolders, opened: listing.opened)
+            if let id = prepared?.id, !listing.items.contains(where: { $0.id == id }) { forgetPrepared(id) }
+            trash = loadedTrash
+            unreadable = listing.unreadable
+            libraryRefreshFailed = false
+            phase = .ready
             // Only what this device saw leave the trash for good loses its place. An item that simply
             // hasn't arrived here yet keeps its place from another device.
             let kept = Set(listing.items.map(\.id)).union(trash.map(\.item.id))
             await forgetPlaces(wasTrashed.subtracting(kept))
-            unreadable = listing.unreadable
+            // Links and opened files can arrive from another device with the library.
+            await drive?.load()
             await loadJournal()
-            phase = .ready
         } catch {
-            phase = .failed
+            if phase == .ready {
+                libraryRefreshFailed = true
+            } else {
+                phase = .failed
+            }
         }
     }
 
@@ -168,6 +202,29 @@ public final class ReaderModel {
         } catch {
             notice = "Search didn't finish. Try again."
         }
+    }
+
+    public var requestedArticleEditor: UUID?
+
+    public func openNewArticle() async -> Bool {
+        do {
+            let item = try await vault.createNote(article: ArticleDraft())
+            await load()
+            requestedArticleEditor = item.id
+            requestedItem = item.id
+            return true
+        } catch {
+            notice = "The article draft couldn’t be created."
+            return false
+        }
+    }
+
+    public var publishArticle: ((ArticleSubmission) async throws -> UUID)?
+    public var unpublishArticle: ((UUID, ArticleAudience) async throws -> Void)?
+
+    public func saveArticleDraft(_ id: UUID, draft: ArticleDraft?) async throws {
+        try await vault.updateArticle(id, draft: draft)
+        await load()
     }
 
     public func newNote(in folder: UUID? = nil) async -> ReaderItem? {
@@ -423,6 +480,23 @@ public final class ReaderModel {
         try await vault.file(of: id)
     }
 
+    /// Text from the selected item, preferring the active listening passage or saved PDF page.
+    public func askExcerpt(of item: ReaderItem) async throws -> String {
+        if let current = listen.current, current.id == item.id {
+            let passage = current.script.sentences.dropFirst(listen.sentence).prefix(8).map(\.text).joined(separator: " ")
+            if !passage.isEmpty { return String(passage.prefix(1400)) }
+        }
+        let body: String
+        if item.mime == "application/pdf" {
+            let page: Int
+            if case .spot(.pdf(let savedPage)) = await opening(of: item) { page = savedPage } else { page = 0 }
+            body = try await vault.pdfExcerpt(of: item.id, startingAt: page)
+        } else {
+            body = try await text(of: item.id)
+        }
+        return String(body.trimmingCharacters(in: .whitespacesAndNewlines).prefix(1400))
+    }
+
     public func text(of id: UUID) async throws -> String {
         try await vault.text(of: id)
     }
@@ -552,6 +626,8 @@ public final class ReaderModel {
         if prepared?.id != id || prepared?.readHeadings != readHeadings {
             let vault = self.vault
             prepared = (id, readHeadings, Task {
+                let interval = Self.playbackTiming.beginInterval("Reader book preparation")
+                defer { Self.playbackTiming.endInterval("Reader book preparation", interval) }
                 do {
                     let text = try await vault.text(of: id)
                     let mime = try await vault.item(id).mime

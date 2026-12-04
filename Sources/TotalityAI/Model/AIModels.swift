@@ -173,6 +173,7 @@ public struct AIMessage: Codable, Sendable, Equatable, Identifiable {
     public let text: String
     public let date: Date
     public let aboutLabel: String?
+    public let conversationID: UUID?
     public let sourcesRead: [AIToolUsage]
     public var proposal: AIProposedAction?
 
@@ -182,6 +183,7 @@ public struct AIMessage: Codable, Sendable, Equatable, Identifiable {
         text: String,
         date: Date = Date(),
         aboutLabel: String? = nil,
+        conversationID: UUID? = nil,
         sourcesRead: [AIToolUsage] = [],
         proposal: AIProposedAction? = nil
     ) {
@@ -190,6 +192,7 @@ public struct AIMessage: Codable, Sendable, Equatable, Identifiable {
         self.text = text
         self.date = date
         self.aboutLabel = aboutLabel
+        self.conversationID = conversationID
         self.sourcesRead = sourcesRead
         self.proposal = proposal
     }

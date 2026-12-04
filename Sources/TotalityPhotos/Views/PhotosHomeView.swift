@@ -266,7 +266,7 @@ struct PhotoGrid<Footer: View>: View {
 
     var body: some View {
         let theme = Theme.current
-        let gap = Space.s1
+        let gap = Space.s1 / 2
         let columns = Array(repeating: GridItem(.flexible(), spacing: gap), count: model.columns)
         ScrollView {
             LazyVStack(alignment: .leading, spacing: Space.s3, pinnedViews: [.sectionHeaders]) {
@@ -276,12 +276,12 @@ struct PhotoGrid<Footer: View>: View {
                             ForEach(month.items) { item in
                                 Button { onOpen(item) } label: {
                                     PhotoCell(model: model, item: item, showsDaysLeft: scope == .recentlyDeleted)
-                                        .clipShape(RoundedRectangle(cornerRadius: Radius.sm, style: .continuous))
+                                        .clipShape(RoundedRectangle(cornerRadius: Space.s1, style: .continuous))
                                 }
                                 .buttonStyle(.plain)
                             }
                         }
-                        .padding(.horizontal, Space.s4)
+                        .padding(.horizontal, gap)
                     } header: {
                         Text(month.title)
                             .font(Typeface.callout.weight(.semibold))
@@ -289,7 +289,7 @@ struct PhotoGrid<Footer: View>: View {
                             .padding(.horizontal, Space.s4)
                             .padding(.vertical, Space.s2)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(theme.bg.color.opacity(0.94))
+                            .background(Backdrop())
                             .accessibilityAddTraits(.isHeader)
                     }
                 }

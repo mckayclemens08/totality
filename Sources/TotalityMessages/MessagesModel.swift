@@ -385,8 +385,8 @@ public final class MessagesModel {
     /// so nothing private shows on the home screen.
     public var glance: ModuleGlance {
         guard phase == .ready else {
-            if phase == .loading { return ModuleGlance(lines: ["Getting your messages"], isQuiet: true) }
-            return ModuleGlance(lines: ["Open to see your messages"], isQuiet: true)
+            if phase == .loading { return ModuleGlance(lines: ["Loading messages…"], isQuiet: true) }
+            return ModuleGlance(lines: ["View chats"], isQuiet: true)
         }
         let unread = chats.filter { $0.unread > 0 }
         var lines: [String] = []

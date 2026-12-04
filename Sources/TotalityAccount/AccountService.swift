@@ -1,4 +1,5 @@
 import Foundation
+import OSLog
 import Supabase
 import TotalityCore
 #if canImport(UIKit)
@@ -274,28 +275,58 @@ public struct SupabaseAccountService: AccountService, ProfileBackgroundStore {
     }
 
     public func backgroundPhoto(_ key: String) async throws -> Data {
-        try await mapErrors {
+        let logger = Logger(subsystem: "Totality", category: "ProfileBackground")
+        do {
             let parts = key.split(separator: "/", omittingEmptySubsequences: false)
             guard parts.count == 2,
                   let owner = UUID(uuidString: String(parts[0])),
-                  AvatarKey.isOwned(key, by: owner) else { throw AccountError.failed }
+                  AvatarKey.isOwned(key, by: owner) else {
+                logger.error("Storage download skipped: invalid background key")
+                throw AccountError.failed
+            }
 
-            // The bucket's read policy is limited to an authenticated object download.
             let base = config.url.appending(path: "storage/v1/object/authenticated/profile-backgrounds")
-            let url = base.appending(path: owner.uuidString.lowercased()).appending(path: String(parts[1]))
-            var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
+            let url = base.appending(path: String(parts[0])).appending(path: String(parts[1]))
+            var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
             request.setValue("Bearer \(try await accessToken())", forHTTPHeaderField: "Authorization")
             request.setValue(config.publishableKey, forHTTPHeaderField: "apikey")
             let (bytes, response) = try await URLSession.shared.bytes(for: request)
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
             let limit = ProfileBackgroundPhoto.outputLimit
-            guard (response as? HTTPURLResponse)?.statusCode == 200,
-                  response.expectedContentLength <= Int64(limit) else { throw AccountError.failed }
+            guard status == 200 else {
+                logger.error("Authenticated storage download returned HTTP \(status, privacy: .public)")
+                throw AccountError.failed
+            }
+            guard response.expectedContentLength <= Int64(limit) else {
+                logger.error("Storage download exceeded the declared background size limit")
+                throw AccountError.failed
+            }
             var data = Data()
             for try await byte in bytes {
-                guard data.count < limit else { throw AccountError.failed }
+                guard data.count < limit else {
+                    logger.error("Storage download exceeded the background size limit")
+                    throw AccountError.failed
+                }
                 data.append(byte)
             }
+            guard !data.isEmpty else {
+                logger.error("Storage download returned an empty background")
+                throw AccountError.failed
+            }
+            logger.info("Authenticated storage download returned background bytes")
             return data
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch let error as URLError where error.code == .cancelled {
+            throw CancellationError()
+        } catch let error as URLError {
+            logger.error("Storage download transport error \(error.errorCode, privacy: .public)")
+            throw Self.accountError(from: error)
+        } catch let error as AccountError {
+            throw error
+        } catch {
+            logger.error("Could not obtain a session for the background download")
+            throw Self.accountError(from: error)
         }
     }
 

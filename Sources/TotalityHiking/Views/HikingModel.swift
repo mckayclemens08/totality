@@ -13,7 +13,7 @@ public final class HikingModel {
     public enum NearbyState: Equatable {
         case idle, loading, ready, offline, failed
         /// Location is off for Totality. Saved trails and recording still need it, so the screen says how.
-        case noLocation
+        case noLocation, locationUnavailable
     }
 
     /// A hike being recorded.
@@ -98,10 +98,9 @@ public final class HikingModel {
             nearbyState = .noLocation
             return
         }
-        let before = nearbyState
         nearbyState = .loading
         guard let found = await location.currentLocation() else {
-            nearbyState = location.access == .denied ? .noLocation : (nearby.isEmpty ? .failed : before)
+            nearbyState = location.access == .denied ? .noLocation : .locationUnavailable
             return
         }
         if !force, let cached = await log.nearby(), cached.isFresh(at: now(), near: found) {

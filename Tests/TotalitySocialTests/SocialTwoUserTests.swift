@@ -81,6 +81,38 @@ import TotalityCore
         #expect(try await maya.comments(on: seen).map(\.author) == ["jonah"])
     }
 
+    @Test func encryptedArticleOnlyReachesFriendsAndCanBeEdited() async throws {
+        let maya = device("maya"), jonah = device("jonah"), priya = device("priya")
+        for (device, name) in [(jonah, "maya"), (maya, "jonah"), (priya, "maya")] {
+            await device.load()
+            #expect(await device.setFollowing(true, name))
+        }
+        await maya.load()
+        var draft = ArticleDraft()
+        draft.subtitle = "Friends-only notes"
+        draft.tags = "writing, outdoors"
+        let id = try await maya.publishArticle(.init(title: "Morning light", markdown: "Only friends can read this.",
+                                                      draft: draft, audience: .friends))
+        #expect(world.posts.isEmpty)
+        await jonah.load()
+        await priya.load()
+        #expect(jonah.post(id)?.isArticle == true)
+        #expect(jonah.post(id)?.articleSubtitle == "Friends-only notes")
+        #expect(priya.post(id) == nil)
+
+        draft.publicationID = id
+        draft.audience = .friends
+        let revised = try await maya.publishArticle(.init(title: "Morning light", markdown: "Revised text.",
+                                                           draft: draft, audience: .friends))
+        #expect(revised == id)
+        await jonah.load()
+        #expect(jonah.post(id)?.body == "Revised text.")
+        #expect(jonah.post(id)?.edited == true)
+        try await maya.unpublishArticle(id, audience: .friends)
+        await jonah.load()
+        #expect(jonah.post(id) == nil)
+    }
+
     @Test func unfollowingStopsNewFriendsPosts() async throws {
         let maya = device("maya"), jonah = device("jonah")
         await jonah.load(); _ = await jonah.setFollowing(true, "maya")

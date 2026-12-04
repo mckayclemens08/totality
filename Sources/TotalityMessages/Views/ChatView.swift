@@ -419,7 +419,7 @@ struct ChatView: View {
         }
         ToolbarItem(placement: .primaryAction) {
             Menu {
-                Menu("Disappearing messages · \(model.disappearing.label)", systemImage: "timer") {
+                Section("Disappearing messages") {
                     disappearingChoices(model.disappearing) { setting in
                         if setting == .off {
                             Task { await model.setDisappearing(.off) }

@@ -151,7 +151,10 @@ import TotalityCore
         // Nothing opened yet, so the newest change leads, the same as before this order existed.
         #expect(library.contents(of: nil, sortedBy: .opened).items == [lease, schedule])
 
-        let opened = library.opening(schedule.id, at: Date(timeIntervalSince1970: 1_793_000_500))
+        let openedAt = Date(timeIntervalSince1970: 1_793_000_500)
+        let opened = library.opening(schedule.id, at: openedAt)
+        #expect(opened.openingDate(of: schedule) == openedAt)
+        #expect(opened.openingDate(of: lease) == nil)
         #expect(opened.contents(of: nil, sortedBy: .opened).items == [schedule, lease])
         #expect(opened.lastOpened == [schedule, lease])
         #expect(opened.contents(of: nil, sortedBy: .edited).items == [lease, schedule])

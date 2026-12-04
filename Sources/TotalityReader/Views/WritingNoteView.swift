@@ -1,4 +1,5 @@
 import SwiftUI
+import TotalityCore
 import TotalityUI
 #if canImport(UIKit)
 import UIKit
@@ -48,6 +49,8 @@ struct NoteEditor: View {
     @State private var showsCommands = false
     @State private var showsVersions = false
     @State private var showsExport = false
+    @State private var showsArticle = false
+    @State private var articleDraft: ArticleDraft?
     /// The title a followed link named when no doc has it, while the person decides whether to make it.
     @State private var missingLink: String?
     @AppStorage("reader.writing.focus") private var focus = false
@@ -181,6 +184,16 @@ struct NoteEditor: View {
 
     private func sheets(_ view: some View) -> some View {
         view
+        .sheet(isPresented: $showsArticle) {
+            ArticlePublishingView(
+                title: title, markdown: editor.text, draft: articleDraft ?? ArticleDraft(),
+                save: { draft in
+                    try await model.saveArticleDraft(item.id, draft: draft)
+                    articleDraft = draft
+                },
+                publish: model.publishArticle, unpublish: model.unpublishArticle
+            )
+        }
         .sheet(isPresented: $showsSettings) {
             WritingSettingsSheet(
                 settings: settings,
@@ -299,6 +312,12 @@ struct NoteEditor: View {
             else { return }
             Task { await reload() }
         }
+        .onChange(of: saved != nil) {
+            if saved != nil && model.requestedArticleEditor == item.id {
+                model.requestedArticleEditor = nil
+                showsArticle = true
+            }
+        }
         .task(id: draft) {
             try? await Task.sleep(for: Self.savePause)
             guard !Task.isCancelled else { return }
@@ -322,6 +341,28 @@ struct NoteEditor: View {
     private var writing: some View {
         let theme = Theme.current
         return VStack(alignment: .leading, spacing: Space.s2) {
+            // Writing or the article view of it, as two glass pills (redesign of the branch's toggle).
+            if saved != nil, model.publishArticle != nil {
+                HStack(spacing: Space.s2) {
+                    FilterPill("Writing", isSelected: !showsArticle) { editor.focus() }
+                    FilterPill("Article", isSelected: showsArticle) {
+                        Task {
+                            await editor.flush()
+                            await save()
+                            showsArticle = true
+                        }
+                    }
+                    Spacer()
+                }
+                .padding(.horizontal, Space.s4)
+                .padding(.top, Space.s2)
+            }
+            if articleDraft != nil {
+                Label("Article draft", systemImage: "newspaper")
+                    .font(Typeface.caption.weight(.semibold))
+                    .foregroundStyle(theme.textSecondary.color)
+                    .padding(.horizontal, Space.s4)
+            }
             // The canvas's note: a big serif title, then when it was last edited (2026-12-03).
             TextField("Title", text: $title)
                 .font(Typeface.screenTitle)
@@ -405,14 +446,15 @@ struct NoteEditor: View {
         do {
             // The navigation value can be out of date, so only its ID is trusted.
             let opened = try await model.loadMarkdown(item.id)
-            let library = await loadReferences(sendToPage: false)
-            editor.load(opened.text, settings: settings.wrappedValue, library: library, docs: model.docTitles)
+            editor.load(opened.text, settings: settings.wrappedValue, docs: model.docTitles)
             title = opened.item.title
+            articleDraft = opened.item.article
             docTarget = opened.item.wordTarget
             keptOriginal = opened.item.keptOriginalID
             saved = Draft(title: opened.item.title, revision: editor.revision)
             savedText = opened.text
             version = opened.item.updatedAt
+            await loadReferences(sendToPage: true)
         } catch {
             failed = true
         }

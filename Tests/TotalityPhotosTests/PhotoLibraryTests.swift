@@ -120,7 +120,12 @@ actor FakeRows {
 struct RowsClient: PhotoRows {
     let fake: FakeRows
     let account: String
-    func list(_ kind: PhotoRowKind) async throws -> [PhotoRow] { try await fake.list(kind, account: account) }
+    var beforeList: (@Sendable () async -> Void)? = nil
+
+    func list(_ kind: PhotoRowKind) async throws -> [PhotoRow] {
+        await beforeList?()
+        return try await fake.list(kind, account: account)
+    }
     func row(_ id: UUID, kind: PhotoRowKind) async throws -> PhotoRow? { try await fake.row(id, kind: kind, account: account) }
     func insert(_ row: PhotoRow, kind: PhotoRowKind, original: UUID?) async throws { try await fake.insert(row, kind: kind, account: account) }
     func update(_ row: PhotoRow, kind: PhotoRowKind, replacing old: Data) async throws -> Bool {

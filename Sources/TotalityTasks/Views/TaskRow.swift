@@ -58,7 +58,9 @@ struct TaskRow: View {
                 Text(task.displayTitle)
                     .font(Typeface.body)
                     .foregroundStyle(isDone && bucket != .logbook ? theme.textSecondary.color : theme.textPrimary.color)
-                    .lineLimit(2)
+                    .lineLimit(nil)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .layoutPriority(1)
                 if let line = quietLine {
                     line
                         .font(Typeface.caption)

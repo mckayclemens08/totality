@@ -125,6 +125,7 @@ public enum SharedRoomError: Error, Equatable, Sendable {
     case unavailable(String)
     case noSuchPerson(String)
     case notEncrypted
+    case deliveryUnknown
     case notAllowed
     case failed(String)
 
@@ -132,6 +133,7 @@ public enum SharedRoomError: Error, Equatable, Sendable {
         switch self {
         case .unavailable(let reason): reason
         case .noSuchPerson(let name): "There's no one called @\(name)."
+        case .deliveryUnknown: "The connection dropped before delivery could be confirmed."
         case .notEncrypted: "That list isn't end-to-end encrypted, so Tasks won't open it."
         case .notAllowed: "Only the owner can do that."
         case .failed(let reason): reason

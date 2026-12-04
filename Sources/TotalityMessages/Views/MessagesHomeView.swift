@@ -141,6 +141,11 @@ public struct MessagesHomeView: View {
         }
     }
 
+    private var backupCheckFailed: Bool {
+        if case .failed = model.keys { return true }
+        return false
+    }
+
     private var list: some View {
         let theme = Theme.current
         let chats = model.filtered(query)
@@ -161,12 +166,17 @@ public struct MessagesHomeView: View {
                         } else if model.keys == .canRestore, let onOpenAccount {
                             HeaderPill(LockedMessage.restoreLabel, systemImage: "key", action: onOpenAccount)
                         }
+                        if model.keys == .doesntOpen || backupCheckFailed {
+                            HeaderPill("Retry history backup", systemImage: "arrow.clockwise") {
+                                Task { await model.settleKeys() }
+                            }
+                        }
                     }
                 }
                 if !composing {
                     RequestOffer(model: model)
                 }
-                SearchBox("Search", text: $query)
+                SearchBox("Search messages", text: $query)
                 if (!model.requests.isEmpty || !model.messageRequests.isEmpty) && query.isEmpty {
                     SectionTitle("Requests")
                     ForEach(model.messageRequests) { request in

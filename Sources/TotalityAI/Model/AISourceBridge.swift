@@ -6,7 +6,14 @@ import TotalityCore
 @MainActor
 public protocol AISourceBridge: AnyObject {
     func fetchItems(for module: ModuleID, limit: Int) async throws -> [AIContextItem]
+    func fetchItem(for module: ModuleID, id: String) async throws -> AIContextItem?
     func execute(_ action: AIProposedAction, editedBody: String?) async throws -> String
+}
+
+public extension AISourceBridge {
+    func fetchItem(for module: ModuleID, id: String) async throws -> AIContextItem? {
+        try await fetchItems(for: module, limit: 25).first { $0.id == id && $0.module == module }
+    }
 }
 
 public enum AISourceBridgeError: Error, LocalizedError, Equatable {

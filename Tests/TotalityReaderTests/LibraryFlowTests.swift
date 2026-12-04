@@ -2,6 +2,7 @@ import CoreGraphics
 import Foundation
 import ImageIO
 import Testing
+import TotalityCore
 import UniformTypeIdentifiers
 @testable import TotalityReader
 
@@ -43,6 +44,22 @@ import UniformTypeIdentifiers
             #expect(library.matching(filter, sortedBy: .added) == [second, first])
             #expect(library.location(of: first) == "Reader › Travel › Winter")
         }
+    }
+
+    @MainActor
+    @Test func savedArticleDraftReopensUnderArticles() async throws {
+        let vault = try newVault()
+        let draft = try await vault.createNote(article: ArticleDraft())
+        let doc = try await vault.createNote()
+        try await vault.saveNote(draft.id, title: "Trail dispatch", body: "First draft")
+
+        let model = ReaderModel(vault: vault, listen: ListenController(engine: FakeSpeechEngine()))
+        await model.load()
+        let library = model.library
+        let articles = library.matching(.articles, sortedBy: .name)
+        #expect(articles.map(\.id) == [draft.id])
+        #expect(articles.first?.title == "Trail dispatch")
+        #expect(library.matching(.docs, sortedBy: .name).map(\.id) == [doc.id])
     }
 
     @Test func pdfCoverAndFallback() throws {

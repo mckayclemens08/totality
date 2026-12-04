@@ -94,7 +94,6 @@ struct SocialProfileView: View {
             VStack(alignment: .leading, spacing: Space.s4) {
                 if let profile {
                     VStack(alignment: .leading, spacing: Space.s4) {
-                        navigationRow(profile)
                         header(profile)
                     }
                     .padding(Space.s4)
@@ -145,16 +144,20 @@ struct SocialProfileView: View {
                         }
                     }
                 } else if let problem {
-                    navigationRow(nil)
                     ProblemView(systemImage: "person.crop.circle.badge.questionmark", title: "This profile didn't open", detail: problem) {
                         Task { await load() }
                     }
                 } else {
-                    navigationRow(nil)
                     LoadingGrid()
                 }
             }
             .padding(Space.s4)
+        }
+        // Pinned above the scroll, as glass buttons with no band behind them (redesign).
+        .safeAreaInset(edge: .top, spacing: 0) {
+            navigationRow(profile)
+                .padding(.horizontal, Space.s4)
+                .padding(.vertical, Space.s2)
         }
         .background(Backdrop().ignoresSafeArea())
         .hidesNavigationBar()
@@ -332,7 +335,7 @@ struct SocialProfileView: View {
             .padding(.vertical, Space.s2)
             if hasBackground && backgroundFailed {
                 HStack {
-                    Text("Background didn’t load").font(Typeface.caption)
+                    Text("Couldn’t load cover photo").font(Typeface.caption)
                         .foregroundStyle(ProfileBackgroundStyle.ink.color)
                     HeaderPill("Try again") { backgroundRetry += 1 }
                 }
@@ -351,6 +354,9 @@ struct SocialProfileView: View {
             }
             .frame(maxWidth: .infinity, alignment: isMe ? .leading : .center)
             .padding(.top, Space.s1)
+            if !isMe {
+                ArticleSubscribeButton(model: model, handle: profile.username)
+            }
         }
     }
 
@@ -381,9 +387,9 @@ struct SocialProfileView: View {
     private func identity(_ profile: SocialProfile) -> some View {
         let theme = Theme.current
         return VStack(alignment: .leading, spacing: Space.s1) {
-            Text(profile.name).font(Typeface.title)
+            Text(profile.name).font(Typeface.display)
                 .foregroundStyle(!showsBackground ? theme.textPrimary.color : ProfileBackgroundStyle.ink.color)
-            Text(Handle.display(profile.username)).font(Typeface.callout)
+            Text(Handle.display(profile.username)).font(Typeface.caption)
                 .foregroundStyle(!showsBackground ? theme.textSecondary.color : ProfileBackgroundStyle.secondaryInk.color)
             if profile.followsMe && !isMe {
                 Text(profile.iFollow ? "Friends" : "Follows you").font(Typeface.micro)
@@ -436,11 +442,15 @@ struct SocialProfileView: View {
     /// Opens your chat with them in Messages, when their "Who can message me" lets you.
     @ViewBuilder
     private func messageButton(_ profile: SocialProfile) -> some View {
-        if let onMessage = model.onMessage, profile.canMessage {
-            HeaderPill("Message", systemImage: "bubble.left", iconOnly: false) { onMessage(profile.username) }
-        }
-        if let maker = model.contactMaker {
-            AddToContactsButton(maker: maker, username: profile.username, displayName: profile.displayName)
+        if profile.canMessage && model.onMessage != nil || model.contactMaker != nil {
+            HStack(spacing: Space.s2) {
+                if let onMessage = model.onMessage, profile.canMessage {
+                    HeaderPill("Message", systemImage: "bubble.left", iconOnly: false) { onMessage(profile.username) }
+                }
+                if let maker = model.contactMaker {
+                    AddToContactsButton(maker: maker, username: profile.username, displayName: profile.displayName)
+                }
+            }
         }
     }
 

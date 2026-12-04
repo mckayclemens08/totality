@@ -18,9 +18,15 @@ struct DayTimelineView: View {
         model.visibleDays
     }
 
+    private var currentHour: Int { model.display.component(.hour, from: model.currentDate) }
+
     private var openingHour: Int {
-        guard days.contains(model.today) else { return Self.morning }
-        return max(model.display.component(.hour, from: model.currentDate) - 1, 0)
+        let timed = days.flatMap { model.timeline(on: $0) }.filter { !$0.isAllDay }
+        let first = timed.map { model.display.component(.hour, from: $0.start) }.min()
+        if days.contains(model.today), timed.contains(where: { $0.end >= model.currentDate }) {
+            return max(currentHour - 1, 0)
+        }
+        return max((first ?? Self.morning) - 1, 0)
     }
 
     var body: some View {
@@ -42,6 +48,18 @@ struct DayTimelineView: View {
                     .padding(.bottom, Space.s4)
                 }
                 .onAppear { proxy.scrollTo(openingHour, anchor: .top) }
+                .onChange(of: days) { _, _ in proxy.scrollTo(openingHour, anchor: .top) }
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    if days.contains(model.today) {
+                        HeaderPill("Now", systemImage: "clock") {
+                            withMotion(Motion.smooth) { proxy.scrollTo(currentHour, anchor: .center) }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                        .padding(.horizontal, Space.s4)
+                        .padding(.vertical, Space.s1)
+                        .background(Backdrop())
+                    }
+                }
             }
             if days.count == 1, !model.unplanned.isEmpty {
                 UnplannedTray(model: model, day: days[0])
@@ -116,9 +134,7 @@ struct DayTimelineView: View {
     private func hourName(_ hour: Int) -> String {
         let day = model.selectedDay.start(in: model.display)
         guard let date = model.display.date(bySettingHour: hour, minute: 0, second: 0, of: day) else { return "" }
-        var style = Date.FormatStyle.dateTime.hour()
-        style.timeZone = model.display.timeZone
-        return date.formatted(style)
+        return model.written(date, .dateTime.hour())
     }
 }
 
@@ -146,7 +162,7 @@ private struct DayColumn: View {
                     ForEach(hours, id: \.self) { hour in
                         VStack(spacing: 0) {
                             Rectangle()
-                                .fill(theme.surfaceSunken.color)
+                                .fill(theme.textPrimary.color.opacity(0.08))
                                 .frame(height: Space.hairline)
                             Spacer(minLength: 0)
                         }
@@ -175,11 +191,19 @@ private struct DayColumn: View {
                 }
                 if day == model.today {
                     SwiftUI.TimelineView(.everyMinute) { context in
-                        Rectangle()
-                            .fill(theme.accent.color)
-                            .frame(height: Space.hairline * 2)
+                        if model.display.isDate(context.date, inSameDayAs: day.start(in: model.display)) {
+                            HStack(spacing: 0) {
+                                Circle()
+                                    .fill(theme.accent.color)
+                                    .frame(width: 6, height: 6)
+                                Rectangle()
+                                    .fill(theme.accent.color.opacity(0.48))
+                                    .frame(height: Space.hairline)
+                            }
                             .offset(y: position(TimelineLayout.minute(of: context.date, on: day, in: model.display)))
-                            .accessibilityHidden(true)
+                            .accessibilityLabel("Current time")
+                            .accessibilityValue(model.written(context.date, .dateTime.hour().minute()))
+                        }
                     }
                     .allowsHitTesting(false)
                 }

@@ -51,12 +51,22 @@ public enum VideoPrep {
         let cover = try await coverPhoto(asset, at: keep.start)
         let timeRange = CMTimeRange(start: CMTime(seconds: keep.start, preferredTimescale: 600),
                                     duration: CMTime(seconds: keep.length, preferredTimescale: 600))
+        let sourceBytes = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize
+        var smallestExport: Data?
         for preset in [AVAssetExportPreset960x540, AVAssetExportPresetMediumQuality, AVAssetExportPresetLowQuality] {
+            try Task.checkCancellation()
             guard let data = try? await export(asset, preset: preset, range: timeRange) else { continue }
-            if data.count <= MediaLimits.videoBytes {
-                let video = Attachment(kind: .video, data: data, width: cover.width, height: cover.height, duration: keep.length)
-                return Prepared(video: video, cover: cover)
+            try Task.checkCancellation()
+            guard data.count <= MediaLimits.videoBytes else { continue }
+            if data.count < (smallestExport?.count ?? Int.max) {
+                smallestExport = data
             }
+            // Keep the first acceptable quality level unless it would inflate the upload.
+            if data.count <= (sourceBytes ?? Int.max) { break }
+        }
+        if let data = smallestExport {
+            let video = Attachment(kind: .video, data: data, width: cover.width, height: cover.height, duration: keep.length)
+            return Prepared(video: video, cover: cover)
         }
         throw SocialError.refused("That video is too big to post, even made smaller. Keep a shorter part of it.")
     }

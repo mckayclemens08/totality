@@ -9,6 +9,7 @@ import UIKit
 /// grouping, previews and badges. Everything here stays on this device.
 public struct NotificationsSettingsView: View {
     @Bindable private var hub: NotificationHub
+    @Environment(\.scenePhase) private var scenePhase
     @State private var permission: UNAuthorizationStatus?
 
     public init(hub: NotificationHub = .shared) {
@@ -27,17 +28,31 @@ public struct NotificationsSettingsView: View {
         let theme = Theme.current
         ScrollView {
             VStack(alignment: .leading, spacing: Space.s5) {
-                Text("Alerts are written on this iPhone. Totality's server only says \u{201C}look again\u{201D}, never what happened.")
+                Text("Totality creates notification previews on this device.")
                     .font(Typeface.caption)
                     .foregroundStyle(theme.textSecondary.color)
 
-                if permission == .denied {
+                if permission == .denied || permission == .notDetermined {
                     permissionCard
                 }
 
-                ForEach(modules, id: \.self) { module in
-                    moduleCard(module)
-                    if module == .calendar, hub.preferences.isOn(module) { calendarDefaults }
+                VStack(alignment: .leading, spacing: Space.s3) {
+                    Text("Alerts by module")
+                        .font(Typeface.caption)
+                        .foregroundStyle(theme.textSecondary.color)
+                        .accessibilityAddTraits(.isHeader)
+                    ForEach(modules, id: \.self) { module in
+                        moduleCard(module)
+                    }
+                }
+
+                if modules.contains(.calendar), hub.preferences.isOn(.calendar) {
+                    VStack(alignment: .leading, spacing: Space.s3) {
+                        Text("Calendar reminder defaults")
+                            .font(Typeface.headline)
+                            .accessibilityAddTraits(.isHeader)
+                        calendarDefaults
+                    }
                 }
 
                 group("Quiet hours") {
@@ -68,6 +83,11 @@ public struct NotificationsSettingsView: View {
                            isOn: $hub.preferences.showsPrivateText)
                 }
 
+                #if canImport(UIKit)
+                if let permission, permission != .denied, permission != .notDetermined {
+                    HeaderPill("iOS notification settings", systemImage: "gearshape", action: openSystemSettings)
+                }
+                #endif
                 note("These settings stay on this iPhone. iOS's own Settings › Totality can still turn every alert off.")
             }
             .padding(Space.s4)
@@ -75,7 +95,8 @@ public struct NotificationsSettingsView: View {
         }
         .background(Backdrop())
         .navigationTitle("Notifications")
-        .task {
+        .task(id: scenePhase) {
+            guard scenePhase == .active else { return }
             permission = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
             await hub.updateBadge()
         }
@@ -101,6 +122,11 @@ public struct NotificationsSettingsView: View {
             .padding(.horizontal, Space.s4)
             .padding(.vertical, Space.s3)
             if on.wrappedValue {
+                Rectangle()
+                    .fill(theme.textSecondary.color.opacity(0.16))
+                    .frame(height: Space.hairline)
+                    .padding(.horizontal, Space.s4)
+                    .accessibilityHidden(true)
                 ForEach(hub.kinds.filter { $0.module == module }) { kind in
                     toggle(kind.name, detail: kind.detail, isOn: Binding(
                         get: { hub.preferences.isOn(kind) }, set: { hub.preferences.set(kind, on: $0) }
@@ -222,22 +248,40 @@ public struct NotificationsSettingsView: View {
             Text("Notifications are off for Totality")
                 .font(Typeface.headline)
                 .foregroundStyle(theme.textPrimary.color)
-            Text("Nothing here can ring until they're allowed in iOS Settings.")
+            Text("Allow notifications to receive alerts from the modules you enable below.")
                 .font(Typeface.caption)
                 .foregroundStyle(theme.textSecondary.color)
-            #if canImport(UIKit)
-            Button("Open Settings") {
-                if let url = URL(string: UIApplication.openNotificationSettingsURLString) { UIApplication.shared.open(url) }
+            Group {
+                if permission == .notDetermined {
+                    Button("Allow notifications") {
+                        Task {
+                            await hub.askPermission()
+                            permission = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
+                            await hub.updateBadge()
+                        }
+                    }
+                } else {
+                    #if canImport(UIKit)
+                    Button("Open Settings", action: openSystemSettings)
+                    #endif
+                }
             }
             .font(Typeface.callout)
             .foregroundStyle(theme.accent.color)
             .frame(minHeight: Metric.headerButton)
-            #endif
         }
         .padding(Space.s4)
         .frame(maxWidth: .infinity, alignment: .leading)
         .neumorphic(.subtle, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
     }
+
+    #if canImport(UIKit)
+    private func openSystemSettings() {
+        if let url = URL(string: UIApplication.openNotificationSettingsURLString) {
+            UIApplication.shared.open(url)
+        }
+    }
+    #endif
 
     private func group<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: Space.s2) {

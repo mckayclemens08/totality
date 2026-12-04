@@ -1,10 +1,11 @@
-#if os(macOS)
-import AppKit
 import Foundation
-import SwiftUI
 import Testing
 import TotalityUI
 @testable import TotalityMail
+
+#if os(macOS)
+import AppKit
+import SwiftUI
 
 /// Writes Mail screens to PNGs for a person to look at, when TOTALITY_RENDER_DIR is set. ImageRenderer
 /// draws List and ScrollView blank, so each screen is drawn from what they hold.

@@ -234,7 +234,15 @@ public struct MailMessage: Identifiable, Hashable, Sendable {
     public var isUnreadable: Bool { body == .unreadable }
 
     var preview: String {
-        body.text.split(whereSeparator: \.isWhitespace).prefix(30).joined(separator: " ")
+        let snippet = String(body.text.prefix(4096))
+        let text = snippet.contains(/<\/?[a-zA-Z][^>]*>/) ? MailParser.plainText(fromHTML: snippet) : snippet
+        let words = text.split(whereSeparator: \.isWhitespace)
+        let readable = words.filter { word in
+            let token = word.drop(while: { "(<[\"".contains($0) }).lowercased()
+            return !token.hasPrefix("https://") && !token.hasPrefix("http://")
+        }
+        if !readable.isEmpty { return readable.prefix(30).joined(separator: " ") }
+        return words.isEmpty ? "" : "Link in message"
     }
 }
 

@@ -2,6 +2,7 @@ import PDFKit
 import SwiftUI
 import TotalityCore
 import TotalityUI
+import os
 
 /// Opens one item: an editor for docs, real pages for PDFs, EPUBs and web pages, reading text for the rest.
 struct ReaderItemView: View {
@@ -383,6 +384,7 @@ private struct PDFReader: View {
     @State private var file: ReaderFile?
     @State private var problem: String?
     @State private var along: PDFAlong?
+    @State private var openingMap: PDFPageMap?
     @State private var isFollowing = true
     /// The page to open at, where the person stopped.
     @State private var startPage: Int?
@@ -421,7 +423,7 @@ private struct PDFReader: View {
                     // title left it unreadable. They still run on under the home bar.
                     .ignoresSafeArea(edges: .bottom)
                     .modifier(NoTopEdgeEffect())
-                    .overlay(alignment: .bottom) {
+                    .safeAreaInset(edge: .bottom, spacing: 0) {
                         if readAlong, along?.script.sentences.isEmpty == true {
                             Text("This PDF has no text to follow.")
                                 .font(Typeface.callout)
@@ -437,7 +439,7 @@ private struct PDFReader: View {
             } else if let problem {
                 ReaderMessage(systemImage: "doc.questionmark", title: "This can't be shown", detail: problem)
             } else {
-                ProgressView()
+                ProgressView("Opening PDF")
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -448,9 +450,15 @@ private struct PDFReader: View {
         .task(id: readAlong && file != nil) {
             guard readAlong, along == nil, let file, let script = await model.readAlongScript(of: item.id) else { return }
             // It takes a while in a long file, so it doesn't hold up the pages. It reads its own copy.
-            along = await Task.detached {
-                PDFAlong(script: script, map: ReadableText.pageMap(file))
-            }.value
+            let map: PDFPageMap
+            if let openingMap {
+                map = openingMap
+            } else {
+                map = await Task.detached { ReadableText.pageMap(file) }.value
+            }
+            guard !Task.isCancelled else { return }
+            along = PDFAlong(script: script, map: map)
+            openingMap = nil
         }
     }
 
@@ -469,18 +477,30 @@ private struct PDFReader: View {
         }
     }
 
+    private static let timing = OSSignposter(subsystem: "app.totality", category: "Reader PDF")
+
     private func open() async {
+        let id = Self.timing.makeSignpostID()
+        let trace = Self.timing.beginInterval("Open PDF", id: id)
+        defer { Self.timing.endInterval("Open PDF", trace) }
         do {
+            async let opening = model.opening(of: item)
             let file = try await model.file(of: item.id)
+            Self.timing.emitEvent("PDF File Available", id: id)
             guard let opened = PDFSource.open(file) else {
                 problem = ReaderError.notReadable.message
                 return
             }
+            Self.timing.emitEvent("PDF Document Opened", id: id)
             guard !opened.isLocked else {
                 problem = ReaderError.passwordProtected.message
                 return
             }
-            startPage = await openingPage(file: file, pages: opened.pageCount)
+            let position = await openingPosition(await opening, file: file, pages: opened.pageCount)
+            guard !Task.isCancelled else { return }
+            Self.timing.emitEvent("PDF Locator Resolved", id: id)
+            startPage = position.page
+            openingMap = position.map
             switch opened {
             case .whole(let whole): document = whole
             case .large(let pdf): large = pdf
@@ -498,18 +518,19 @@ private struct PDFReader: View {
 
 extension PDFReader {
     /// The page where the person stopped, or the one Listen is on when Read along is on and it got further.
-    fileprivate func openingPage(file: ReaderFile, pages: Int) async -> Int? {
-        let page: Int?
-        switch await model.opening(of: item) {
+    private func openingPosition(
+        _ opening: ReadingPlaces.Opening?, file: ReaderFile, pages: Int
+    ) async -> (page: Int?, map: PDFPageMap?) {
+        switch opening {
         case .spot(.pdf(let saved)):
-            page = saved
+            return (saved > 0 && saved < pages ? saved : nil, nil)
         case .listen(let offset):
             let map = await Task.detached { ReadableText.pageMap(file) }.value
-            page = map.pages.last { $0.start <= offset }?.index
+            let page = map.pages.last { $0.start <= offset }?.index
+            return (page.flatMap { $0 > 0 && $0 < pages ? $0 : nil }, map)
         default:
-            page = nil
+            return (nil, nil)
         }
-        return page.flatMap { (1..<pages).contains($0) ? $0 : nil }
     }
 }
 
@@ -540,21 +561,40 @@ private final class PDFLinks: NSObject, @preconcurrency PDFViewDelegate {
     var onPage: ((Int) -> Void)?
     // Only set on the main actor; read once more as the coordinator goes.
     nonisolated(unsafe) private var watched: NSObjectProtocol?
-    private var startedAt: Int??
+    private var started = false
+    private var isRestoringPage = false
 
     /// Opens at `start` once, then says whenever the page changes.
     func place(_ view: PDFView, start: Int?) {
-        if startedAt == nil {
-            startedAt = .some(start)
+        if !started {
+            started = true
             if let start, let page = view.document?.page(at: start) {
-                DispatchQueue.main.async { view.go(to: page) }
+                isRestoringPage = true
+                let restore = { [weak self, weak view] in
+                    defer { self?.isRestoringPage = false }
+                    guard let view, let document = view.document, page.document === document else { return }
+                    view.go(to: page)
+                }
+                #if canImport(UIKit)
+                if let readerView = view as? ReaderPDFView {
+                    readerView.restoreAfterLayout = restore
+                    readerView.setNeedsLayout()
+                } else {
+                    DispatchQueue.main.async(execute: restore)
+                }
+                #else
+                DispatchQueue.main.async(execute: restore)
+                #endif
             }
         }
         guard watched == nil else { return }
         watched = NotificationCenter.default.addObserver(forName: .PDFViewPageChanged, object: view, queue: .main) { [weak self, weak view] _ in
             MainActor.assumeIsolated {
-                guard let view, let page = view.currentPage, let document = view.document else { return }
-                self?.onPage?(document.index(for: page))
+                guard let self, !self.isRestoringPage, let view, let page = view.currentPage,
+                      let document = view.document else { return }
+                let index = document.index(for: page)
+                guard (0..<document.pageCount).contains(index) else { return }
+                self.onPage?(index)
             }
         }
     }
@@ -586,8 +626,11 @@ private final class PDFLinks: NSObject, @preconcurrency PDFViewDelegate {
         if moved || changedTheme { sentence = selections(follow.map, highlight.range, in: view, color: palette.highlight) }
         let word = highlight.word.map { selections(follow.map, $0, in: view, color: palette.highlightStrong) } ?? []
         view.highlightedSelections = sentence + word
-        if follow.isFollowing, moved || !wasFollowing, let first = sentence.first, !isOnScreen(first, in: view) {
-            view.go(to: first)
+        if follow.isFollowing,
+           let target = followTarget(word: word.first, in: view),
+           (moved || !wasFollowing || !word.isEmpty),
+           !isOnScreen(target, in: view) {
+            view.go(to: target)
         }
     }
 
@@ -599,10 +642,20 @@ private final class PDFLinks: NSObject, @preconcurrency PDFViewDelegate {
         }
     }
 
+    private func followTarget(word: PDFSelection?, in view: PDFView) -> PDFSelection? {
+        guard let word else { return sentence.first }
+        // Prefer the sentence on the spoken word’s page when it can fit at the current zoom.
+        guard let page = word.pages.first,
+              let passage = sentence.first(where: { $0.pages.first === page }) else { return word }
+        let viewport = view.bounds.insetBy(dx: 0, dy: Space.s2)
+        let bounds = view.convert(passage.bounds(for: page), from: page)
+        return bounds.width <= viewport.width && bounds.height <= viewport.height ? passage : word
+    }
+
     private func isOnScreen(_ selection: PDFSelection, in view: PDFView) -> Bool {
         guard let page = selection.pages.first else { return true }
         let bounds = view.convert(selection.bounds(for: page), from: page)
-        return view.bounds.contains(bounds)
+        return view.bounds.insetBy(dx: 0, dy: Space.s2).contains(bounds)
     }
 
     /// A tap on a sentence. A tap on a link is the link's, and a tap on blank page does nothing.
@@ -622,6 +675,15 @@ private final class PDFLinks: NSObject, @preconcurrency PDFViewDelegate {
 /// A PDF view whose selection menu also offers Add to Tasks (step 4).
 final class ReaderPDFView: PDFView {
     var onAddToTasks: ((String) -> Void)?
+    var restoreAfterLayout: (() -> Void)?
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard window != nil, bounds.width > 0, bounds.height > 0, let restoreAfterLayout else { return }
+        self.restoreAfterLayout = nil
+        // PDFKit can otherwise replace a page jump issued while the view is still being laid out.
+        DispatchQueue.main.async(execute: restoreAfterLayout)
+    }
 
     override func buildMenu(with builder: any UIMenuBuilder) {
         super.buildMenu(with: builder)

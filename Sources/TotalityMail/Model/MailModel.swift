@@ -152,7 +152,7 @@ public final class MailModel {
         guard phase == .ready else {
             // Only while a check is really out. A mailbox that isn't loading never claims it is.
             if case .loading = phase, isChecking { return ModuleGlance(lines: ["Checking your mail"], isQuiet: true) }
-            return ModuleGlance(lines: ["Open to check your mail"], isQuiet: true)
+            return ModuleGlance(lines: ["Open inbox"], isQuiet: true)
         }
         let unread = homeUnread
         let count = unread == 0 ? "No unread mail" : unread == 1 ? "1 unread" : "\(unread) unread"

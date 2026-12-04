@@ -80,6 +80,8 @@ struct PostMoreMenu: View {
     @State private var confirmingDelete = false
     @State private var reportingPost = false
     @State private var taskDraft: TaskDraft?
+    @State private var savedReaderNote: ContentRef?
+    @State private var confirmingReaderSave = false
 
     var body: some View {
         Menu {
@@ -96,7 +98,12 @@ struct PostMoreMenu: View {
             }
             if model.receiver != nil {
                 Button(model.isSavedToReader(post) ? "Saved to Reader" : "Save to Reader", systemImage: "books.vertical") {
-                    Task { await model.saveToReader(post) }
+                    Task {
+                        if let ref = await model.saveToReader(post), model.onOpenInReader != nil {
+                            savedReaderNote = ref
+                            confirmingReaderSave = true
+                        }
+                    }
                 }
                 .disabled(model.isSavingToReader(post) || model.isSavedToReader(post))
             }
@@ -119,6 +126,10 @@ struct PostMoreMenu: View {
         }
         .buttonStyle(SoftPress())
         .accessibilityLabel("More")
+        .alert("Saved to Reader", isPresented: $confirmingReaderSave, presenting: savedReaderNote) { ref in
+            Button("Open in Reader") { model.onOpenInReader?(ref) }
+            Button("Done", role: .cancel) {}
+        }
         .sheet(isPresented: $reportingPost) {
             ReportSheet(model: model, username: post.author, post: post, comment: nil) { reportingPost = false }
         }

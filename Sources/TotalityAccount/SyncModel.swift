@@ -76,8 +76,6 @@ public final class SyncModel {
                 }
                 let items = lastReport.failed == 1 ? "1 item" : "\(lastReport.failed) items"
                 text += " \(items) didn't sync. They're safe here and will be tried again."
-                let reasons = Array(Set(lastReport.failures)).sorted().prefix(3)
-                if !reasons.isEmpty { text += " (\(reasons.joined(separator: "; ")))" }
             }
             if lastReport.rejected > 0 {
                 text += " \(lastReport.rejected) items couldn't be opened, so they were left as they are."

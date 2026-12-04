@@ -398,6 +398,7 @@ private final class VoiceTimelineListener: TimelineListener {
 
 struct VoiceCallsTile: View {
     let calls: VoiceCalls
+    let people: MessagesPeople
     let chats: [ChatSummary]
     let ready: Bool
     let size: TileSize
@@ -425,7 +426,7 @@ struct VoiceCallsTile: View {
     private func callerRow(_ chat: ChatSummary, detail: String?, icon: String) -> some View {
         let theme = Theme.current
         return HStack(spacing: Space.s2) {
-            PersonFace(photo: nil, name: chat.title, diameter: Space.s6)
+            PersonFace(photo: chat.otherPerson.flatMap { people.profile(ofMatrixID: $0)?.photo }, name: chat.title, diameter: Space.s6)
             VStack(alignment: .leading, spacing: Space.s1 / 2) {
                 Text(chat.title).font(Typeface.tileRow.weight(.semibold))
                     .foregroundStyle(theme.textPrimary.color).lineLimit(1)
@@ -448,6 +449,7 @@ struct VoiceCallsTile: View {
 
 struct VoiceCallsHome: View {
     let calls: VoiceCalls
+    let people: MessagesPeople
     let chats: [ChatSummary]
     let ready: Bool
     let close: () -> Void
@@ -471,7 +473,7 @@ struct VoiceCallsHome: View {
                     VStack(alignment: .leading, spacing: Space.s2) {
                         Image(systemName: "phone").font(Typeface.title).foregroundStyle(theme.accent.color)
                         Text(ready ? "No conversations yet" : "Connect Messages").font(Typeface.headline)
-                        Text(ready ? "Accept a one-to-one conversation in Messages to make a call."
+                        Text(ready ? "Start a chat in Messages to call someone."
                              : "Sign in to Messages to make a voice call.")
                             .font(Typeface.callout).foregroundStyle(theme.textSecondary.color)
                     }
@@ -481,7 +483,7 @@ struct VoiceCallsHome: View {
                 } else {
                     ForEach(chats) { chat in
                         HStack(spacing: Space.s3) {
-                            PersonFace(photo: nil, name: chat.title, diameter: Space.s7)
+                            PersonFace(photo: chat.otherPerson.flatMap { people.profile(ofMatrixID: $0)?.photo }, name: chat.title, diameter: Space.s7)
                             Text(chat.title).font(Typeface.headline).lineLimit(2)
                             Spacer(minLength: 0)
                             HeaderPill("Call \(chat.title)", systemImage: "phone", iconOnly: true) {
@@ -491,7 +493,7 @@ struct VoiceCallsHome: View {
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(Space.s3)
-                        .itemCard()
+                        .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
                     }
                 }
             }
@@ -505,12 +507,14 @@ struct VoiceCallsHome: View {
 
 struct VoiceCallPresentation: ViewModifier {
     let calls: VoiceCalls
+    let people: MessagesPeople
     let showingCalls: Bool
 
     func body(content: Content) -> some View {
         content
             .sheet(isPresented: Binding(get: { calls.call != nil }, set: { _ in })) {
-                VoiceCallSheet(calls: calls)
+                VoiceCallSheet(calls: calls, people: people)
+                    .presentationBackground(Theme.current.bg.color)
             }
             .alert("Voice call", isPresented: Binding(
                 get: { !showingCalls && calls.call == nil && calls.notice != nil },
@@ -525,37 +529,39 @@ struct VoiceCallPresentation: ViewModifier {
 
 private struct VoiceCallSheet: View {
     let calls: VoiceCalls
+    let people: MessagesPeople
 
     var body: some View {
         let theme = Theme.current
         if let call = calls.call {
             ScrollView {
                 VStack(spacing: Space.s5) {
-                    PersonFace(photo: nil, name: call.chat.title, diameter: Space.s8 * 2)
+                    PersonFace(photo: call.chat.otherPerson.flatMap { people.profile(ofMatrixID: $0)?.photo }, name: call.chat.title, diameter: Space.s8 * 2)
                         .accessibilityHidden(true)
                     VStack(spacing: Space.s2) {
                         Text(call.chat.title)
-                            .font(Typeface.title)
+                            .font(Typeface.display)
                             .multilineTextAlignment(.center)
                             .accessibilityAddTraits(.isHeader)
                         Label(call.phase.rawValue, systemImage: call.phase == .connected ? "waveform" : "phone")
                             .font(Typeface.callout)
                             .foregroundStyle(theme.textSecondary.color)
                     }
+                    if call.phase == .connecting {
+                        ProgressView().tint(theme.accent.color).accessibilityHidden(true)
+                    }
                     if let notice = calls.notice { Text(notice).font(Typeface.callout) }
-                    if call.phase == .connected {
-                        ViewThatFits(in: .horizontal) {
-                            HStack(spacing: Space.s3) { audioControls }
-                            VStack(spacing: Space.s2) { audioControls }
-                        }
-                    }
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: Space.s3) { callActions(incoming: call.phase == .incoming) }
-                        VStack(spacing: Space.s2) { callActions(incoming: call.phase == .incoming) }
-                    }
                 }
                 .frame(maxWidth: .infinity)
                 .padding(Space.s6)
+            }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: Space.s5) { controls(phase: call.phase) }
+                    VStack(spacing: Space.s2) { controls(phase: call.phase) }
+                }
+                .frame(maxWidth: .infinity)
+                .padding(Space.s4)
             }
             .foregroundStyle(theme.textPrimary.color)
             .background { Backdrop().ignoresSafeArea() }
@@ -563,28 +569,40 @@ private struct VoiceCallSheet: View {
         }
     }
 
-    @ViewBuilder private var audioControls: some View {
-        HeaderPill(calls.muted ? "Unmute" : "Mute", systemImage: calls.muted ? "mic.slash" : "mic",
-                   isProminent: calls.muted) { calls.toggleMute() }
-        HeaderPill("Speaker", systemImage: calls.speaker ? "speaker.wave.2.fill" : "speaker.wave.2",
-                   isProminent: calls.speaker) { calls.toggleSpeaker() }
+    @ViewBuilder private func controls(phase: VoiceCalls.Phase) -> some View {
+        if phase == .connected {
+            callControl(calls.muted ? "Unmute" : "Mute", symbol: calls.muted ? "mic.slash" : "mic",
+                        selected: calls.muted) { calls.toggleMute() }
+            callControl("Speaker", symbol: calls.speaker ? "speaker.wave.2.fill" : "speaker.wave.2",
+                        selected: calls.speaker) { calls.toggleSpeaker() }
+        }
+        if phase == .incoming {
+            callControl("Answer", symbol: "phone.fill", selected: true) { Task { await calls.answer() } }
+        }
+        callControl(phase == .incoming ? "Decline" : "End call", symbol: "phone.down.fill", destructive: true) {
+            Task { await calls.hangUp() }
+        }
     }
 
-    @ViewBuilder private func callActions(incoming: Bool) -> some View {
-        if incoming {
-            HeaderPill("Answer", systemImage: "phone.fill", isProminent: true) { Task { await calls.answer() } }
-        }
-        Button(role: .destructive) {
-            Task { await calls.hangUp() }
-        } label: {
-            Label(incoming ? "Decline" : "End call", systemImage: "phone.down.fill")
-                .font(Typeface.callout.weight(.semibold))
-                .foregroundStyle(Theme.current.danger.color)
-                .padding(.horizontal, Space.s4)
-                .frame(minHeight: Metric.headerButton)
-                .neumorphic(.subtle, in: Capsule())
+    private func callControl(_ title: String, symbol: String, selected: Bool = false,
+                             destructive: Bool = false, action: @escaping () -> Void) -> some View {
+        let theme = Theme.current
+        return Button(role: destructive ? .destructive : nil, action: action) {
+            VStack(spacing: Space.s2) {
+                Image(systemName: symbol)
+                    .font(Typeface.title)
+                    .foregroundStyle(selected ? theme.accentOn.color : destructive ? theme.danger.color : theme.textPrimary.color)
+                    .frame(width: Space.s8, height: Space.s8)
+                    .background(selected ? theme.accent.color : destructive ? theme.danger.color.opacity(Glass.chip) : theme.textPrimary.color.opacity(Glass.chip), in: Circle())
+                    .accessibilityHidden(true)
+                Text(title)
+                    .font(Typeface.callout.weight(.semibold))
+                    .foregroundStyle(destructive ? theme.danger.color : theme.textPrimary.color)
+                    .fixedSize()
+            }
         }
         .buttonStyle(SoftPress())
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 #endif
