@@ -53,22 +53,37 @@ public struct HikeStatistics: Equatable, Sendable {
     public init(hikes all: [Hike], period: Period, now: Date = Date(), calendar: Calendar = .current) {
         self.period = period
         let window = Self.window(for: period, now: now, calendar: calendar)
-        let inside = all.filter { window?.contains($0.startedAt) ?? true }
+        let inside = window.map { Self.hikesStarting(in: $0, from: all) } ?? all
         hikes = inside.sorted { $0.startedAt > $1.startedAt }
-        var totals = Totals()
-        for hike in inside {
-            totals.hikes += 1
-            totals.metres += hike.metres
-            totals.climb += hike.climb
-            totals.seconds += hike.seconds
-        }
-        self.totals = totals
+        totals = Self.sum(inside)
         bars = Self.bars(for: period, hikes: inside, window: window, now: now, calendar: calendar)
         bests = Self.bests(of: all, calendar: calendar)
     }
 
+    /// A hike counts in the calendar month in which it started.
+    nonisolated static func monthlyTotals(for hikes: [Hike], at date: Date, calendar: Calendar) -> Totals {
+        guard let month = window(for: .month, now: date, calendar: calendar) else { return Totals() }
+        return sum(hikesStarting(in: month, from: hikes))
+    }
+
+    private nonisolated static func hikesStarting(in window: DateInterval, from hikes: [Hike]) -> [Hike] {
+        let dates = window.start..<window.end
+        return hikes.filter { dates.contains($0.startedAt) }
+    }
+
+    private nonisolated static func sum(_ hikes: [Hike]) -> Totals {
+        var totals = Totals()
+        totals.hikes = hikes.count
+        for hike in hikes {
+            totals.metres += hike.metres
+            totals.climb += hike.climb
+            totals.seconds += hike.seconds
+        }
+        return totals
+    }
+
     /// The calendar week, month or year around `now`. All time has none.
-    static func window(for period: Period, now: Date, calendar: Calendar) -> DateInterval? {
+    nonisolated static func window(for period: Period, now: Date, calendar: Calendar) -> DateInterval? {
         switch period {
         case .week: calendar.dateInterval(of: .weekOfYear, for: now)
         case .month: calendar.dateInterval(of: .month, for: now)
