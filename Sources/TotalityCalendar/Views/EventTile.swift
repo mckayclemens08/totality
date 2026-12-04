@@ -45,9 +45,8 @@ struct EventTile: View {
         if entry.isAllDay { return "All day" }
         if entry.end <= now { return "Done" }
         if entry.start <= now { return "Now" }
-        let minutes = Int(entry.start.timeIntervalSince(now) / 60)
-        if minutes < 60 { return "in \(max(minutes, 1)) min" }
-        return entry.start.formatted(date: .omitted, time: .shortened)
+        return EventTiming.countdown(to: entry.start, from: now)
+            ?? entry.start.formatted(date: .omitted, time: .shortened)
     }
 
     private var isSoon: Bool {
