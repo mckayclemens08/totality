@@ -16,7 +16,7 @@ struct ContactRow: View {
             PersonFace(photo: card.photo, name: card.shownName, diameter: Space.s6 + Space.s1)
             VStack(alignment: .leading, spacing: 0) {
                 Text(card.shownName)
-                    .font(Typeface.body.weight(.semibold))
+                    .font(Typeface.body)
                     .foregroundStyle(theme.textPrimary.color)
                     .lineLimit(1)
                 if !summary.text.isEmpty {
@@ -44,30 +44,72 @@ struct ContactRow: View {
     }
 }
 
-/// The favourites, four across, as raised faces.
+/// The favourites, four across, in a labelled glass tile as on the canvas.
 struct FavouritesRow: View {
     let cards: [ContactCard]
     let onOpen: (ContactCard) -> Void
 
     var body: some View {
         let theme = Theme.current
-        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: Space.s2), count: 4), spacing: Space.s4) {
-            ForEach(cards) { card in
-                Button { onOpen(card) } label: {
-                    VStack(spacing: Space.s2) {
-                        PersonFace(photo: card.photo, name: card.shownName, diameter: Space.s8 - Space.s1)
-                        Text(card.shortName)
-                            .font(Typeface.caption.weight(.semibold))
-                            .foregroundStyle(theme.textPrimary.color)
-                            .lineLimit(1)
+        VStack(alignment: .leading, spacing: Space.s3) {
+            SectionLetter(text: "Favorites")
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: Space.s2), count: 4), spacing: Space.s4) {
+                ForEach(cards) { card in
+                    Button { onOpen(card) } label: {
+                        VStack(spacing: Space.s2) {
+                            PersonFace(photo: card.photo, name: card.shownName, diameter: Space.s7 + Space.s1 + Space.s1 / 2)
+                            Text(card.shortName)
+                                .font(Typeface.caption)
+                                .foregroundStyle(theme.textSecondary.color)
+                                .lineLimit(1)
+                        }
+                        .frame(maxWidth: .infinity)
                     }
-                    .frame(maxWidth: .infinity)
+                    .buttonStyle(SoftPress())
+                    .accessibilityLabel(card.shownName)
                 }
-                .buttonStyle(SoftPress())
-                .accessibilityLabel(card.shownName)
             }
         }
-        .padding(.vertical, Space.s2)
+        .padding(Space.s4)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))
+    }
+}
+
+/// A tile's small capital label, such as FAVORITES or a list letter.
+struct SectionLetter: View {
+    let text: String
+
+    var body: some View {
+        Text(text.uppercased())
+            .font(Typeface.tileLabel)
+            .tracking(Typeface.tileLabelTracking)
+            .foregroundStyle(Theme.current.textSecondary.color)
+            .accessibilityAddTraits(.isHeader)
+    }
+}
+
+/// The canvas's search box at the top of the list. It opens the search sheet, so it's a button that
+/// looks like the raised field, not a field.
+struct SearchBoxButton: View {
+    let action: () -> Void
+
+    var body: some View {
+        let theme = Theme.current
+        Button(action: action) {
+            HStack(spacing: Space.s3) {
+                Image(systemName: "magnifyingglass")
+                    .foregroundStyle(theme.textSecondary.color)
+                    .accessibilityHidden(true)
+                placeholder("Search")
+                    .font(Typeface.body)
+                Spacer(minLength: 0)
+            }
+            .raisedField()
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(SoftPress())
+        .accessibilityLabel("Search contacts")
     }
 }
 
