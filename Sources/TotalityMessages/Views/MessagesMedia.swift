@@ -147,8 +147,7 @@ struct OnceTile: View {
         }
         .padding(.horizontal, Space.s4)
         .padding(.vertical, Space.s3)
-        .background(RoundedRectangle(cornerRadius: Radius.md).fill(message.isOwn ? theme.highlight.color : theme.surface.color))
-        .neumorphic(.subtle, in: RoundedRectangle(cornerRadius: Radius.md))
+        .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.card))
         if canOpen {
             Button(action: onOpen) { tile }
                 .buttonStyle(.plain)
