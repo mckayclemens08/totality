@@ -234,10 +234,6 @@ extension View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
-    /// A tile drawn on the soft accent wash rather than the plain surface, like Reader while it listens.
-    public func tileTint() -> some View {
-        background(Theme.current.highlight.color)
-    }
 }
 
 /// A tile's list: as many rows as fit, always at the same gap and from the top, like the canvas.
