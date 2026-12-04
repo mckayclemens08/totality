@@ -384,6 +384,7 @@ struct TileLabel: View {
                     .tileLink(line, action: lineLink(0))
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .tilePadding()
     }
 
@@ -423,7 +424,7 @@ struct TileLabel: View {
                     GlanceLines(lines: Array(lines.prefix(count)), isQuiet: isQuiet, isHero: size == .large, link: lineLink)
                 }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
         .tilePadding()
     }
@@ -464,17 +465,18 @@ private struct TileButtonStyle: ButtonStyle {
 
     private static let lift: CGFloat = 1.03
 
-    private var depth: Elevation {
-        if isEditing { return isDragged ? .raised : .subtle }
-        return .raised
-    }
-
     /// A press shrinks the tile a little and lets it fade a touch. Nothing sinks in: the owner doesn't
     /// want a sunken look anywhere (issue 132).
     func makeBody(configuration: Configuration) -> some View {
         let isPressed = (configuration.isPressed || isTouched) && !isEditing
         configuration.label
-            .neumorphic(depth, in: tileShape)
+            .background {
+                if isEditing {
+                    Color.clear.neumorphic(isDragged ? .raised : .subtle, in: tileShape)
+                } else {
+                    tileShape.fill(Theme.current.surface.color)
+                }
+            }
             // Picked up, a tile lifts a little toward the finger.
             .scaleEffect(isDragged ? Self.lift : 1)
             .animation(Motion.bouncy, value: isDragged)

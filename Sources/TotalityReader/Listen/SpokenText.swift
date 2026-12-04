@@ -19,6 +19,9 @@ enum SpokenText {
     private static let verbs = ["live": "liv", "tear": "tare", "present": "prezent", "object": "ubject"]
     private static let afterHaving: Set<String> = ["had", "has", "have", "having", "was", "were", "been", "being"]
 
+    private static let modals: Set<String> = ["can", "could", "may", "might", "must", "shall", "should", "will", "would"]
+    private static let subjects: Set<String> = ["i", "you", "we", "they"]
+
     static func prepared(_ text: String) -> String {
         var result = text
         for swap in swaps {
@@ -43,6 +46,17 @@ enum SpokenText {
                 swap = "red"
             } else if tag == .verb {
                 swap = verbs[bare]
+            } else if tag == nil || tag == .otherWord {
+                // Some devices return no lexical classes. Use only narrow, recognizable verb contexts.
+                if modals.contains(previous) {
+                    swap = verbs[bare]
+                } else if bare == "live", subjects.contains(previous),
+                          text[range.upperBound...].range(
+                            of: #"^\s+(in|near|at|with|on|there|here|alone|together)\b"#,
+                            options: [.regularExpression, .caseInsensitive]
+                          ) != nil {
+                    swap = verbs[bare]
+                }
             }
             if let swap {
                 result += text[last..<range.lowerBound] + (word.first?.isUppercase == true ? swap.capitalized : swap)

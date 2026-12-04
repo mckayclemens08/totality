@@ -156,10 +156,15 @@ public struct LocalOpenModelStore: Sendable {
 public struct LocalOpenModelEngine: AIInferenceEngine {
     private let modelStore: LocalOpenModelStore
     private let runner: LlamaRunner
+    private let readerIsPlaying: @MainActor @Sendable () -> Bool
 
-    public init(modelStore: LocalOpenModelStore = LocalOpenModelStore(), runner: LlamaRunner = LlamaRunner()) {
+    public init(
+        modelStore: LocalOpenModelStore = LocalOpenModelStore(), runner: LlamaRunner = LlamaRunner(),
+        readerIsPlaying: @escaping @MainActor @Sendable () -> Bool = { false }
+    ) {
         self.modelStore = modelStore
         self.runner = runner
+        self.readerIsPlaying = readerIsPlaying
     }
 
     public func unload() async {
@@ -220,7 +225,8 @@ public struct LocalOpenModelEngine: AIInferenceEngine {
             llmAnswer = try await runner.generate(
                 modelURL: modelURL,
                 systemPrompt: promptBundle.system,
-                userPrompt: promptBundle.user
+                userPrompt: promptBundle.user,
+                preservePlayback: await readerIsPlaying()
             )
         } else {
             llmAnswer = nil

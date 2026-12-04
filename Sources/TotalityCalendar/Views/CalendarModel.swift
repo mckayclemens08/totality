@@ -458,10 +458,14 @@ public final class CalendarModel {
 
     /// Written in the calendar's own zone, or midnight can land on the day before.
     func written(_ day: CalendarDay, _ style: Date.FormatStyle) -> String {
+        written(day.start(in: display), style)
+    }
+
+    func written(_ date: Date, _ style: Date.FormatStyle) -> String {
         var style = style
         style.timeZone = display.timeZone
         style.calendar = display
-        return day.start(in: display).formatted(style)
+        return date.formatted(style)
     }
 
     /// Whether Today has anywhere to go.

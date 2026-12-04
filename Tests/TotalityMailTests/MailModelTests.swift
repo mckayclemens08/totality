@@ -184,9 +184,9 @@ private func message(_ marks: MailMarks = MailMarks()) -> MailMessage {
 
     @Test func beforeMailOpensTheTileOnlyInvitesYouIn() async {
         let model = MailModel(store: FakeStore(Mailbox(), failure: .noKey))
-        #expect(model.glance == ModuleGlance(lines: ["Open to check your mail"], isQuiet: true), "Never claims a check that isn't running")
+        #expect(model.glance == ModuleGlance(lines: ["Open inbox"], isQuiet: true), "Never claims a check that isn't running")
         await model.load()
-        #expect(model.glance == ModuleGlance(lines: ["Open to check your mail"], isQuiet: true), "A key problem is shown in Mail, not on the home page")
+        #expect(model.glance == ModuleGlance(lines: ["Open inbox"], isQuiet: true), "A key problem is shown in Mail, not on the home page")
         #expect(model.glanceConversation(at: 1) == nil)
     }
 
@@ -205,7 +205,7 @@ private func message(_ marks: MailMarks = MailMarks()) -> MailMessage {
         let model = MailModel(store: FakeStore(Mailbox(), failure: .unavailable))
         await model.warmForHome()
         #expect(model.phase == .failed)
-        #expect(model.glance == ModuleGlance(lines: ["Open to check your mail"], isQuiet: true))
+        #expect(model.glance == ModuleGlance(lines: ["Open inbox"], isQuiet: true))
     }
 
     @Test func theBadgeCountsOnlyUnreadMailNewSinceMailWasSeen() {

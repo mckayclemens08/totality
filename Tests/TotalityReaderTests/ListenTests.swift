@@ -682,13 +682,18 @@ import TotalityCore
         #expect(model.notice != nil)
     }
 
-    @Test func aDamagedItemIsCountedNotHidden() async throws {
+    @Test func aDamagedItemStaysVisibleUntilItsRecordIsRemoved() async throws {
         let store = MemoryBlobStore()
         let (model, _) = try model(store: store)
         let note = try #require(await model.newNote())
-        try store.write(Data([1, 2, 3]), as: "\(note.id.uuidString.lowercased()).meta")
+        let metadata = "\(note.id.uuidString.lowercased()).meta"
+        try store.write(Data([1, 2, 3]), as: metadata)
+        await model.load()
+        #expect(model.items.map(\.id) == [note.id])
+        #expect(model.unreadable == 1)
+        try store.delete(metadata)
         await model.load()
         #expect(model.items.isEmpty)
-        #expect(model.unreadable == 1)
+        #expect(model.unreadable == 0)
     }
 }

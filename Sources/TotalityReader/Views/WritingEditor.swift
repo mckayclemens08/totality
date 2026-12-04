@@ -52,6 +52,7 @@ final class WritingEditorController: NSObject {
     @ObservationIgnored private var pageRevision = 0
     @ObservationIgnored private var typedRevision = 0
     @ObservationIgnored private var pageReady = false
+    @ObservationIgnored private var readinessDeadline: Task<Void, Never>?
     @ObservationIgnored private var expectingLoad = false
     @ObservationIgnored private var options: [String: Any] = [:]
     @ObservationIgnored private var hasText = false
@@ -97,7 +98,14 @@ final class WritingEditorController: NSObject {
 
     private func loadPage(_ view: WKWebView, resources: (script: String, style: String)) {
         pageReady = false
+        phase = .starting
         expectingLoad = true
+        readinessDeadline?.cancel()
+        readinessDeadline = Task { @MainActor [weak self, weak view] in
+            do { try await Task.sleep(for: .seconds(12)) } catch { return }
+            guard let self, let view, self.webView === view, !self.pageReady else { return }
+            self.phase = .failed("The editor took too long to open. Your document is still saved.")
+        }
         view.loadHTMLString(WritingPage.document(script: resources.script, style: resources.style), baseURL: nil)
     }
 
@@ -239,6 +247,8 @@ final class WritingEditorController: NSObject {
     fileprivate func receive(_ message: WritingMessage) {
         switch message {
         case .ready:
+            readinessDeadline?.cancel()
+            readinessDeadline = nil
             pageReady = true
             sendLoad()
         case .changed(let revision):
@@ -291,6 +301,21 @@ extension WritingEditorController: WKNavigationDelegate, WKUIDelegate {
         )
         if allowed { expectingLoad = false }
         decisionHandler(allowed ? .allow : .cancel)
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: any Error) {
+        pageNavigationFailed(webView, error: error)
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: any Error) {
+        pageNavigationFailed(webView, error: error)
+    }
+
+    private func pageNavigationFailed(_ view: WKWebView, error: any Error) {
+        guard view === webView, !pageReady, (error as? URLError)?.code != .cancelled else { return }
+        readinessDeadline?.cancel()
+        readinessDeadline = nil
+        phase = .failed("The editor couldn’t finish opening. Your document is still saved.")
     }
 
     /// No new windows, ever.

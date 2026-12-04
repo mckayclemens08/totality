@@ -65,6 +65,7 @@ public struct HeaderPill: View {
     let iconOnly: Bool
     let expands: Bool
     let action: () -> Void
+    @Environment(\.isEnabled) private var isEnabled
 
     /// `iconOnly` shows just the icon (the title stays as the accessibility label) for a row that is tight.
     public init(_ title: String, systemImage: String? = nil, isProminent: Bool = false, iconOnly: Bool = false, expands: Bool = false, action: @escaping () -> Void) {
@@ -78,11 +79,12 @@ public struct HeaderPill: View {
 
     public var body: some View {
         let theme = Theme.current
+        let prominent = isProminent && isEnabled
         Button(action: action) {
             HStack(spacing: Space.s2) {
                 if let systemImage {
                     Image(systemName: systemImage)
-                        .foregroundStyle(isProminent ? theme.accentOn.color : theme.accent.color)
+                        .foregroundStyle(prominent ? theme.accentOn.color : isEnabled ? theme.accent.color : theme.textSecondary.color)
                         .accessibilityHidden(true)
                 }
                 if !iconOnly {
@@ -93,15 +95,15 @@ public struct HeaderPill: View {
                 }
             }
             .font(Typeface.callout.weight(.semibold))
-            .foregroundStyle(isProminent ? theme.accentOn.color : theme.textSecondary.color)
+            .foregroundStyle(prominent ? theme.accentOn.color : theme.textSecondary.color)
             .padding(.horizontal, Space.s4)
             .frame(maxWidth: expands ? .infinity : nil, minHeight: Metric.headerButton)
             .background {
                 if expands {
-                    Capsule().fill(isProminent ? theme.accent.color : theme.surface.color)
+                    Capsule().fill(prominent ? theme.accent.color : theme.surface.color)
                         .shadow(color: ProfileBackgroundStyle.glass.color, radius: Space.s2, y: Space.s1)
                 } else if isProminent {
-                    Capsule().fill(theme.accent.color)
+                    Capsule().fill(prominent ? theme.accent.color : theme.surfaceSunken.color)
                 }
             }
             .modifier(RaisedUnless(isFlat: isProminent || expands, shape: Capsule()))

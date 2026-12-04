@@ -8,6 +8,16 @@ import MusicKit
 public struct SpotifyPlaylist: Identifiable, Decodable, Sendable {
     public let id: String
     public let name: String
+    var images: [Artwork]? = nil
+
+    struct Artwork: Decodable, Sendable { let url: URL }
+
+    var artwork: URL? {
+        images?.map(\.url).first { url in
+            guard url.scheme == "https", url.user == nil, url.password == nil, let host = url.host else { return false }
+            return host.hasSuffix(".scdn.co") || host.hasSuffix(".spotifycdn.com")
+        }
+    }
 }
 
 public enum MusicProviderError: Error, LocalizedError {
@@ -256,7 +266,11 @@ public struct MusicProviderManager: Sendable {
     public func fetchSpotifyPlaylists() async throws -> [SpotifyPlaylist] {
         try await spotifyCollection(path: "me/playlists") { item in
             guard let id = item["id"] as? String, let name = item["name"] as? String else { return nil }
-            return SpotifyPlaylist(id: id, name: name)
+            let images = (item["images"] as? [[String: Any]])?.compactMap { image -> SpotifyPlaylist.Artwork? in
+                guard let value = image["url"] as? String, let url = URL(string: value) else { return nil }
+                return SpotifyPlaylist.Artwork(url: url)
+            }
+            return SpotifyPlaylist(id: id, name: name, images: images)
         }
     }
 
@@ -381,15 +395,33 @@ public struct MusicProviderManager: Sendable {
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONEncoder().encode(body)
-        let (_, response) = try await spotifyRequest(request)
+        let (data, response) = try await spotifyRequest(request)
         switch (response as? HTTPURLResponse)?.statusCode {
         case let code? where (200..<300).contains(code): return
         case 401: throw MusicProviderError.apiError("Reconnect Spotify in Music settings.")
-        case 403: throw MusicProviderError.apiError("Playback requires Spotify Premium and permission to control playback.")
+        case 403:
+            throw MusicProviderError.apiError(Self.spotifyPlaybackForbidden(data))
         case 404: throw MusicProviderError.apiError("The embedded Spotify player disconnected. Close the player and try again.")
         case 429: throw MusicProviderError.apiError("Spotify is receiving too many requests. Try again shortly.")
         default: throw MusicProviderError.apiError("Spotify couldn't start playback.")
         }
+    }
+
+    static func spotifyPlaybackForbidden(_ data: Data) -> String {
+        let body = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        let problem = body?["error"] as? [String: Any]
+        let reason = (problem?["reason"] as? String)?.uppercased()
+        let message = (problem?["message"] as? String)?.lowercased() ?? ""
+        if reason == "PREMIUM_REQUIRED" || message.contains("premium required") {
+            return "Spotify says this account needs Premium to play here."
+        }
+        if reason == "INSUFFICIENT_SCOPE" || message.contains("insufficient client scope") {
+            return "Spotify denied playback permission. Reconnect Spotify in Music settings."
+        }
+        if reason == "RESTRICTION_VIOLATED" || message.contains("restriction violated") {
+            return "Spotify restricted this item or playback device. Try another track."
+        }
+        return "Spotify refused to start playback in Totality (403)."
     }
 
     private func spotifyPlaybackToken() async throws -> OAuthTokenBundle {
@@ -522,6 +554,14 @@ public struct MusicProviderManager: Sendable {
     }
 
     // MARK: Apple Music (MusicKit)
+
+    var isAppleMusicPlaying: Bool {
+        #if canImport(MusicKit)
+        ApplicationMusicPlayer.shared.state.playbackStatus == .playing
+        #else
+        false
+        #endif
+    }
 
     public func isAppleMusicAuthorized() -> Bool {
         #if canImport(MusicKit)

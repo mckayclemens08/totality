@@ -67,12 +67,17 @@ struct LargePDFPages: View {
     }
 
     private func updateVisiblePage(from frames: [Int: CGRect], viewportHeight: CGFloat) {
-        let mapped = frames.map { (index: $0.key, minY: $0.value.minY, maxY: $0.value.maxY) }
-        guard let page = LargePDF.visiblePage(frames: mapped, viewportHeight: viewportHeight) else { return }
+        guard started, viewportHeight > 0 else { return }
         if let pending = pendingStartPage {
-            guard page == pending else { return }
+            // A short final page can be on screen without having the most visible area.
+            guard let target = frames[pending], target.maxY > 0, target.minY < viewportHeight else { return }
             pendingStartPage = nil
+            return
         }
+        let mapped = frames.map { (index: $0.key, minY: $0.value.minY, maxY: $0.value.maxY) }
+        guard let page = LargePDF.visiblePage(
+            frames: mapped, viewportHeight: viewportHeight, lastPage: pdf.pageCount - 1
+        ) else { return }
         guard page != currentVisiblePage else { return }
         currentVisiblePage = page
         onPage(page)

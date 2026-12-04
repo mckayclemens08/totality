@@ -1,4 +1,5 @@
 import AVFoundation
+import AVKit
 import CoreTransferable
 import SwiftUI
 import TotalityCore
@@ -149,7 +150,7 @@ struct StoryViewer: View {
     @State private var progress: Double = 0
     @State private var holding = false
     @State private var ready = false
-    @State private var showingViewers = false
+    @State private var viewersStory: SocialStory?
     @State private var confirmingDelete = false
     @State private var drag: CGFloat = 0
 
@@ -167,7 +168,7 @@ struct StoryViewer: View {
         return rings[ringIndex].stories[storyIndex]
     }
 
-    private var paused: Bool { holding || showingViewers || confirmingDelete }
+    private var paused: Bool { holding || viewersStory != nil || confirmingDelete }
 
     var body: some View {
         let theme = Theme.current
@@ -202,8 +203,8 @@ struct StoryViewer: View {
             }
             if !Task.isCancelled { next() }
         }
-        .sheet(isPresented: $showingViewers) {
-            if let story { StoryViewersSheet(model: model, story: story) { showingViewers = false } }
+        .sheet(item: $viewersStory) { story in
+            StoryViewersSheet(model: model, story: story) { viewersStory = nil }
         }
         .confirmationDialog("Delete this story?", isPresented: $confirmingDelete, titleVisibility: .visible) {
             Button("Delete story", role: .destructive) {
@@ -317,7 +318,7 @@ struct StoryViewer: View {
         let left = max(0, story.expires.timeIntervalSinceNow)
         return HStack(spacing: Space.s2) {
             if story.author == model.me {
-                HeaderPill("Seen by…") { showingViewers = true }
+                HeaderPill("Seen by…") { viewersStory = story }
                 HeaderPill("Delete") { confirmingDelete = true }
             }
             Spacer(minLength: 0)
@@ -332,6 +333,7 @@ struct StoryViewer: View {
     }
 
     private func next() {
+        guard viewersStory == nil else { return }
         if storyIndex + 1 < rings[ringIndex].stories.count {
             storyIndex += 1
         } else if ringIndex + 1 < rings.count {
@@ -343,6 +345,7 @@ struct StoryViewer: View {
     }
 
     private func previous() {
+        guard viewersStory == nil else { return }
         if storyIndex > 0 {
             storyIndex -= 1
         } else if ringIndex > 0 {
@@ -412,11 +415,16 @@ final class VideoPick {
     private(set) var state: State = .empty
     private(set) var source: URL?
     private(set) var length: Double = 0
-    var range = TrimRange(start: 0, end: 0)
+    private(set) var range = TrimRange(start: 0, end: 0)
     private(set) var prepared: VideoPrep.Prepared?
     private(set) var originalBytes = 0
+    @ObservationIgnored private var preparationID = UUID()
+    @ObservationIgnored private var preparation: Task<VideoPrep.Prepared, Error>?
 
-    var attachments: [Attachment] { prepared.map { [$0.video, $0.cover] } ?? [] }
+    var attachments: [Attachment] {
+        guard state == .ready, let prepared else { return [] }
+        return [prepared.video, prepared.cover]
+    }
 
     /// Takes a video the shared chooser opened as a file. Nil means it couldn't be opened.
     func pick(_ file: URL?) async {
@@ -426,31 +434,60 @@ final class VideoPick {
             guard let file else { throw SocialError.failed("That video couldn't be opened.") }
             source = file
             originalBytes = ((try? FileManager.default.attributesOfItem(atPath: file.path)[.size]) as? Int) ?? 0
-            length = try await VideoPrep.length(of: file)
+            let seconds = try await VideoPrep.length(of: file)
+            guard source == file else { return }
+            length = seconds
             range = TrimRange.clamped(start: 0, end: length, length: length)
             await prepare()
         } catch {
+            guard source == file else { return }
             state = .failed((error as? SocialError)?.message ?? "That video couldn't be opened.")
         }
     }
 
-    /// Makes the kept part small. Run again after the trim changes.
-    func prepare() async {
-        guard let source else { return }
+    /// Pending trims retain the prior cover in the editor while blocking submission of that export.
+    func select(_ range: TrimRange) {
+        guard range != self.range || (state != .ready && state != .preparing) else { return }
+        self.range = range
         state = .preparing
-        prepared = nil
+        preparation?.cancel()
+        let id = UUID()
+        preparationID = id
+        Task {
+            guard preparationID == id else { return }
+            await prepare()
+        }
+    }
+
+    private func prepare() async {
+        guard let source else { return }
+        preparation?.cancel()
+        let id = UUID()
+        preparationID = id
+        state = .preparing
         range = TrimRange.clamped(start: range.start, end: range.end, length: length)
+        let keep = range
+        let work = Task.detached(priority: .userInitiated) { try await VideoPrep.prepare(source, keeping: keep) }
+        preparation = work
+        defer {
+            if preparationID == id { preparation = nil }
+        }
         do {
-            let url = source
-            let keep = range
-            prepared = try await Task.detached(priority: .userInitiated) { try await VideoPrep.prepare(url, keeping: keep) }.value
+            let result = try await work.value
+            guard preparationID == id else { return }
+            prepared = result
             state = .ready
         } catch {
-            state = .failed((error as? SocialError)?.message ?? "That video couldn't be made smaller.")
+            guard preparationID == id else { return }
+            prepared = nil
+            state = .failed((error as? SocialError)?.message ?? "That video couldn't be prepared.")
         }
     }
 
     func discard() {
+        preparationID = UUID()
+        preparation?.cancel()
+        preparation = nil
         if let source { try? FileManager.default.removeItem(at: source) }
         source = nil
         prepared = nil
@@ -460,11 +497,92 @@ final class VideoPick {
     }
 }
 
+private struct VideoTrimFilmstrip: View {
+    let source: URL
+    let duration: Double
+    let selection: TrimRange
+    let adjust: (Bool, Double) -> Void
+    let commit: () -> Void
+    @State private var frames: [CGImage?] = []
+    private static let frameCount = 6
+
+    var body: some View {
+        let theme = Theme.current
+        GeometryReader { geometry in
+            let start = geometry.size.width * selection.start / duration
+            let width = geometry.size.width * selection.length / duration
+            HStack(spacing: 1) {
+                ForEach(0..<Self.frameCount, id: \.self) { index in
+                    Color.clear
+                        .overlay {
+                            if frames.indices.contains(index), let frame = frames[index] {
+                                Image(decorative: frame, scale: 1)
+                                    .resizable()
+                                    .scaledToFill()
+                            }
+                        }
+                        .clipped()
+                }
+            }
+            .background(Backdrop())
+            .overlay(alignment: .leading) {
+                HStack(spacing: 0) {
+                    Rectangle().fill(.black.opacity(0.48)).frame(width: start)
+                    Rectangle().strokeBorder(theme.accent.color, lineWidth: 3).frame(width: width)
+                    Rectangle().fill(.black.opacity(0.48))
+                }
+            }
+            .overlay(alignment: .topLeading) {
+                handle(at: start, width: geometry.size.width, leading: true)
+                handle(at: start + width, width: geometry.size.width, leading: false)
+            }
+            .coordinateSpace(name: "video trim strip")
+        }
+        .frame(height: 52)
+        .clipShape(RoundedRectangle(cornerRadius: Radius.sm))
+        .accessibilityHidden(true)
+        .task(id: source) {
+            frames = []
+            let generator = AVAssetImageGenerator(asset: AVURLAsset(url: source))
+            generator.appliesPreferredTrackTransform = true
+            generator.maximumSize = CGSize(width: 160, height: 120)
+            var thumbnails: [CGImage?] = []
+            for index in 0..<Self.frameCount {
+                let time = duration * (Double(index) + 0.5) / Double(Self.frameCount)
+                let frame = try? await generator.image(at: CMTime(seconds: time, preferredTimescale: 600)).image
+                guard !Task.isCancelled else { return }
+                thumbnails.append(frame)
+            }
+            frames = thumbnails
+        }
+    }
+    private func handle(at position: CGFloat, width: CGFloat, leading: Bool) -> some View {
+        let theme = Theme.current
+        return RoundedRectangle(cornerRadius: 3)
+            .fill(theme.accent.color)
+            .frame(width: 7, height: 40)
+            .frame(width: 22, height: 52)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0, coordinateSpace: .named("video trim strip"))
+                    .onChanged { value in
+                        guard width > 0 else { return }
+                        let time = duration * min(1, max(0, value.location.x / width))
+                        adjust(leading, time)
+                    }
+                    .onEnded { _ in commit() }
+            )
+            .offset(x: min(max(0, position - 11), max(0, width - 22)))
+    }
+}
+
 /// The video part of a composer: pick, preview the cover, drag the start and end, and see the size it'll
 /// go up at.
 struct VideoPickSection: View {
     let pick: VideoPick
     @State private var choosing = false
+    @State private var showingPreview = false
+    @State private var previewPlayer: AVPlayer?
     @State private var start: Double = 0
     @State private var end: Double = 0
 
@@ -477,18 +595,43 @@ struct VideoPickSection: View {
                     .frame(maxWidth: .infinity).frame(height: 180).clipShape(RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
                     .overlay(alignment: .topLeading) { VideoChip(text: ClipTime.text(pick.range.length), systemImage: "video").padding(Space.s2) }
             }
-            if pick.length > 0 {
-                VStack(alignment: .leading, spacing: Space.s1) {
-                    Text("Start \(ClipTime.text(start))").font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
-                    Slider(value: $start, in: 0...max(pick.length, 0.1)) { editing in if !editing { apply() } }
-                        .tint(theme.accent.color)
-                        .accessibilityLabel("Start of the part to keep")
-                    Text("End \(ClipTime.text(end)) · \(ClipTime.text(max(0, end - start))) kept, up to 3:00")
-                        .font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
-                    Slider(value: $end, in: 0...max(pick.length, 0.1)) { editing in if !editing { apply() } }
-                        .tint(theme.accent.color)
-                        .accessibilityLabel("End of the part to keep")
+            if let source = pick.source, pick.length > 0 {
+                VideoTrimFilmstrip(
+                    source: source, duration: pick.length, selection: selectedRange,
+                    adjust: { leading, time in
+                        if leading {
+                            start = min(max(time, end - MediaLimits.videoSeconds), max(0, end - 0.31))
+                        } else {
+                            end = max(min(time, start + MediaLimits.videoSeconds), min(pick.length, start + 0.31))
+                        }
+                    },
+                    commit: apply
+                )
+                HStack(alignment: .top, spacing: Space.s2) {
+                    trimMetric("Start", seconds: selectedRange.start)
+                    trimMetric("Duration", seconds: selectedRange.length)
+                    trimMetric("End", seconds: selectedRange.end)
                 }
+                .padding(Space.s2)
+                .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.sm, style: .continuous))
+                HeaderPill("Preview selection", systemImage: "play.fill") { previewSelection() }
+                    .disabled(selectedRange.length <= 0.3)
+                DisclosureGroup("Adjust start and end") {
+                    VStack(alignment: .leading, spacing: Space.s2) {
+                        Slider(value: $start, in: 0...max(pick.length, 0.1)) { editing in if !editing { apply() } }
+                            .accessibilityLabel("Start of the part to keep")
+                            .accessibilityValue(ClipTime.text(start))
+                        Slider(value: $end, in: 0...max(pick.length, 0.1)) { editing in if !editing { apply() } }
+                            .accessibilityLabel("End of the part to keep")
+                            .accessibilityValue(ClipTime.text(end))
+                        Text("Up to 3 minutes")
+                            .foregroundStyle(theme.textSecondary.color)
+                    }
+                    .padding(.top, Space.s2)
+                }
+                .font(Typeface.caption)
+                .foregroundStyle(theme.textPrimary.color)
+                .tint(theme.accent.color)
             }
             HStack(spacing: Space.s2) {
                 Button { choosing = true } label: {
@@ -502,15 +645,15 @@ struct VideoPickSection: View {
             switch pick.state {
             case .ready:
                 if let video = pick.prepared?.video {
-                    Text("Made smaller on this iPhone: \(Self.size(pick.originalBytes)) → \(Self.size(video.data.count))")
+                    Text("Prepared on this iPhone: \(Self.size(pick.originalBytes)) → \(Self.size(video.data.count))")
                         .font(Typeface.caption.monospacedDigit()).foregroundStyle(theme.success.color)
                 }
             case .preparing:
-                Text("Making it smaller on this iPhone…").font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
+                Text("Preparing video on this iPhone…").font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
             case .failed(let message):
                 Text(message).font(Typeface.caption).foregroundStyle(theme.danger.color)
             case .empty:
-                Text("Up to three minutes. It's made smaller on this iPhone, and where it was filmed and the camera's details are left off.")
+                Text("Up to three minutes. Totality prepares it on this iPhone and leaves off location and camera details.")
                     .font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
             }
         }
@@ -524,17 +667,55 @@ struct VideoPickSection: View {
             end = pick.range.end
         }
         .onAppear { start = pick.range.start; end = pick.range.end }
+        .sheet(isPresented: $showingPreview, onDismiss: {
+            previewPlayer?.pause()
+            previewPlayer = nil
+        }) {
+            VStack(spacing: Space.s3) {
+                HStack {
+                    Text("Selected video").font(Typeface.headline)
+                    Spacer()
+                    HeaderPill("Done") { showingPreview = false }
+                }
+                VideoPlayer(player: previewPlayer)
+            }
+            .padding(Space.s4)
+            .background(Backdrop().ignoresSafeArea())
+        }
+    }
+
+    private func previewSelection() {
+        guard let url = pick.source else { return }
+        let range = selectedRange
+        let item = AVPlayerItem(url: url)
+        item.forwardPlaybackEndTime = CMTime(seconds: range.end, preferredTimescale: 600)
+        let player = AVPlayer(playerItem: item)
+        previewPlayer = player
+        showingPreview = true
+        player.seek(to: CMTime(seconds: range.start, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+    }
+
+    private func trimMetric(_ title: String, seconds: Double) -> some View {
+        let theme = Theme.current
+        return VStack(spacing: Space.s1) {
+            Text(title).font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
+            Text(ClipTime.text(seconds))
+                .font(Typeface.callout.monospacedDigit())
+                .foregroundStyle(theme.textPrimary.color)
+        }
+        .frame(maxWidth: .infinity)
+        .accessibilityElement(children: .combine)
+    }
+
+    private var selectedRange: TrimRange {
+        TrimRange.clamped(start: start, end: end, length: pick.length)
     }
 
     private func apply() {
-        if end < start { end = start }
-        if end - start > MediaLimits.videoSeconds { end = start + MediaLimits.videoSeconds }
-        pick.range = TrimRange(start: start, end: end)
-        Task {
-            await pick.prepare()
-            start = pick.range.start
-            end = pick.range.end
-        }
+        let range = selectedRange
+        start = range.start
+        end = range.end
+        pick.select(range)
     }
 
     static func size(_ bytes: Int) -> String {
@@ -621,7 +802,7 @@ struct StoryComposer: View {
                     Spacer()
                     Text("New story").font(Typeface.headline).foregroundStyle(theme.textPrimary.color)
                     Spacer()
-                    HeaderPill(sharing ? "Sharing…" : "Share", isProminent: true) {
+                    HeaderPill(sharing ? "Posting…" : "Post story", isProminent: true) {
                         Task {
                             sharing = true
                             if await model.postStory(audience, kind: kind, text: text, background: background, attachments: attachments) {
@@ -687,7 +868,7 @@ struct StoryComposer: View {
         let theme = Theme.current
         let shape = RoundedRectangle(cornerRadius: Radius.lg, style: .continuous)
         return VStack(alignment: .leading, spacing: Space.s3) {
-            TextField("Say something", text: $text, axis: .vertical)
+            TextField("Story text", text: $text, prompt: Text("Say something").foregroundStyle(background.ink.color), axis: .vertical)
                 .font(Typeface.title)
                 .multilineTextAlignment(.center)
                 .foregroundStyle(background.ink.color)
@@ -696,22 +877,38 @@ struct StoryComposer: View {
                 .padding(Space.s5)
                 .frame(maxWidth: .infinity, minHeight: 200)
                 .background(background.fill.color, in: shape)
-                .neumorphic(.raised, in: shape)
-            HStack(spacing: Space.s3) {
+            HStack(spacing: Space.s2) {
+                Text("Background color")
+                Spacer(minLength: 0)
+                Text("\(text.count) / \(StoryLimits.text)")
+                    .monospacedDigit()
+                    .foregroundStyle(text.count > StoryLimits.text ? theme.danger.color : theme.textSecondary.color)
+            }
+            .font(Typeface.caption)
+            .foregroundStyle(theme.textSecondary.color)
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: Metric.headerButton + Space.s2))], spacing: Space.s2) {
                 ForEach(StoryBackground.allCases) { choice in
                     Button { background = choice } label: {
-                        Circle().fill(choice.fill.color)
-                            .frame(width: Space.s6, height: Space.s6)
-                            .padding(3)
-                            .overlay { if background == choice { Circle().strokeBorder(theme.textPrimary.color, lineWidth: 2) } }
+                        VStack(spacing: Space.s1) {
+                            let swatch = RoundedRectangle(cornerRadius: Radius.sm, style: .continuous)
+                            swatch.fill(choice.fill.color)
+                                .frame(width: Metric.headerButton, height: Metric.headerButton)
+                                .overlay {
+                                    if background == choice {
+                                        Image(systemName: "checkmark")
+                                            .font(Typeface.body.weight(.semibold))
+                                            .foregroundStyle(choice.ink.color)
+                                    }
+                                }
+                            Text(choice.name)
+                                .font(Typeface.caption)
+                                .foregroundStyle(theme.textSecondary.color)
+                        }
                     }
                     .buttonStyle(SoftPress())
                     .accessibilityLabel(choice.name)
                     .accessibilityAddTraits(background == choice ? .isSelected : [])
                 }
-                Spacer(minLength: 0)
-                Text("\(text.count) / \(StoryLimits.text)").font(Typeface.caption)
-                    .foregroundStyle(text.count > StoryLimits.text ? theme.danger.color : theme.textSecondary.color)
             }
         }
     }

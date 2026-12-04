@@ -84,7 +84,6 @@ struct RootView: View {
     /// Counts each change of who Photos is for, so an older one that finishes late is ignored.
     @State private var photosTurn = 0
     /// Whichever Photos is current, for settings' storage bars.
-    @State private var currentPhotos = CurrentPhotos()
     /// Modules taken off Home, which also skip refresh, reminders and search.
     @State private var homeChoices = HomeChoicesModel(defaults: ContentSetup.defaults())
     /// The account whose space is open, and its own settings.
@@ -97,7 +96,9 @@ struct RootView: View {
     @State private var contentProblem: ContentProblem?
     @State private var contentKeys: DeviceContentKeys
     @State private var account: AccountModel?
+    @State private var activity = AccountActivity()
     @State private var showingAccount = false
+    @State private var moduleAfterAccount: ModuleID?
     @State private var showingSearch = false
     /// Someone's profile, opened from their link.
     @State private var linkedProfile: LinkedProfile?
@@ -118,9 +119,7 @@ struct RootView: View {
         _contentKeys = State(initialValue: keys)
         let account = AccountSetup.makeModel(content: keys)
         _account = State(initialValue: account)
-        let current = CurrentPhotos()
-        _currentPhotos = State(initialValue: current)
-        if let storage = StorageSetup.makeModel(photos: { current.model }) {
+        if let storage = StorageSetup.makeModel() {
             account?.storage = storage
             AppRefresh.shared.extras["storage"] = { await storage.refresh() }
         }
@@ -150,6 +149,13 @@ struct RootView: View {
             }
         }
         .motion(Motion.smooth, value: account?.showsSignInPage)
+        .onChange(of: activityContext, initial: true) { activity.update(activityContext) }
+        .task {
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(5)) } catch { return }
+                activity.update(activityContext)
+            }
+        }
         .task {
             #if os(iOS)
             NotificationsSetup.connectMessages(messages)
@@ -196,7 +202,7 @@ struct RootView: View {
         .task(id: VoiceWatchKey(service: voiceService.map(ObjectIdentifier.init), rooms: Set(voiceChats.map(\.id)))) {
             await voiceCalls.watch(voiceService, chats: voiceChats)
         }
-        .modifier(VoiceCallPresentation(calls: voiceCalls, showingCalls: open == .calls))
+        .modifier(VoiceCallPresentation(calls: voiceCalls, people: messages.people, showingCalls: open == .calls))
         #endif
         // Every minute while Totality is in front, the modules fetch what's new, so opening one never waits.
         .task(id: scenePhase) {
@@ -211,7 +217,6 @@ struct RootView: View {
         .environment(\.photoChooser, photos)
         .onChange(of: ObjectIdentifier(photos), initial: true) {
             refreshers[.photos] = photos.refresher
-            currentPhotos.model = photos
         }
         .onChange(of: homeChoices.removed, initial: true) { old, removed in
             AppRefresh.shared.removed = removed
@@ -438,6 +443,7 @@ struct RootView: View {
                 }
             ) { item in
                 rootSheets(withMiniPlayer(module(item.id), inside: item.id), isTop: true)
+                    .presentationBackground(Theme.current.bg.color)
             }
         #else
         rootSheets(
@@ -455,6 +461,21 @@ struct RootView: View {
             isTop: true
         )
         #endif
+    }
+
+    private var activityContext: AccountActivity.Context {
+        let username: String?
+        if case .signedIn(let name) = account?.phase {
+            username = name
+        } else {
+            username = nil
+        }
+        return AccountActivity.Context(
+            username: username,
+            reading: scenePhase == .active && !launching && open == .reader && reader != nil
+                && !showingAccount && linkedProfile == nil && shareRequest == nil && askTarget == nil,
+            listening: music?.isListening == true
+        )
     }
 
     private func withMiniPlayer(_ content: some View, inside module: ModuleID?) -> some View {
@@ -496,7 +517,7 @@ struct RootView: View {
         let frame = window.convert(end, from: window.screen.coordinateSpace)
         let covered = window.bounds.intersection(frame)
         dockedKeyboard = !covered.isNull && covered.height > window.safeAreaInsets.bottom
-            && covered.width >= window.bounds.width - 1
+            && covered.width > 0
             && frame.maxY >= window.bounds.maxY - 1
     }
     #endif
@@ -575,7 +596,7 @@ struct RootView: View {
         switch id {
         case .reader:
             if let reader {
-                ReaderHomeView(model: reader) { open = nil }
+                ReaderHomeView(model: reader, showsPlaybackControls: showsMiniPlayer) { open = nil }
             } else {
                 contentMessage { open = nil }
             }
@@ -637,12 +658,27 @@ struct RootView: View {
                 contentMessage { open = nil }
             }
         case .mail:
-            MailHomeView(model: mail.current, onClose: { open = nil }, onOpenLink: openInWeb)
+            MailHomeView(
+                model: mail.current, onClose: { open = nil }, onOpenLink: openInWeb,
+                loadArticles: {
+                    guard let server = makeArticleServer() else { return [] }
+                    return try await server.articleMail()
+                },
+                openArticle: { id, _ in
+                    if social == nil { social = makeSocial() }
+                    social?.requestedPost = id
+                    bringUp(.social)
+                },
+                unsubscribeArticle: { handle in
+                    guard let server = makeArticleServer() else { throw SocialError.signedOut }
+                    _ = try await server.articleSubscription(handle, subscribe: false)
+                }
+            )
                 .id(ObjectIdentifier(mail.current))
                 .task(id: ObjectIdentifier(mail.current)) { mail.current.people = registry?.people }
         #if os(iOS) && canImport(MatrixRustSDK) && canImport(WebRTC)
         case .calls:
-            VoiceCallsHome(calls: voiceCalls, chats: voiceChats, ready: voiceService != nil) { open = nil }
+            VoiceCallsHome(calls: voiceCalls, people: messages.people, chats: voiceChats, ready: voiceService != nil) { open = nil }
         #endif
         case .messages:
             MessagesHomeView(model: messages, onClose: { open = nil }, onOpenAccount: { showingAccount = true })
@@ -676,9 +712,16 @@ struct RootView: View {
             Binding(get: { isTop && value.wrappedValue }, set: { value.wrappedValue = $0 })
         }
         return content
-            .sheet(isPresented: gate($showingAccount)) {
+            .sheet(isPresented: gate($showingAccount), onDismiss: {
+                guard let module = moduleAfterAccount else { return }
+                moduleAfterAccount = nil
+                bringUp(module)
+            }) {
                 if let account {
-                    AccountView(model: account) { showingAccount = false }
+                    AccountView(model: account, activity: activity, onOpenActivity: { module in
+                        moduleAfterAccount = module
+                        showingAccount = false
+                    }) { showingAccount = false }
                 } else {
                     ModuleMessage(
                         systemImage: "person.crop.circle.badge.exclamationmark",
@@ -779,7 +822,7 @@ struct RootView: View {
             return AnyView(WeatherHomeTile(model: weather, size: size) { bringUp(.weather) })
         #if os(iOS) && canImport(MatrixRustSDK) && canImport(WebRTC)
         case .calls:
-            return AnyView(VoiceCallsTile(calls: voiceCalls, chats: voiceChats, ready: voiceService != nil, size: size))
+            return AnyView(VoiceCallsTile(calls: voiceCalls, people: messages.people, chats: voiceChats, ready: voiceService != nil, size: size))
         #endif
         case .contacts:
             guard let contacts, contacts.phase == .ready else { return nil }
@@ -910,6 +953,16 @@ struct RootView: View {
                 refresh: { [refreshers] module in await refreshers.refresh(module) }
             )
             reader = content.reader
+            content.reader.publishArticle = { submission in
+                if social == nil { social = makeSocial() }
+                guard let social else { throw SocialError.signedOut }
+                return try await social.publishArticle(submission)
+            }
+            content.reader.unpublishArticle = { id, audience in
+                if social == nil { social = makeSocial() }
+                guard let social else { throw SocialError.signedOut }
+                try await social.unpublishArticle(id, audience: audience)
+            }
             calendar = content.calendar
             web = content.web
             tasks = content.tasks
@@ -1098,11 +1151,15 @@ struct RootView: View {
         return SocialFollowerDirectory(server: server, username: username)
     }
 
+    private func makeArticleServer() -> RestSocialServer? {
+        guard let config = AccountSetup.config, let token = AccountSetup.searchToken, let username = AccountSetup.username else { return nil }
+        return RestSocialServer(base: config.url, publishableKey: config.publishableKey, token: token, username: username)
+    }
+
     /// Social for whoever is signed in. Friends and Close-friends posts ride Messages' Matrix connection,
     /// in their own encrypted rooms, which only the iPhone build has.
     private func makeSocial() -> SocialModel? {
-        guard let config = AccountSetup.config, let token = AccountSetup.searchToken, let username = AccountSetup.username else { return nil }
-        let server = RestSocialServer(base: config.url, publishableKey: config.publishableKey, token: token, username: username)
+        guard let server = makeArticleServer() else { return nil }
         #if canImport(MatrixRustSDK)
         let rooms: (any SharedRooms)? = MatrixTaskRooms(messages: messages, marker: SharedRoomMarker.social)
         #else
@@ -1111,8 +1168,19 @@ struct RootView: View {
         let model = SocialModel(server: server, privateRooms: rooms, profiles: AccountSetup.profiles, remembered: .standard)
         model.taskMaker = registry?.taskMaker
         model.receiver = registry?.receiver(for: .social)
+        model.onOpenInReader = { show($0) }
         model.contactMaker = registry?.contactMaker
         model.backgroundStore = account?.backgroundStore
+        model.onListenToArticle = { post in
+            guard let reader, let track = ListenTrack(id: post.id, title: post.headline, text: post.body) else { return }
+            reader.listen.play(track)
+        }
+        model.onWriteArticle = {
+            Task {
+                guard let reader, await reader.openNewArticle() else { return }
+                bringUp(.reader)
+            }
+        }
         model.onMessage = { name in
             Task {
                 guard let chat = await messages.startChat(with: name) else { return }

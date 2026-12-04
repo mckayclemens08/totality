@@ -254,7 +254,8 @@ struct EventLine: View {
             Text(event.title)
                 .font(Typeface.caption)
                 .foregroundStyle(theme.textSecondary.color)
-                .lineLimit(1)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
         }
         .padding(.vertical, Space.s1 / 2)
         .accessibilityElement(children: .combine)

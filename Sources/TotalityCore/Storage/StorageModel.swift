@@ -102,13 +102,13 @@ public final class StorageModel {
         /// The Totality mailbox. Nil when this build has no mail.
         public var mailbox: (@Sendable () async throws -> StorageQuota)?
         /// Each module's share, from sizes this device already knows.
-        public var parts: @MainActor @Sendable () async -> [StoragePart]
+        public var parts: @MainActor @Sendable (String) async -> [StoragePart]
 
         public init(
             account: @escaping @Sendable () async -> String?,
             sealed: @escaping @Sendable () async throws -> StorageQuota,
             mailbox: (@Sendable () async throws -> StorageQuota)?,
-            parts: @escaping @MainActor @Sendable () async -> [StoragePart]
+            parts: @escaping @MainActor @Sendable (String) async -> [StoragePart]
         ) {
             self.account = account
             self.sealed = sealed
@@ -186,21 +186,21 @@ public final class StorageModel {
             mailbox = sources.mailbox == nil ? nil : remembered("mailbox").map { .lastKnown($0.quota, at: $0.at) } ?? .loading
             parts = []
         }
-        guard current != nil else { return }
+        guard let current else { return }
         async let sealedRead = Self.attempt(sources.sealed)
         let readMailbox = sources.mailbox
         async let mailboxRead: Result<StorageQuota, Error>? = {
             guard let readMailbox else { return nil }
             return await Self.attempt(readMailbox)
         }()
+        let found = await sources.parts(current)
+        // Publish on-device bytes as soon as they are available, even if quota requests are slow.
+        guard await sources.account() == current, current == account else { return }
+        parts = found.filter { $0.bytes > 0 }
         let (sealedResult, mailboxResult) = await (sealedRead, mailboxRead)
-        let found = await sources.parts()
-        // The account may have changed while this was out.
         guard await sources.account() == current, current == account else { return }
         sealed = settle(sealedResult, name: "sealed", was: sealed)
         if let mailboxResult { mailbox = settle(mailboxResult, name: "mailbox", was: mailbox ?? .loading) }
-        // The breakdown is of the bar above it, so it waits until that bar has a number.
-        parts = sealed.quota == nil ? [] : found.filter { $0.bytes > 0 }
     }
 
     private nonisolated static func attempt(_ read: @Sendable () async throws -> StorageQuota) async -> Result<StorageQuota, Error> {

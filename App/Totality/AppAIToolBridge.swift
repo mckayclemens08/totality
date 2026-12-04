@@ -47,6 +47,18 @@ final class AppAIToolBridge: AISourceBridge {
         self.music = music
     }
 
+    func fetchItem(for module: ModuleID, id: String) async throws -> AIContextItem? {
+        guard module == .reader else {
+            return try await fetchItems(for: module, limit: 25).first { $0.id == id && $0.module == module }
+        }
+        guard let uuid = UUID(uuidString: id), let item = reader.items.first(where: { $0.id == uuid }) else { return nil }
+        let text = try await reader.askExcerpt(of: item)
+        return AIContextItem(
+            id: id, module: module, title: item.displayTitle, detail: item.typeName,
+            body: text, date: item.updatedAt
+        )
+    }
+
     func fetchItems(for module: ModuleID, limit: Int) async throws -> [AIContextItem] {
         switch module {
         case .calendar:

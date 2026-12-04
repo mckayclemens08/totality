@@ -287,3 +287,13 @@ button.link-btn { align-self: flex-start; }
 .weather-chance { color: var(--accent); font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .weather-range { text-align: right; font-variant-numeric: tabular-nums; }
 .sub.small { font-size: 12px; margin-top: 14px; }
+
+.public-article { max-width: 45rem; margin: 0 auto; padding: clamp(1rem, 5vw, 3rem); }
+.public-article header { margin-block: 2.5rem 2rem; }
+.public-article h1 { font-size: clamp(2.1rem, 6vw, 4rem); line-height: 1.13; }
+.public-article-subtitle { font-size: 1.25rem; }
+.public-article-byline, .public-article footer { font-size: .9rem; }
+.public-article article { font: 1.125rem/1.7 Georgia, serif; overflow-wrap: anywhere; }
+.public-article blockquote { border-inline-start: .2rem solid currentColor; padding-inline-start: 1rem; margin-inline: 0; }
+.public-article-bullet { padding-inline-start: 1rem; }
+.public-article footer { margin-block-start: 2rem; }

@@ -1,3 +1,4 @@
+#if os(macOS)
 import CoreGraphics
 import CoreText
 import Darwin
@@ -121,3 +122,4 @@ struct LargePDFMemoryCheck {
         return (usage.ri_phys_footprint, usage.ri_lifetime_max_phys_footprint)
     }
 }
+#endif

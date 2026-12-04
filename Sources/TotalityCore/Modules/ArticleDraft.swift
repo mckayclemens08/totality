@@ -1,0 +1,80 @@
+import Foundation
+
+public struct ArticleDraft: Codable, Sendable, Equatable, Hashable {
+    public var subtitle = ""
+    public var tags = ""
+    public var cover: Data?
+    public var publicationID: UUID?
+    public var audience: ArticleAudience?
+
+    public init() {}
+
+    public var normalizedTags: [String]? {
+        let words = tags.lowercased().split { $0.isWhitespace || $0 == "," }
+        var unique: [String] = []
+        for word in words {
+            let tag = String(word.hasPrefix("#") ? word.dropFirst() : word[...])
+            guard tag.wholeMatch(of: /[a-z0-9_]{1,30}/) != nil else { return nil }
+            if !unique.contains(tag) { unique.append(tag) }
+        }
+        return unique.count <= 10 ? unique : nil
+    }
+}
+
+public enum ArticleAudience: String, Codable, Sendable, CaseIterable, Identifiable {
+    case everyone = "public"
+    case friends
+    case closeFriends = "close_friends"
+
+    public var id: Self { self }
+
+    public var name: String {
+        switch self {
+        case .everyone: "Public"
+        case .friends: "Friends"
+        case .closeFriends: "Close friends"
+        }
+    }
+
+    public var disclosure: String {
+        switch self {
+        case .everyone: "Anyone on Totality and on the web can read this. The published copy is unencrypted."
+        case .friends: "People you follow who follow you back. End-to-end encrypted."
+        case .closeFriends: "People on your Close friends list. End-to-end encrypted."
+        }
+    }
+}
+
+public struct ArticleSubmission: Sendable {
+    public let title: String
+    public let markdown: String
+    public let draft: ArticleDraft
+    public let audience: ArticleAudience
+
+    public init(title: String, markdown: String, draft: ArticleDraft, audience: ArticleAudience) {
+        self.title = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.markdown = markdown.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.draft = draft
+        self.audience = audience
+    }
+
+    public var problem: String? {
+        if title.isEmpty || title.count > 150 { return "Use a title of 1 to 150 characters." }
+        if draft.subtitle.count > 280 { return "Use a subtitle of at most 280 characters." }
+        if markdown.isEmpty { return "Write something before publishing." }
+        if markdown.utf8.count > 160_000 || markdown.split(whereSeparator: \.isWhitespace).count > 20_000 {
+            return "Articles can contain up to 20,000 words and 160 KB of Markdown."
+        }
+        if draft.normalizedTags == nil { return "Use up to 10 tags with letters, digits or underscores." }
+        return nil
+    }
+}
+
+public struct ArticleInboxItem: Decodable, Identifiable, Sendable {
+    public let id: UUID
+    public let handle: String
+    public let title: String
+    public let subtitle: String
+    public let excerpt: String
+    public let publishedAt: String
+}

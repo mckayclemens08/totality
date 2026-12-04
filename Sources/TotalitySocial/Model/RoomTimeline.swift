@@ -8,6 +8,7 @@ public enum RoomMessage: Equatable, Sendable {
     /// server can't tell a Friends room from a Close-friends one.
     case timeline(Audience)
     case post(id: UUID, title: String?, body: String, tags: [String], date: Date, media: [PostMedia] = [])
+    case article(id: UUID, title: String, subtitle: String, body: String, tags: [String], media: [PostMedia])
     /// A Friends or Close-friends story. Its file, if any, is sealed and on the story shelf, which deletes it
     /// after a day; every device stops showing the story after 24 hours. `.delete` takes one down early.
     case story(id: UUID, kind: SocialStory.Kind, text: String, background: StoryBackground?, media: [PostMedia])
@@ -25,6 +26,7 @@ public enum RoomMessage: Equatable, Sendable {
         var post: UUID?
         var parent: UUID?
         var title: String?
+        var subtitle: String?
         var body: String?
         var tags: [String]?
         var date: Double?
@@ -35,12 +37,18 @@ public enum RoomMessage: Equatable, Sendable {
         var media: [PostMedia]?
     }
 
-    public var encoded: String {
+    public var encoded: String { encoded(for: nil) }
+
+    /// A friend who joins later may be able to read new posts but not the original audience marker.
+    /// Owner writes repeat the audience inside their encrypted payload without a separate send.
+    func encoded(for audience: Audience?) -> String {
         var w: Wire
         switch self {
         case .timeline(let audience): w = Wire(type: "timeline", audience: audience.rawValue)
         case .post(let id, let title, let body, let tags, let date, let media):
             w = Wire(type: "post", id: id, title: title, body: body, tags: tags, date: date.timeIntervalSince1970, media: media.isEmpty ? nil : media)
+        case .article(let id, let title, let subtitle, let body, let tags, let media):
+            w = Wire(type: "article", id: id, title: title, subtitle: subtitle, body: body, tags: tags, media: media)
         case .story(let id, let kind, let text, let background, let media):
             w = Wire(type: "story", id: id, body: text, kind: kind.rawValue, background: background?.rawValue, media: media.isEmpty ? nil : media)
         case .delete(let post): w = Wire(type: "delete", post: post)
@@ -48,9 +56,20 @@ public enum RoomMessage: Equatable, Sendable {
         case .comment(let id, let post, let parent, let body): w = Wire(type: "comment", id: id, post: post, parent: parent, body: body)
         case .uncomment(let id): w = Wire(type: "uncomment", id: id)
         }
+        if let audience, audience.isEncrypted { w.audience = audience.rawValue }
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys
         return String(decoding: (try? encoder.encode(w)) ?? Data(), as: UTF8.self)
+    }
+
+    static func audienceClaim(in text: String) -> Audience? {
+        guard text.utf8.count <= 64_000, let w = try? JSONDecoder().decode(Wire.self, from: Data(text.utf8)),
+              let audience = w.audience.flatMap(Audience.init(rawValue:)), audience.isEncrypted,
+              let message = RoomMessage(text) else { return nil }
+        switch message {
+        case .timeline, .post, .article, .story, .delete: return audience
+        default: return nil
+        }
     }
 
     /// Nil for anything this version doesn't understand or that breaks the limits, so a hostile member
@@ -69,6 +88,15 @@ public enum RoomMessage: Equatable, Sendable {
             let tags = (w.tags ?? []).filter { $0.range(of: "^[a-z0-9_]{1,30}$", options: .regularExpression) != nil }
             self = .post(id: id, title: (w.title?.isEmpty ?? true) ? nil : w.title, body: body, tags: Array(tags.prefix(PostTags.limit)),
                          date: Date(timeIntervalSince1970: date), media: media)
+        case "article":
+            guard let id = w.id, let title = w.title, let body = w.body, let subtitle = w.subtitle,
+                  !title.isEmpty, title.count <= 150, subtitle.count <= 280,
+                  !body.isEmpty, body.utf8.count <= 32_000 else { return nil }
+            let media = w.media ?? []
+            guard media.count <= 1, media.allSatisfy({ $0.kind == .photo }),
+                  MediaLimits.problem(media, encrypted: true) == nil else { return nil }
+            let tags = (w.tags ?? []).filter { $0.wholeMatch(of: /[a-z0-9_]{1,30}/) != nil }
+            self = .article(id: id, title: title, subtitle: subtitle, body: body, tags: Array(tags.prefix(10)), media: media)
         case "story":
             let media = w.media ?? []
             guard let id = w.id, let kind = w.kind.flatMap(SocialStory.Kind.init(rawValue:)) else { return nil }
@@ -117,7 +145,7 @@ public struct RoomTimeline: Equatable, Sendable {
         var storyOrder: [UUID] = []
         var levels: [String: Int] = [:]
         var owner: String?
-        var audience: Audience?
+        let audience = authenticatedAudience(in: history)
         var posts: [UUID: SocialPost] = [:]
         var order: [UUID] = []
         var deleted: Set<UUID> = []
@@ -138,15 +166,31 @@ public struct RoomTimeline: Equatable, Sendable {
                 guard let message = RoomMessage(body) else { continue }
                 let isOwner = (levels[sender] ?? 0) >= SharedRole.owner.rawValue && (owner == nil || owner == sender)
                 switch message {
-                case .timeline(let a):
-                    guard isOwner, audience == nil else { continue }
-                    owner = sender
-                    audience = a
+                case .timeline:
+                    continue
                 case .post(let id, let title, let body, let tags, _, let media):
                     guard isOwner, let audience, posts[id] == nil, !deleted.contains(id) else { continue }
                     // The server's time, not the one written in the post, so an author can't backdate.
                     posts[id] = SocialPost(id: id, author: sender, audience: audience, title: title, body: body, tags: tags, date: date, room: room, media: media)
                     order.append(id)
+                case .article(let id, let title, let subtitle, let body, let tags, let media):
+                    guard isOwner, let audience, !deleted.contains(id), stories[id] == nil else { continue }
+                    if var post = posts[id] {
+                        guard post.isArticle else { continue }
+                        post.title = title
+                        post.articleSubtitle = subtitle
+                        post.body = body
+                        post.tags = tags
+                        post.media = media
+                        post.edited = true
+                        posts[id] = post
+                    } else {
+                        var post = SocialPost(id: id, author: sender, audience: audience, title: title, body: body,
+                                              tags: tags, date: date, room: room, media: media)
+                        post.articleSubtitle = subtitle
+                        posts[id] = post
+                        order.append(id)
+                    }
                 case .story(let id, let kind, let text, let background, let media):
                     guard isOwner, let audience, stories[id] == nil, posts[id] == nil, !deleted.contains(id) else { continue }
                     // The server's time, so a story can't be made to last longer than its day.
@@ -192,6 +236,25 @@ public struct RoomTimeline: Equatable, Sendable {
         var timeline = RoomTimeline(room: room, owner: owner, audience: audience, posts: built, comments: byPost, unreadable: unreadable)
         timeline.stories = storyOrder.compactMap { stories[$0] }.filter { $0.isLive(at: now) }.sorted { $0.date < $1.date }
         return timeline
+    }
+
+    private static func authenticatedAudience(in history: SharedRoomHistory) -> Audience? {
+        guard history.isEncrypted else { return nil }
+        var levels: [String: Int] = [:]
+        var owner: String?
+        for event in history.events {
+            switch event {
+            case .roles(let new):
+                levels = new
+                if owner == nil { owner = new.first { $0.value >= SharedRole.owner.rawValue }?.key }
+            case .post(_, let sender, _, let body):
+                guard sender == owner, (levels[sender] ?? 0) >= SharedRole.owner.rawValue else { continue }
+                if let audience = RoomMessage.audienceClaim(in: body) { return audience }
+            case .unreadable:
+                continue
+            }
+        }
+        return nil
     }
 
     /// Comments oldest first, each reply straight after the comment it answers.
@@ -290,29 +353,63 @@ public final class PrivatePosts {
     }
 
     public func publish(_ audience: Audience, title: String?, body: String, tags: [String], media: [PostMedia] = [], date: Date = Date()) async throws -> UUID {
+        try await publishWithRoom(audience, title: title, body: body, tags: tags, media: media, date: date).id
+    }
+
+    func publishWithRoom(_ audience: Audience, title: String?, body: String, tags: [String], media: [PostMedia],
+                         date: Date, submissionID: UUID? = nil) async throws -> (id: UUID, room: String) {
         let room = try await ownRoom(audience)
-        let id = UUID()
-        try await rooms.post(RoomMessage.post(id: id, title: title, body: body, tags: tags, date: date, media: media).encoded, to: room)
-        return id
+        let id = submissionID ?? UUID()
+        let message = RoomMessage.post(id: id, title: title, body: body, tags: tags, date: date, media: media).encoded(for: audience)
+        do {
+            try await rooms.post(message, to: room)
+        } catch SharedRoomError.deliveryUnknown {
+            guard !Task.isCancelled, let me = timelines[room]?.owner,
+                  let history = try? await rooms.history(of: room), history.isEncrypted
+            else { throw SharedRoomError.deliveryUnknown }
+            let confirmed = history.events.contains {
+                guard case .post(let eventID, let sender, _, let body) = $0 else { return false }
+                // Matrix event IDs begin with $, unlike a local echo’s transaction ID.
+                guard eventID.hasPrefix("$"), sender == me,
+                      case .post(let postedID, _, _, _, _, _) = RoomMessage(body) else { return false }
+                return postedID == id
+            }
+            guard confirmed else { throw SharedRoomError.deliveryUnknown }
+        }
+        return (id, room)
     }
 
     /// A story into your room for the audience. Its file is already sealed, with its key in `media`.
+    func publishArticle(_ audience: Audience, title: String, subtitle: String, body: String,
+                        tags: [String], media: [PostMedia], replacing: UUID?) async throws -> UUID {
+        let room = try await ownRoom(audience)
+        let id = replacing ?? UUID()
+        let message = RoomMessage.article(id: id, title: title, subtitle: subtitle, body: body, tags: tags, media: media)
+        try await rooms.post(message.encoded(for: audience), to: room)
+        return id
+    }
+
+    func unpublishArticle(_ id: UUID, audience: Audience) async throws {
+        let room = try await ownRoom(audience)
+        try await rooms.post(RoomMessage.delete(post: id).encoded(for: audience), to: room)
+    }
+
     public func publishStory(_ audience: Audience, kind: SocialStory.Kind, text: String, background: StoryBackground?,
                              media: [PostMedia]) async throws -> UUID {
         let room = try await ownRoom(audience)
         let id = UUID()
-        try await rooms.post(RoomMessage.story(id: id, kind: kind, text: text, background: background, media: media).encoded, to: room)
+        try await rooms.post(RoomMessage.story(id: id, kind: kind, text: text, background: background, media: media).encoded(for: audience), to: room)
         return id
     }
 
     public func deleteStory(_ story: SocialStory) async throws {
         guard let room = story.room else { return }
-        try await rooms.post(RoomMessage.delete(post: story.id).encoded, to: room)
+        try await rooms.post(RoomMessage.delete(post: story.id).encoded(for: story.audience), to: room)
     }
 
     public func delete(_ post: SocialPost) async throws {
         guard let room = post.room else { return }
-        try await rooms.post(RoomMessage.delete(post: post.id).encoded, to: room)
+        try await rooms.post(RoomMessage.delete(post: post.id).encoded(for: post.audience), to: room)
     }
 
     public func setLiked(_ liked: Bool, _ post: SocialPost) async throws {

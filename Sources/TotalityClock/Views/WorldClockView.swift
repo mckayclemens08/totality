@@ -75,12 +75,20 @@ private struct CityRow: View {
             }
             Spacer(minLength: 0)
             HStack(alignment: .firstTextBaseline, spacing: Space.s1) {
-                Text(parts.time).font(.system(size: Space.s6, weight: .semibold)).monospacedDigit()
+                Text(parts.time).font(.system(.title, weight: .medium)).monospacedDigit()
                 Text(parts.suffix).font(Typeface.callout)
             }
             .foregroundStyle(theme.textPrimary.color)
         }
-        .itemCard()
+        .padding(.horizontal, Space.s2)
+        .padding(.vertical, Space.s3)
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(theme.textPrimary.color.opacity(0.08))
+                .frame(height: Space.hairline)
+                .accessibilityHidden(true)
+                .allowsHitTesting(false)
+        }
         .accessibilityElement(children: .combine)
     }
 }

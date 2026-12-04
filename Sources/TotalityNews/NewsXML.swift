@@ -26,7 +26,9 @@ final class NewsXML: NSObject, XMLParserDelegate {
     func parser(_ parser: XMLParser, didStartElement name: String, namespaceURI: String?,
                 qualifiedName: String?, attributes: [String: String]) {
         guard path.count < 64 else { parser.abortParsing(); return }
-        path.append(name)
+        let isCAPSeverity = source.url.host?.lowercased() == "api.weather.gov"
+            && name == "severity" && namespaceURI == "urn:oasis:names:tc:emergency:cap:1.2"
+        path.append(isCAPSeverity ? "capSeverity" : name)
         if path.count == 1 { isFeed = ["rss", "feed", "RDF"].contains(name) }
         if entryDepth == nil, (name == "item" || name == "entry"), path.count <= 3 {
             fields = [:]
@@ -77,7 +79,7 @@ final class NewsXML: NSObject, XMLParserDelegate {
     private func append(_ string: String) {
         guard let depth = entryDepth, path.count > depth else { return }
         let name = path[depth]
-        guard ["link", "title", "summary", "description", "encoded", "content", "pubDate", "published", "updated", "date"].contains(name),
+        guard ["link", "title", "summary", "description", "encoded", "content", "pubDate", "published", "updated", "date", "capSeverity"].contains(name),
               fields[name, default: ""].count < 16_000 else { return }
         fields[name, default: ""].append(contentsOf: string.prefix(8_000))
     }
@@ -95,7 +97,9 @@ final class NewsXML: NSObject, XMLParserDelegate {
         let rawDate = fields["published"] ?? fields["pubDate"] ?? fields["updated"] ?? fields["date"]
         let resolvedImage = imageURL
             ?? Self.firstHTMLImage(in: fields["encoded"] ?? fields["content"] ?? fields["description"] ?? fields["summary"] ?? "", base: url)
-        entries.append(NewsArticle(title: title, summary: summary, source: source.name, url: url, date: rawDate.flatMap(Self.date), feedURL: source.url, imageURL: resolvedImage))
+        let rawSeverity = fields["capSeverity"]?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let weatherSeverity = rawSeverity.flatMap { ["Extreme", "Severe", "Moderate", "Minor"].contains($0) ? $0 : nil }
+        entries.append(NewsArticle(title: title, summary: summary, source: source.name, url: url, date: rawDate.flatMap(Self.date), feedURL: source.url, imageURL: resolvedImage, weatherSeverity: weatherSeverity))
     }
 
     private static func firstHTMLImage(in html: String, base: URL) -> URL? {

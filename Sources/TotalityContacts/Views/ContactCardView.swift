@@ -9,6 +9,7 @@ struct ContactCardView: View {
     @Bindable var model: ContactsModel
     let id: UUID
     let onClose: () -> Void
+    @ScaledMetric(relativeTo: .caption) private var actionWidth = 72.0
     @State private var editing = false
     @State private var sharing = false
     @State private var addingTask = false
@@ -93,7 +94,7 @@ struct ContactCardView: View {
             if card.username == nil {
                 Button("Link to @username", systemImage: "link") { linking = true }
             } else {
-                Button("Unlink @\(card.username ?? "")", systemImage: "link.badge.plus") { Task { await model.unlink(card) } }
+                Button("Unlink profile", systemImage: "link.badge.plus") { Task { await model.unlink(card) } }
             }
             Button("Merge with…", systemImage: "arrow.triangle.merge") { merging = true }
             Button("Delete", systemImage: "trash", role: .destructive) { confirmDelete = true }
@@ -174,9 +175,8 @@ struct ContactCardView: View {
         let mails = Self.mailAddresses(card)
         let phone = card.phoneNumbers.first
         let handle = card.username
-        let count = [handle != nil, !mails.isEmpty, phone != nil, phone != nil, handle != nil].filter { $0 }.count
-        if count > 0 {
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: Space.s2), count: count), spacing: Space.s3) {
+        if handle != nil || !mails.isEmpty || phone != nil {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: actionWidth), spacing: Space.s2)], spacing: Space.s3) {
                 if let handle {
                     ActionTile("Message", systemImage: "message", isEnabled: model.onMessage != nil) { model.onMessage?(handle) }
                 }

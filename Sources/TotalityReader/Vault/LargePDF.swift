@@ -85,9 +85,16 @@ final class LargePDF: @unchecked Sendable {
     /// by proximity to the viewport center, and falling back to nearest-to-center if only gaps show.
     static func visiblePage(
         frames: [(index: Int, minY: CGFloat, maxY: CGFloat)],
-        viewportHeight: CGFloat
+        viewportHeight: CGFloat,
+        lastPage: Int? = nil
     ) -> Int? {
         guard viewportHeight > 0, !frames.isEmpty else { return nil }
+        // At the end, a short final page can be fully visible while the preceding page still fills more of the screen.
+        if let lastPage, frames.contains(where: { frame in
+            frame.index == lastPage && frame.minY >= 0 && frame.maxY <= viewportHeight && frame.maxY > frame.minY
+        }) {
+            return lastPage
+        }
         let center = viewportHeight / 2
         var bestIndex: Int?
         var bestOverlap: CGFloat = -1
@@ -95,6 +102,7 @@ final class LargePDF: @unchecked Sendable {
 
         for frame in frames {
             let overlap = max(0, min(frame.maxY, viewportHeight) - max(frame.minY, 0))
+            guard overlap > 0 else { continue }
             let mid = (frame.minY + frame.maxY) / 2
             let centerDistance = abs(mid - center)
             if overlap > bestOverlap
