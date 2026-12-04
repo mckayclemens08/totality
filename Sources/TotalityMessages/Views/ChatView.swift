@@ -16,13 +16,26 @@ struct ChatScreen: View {
         Group {
             if let chat {
                 ChatView(model: chat, messages: messages, onOpenAccount: onOpenAccount) { dismiss() }
-            } else if let problem {
-                MessagesStateView(systemImage: "exclamationmark.bubble", title: "This chat couldn't open", detail: problem)
             } else {
-                MessagesStateView(systemImage: "bubble.left", title: "Opening", detail: "", busy: true)
+                VStack(spacing: Space.s2) {
+                    HeaderButton("Back to Messages", systemImage: "chevron.left") { dismiss() }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, Space.s4)
+                        .padding(.top, Space.s2)
+                    if let problem {
+                        MessagesStateView(systemImage: "exclamationmark.bubble", title: "This chat couldn't open", detail: problem)
+                    } else {
+                        MessagesStateView(systemImage: "bubble.left", title: "Opening chat…", detail: "", busy: true)
+                    }
+                }
             }
         }
         .background(Backdrop())
+        .edgeSwipeBack { dismiss() }
+        .navigationBarBackButtonHidden()
+        #if os(iOS)
+        .toolbar(.hidden, for: .navigationBar)
+        #endif
         .task(id: chatID) {
             do {
                 chat = try await messages.open(chatID)
@@ -39,7 +52,7 @@ struct ChatView: View {
     @Bindable var model: ChatModel
     let messages: MessagesModel
     var onOpenAccount: (() -> Void)? = nil
-    /// Goes back to the list, after leaving the chat or blocking the person in it.
+    /// Goes back to the list from the header, or after leaving or blocking.
     let onGone: () -> Void
     @Environment(\.askTotality) private var askTotality
     @Environment(\.startVoiceCall) private var startVoiceCall
@@ -70,70 +83,103 @@ struct ChatView: View {
     /// Whose profile is open, by Matrix ID.
     @State private var showingPerson: ShownPerson?
 
-    private var conversation: some View {
+    private func transcript(minHeight: CGFloat) -> some View {
         let theme = Theme.current
-        return VStack(spacing: 0) {
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(spacing: Space.s2) {
-                        if let access = model.channelAccess {
-                            ChannelNote(access: access, followers: model.channelFollowers, invited: model.channelInvited)
-                        } else {
-                            EncryptionNote(isGroup: model.isGroup)
-                        }
-                        if !model.extraPeople.isEmpty {
-                            ExtraPeopleNote(people: model.extraPeople, with: model.otherPerson)
-                        }
-                        if model.disappearing != .off {
-                            DisappearingNote(setting: model.disappearing, changedBy: model.disappearingChangedBy)
-                        }
-                        if model.loaded && model.messages.isEmpty {
+        let history = model.messages
+        let calendar = Calendar.current
+        return ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(spacing: Metric.tileBleed) {
+                    if let access = model.channelAccess {
+                        ChannelNote(access: access, followers: model.channelFollowers, invited: model.channelInvited)
+                    } else {
+                        EncryptionNote(isGroup: model.isGroup)
+                    }
+                    if !model.extraPeople.isEmpty {
+                        ExtraPeopleNote(people: model.extraPeople, with: model.otherPerson)
+                    }
+                    if model.disappearing != .off {
+                        DisappearingNote(setting: model.disappearing, changedBy: model.disappearingChangedBy)
+                    }
+                    if history.isEmpty {
+                        if model.loaded {
                             Text(model.channelAccess == nil ? "No messages yet. Say hello." : "No posts yet.")
-                                .font(Typeface.body)
+                                .font(Typeface.tileRow)
                                 .foregroundStyle(theme.textSecondary.color)
-                                .padding(.top, Space.s5)
-                        }
-                        ForEach(Array(model.messages.enumerated()), id: \.element.id) { index, message in
-                            bubble(message, at: index)
-                                .id(message.id)
-                        }
-                        if !model.typing.isEmpty {
-                            Text(model.typing.count == 1 ? "\(model.typing[0]) is typing…" : "Several people are typing…")
+                                .multilineTextAlignment(.center)
+                                .padding(.top, Space.s3)
+                        } else {
+                            ProgressView(model.channelAccess == nil ? "Loading messages…" : "Loading posts…")
                                 .font(Typeface.caption)
                                 .foregroundStyle(theme.textSecondary.color)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .id("typing")
+                                .padding(.top, Space.s3)
                         }
-                        // Seen only while the bottom of the chat is on screen.
-                        Color.clear
-                            .frame(height: 1)
-                            .id(ChatScroll.bottom)
-                            .onAppear { atBottom = true }
-                            .onDisappear { atBottom = false }
                     }
-                    .padding(.horizontal, Space.s4)
-                    .padding(.vertical, Space.s3)
+                    ForEach(Array(history.enumerated()), id: \.element.id) { index, message in
+                        let previous = index > history.startIndex ? history[index - 1] : nil
+                        let next = index + 1 < history.endIndex ? history[index + 1] : nil
+                        VStack(spacing: Metric.tileBleed) {
+                            if ChatTranscript.startsDay(message, after: previous, calendar: calendar) {
+                                dayHeading(message.time, calendar: calendar)
+                            }
+                            bubble(
+                                message,
+                                joinsPrevious: ChatTranscript.sameRun(previous, message, calendar: calendar),
+                                joinsNext: ChatTranscript.sameRun(message, next, calendar: calendar),
+                                showsSeen: message.seen && !history[(index + 1)...].contains { $0.isOwn && $0.seen }
+                            )
+                        }
+                        .id(message.id)
+                    }
+                    if !model.typing.isEmpty {
+                        Text(model.typing.count == 1 ? "\(model.typing[0]) is typing…" : "Several people are typing…")
+                            .font(Typeface.caption)
+                            .foregroundStyle(theme.textSecondary.color)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .id("typing")
+                    }
+                    // Seen only while the bottom of the chat is on screen.
+                    Color.clear
+                        .frame(height: Space.hairline)
+                        .id(ChatScroll.bottom)
+                        .onAppear { atBottom = true }
+                        .onDisappear { atBottom = false }
                 }
-                .defaultScrollAnchor(.bottom)
-                .onChange(of: model.messages.last?.id) {
-                    guard let last = model.messages.last else { return }
-                    if !startedAtBottom {
-                        // The first messages arrive a few at a time: land on the newest without animating,
-                        // and again once the list has laid itself out.
-                        startedAtBottom = true
+                .padding(.horizontal, Space.s4)
+                .padding(.vertical, Space.s3)
+                // Keep short conversations below the header while opening long ones at the newest message.
+                .frame(minHeight: minHeight, alignment: .top)
+            }
+            .defaultScrollAnchor(.bottom)
+            .onChange(of: history.last?.id) {
+                guard let last = history.last else { return }
+                if !startedAtBottom {
+                    // The first messages arrive a few at a time: land on the newest without animating,
+                    // and again once the list has laid itself out.
+                    startedAtBottom = true
+                    proxy.scrollTo(ChatScroll.bottom, anchor: .bottom)
+                    Task {
+                        try? await Task.sleep(for: .milliseconds(150))
                         proxy.scrollTo(ChatScroll.bottom, anchor: .bottom)
-                        Task {
-                            try? await Task.sleep(for: .milliseconds(150))
-                            proxy.scrollTo(ChatScroll.bottom, anchor: .bottom)
-                        }
-                    } else if ChatScroll.follows(atBottom: atBottom, newestIsOwn: last.isOwn) {
-                        withMotion(Motion.snappy) { proxy.scrollTo(ChatScroll.bottom, anchor: .bottom) }
                     }
+                } else if ChatScroll.follows(atBottom: atBottom, newestIsOwn: last.isOwn) {
+                    withMotion(Motion.snappy) { proxy.scrollTo(ChatScroll.bottom, anchor: .bottom) }
                 }
-                .onChange(of: model.typing.isEmpty) {
-                    if atBottom { withMotion(Motion.snappy) { proxy.scrollTo(ChatScroll.bottom, anchor: .bottom) } }
-                }
-                .refreshable { await model.loadEarlier() }
+            }
+            .onChange(of: model.typing.isEmpty) {
+                if atBottom { withMotion(Motion.snappy) { proxy.scrollTo(ChatScroll.bottom, anchor: .bottom) } }
+            }
+            .refreshable { await model.loadEarlier() }
+        }
+    }
+
+    private var conversation: some View {
+        VStack(spacing: 0) {
+            chatHeader
+                .padding(.horizontal, Space.s4)
+                .padding(.top, Space.s2)
+            GeometryReader { viewport in
+                transcript(minHeight: viewport.size.height)
             }
             if let notice = model.notice {
                 Banner(text: notice).padding(.horizontal, Space.s4)
@@ -147,13 +193,7 @@ struct ChatView: View {
                 composer
             }
         }
-        .background { Backdrop().ignoresSafeArea() }
         .navigationTitle(chatTitle)
-        #if os(iOS)
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(.ultraThinMaterial, for: .navigationBar)
-        .toolbarBackground(.visible, for: .navigationBar)
-        #endif
         .task {
             // Reply on the home square opens the chat ready to write.
             if messages.requestedWriting == model.chatID {
@@ -204,7 +244,6 @@ struct ChatView: View {
             VideoViewer(message: message, model: model) { playing = nil }
         }
         .addToTasksSheet($taskDraft, maker: messages.taskMaker) { made in model.notice = made.line }
-        .toolbar { chatMenu }
         .sheet(isPresented: $invitingToChannel) {
             InviteToChannelView(model: messages, chat: model.chatID, members: model.channelMembers, invited: model.channelInvited) { invitingToChannel = false }
         }
@@ -288,17 +327,30 @@ struct ChatView: View {
         }
     }
 
-    private func bubble(_ message: ChatMessage, at index: Int) -> some View {
+    private func dayHeading(_ date: Date, calendar: Calendar) -> some View {
+        let time = date.formatted(date: .omitted, time: .shortened)
+        let heading = calendar.isDateInToday(date) ? "Today \(time)" : date.formatted(date: .abbreviated, time: .shortened)
+        return Text(heading)
+            .font(Typeface.tileDetail)
+            .foregroundStyle(Theme.current.textSecondary.color)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, Space.s1)
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    private func bubble(_ message: ChatMessage, joinsPrevious: Bool, joinsNext: Bool, showsSeen: Bool) -> some View {
         let people = messages.people
         let opensSender = model.isGroup && MessagesPeople.handle(of: message.sender) != nil
         return Bubble(
             message: message,
             model: model,
-            showsSender: !message.isOwn && (index == 0 || model.messages[index - 1].sender != message.sender),
+            showsSender: !message.isOwn && !joinsPrevious && (model.isGroup || message.sender != model.otherPerson),
             senderName: people.name(ofMatrixID: message.sender),
             senderPhoto: model.isGroup ? people.profile(ofMatrixID: message.sender)?.photo : nil,
             onOpenSender: opensSender ? { showingPerson = ShownPerson(id: message.sender) } : nil,
-            showsSeen: message.seen && model.messages[(index + 1)...].allSatisfy { !$0.isOwn || !$0.seen },
+            showsSeen: showsSeen,
+            joinsPrevious: joinsPrevious,
+            joinsNext: joinsNext,
             onRetry: { Task { await model.retry(message) } },
             onOpenPhoto: {
                 if message.viewOnce { viewingOnce = message } else if message.isVideo { playing = message } else { viewing = message }
@@ -371,78 +423,81 @@ struct ChatView: View {
         }
     }
 
-    @ToolbarContentBuilder private var chatMenu: some ToolbarContent {
-        if let startVoiceCall, !model.isGroup, model.otherPerson != nil, model.extraPeople.isEmpty {
-            ToolbarItem(placement: .primaryAction) {
-                ToolbarIcon("Voice call", systemImage: "phone") { startVoiceCall(model.chatID) }
+    private var chatHeader: some View {
+        HStack(spacing: Space.s2) {
+            HeaderButton("Back to Messages", systemImage: "chevron.left", action: onGone)
+            chatIdentity
+                .frame(maxWidth: .infinity)
+            if let startVoiceCall, !model.isGroup, model.otherPerson != nil, model.extraPeople.isEmpty {
+                HeaderButton("Voice call", systemImage: "phone") { startVoiceCall(model.chatID) }
             }
-        }
-        if let access = model.channelAccess, access.canInvite {
-            ToolbarItem(placement: .primaryAction) {
-                ToolbarIcon("Invite followers", systemImage: "person.badge.plus") { invitingToChannel = true }
+            if let access = model.channelAccess, access.canInvite {
+                HeaderButton("Invite followers", systemImage: "person.badge.plus") { invitingToChannel = true }
             }
+            chatMenu
         }
+    }
+
+    @ViewBuilder private var chatIdentity: some View {
+        let theme = Theme.current
         if !model.isGroup, let person = model.otherPerson, MessagesPeople.handle(of: person) != nil {
-            ToolbarItem(placement: .principal) {
-                Button { showingPerson = ShownPerson(id: person) } label: {
-                    HStack(spacing: Space.s2) {
-                        PersonFace(photo: messages.people.profile(ofMatrixID: person)?.photo, name: chatTitle, diameter: Space.s6)
-                        Text(chatTitle)
-                            .font(Typeface.headline)
-                            .foregroundStyle(Theme.current.textPrimary.color)
-                            .lineLimit(1)
-                    }
+            Button { showingPerson = ShownPerson(id: person) } label: {
+                HStack(spacing: Metric.tileItemGap) {
+                    PersonFace(photo: messages.people.profile(ofMatrixID: person)?.photo, name: chatTitle, diameter: Space.s6)
+                    chatName
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("\(chatTitle), view profile")
             }
+            .buttonStyle(SoftPress())
+            .accessibilityLabel("\(chatTitle), view profile")
+        } else if model.isGroup {
+            Button { showingInfo = true } label: {
+                HStack(spacing: Space.s2) {
+                    if model.channelAccess != nil {
+                        Image(systemName: "megaphone.fill").foregroundStyle(theme.accent.color)
+                    }
+                    chatName
+                    Image(systemName: "chevron.right")
+                        .font(Typeface.micro)
+                        .foregroundStyle(theme.textSecondary.color)
+                }
+            }
+            .buttonStyle(SoftPress())
+            .accessibilityLabel("\(chatTitle), \(model.channelAccess != nil ? "channel" : "group") info")
+        } else {
+            chatName
         }
-        if model.isGroup {
-            ToolbarItem(placement: .principal) {
-                Button { showingInfo = true } label: {
-                    HStack(spacing: Space.s2) {
-                        if model.channelAccess != nil {
-                            Image(systemName: "megaphone.fill").foregroundStyle(Theme.current.accent.color)
-                        }
-                        Text(model.title)
-                            .font(Typeface.headline)
-                            .foregroundStyle(Theme.current.textPrimary.color)
-                            .lineLimit(1)
-                        Image(systemName: "chevron.right")
-                            .font(Typeface.micro)
-                            .foregroundStyle(Theme.current.textSecondary.color)
+    }
+
+    private var chatName: some View {
+        Text(chatTitle)
+            .font(Typeface.tileRow.weight(.medium))
+            .foregroundStyle(Theme.current.textPrimary.color)
+            .lineLimit(1)
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    private var chatMenu: some View {
+        HeaderMenu("Chat settings", systemImage: "ellipsis") {
+            Section("Disappearing messages") {
+                disappearingChoices(model.disappearing) { setting in
+                    if setting == .off {
+                        Task { await model.setDisappearing(.off) }
+                    } else if setting != model.disappearing {
+                        pendingSetting = setting
                     }
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("\(model.title), \(model.channelAccess != nil ? "channel" : "group") info")
             }
-        }
-        ToolbarItem(placement: .primaryAction) {
-            Menu {
-                Section("Disappearing messages") {
-                    disappearingChoices(model.disappearing) { setting in
-                        if setting == .off {
-                            Task { await model.setDisappearing(.off) }
-                        } else if setting != model.disappearing {
-                            pendingSetting = setting
-                        }
-                    }
+            if let person = model.otherPerson {
+                Button("Block \(MessagesUsername.display(person))", systemImage: "hand.raised", role: .destructive) {
+                    confirmingBlock = true
                 }
-                if model.otherPerson != nil {
-                    Button("Block \(MessagesUsername.display(model.otherPerson ?? ""))", systemImage: "hand.raised", role: .destructive) {
-                        confirmingBlock = true
-                    }
-                }
-                if model.isGroup {
-                    Button("Name and photo", systemImage: "pencil") { editingGroup = true }
-                }
-                Button(model.isGroup ? "Leave group" : "Leave chat", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) {
-                    confirmingLeave = true
-                }
-            } label: {
-                ToolbarGlyph(systemImage: "ellipsis")
             }
-            .accessibilityLabel("Chat settings")
+            if model.isGroup {
+                Button("Name and photo", systemImage: "pencil") { editingGroup = true }
+            }
+            Button(model.isGroup ? "Leave group" : "Leave chat", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) {
+                confirmingLeave = true
+            }
         }
     }
 
@@ -466,8 +521,7 @@ struct ChatView: View {
     }
 }
 
-/// The bar at the bottom of a chat: one raised capsule holding a single attach button, the message, and
-/// send. The owner chose it on 2026-11-10 over a field with separate outlined camera and photo icons.
+/// The attachment menu, message field and send button at the bottom of a chat.
 struct ChatComposer: View {
     @Binding var draft: String
     var writing: FocusState<Bool>.Binding
@@ -495,12 +549,14 @@ struct ChatComposer: View {
             } label: {
                 ComposerBar<EmptyView, EmptyView>.attachGlyph(busy: busy)
             }
+            .menuIndicator(.hidden)
+            .buttonStyle(.plain)
             .disabled(busy)
             .accessibilityLabel(busy ? "Sending a photo or video" : "Add a photo or video")
         } field: {
-            TextField("Message", text: $draft, axis: .vertical)
+            TextField("Message", text: $draft, prompt: placeholder("Message"), axis: .vertical)
                 .textFieldStyle(.plain)
-                .font(Typeface.body)
+                .font(Typeface.tileRow)
                 .foregroundStyle(theme.textPrimary.color)
                 .lineLimit(1...6)
                 .focused(writing)
@@ -510,8 +566,7 @@ struct ChatComposer: View {
     }
 }
 
-/// The composer's layout on its own: attach, the field, and send in one raised capsule. Kept apart from
-/// the menu and text field so a render can draw it with stand-ins for those system controls.
+/// The composer's three surfaces, with slots for the system attachment menu and text field.
 struct ComposerBar<Attach: View, Field: View>: View {
     let canSend: Bool
     let onSend: () -> Void
@@ -523,22 +578,26 @@ struct ComposerBar<Attach: View, Field: View>: View {
         HStack(alignment: .bottom, spacing: Space.s2) {
             attach
             field
-                .padding(.vertical, Space.s2)
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .raisedField()
             Button(action: onSend) {
                 Image(systemName: "arrow.up")
                     .font(Typeface.callout.weight(.bold))
                     .foregroundStyle(canSend ? theme.accentOn.color : theme.textTertiary.color)
-                    .frame(width: ToolbarGlyph.diameter, height: ToolbarGlyph.diameter)
-                    .background(Circle().fill(canSend ? theme.accent.color : theme.surfaceSunken.color))
+                    .frame(width: Space.s7, height: Space.s7)
+                    .background {
+                        if canSend {
+                            Circle().fill(theme.accent.color)
+                        } else {
+                            Circle().fill(theme.highlight.color)
+                        }
+                    }
                     .contentShape(Circle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(SoftPress())
             .disabled(!canSend)
             .accessibilityLabel("Send")
         }
-        .padding(Space.s1 + Space.s1 / 2)
-        .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.field, style: .continuous))
         .padding(.horizontal, Space.s4)
         .padding(.top, Space.s2)
         .padding(.bottom, Space.s3)
@@ -551,8 +610,8 @@ struct ComposerBar<Attach: View, Field: View>: View {
         return Image(systemName: busy ? "hourglass" : "plus")
             .font(Typeface.callout.weight(.semibold))
             .foregroundStyle(theme.textSecondary.color)
-            .frame(width: ToolbarGlyph.diameter, height: ToolbarGlyph.diameter)
-            .background(Circle().fill(theme.surfaceSunken.color))
+            .frame(width: Space.s7, height: Space.s7)
+            .neumorphic(.raised, in: Circle())
             .contentShape(Circle())
     }
 }
@@ -602,13 +661,25 @@ private struct EncryptionNote: View {
 
     var body: some View {
         let theme = Theme.current
-        let group = isGroup ? " \(GroupLabels.notEncrypted)" : ""
-        Label("Messages are end-to-end encrypted, photos too. The server can see who you talk to and when, but not what you send.\(group)", systemImage: "lock")
-            .font(Typeface.caption)
-            .foregroundStyle(theme.textSecondary.color)
-            .multilineTextAlignment(.center)
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, Space.s3)
+        VStack(spacing: Space.s2) {
+            Label("End-to-end encrypted", systemImage: "lock")
+                .font(Typeface.tileLabel)
+                .tracking(Typeface.tileLabelTracking)
+                .textCase(.uppercase)
+                .foregroundStyle(theme.textPrimary.color)
+                .padding(.horizontal, Metric.tileItemGap)
+                .padding(.vertical, Space.s1)
+                .frame(minHeight: Space.s5)
+                .background(theme.highlight.color, in: Capsule())
+                .accessibilityHint("Messages and photos are encrypted. The server can see who you talk to and when, but not what you send.")
+            if isGroup {
+                Text(GroupLabels.notEncrypted)
+                    .font(Typeface.caption)
+                    .foregroundStyle(theme.textSecondary.color)
+            }
+        }
+        .multilineTextAlignment(.center)
+        .frame(maxWidth: .infinity)
     }
 }
 
@@ -658,7 +729,9 @@ private struct ReplyBar: View {
         HStack(spacing: Space.s3) {
             VStack(alignment: .leading, spacing: Space.s1) {
                 Text(message.isOwn ? "Replying to yourself" : "Replying to \(MessagesUsername.display(message.sender))")
-                    .font(Typeface.micro)
+                    .font(Typeface.tileLabel)
+                    .tracking(Typeface.tileLabelTracking)
+                    .textCase(.uppercase)
                     .foregroundStyle(theme.accent.color)
                 Text(message.body)
                     .font(Typeface.caption)
@@ -688,6 +761,8 @@ struct Bubble: View {
     /// Opens the sender's profile, in groups.
     var onOpenSender: (() -> Void)? = nil
     let showsSeen: Bool
+    var joinsPrevious = false
+    var joinsNext = false
     let onRetry: () -> Void
     let onOpenPhoto: () -> Void
     let onReply: () -> Void
@@ -753,8 +828,20 @@ struct Bubble: View {
             }
             status
         }
+        .padding(message.isOwn ? .leading : .trailing, Space.s8)
         .frame(maxWidth: .infinity, alignment: message.isOwn ? .trailing : .leading)
-        .padding(message.isOwn ? .leading : .trailing, Space.s7)
+    }
+
+    private var textShape: UnevenRoundedRectangle {
+        let top = joinsPrevious ? Radius.sm : Radius.card
+        let bottom = joinsNext ? Radius.sm : Radius.card
+        return UnevenRoundedRectangle(
+            topLeadingRadius: message.isOwn ? Radius.card : top,
+            bottomLeadingRadius: message.isOwn ? Radius.card : bottom,
+            bottomTrailingRadius: message.isOwn ? bottom : Radius.card,
+            topTrailingRadius: message.isOwn ? top : Radius.card,
+            style: .continuous
+        )
     }
 
     @ViewBuilder private var content: some View {
@@ -773,24 +860,24 @@ struct Bubble: View {
                 .foregroundStyle(theme.textSecondary.color)
                 .padding(.horizontal, Space.s3)
                 .padding(.vertical, Space.s2)
-                .neumorphic(.subtle, in: RoundedRectangle(cornerRadius: Radius.md))
+                .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.card))
         case .text where message.decrypted && SharedContentLink.parse(message.body) != nil:
             if let shared = SharedContentLink.parse(message.body) {
                 SharedContentBubble(shared: shared, hooks: model.sharedContent)
             }
         case .text:
-            Text(message.decrypted ? message.body : LockedMessage.placeholder(isOwn: message.isOwn))
-                .font(message.decrypted ? Typeface.body : Typeface.caption)
+            let isAccent = message.isOwn && message.decrypted
+            let text = Text(message.decrypted ? message.body : LockedMessage.placeholder(isOwn: message.isOwn))
+                .font(message.decrypted ? Typeface.tileRow : Typeface.caption)
                 .italic(!message.decrypted)
-                .foregroundStyle(message.decrypted ? theme.textPrimary.color : theme.textSecondary.color)
-                .padding(.horizontal, Space.s3)
+                .foregroundStyle(isAccent ? theme.accentOn.color : message.decrypted ? theme.textPrimary.color : theme.textSecondary.color)
+                .padding(.horizontal, Metric.tileGap)
                 .padding(.vertical, Space.s2)
-                .background {
-                    // Your own messages sit on the pale accent, everyone else's on the surface.
-                    RoundedRectangle(cornerRadius: Radius.md)
-                        .fill(message.isOwn ? theme.highlight.color : theme.surface.color)
-                }
-                .neumorphic(.subtle, in: RoundedRectangle(cornerRadius: Radius.md))
+            if isAccent {
+                text.background(theme.accent.color, in: textShape)
+            } else {
+                text.neumorphic(.raised, in: textShape)
+            }
         }
     }
 

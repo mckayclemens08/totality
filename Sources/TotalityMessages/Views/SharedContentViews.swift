@@ -35,7 +35,7 @@ struct SharedContentBubble: View {
                 )
             }
         }
-        .frame(width: Self.width)
+        .frame(maxWidth: Space.s8 * 4)
         .task(id: "\(shared.ref.id)-\(attempt)") {
             state = nil
             guard let hooks else { state = .unavailable(author: shared.author); return }
@@ -44,14 +44,14 @@ struct SharedContentBubble: View {
         .foregroundStyle(theme.textPrimary.color)
     }
 
-    static let width: CGFloat = 260
-
     private func card(_ content: SharedCardContent) -> some View {
         let theme = Theme.current
         return VStack(alignment: .leading, spacing: Space.s2) {
             Label("Shared post", systemImage: "paperplane")
-                .font(Typeface.micro.weight(.bold))
-                .foregroundStyle(theme.accent.color)
+                .font(Typeface.tileLabel)
+                .tracking(Typeface.tileLabelTracking)
+                .textCase(.uppercase)
+                .foregroundStyle(theme.textSecondary.color)
             HStack(spacing: Space.s2) {
                 PersonFace(photo: nil, name: content.authorName, diameter: Space.s6)
                 VStack(alignment: .leading, spacing: 0) {
