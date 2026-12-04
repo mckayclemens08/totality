@@ -53,7 +53,7 @@ public struct MusicHomeView: View {
         let theme = Theme.current
         NavigationStack {
             VStack(spacing: 0) {
-                header(theme: theme)
+                header
                 tabBar(theme: theme)
 
                 ScrollView {
@@ -122,12 +122,14 @@ public struct MusicHomeView: View {
                 }
             }
             .sheet(item: Bindable(model).spotifyPlayback) { playback in
-                SpotifyPlaybackSheet(playback: playback, providers: model.providers) { playing in
-                    model.spotifyPlaybackChanged(playing, requestID: playback.id)
+                SpotifyPlaybackSheet(playback: playback, providers: model.providers) { playing, position in
+                    model.spotifyPlaybackChanged(playing, position: position, requestID: playback.id)
                 }
             }
             .sheet(item: Bindable(model).activeYouTubeTrack) { track in
-                YouTubeTrackPlayerSheet(track: track) {
+                YouTubeTrackPlayerSheet(track: track) { position, rate in
+                    model.youTubePlaybackSample(position: position, rate: rate, trackID: track.id)
+                } onClose: {
                     model.activeYouTubeTrack = nil
                 }
             }
@@ -166,6 +168,14 @@ public struct MusicHomeView: View {
         }
         .edgeSwipeBack(onClose)
         .task { await model.load() }
+        .task(id: spotifyConnected) {
+            if spotifyConnected {
+                await loadSpotifyPlaylists()
+            } else {
+                spotifyPlaylists = []
+                spotifyPlaylistIssue = nil
+            }
+        }
         .onChange(of: model.requestedItemID) { _, requested in
             guard let requested, let uuid = UUID(uuidString: requested),
                   let track = model.catalog.tracks.first(where: { $0.id == uuid }) else { return }
@@ -182,20 +192,12 @@ public struct MusicHomeView: View {
         return types
     }
 
-    /// The same header as every module: buttons in a row, then the big serif title (glass canvas).
-    private func header(theme: Theme) -> some View {
-        VStack(alignment: .leading, spacing: Space.s3) {
-            HStack(spacing: Space.s3) {
-                if let onClose {
-                    HeaderButton("Home", systemImage: "chevron.left", action: onClose)
-                }
-                Spacer(minLength: 0)
-                AskTotalityButton(context: AIAskContext(id: "music.home", module: .player, title: "Music"))
-                HeaderButton("Add audio files", systemImage: "plus") {
-                    showingImporter = true
-                }
+    private var header: some View {
+        ModuleHeader("Music", onBack: onClose) {
+            AskTotalityButton(context: AIAskContext(id: "music.home", module: .player, title: "Music"))
+            HeaderButton("Add audio files", systemImage: "plus") {
+                showingImporter = true
             }
-            ScreenTitle("Music")
         }
         .padding(.horizontal, Space.s4)
         .padding(.top, Space.s2)
@@ -219,8 +221,25 @@ public struct MusicHomeView: View {
 
     // MARK: Library Tab
 
+    private var spotifyConnected: Bool {
+        model.connections.contains { $0.provider == .spotify && $0.isConnected }
+    }
+
     @ViewBuilder
     private func libraryContent(theme: Theme) -> some View {
+        if model.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+           model.selectedSourceFilter == nil {
+            MusicOverview(
+                model: model,
+                artwork: miniArtwork,
+                spotifyCount: spotifyPlaylists.count,
+                spotifyDetail: spotifyOverviewDetail,
+                openPlayer: { showingNowPlaying = true },
+                openPlaylists: { model.selectTab(.playlists) },
+                openSpotify: { model.selectTab(spotifyConnected ? .playlists : .connections) }
+            )
+        }
+
         TextField("Search songs, artists, or albums", text: Bindable(model).searchQuery)
             .font(Typeface.body)
             .foregroundStyle(theme.textPrimary.color)
@@ -573,7 +592,13 @@ public struct MusicHomeView: View {
                 .buttonStyle(SoftPress())
             }
         }
-        .task { await loadSpotifyPlaylists() }
+    }
+
+    private var spotifyOverviewDetail: String {
+        if !spotifyConnected { return "Connect Spotify" }
+        if loadingSpotifyPlaylists { return "Loading playlists…" }
+        if spotifyPlaylistIssue != nil { return "Couldn’t load playlists" }
+        return spotifyPlaylists.count == 1 ? "linked playlist" : "linked playlists"
     }
 
     private func createSpotifyPlaylist(_ name: String) async {
@@ -1143,29 +1168,31 @@ private struct NowPlayingSheet: View {
                 if let track = model.player.currentTrack {
                     RoundedRectangle(cornerRadius: Radius.lg, style: .continuous)
                         .fill(theme.highlight.color)
-                        .frame(width: 220, height: 220)
+                        .aspectRatio(1, contentMode: .fit)
+                        .frame(maxWidth: Space.s8 * 5)
                         .overlay {
                             if let bytes = model.player.artworkData,
                                let source = CGImageSourceCreateWithData(bytes as CFData, nil),
                                let art = CGImageSourceCreateImageAtIndex(source, 0, nil) {
-                                Image(decorative: art, scale: 1)
-                                    .resizable()
-                                    .scaledToFill()
-                                    .frame(width: 220, height: 220)
-                                    .clipShape(.rect(cornerRadius: Radius.lg))
+                                GeometryReader { proxy in
+                                    Image(decorative: art, scale: 1)
+                                        .resizable()
+                                        .scaledToFill()
+                                        .frame(width: proxy.size.width, height: proxy.size.height)
+                                        .clipShape(.rect(cornerRadius: Radius.lg))
+                                }
                             } else {
                                 Image(systemName: track.source.systemImage)
-                                    .font(.system(size: 64))
+                                    .font(Typeface.heroNumber)
                                     .foregroundStyle(theme.accent.color)
                             }
                         }
                         .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.lg, style: .continuous))
 
-                    VStack(spacing: Space.s1) {
+                    VStack(alignment: .leading, spacing: Space.s1) {
                         Text(track.title)
                             .font(Typeface.title)
                             .foregroundStyle(theme.textPrimary.color)
-                            .multilineTextAlignment(.center)
                         Text(track.subtitle)
                             .font(Typeface.body)
                             .foregroundStyle(theme.textSecondary.color)
@@ -1173,6 +1200,7 @@ private struct NowPlayingSheet: View {
                             .font(Typeface.caption.weight(.medium))
                             .foregroundStyle(theme.success.color)
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
 
                     Slider(
                         value: Binding(
@@ -1184,9 +1212,11 @@ private struct NowPlayingSheet: View {
                     .tint(theme.accent.color)
 
                     HStack {
-                        Text(formatTime(model.player.currentTime))
+                        Text(MusicTrack.playbackTimeText(model.player.currentTime))
                         Spacer()
-                        Text(formatTime(model.player.duration))
+                        let remaining = MusicTrack.playbackTimeText(max(0, model.player.duration - model.player.currentTime))
+                        Text("−\(remaining)")
+                            .accessibilityLabel("\(remaining) remaining")
                     }
                     .font(Typeface.caption)
                     .foregroundStyle(theme.textSecondary.color)
@@ -1205,7 +1235,7 @@ private struct NowPlayingSheet: View {
                             Task { await model.skipPrevious() }
                         } label: {
                             Image(systemName: "backward.fill")
-                                .font(.title2)
+                                .font(Typeface.title)
                                 .foregroundStyle(theme.textPrimary.color)
                         }
                         .buttonStyle(SoftPress())
@@ -1214,9 +1244,9 @@ private struct NowPlayingSheet: View {
                             model.player.togglePause()
                         } label: {
                             Image(systemName: model.player.isPlaying ? "pause.fill" : "play.fill")
-                                .font(.title2)
+                                .font(Typeface.title)
                                 .foregroundStyle(theme.accentOn.color)
-                                .frame(width: 64, height: 64)
+                                .frame(width: Space.s8, height: Space.s8)
                                 .background(theme.accent.color, in: Circle())
                         }
                         .buttonStyle(SoftPress())
@@ -1225,7 +1255,7 @@ private struct NowPlayingSheet: View {
                             Task { await model.skipNext() }
                         } label: {
                             Image(systemName: "forward.fill")
-                                .font(.title2)
+                                .font(Typeface.title)
                                 .foregroundStyle(theme.textPrimary.color)
                         }
                         .buttonStyle(SoftPress())
@@ -1275,12 +1305,6 @@ private struct NowPlayingSheet: View {
                 }
             }
         }
-    }
-
-    private func formatTime(_ seconds: TimeInterval) -> String {
-        guard seconds.isFinite, seconds >= 0 else { return "0:00" }
-        let s = Int(seconds.rounded())
-        return String(format: "%d:%02d", s / 60, s % 60)
     }
 }
 
@@ -1383,13 +1407,14 @@ private struct PlaylistPickerSheet: View {
 /// TOS-compliant embedded YouTube Music player using Google's official iframe embed (`youtube-nocookie.com`).
 private struct YouTubeTrackPlayerSheet: View {
     let track: MusicTrack
+    let onPlaybackSample: (TimeInterval?, Double) -> Void
     let onClose: () -> Void
 
     var body: some View {
         let theme = Theme.current
         NavigationStack {
             VStack(spacing: Space.s3) {
-                YouTubeEmbedWebView(videoID: track.sourceID)
+                YouTubeEmbedWebView(videoID: track.sourceID, onPlaybackSample: onPlaybackSample)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 Text("Streamed via YouTube embedded player under your Google account.")
                     .font(Typeface.caption)
@@ -1408,14 +1433,49 @@ private struct YouTubeTrackPlayerSheet: View {
     }
 }
 
+@MainActor
+private final class YouTubeListeningObserver {
+    var task: Task<Void, Never>?
+
+    func observe(_ view: WKWebView, sample: @escaping (TimeInterval?, Double) -> Void) {
+        task?.cancel()
+        // Read the existing embed's media clock without changing its controls or making a request.
+        let script = """
+            (() => {
+                if (location.origin !== 'https://www.youtube-nocookie.com') return null;
+                const video = document.querySelector('video');
+                if (!video || video.paused || video.ended || video.seeking) return null;
+                return [video.currentTime, video.playbackRate];
+            })()
+            """
+        task = Task { @MainActor [weak view] in
+            while !Task.isCancelled, let view {
+                let result = try? await view.evaluateJavaScript(script, in: nil, contentWorld: .defaultClient)
+                guard !Task.isCancelled else { return }
+                if let media = result as? [Double], media.count == 2, media[0].isFinite, media[0] >= 0 {
+                    sample(media[0], media[1])
+                } else {
+                    sample(nil, 1)
+                }
+                try? await Task.sleep(for: .milliseconds(250))
+            }
+        }
+    }
+}
+
 #if os(iOS)
 private struct YouTubeEmbedWebView: UIViewRepresentable {
     let videoID: String
+    let onPlaybackSample: (TimeInterval?, Double) -> Void
+
+    func makeCoordinator() -> YouTubeListeningObserver { YouTubeListeningObserver() }
 
     func makeUIView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
         config.allowsInlineMediaPlayback = true
-        return WKWebView(frame: .zero, configuration: config)
+        let view = WKWebView(frame: .zero, configuration: config)
+        context.coordinator.observe(view, sample: onPlaybackSample)
+        return view
     }
 
     func updateUIView(_ view: WKWebView, context: Context) {
@@ -1423,19 +1483,32 @@ private struct YouTubeEmbedWebView: UIViewRepresentable {
             if view.url != url { view.load(URLRequest(url: url)) }
         }
     }
+
+    static func dismantleUIView(_ view: WKWebView, coordinator: YouTubeListeningObserver) {
+        coordinator.task?.cancel()
+    }
 }
 #elseif os(macOS)
 private struct YouTubeEmbedWebView: NSViewRepresentable {
     let videoID: String
+    let onPlaybackSample: (TimeInterval?, Double) -> Void
+
+    func makeCoordinator() -> YouTubeListeningObserver { YouTubeListeningObserver() }
 
     func makeNSView(context: Context) -> WKWebView {
-        WKWebView(frame: .zero)
+        let view = WKWebView(frame: .zero)
+        context.coordinator.observe(view, sample: onPlaybackSample)
+        return view
     }
 
     func updateNSView(_ view: WKWebView, context: Context) {
         if let url = URL(string: "https://www.youtube-nocookie.com/embed/\(videoID)") {
             if view.url != url { view.load(URLRequest(url: url)) }
         }
+    }
+
+    static func dismantleNSView(_ view: WKWebView, coordinator: YouTubeListeningObserver) {
+        coordinator.task?.cancel()
     }
 }
 #endif

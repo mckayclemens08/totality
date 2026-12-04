@@ -48,6 +48,9 @@ public final class MusicAudioPlayer {
     @ObservationIgnored private var streamPlayer: AVPlayer?
     @ObservationIgnored private var streamEndObserver: NSObjectProtocol?
     @ObservationIgnored private var progressTask: Task<Void, Never>?
+    @ObservationIgnored private var pendingStreamSeek: UUID?
+    @ObservationIgnored private var listeningSample: ListeningSample?
+    let listeningHistory = DeviceListeningHistory()
     public private(set) var artworkData: Data?
     @ObservationIgnored private var engineConfigured = false
 
@@ -97,6 +100,7 @@ public final class MusicAudioPlayer {
             scheduleLocalSegment(fromFrame: 0, token: token)
             playerNode.play()
             isPlaying = true
+            listeningSample = ListeningSample(position: 0)
             startProgressTicker()
             publishNowPlaying()
         } catch {
@@ -138,6 +142,7 @@ public final class MusicAudioPlayer {
         player.play()
         if speed != 1.0 { player.rate = Float(speed) }
         isPlaying = true
+        listeningSample = ListeningSample(position: 0)
         startProgressTicker()
         publishNowPlaying()
     }
@@ -163,6 +168,7 @@ public final class MusicAudioPlayer {
                 playerNode.play()
                 isPlaying = true
             }
+            checkpointListening()
             startProgressTicker()
             publishNowPlaying()
         }
@@ -170,6 +176,8 @@ public final class MusicAudioPlayer {
 
     public func pause() {
         guard isPlaying else { return }
+        checkpointListening()
+        listeningSample = nil
         if engineConfigured { playerNode.pause() }
         streamPlayer?.pause()
         isPlaying = false
@@ -182,9 +190,19 @@ public final class MusicAudioPlayer {
         let clamped = min(1, max(0, progressRatio))
         guard duration > 0 else { return }
         let targetSeconds = clamped * duration
+        checkpointListening()
+        listeningSample = nil
         if let streamPlayer {
             let cmTime = CMTime(seconds: targetSeconds, preferredTimescale: 600)
-            streamPlayer.seek(to: cmTime)
+            let seek = UUID()
+            pendingStreamSeek = seek
+            streamPlayer.seek(to: cmTime) { [weak self] _ in
+                Task { @MainActor in
+                    guard let self, self.pendingStreamSeek == seek else { return }
+                    self.pendingStreamSeek = nil
+                    self.checkpointListening()
+                }
+            }
             currentTime = targetSeconds
         } else if let file = audioFile {
             let targetFrame = min(file.length, max(0, AVAudioFramePosition(targetSeconds * fileSampleRate)))
@@ -199,11 +217,15 @@ public final class MusicAudioPlayer {
                 playerNode.play()
             }
             currentTime = targetSeconds
+            if isPlaying {
+                listeningSample = ListeningSample(position: Double(targetFrame) / fileSampleRate)
+            }
         }
         publishNowPlaying()
     }
 
     public func setSpeed(_ newSpeed: Double) {
+        checkpointListening()
         speed = newSpeed
         if engineConfigured {
             pitchNode.rate = Float(newSpeed)
@@ -220,6 +242,9 @@ public final class MusicAudioPlayer {
     }
 
     private func stopPlayback(clearTrack: Bool) {
+        checkpointListening()
+        listeningSample = nil
+        pendingStreamSeek = nil
         generationToken = UUID()
         progressTask?.cancel()
         progressTask = nil
@@ -272,12 +297,18 @@ public final class MusicAudioPlayer {
         ) { [weak self] _ in
             Task { @MainActor in
                 guard let self, self.generationToken == token else { return }
-                self.finishCurrentTrack()
+                self.finishCurrentTrack(confirmedPosition: self.duration)
             }
         }
     }
 
-    private func finishCurrentTrack() {
+    private func finishCurrentTrack(confirmedPosition: TimeInterval? = nil) {
+        if let confirmedPosition {
+            recordListening(position: confirmedPosition)
+        } else {
+            checkpointListening()
+        }
+        listeningSample = nil
         isPlaying = false
         currentTime = duration
         progressTask?.cancel()
@@ -297,22 +328,41 @@ public final class MusicAudioPlayer {
     }
 
     private func refreshElapsedTime() {
+        checkpointListening()
         if let streamPlayer {
-            let seconds = streamPlayer.currentTime().seconds
-            if seconds.isFinite && seconds >= 0 { currentTime = seconds }
             if let itemDuration = streamPlayer.currentItem?.duration.seconds, itemDuration.isFinite, itemDuration > 0 {
                 duration = itemDuration
             }
-        } else if audioFile != nil,
-                  let nodeTime = playerNode.lastRenderTime,
-                  let playerTime = playerNode.playerTime(forNodeTime: nodeTime),
-                  fileSampleRate > 0 {
-            let totalFrames = seekFrameOffset + playerTime.sampleTime
-            currentTime = min(duration, max(0, Double(totalFrames) / fileSampleRate))
         }
         if let track = currentTrack {
             transport.updateSummary(summary(for: track, playing: isPlaying))
         }
+    }
+
+    private func checkpointListening() {
+        guard isPlaying, pendingStreamSeek == nil else { return }
+        if let streamPlayer {
+            let position = streamPlayer.currentTime().seconds
+            guard position.isFinite, position >= 0 else { return }
+            currentTime = position
+        } else {
+            guard audioFile != nil, engine.isRunning, playerNode.isPlaying,
+                  let nodeTime = playerNode.lastRenderTime,
+                  let playerTime = playerNode.playerTime(forNodeTime: nodeTime),
+                  fileSampleRate > 0 else { return }
+            let totalFrames = seekFrameOffset + playerTime.sampleTime
+            currentTime = min(duration, max(0, Double(totalFrames) / fileSampleRate))
+        }
+        recordListening(position: currentTime)
+    }
+
+    private func recordListening(position: TimeInterval) {
+        guard isPlaying else { return }
+        let current = ListeningSample(position: position)
+        if let listeningSample {
+            listeningHistory.record(from: listeningSample, to: current, rate: speed)
+        }
+        listeningSample = current
     }
 
     private func summary(for track: MusicTrack, playing: Bool) -> NowPlayingSummary {
