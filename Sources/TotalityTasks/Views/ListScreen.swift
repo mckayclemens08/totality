@@ -16,9 +16,9 @@ struct ListScreen: View {
     let listID: UUID
     let onBack: () -> Void
     let onOpen: (UUID) -> Void
+    @Binding var openTask: UUID?
     /// Shares the list, where shared lists can run (step 6).
     var onShare: ((UUID) -> Void)? = nil
-    @State private var expanded: UUID?
     @State private var scheduling: ScheduleTarget?
     @State private var adding: AddTarget?
     @State private var editingRules = false
@@ -226,7 +226,6 @@ struct ListScreen: View {
         .scrollContentBackground(.hidden)
         .environment(\.defaultMinListRowHeight, 0)
         .motion(Motion.smooth, value: model.tasks.map(\.id))
-        .motion(Motion.smooth, value: expanded)
         .pullsToRefresh(with: model.refresher)
     }
 
@@ -248,7 +247,7 @@ struct ListScreen: View {
                 )
                 .plainRow()
             }
-            TaskRows(model: model, tasks: section.tasks, expanded: $expanded, scheduling: $scheduling, showsList: false)
+            TaskRows(model: model, tasks: section.tasks, openTask: $openTask, scheduling: $scheduling, showsList: false)
         }
     }
 
@@ -272,7 +271,7 @@ struct ListScreen: View {
             }
             if !loose.isEmpty {
                 HeadingRow(title: "Loose tasks", detail: "\(loose.count)").plainRow()
-                TaskRows(model: model, tasks: loose, expanded: $expanded, scheduling: $scheduling, showsList: false)
+                TaskRows(model: model, tasks: loose, openTask: $openTask, scheduling: $scheduling, showsList: false)
             }
         }
     }
@@ -291,7 +290,7 @@ struct ListScreen: View {
             .padding(.vertical, Space.s7)
             .plainRow()
         }
-        TaskRows(model: model, tasks: found, expanded: $expanded, scheduling: $scheduling)
+        TaskRows(model: model, tasks: found, openTask: $openTask, scheduling: $scheduling)
     }
 
     // MARK: - Renaming

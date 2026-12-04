@@ -16,7 +16,7 @@ public struct TasksHomeView: View {
     @State private var sharing: TaskList?
     private let onClose: (() -> Void)?
     @State private var bucket: TaskBucket = .today
-    @State private var expanded: UUID?
+    @State private var openTask: UUID?
     @State private var addingTo: TaskBucket?
     /// Every list at once, with areas, projects and smart lists (step 2).
     @State private var showsLists = false
@@ -37,6 +37,7 @@ public struct TasksHomeView: View {
 
     public var body: some View {
         let theme = Theme.current
+        let undoBottom = openTask == nil ? Space.s5 + Metric.addButton : Space.s2
         VStack(spacing: 0) {
             header
             front
@@ -45,7 +46,7 @@ public struct TasksHomeView: View {
         .edgeSwipeBack(onClose)
         .overlay {
             if let id = openList {
-                ListScreen(model: model, listID: id, onBack: closeList, onOpen: { openList = $0 }, onShare: shared?.isAvailable == true ? { startSharing($0) } : nil)
+                ListScreen(model: model, listID: id, onBack: closeList, onOpen: { openList = $0 }, openTask: $openTask, onShare: shared?.isAvailable == true ? { startSharing($0) } : nil)
                     .id(id)
                     .transition(.move(edge: .trailing))
                     .zIndex(1)
@@ -54,7 +55,7 @@ public struct TasksHomeView: View {
         .motion(Motion.smooth, value: openList)
         .overlay {
             if showsWaiting {
-                WaitingScreen(model: model) { showsWaiting = false }
+                WaitingScreen(model: model, onBack: { showsWaiting = false }, openTask: $openTask)
                     .transition(.move(edge: .trailing))
                     .zIndex(1)
             }
@@ -108,16 +109,28 @@ public struct TasksHomeView: View {
         .sensoryFeedback(.selection, trigger: selection.ticks)
         .environment(\.taskSelection, selection)
         .tint(theme.accent.color)
+        .allowsHitTesting(openTask == nil)
+        .accessibilityHidden(openTask != nil)
+        .overlay {
+            if let openTask {
+                TaskDetailScreen(model: model, taskID: openTask) {
+                    if self.openTask == openTask { self.openTask = nil }
+                }
+                .id(openTask)
+                .transition(.move(edge: .trailing))
+            }
+        }
+        .motion(Motion.smooth, value: openTask)
         .overlay(alignment: .bottom) {
             if let pending = model.pendingDelete {
                 DeleteUndoBar(pending: pending, onUndo: model.undoDelete)
                     .padding(.horizontal, Space.s4)
-                    .padding(.bottom, selection.isOn ? Space.s8 + Space.s6 : Space.s5 + Metric.addButton)
+                    .padding(.bottom, openTask == nil && selection.isOn ? Space.s8 + Space.s6 : undoBottom)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             } else if let last = model.lastCompleted {
                 UndoBar(title: last.title, line: last.line, onUndo: { Task { await model.undoCompletion() } }, onDismiss: model.dismissUndo)
                     .padding(.horizontal, Space.s4)
-                    .padding(.bottom, Space.s5 + Metric.addButton)
+                    .padding(.bottom, undoBottom)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
@@ -170,10 +183,7 @@ public struct TasksHomeView: View {
         }
         .onChange(of: model.requestedTask) { takeRequests() }
         .onChange(of: model.requestedQuickAdd) { takeRequests() }
-        .onChange(of: bucket) {
-            expanded = nil
-            selection.end()
-        }
+        .onChange(of: bucket) { selection.end() }
         .onChange(of: showsLists) { selection.end() }
         .onChange(of: openList) { selection.end() }
         .onDisappear {
@@ -231,7 +241,9 @@ public struct TasksHomeView: View {
             bucket = TaskRules.bucket(of: task, today: model.today)
             showsLists = false
             openList = nil
-            expanded = id
+            showsWaiting = false
+            openShared = nil
+            openTask = id
         }
         if model.requestedQuickAdd {
             model.requestedQuickAdd = false
@@ -386,7 +398,7 @@ public struct TasksHomeView: View {
                 )
             } else {
                 TaskListView(
-                    model: model, bucket: bucket, expanded: $expanded, shared: shared,
+                    model: model, bucket: bucket, openTask: $openTask, shared: shared,
                     onOpenShared: { room, task in openShared = SharedOpen(room: room, task: task) },
                     onAddToday: { addingTo = .today },
                     onSeeUpcoming: { withMotion(Motion.snappy) { bucket = .upcoming } }

@@ -5,6 +5,7 @@ import TotalityUI
 struct TickMark: View {
     let isDone: Bool
     var diameter: CGFloat = Space.s5
+    var isProminent = false
 
     var body: some View {
         let theme = Theme.current
@@ -15,9 +16,14 @@ struct TickMark: View {
             .scaleEffect(isDone ? 1 : 0.4)
             .frame(width: diameter, height: diameter)
             .background {
-                if isDone { Circle().fill(theme.accent.color) }
+                if isDone || isProminent { Circle().fill(theme.accent.color) }
             }
-            .neumorphic(.subtle, in: Circle())
+            .background {
+                if !isProminent {
+                    Circle().fill(theme.surface.color.opacity(0))
+                        .neumorphic(.subtle, in: Circle())
+                }
+            }
             .motion(Motion.bouncy, value: isDone)
             .accessibilityHidden(true)
     }
@@ -28,11 +34,12 @@ struct TickBox: View {
     let isDone: Bool
     let title: String
     var diameter: CGFloat = Space.s5
+    var isProminent = false
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
-            TickMark(isDone: isDone, diameter: diameter)
+            TickMark(isDone: isDone, diameter: diameter, isProminent: isProminent)
                 .frame(width: Space.s6, height: Space.s6)
                 .contentShape(Rectangle())
         }

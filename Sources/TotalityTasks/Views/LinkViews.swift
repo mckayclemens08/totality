@@ -102,8 +102,7 @@ struct SourceCard: View {
 struct WaitingScreen: View {
     @Bindable var model: TasksModel
     let onBack: () -> Void
-    @State private var expanded: UUID?
-    @State private var scheduling: ScheduleTarget?
+    @Binding var openTask: UUID?
 
     var body: some View {
         let theme = Theme.current
@@ -141,19 +140,14 @@ struct WaitingScreen: View {
         }
         .background(Backdrop())
         .edgeSwipeBack(onBack)
-        .sheet(item: $scheduling) { target in
-            ScheduleSheet(model: model, target: target) { scheduling = nil }
-        }
     }
 
     private func row(_ task: TaskItem) -> some View {
         VStack(alignment: .leading, spacing: Space.s1) {
             TaskRow(
-                model: model, task: task, bucket: .anytime, isExpanded: expanded == task.id,
-                onTap: { withMotion(Motion.smooth) { expanded = expanded == task.id ? nil : task.id } },
-                onSchedule: { scheduling = $0 }
+                model: model, task: task, bucket: .anytime, onTap: { openTask = task.id }
             )
-            if expanded != task.id, let line = model.waitingLine(for: task) {
+            if let line = model.waitingLine(for: task) {
                 Label(line, systemImage: task.isCompleted ? "checkmark" : "hourglass")
                     .font(Typeface.caption)
                     .foregroundStyle(Theme.current.textSecondary.color)
