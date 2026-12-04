@@ -175,7 +175,7 @@ private struct TimerRow: View {
 }
 
 /// Hours, minutes and seconds, and a name, for a new timer or preset.
-private struct LengthSheet: View {
+struct LengthSheet: View {
     let title: String
     let action: String
     let onDone: (Int?, String) -> Void
