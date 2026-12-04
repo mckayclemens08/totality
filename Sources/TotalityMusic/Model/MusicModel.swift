@@ -29,23 +29,74 @@ public final class MusicModel {
     public var notice: String?
     public var requestedItemID: String?
     /// Active YouTube video ID when playing a track through the TOS-compliant embedded WebKit player.
-    public var activeYouTubeTrack: MusicTrack?
+    public var activeYouTubeTrack: MusicTrack? {
+        didSet {
+            if activeYouTubeTrack?.id != oldValue?.id { youTubeSample = nil }
+        }
+    }
     public var spotifyPlayback: SpotifyPlaybackRequest? {
         didSet {
-            if spotifyPlayback?.id != oldValue?.id { spotifyIsPlaying = false }
+            if spotifyPlayback?.id != oldValue?.id {
+                spotifyIsPlaying = false
+                spotifySample = nil
+            }
         }
     }
     private var spotifyIsPlaying = false
+    @ObservationIgnored private var spotifySample: ListeningSample?
+    @ObservationIgnored private var youTubeSample: ListeningSample?
+    @ObservationIgnored private var appleMusicListeningTask: Task<Void, Never>?
 
     public var isListening: Bool {
         player.isPlaying || spotifyIsPlaying || providers.isAppleMusicPlaying
     }
 
-    func spotifyPlaybackChanged(_ playing: Bool, requestID: UUID) {
-        guard spotifyPlayback?.id == requestID else { return }
-        spotifyIsPlaying = playing
+    func youTubePlaybackSample(position: TimeInterval?, rate: Double, trackID: UUID) {
+        guard activeYouTubeTrack?.id == trackID else { return }
+        guard !player.isPlaying, !spotifyIsPlaying, let position else {
+            youTubeSample = nil
+            return
+        }
+        let current = ListeningSample(position: position)
+        if let youTubeSample {
+            player.listeningHistory.record(from: youTubeSample, to: current, rate: rate)
+        }
+        youTubeSample = current
     }
 
+    func spotifyPlaybackChanged(_ playing: Bool, position: TimeInterval?, requestID: UUID) {
+        guard spotifyPlayback?.id == requestID else { return }
+        spotifyIsPlaying = playing
+        guard !player.isPlaying, let position, position.isFinite, position >= 0 else {
+            spotifySample = nil
+            return
+        }
+        let current = ListeningSample(position: position)
+        if let spotifySample {
+            player.listeningHistory.record(from: spotifySample, to: current, rate: 1)
+        }
+        spotifySample = playing ? current : nil
+    }
+
+    private func trackAppleMusicListening() {
+        appleMusicListeningTask?.cancel()
+        appleMusicListeningTask = Task { @MainActor [weak self] in
+            var previous: ListeningSample?
+            while !Task.isCancelled, let self {
+                if !self.player.isPlaying, !self.spotifyIsPlaying, self.youTubeSample == nil,
+                   let position = self.providers.appleMusicListeningPosition {
+                    let current = ListeningSample(position: position)
+                    if let previous {
+                        self.player.listeningHistory.record(from: previous, to: current, rate: 1)
+                    }
+                    previous = current
+                } else {
+                    previous = nil
+                }
+                try? await Task.sleep(for: .milliseconds(250))
+            }
+        }
+    }
 
     public let player: MusicAudioPlayer
     @ObservationIgnored public let vault: MusicVault
@@ -116,6 +167,7 @@ public final class MusicModel {
 
     public func load() async {
         guard phase == .idle || phase == .loading else { return }
+        player.listeningHistory.prune()
         phase = .loading
         catalog = (try? await vault.loadCatalog()) ?? MusicCatalog()
         phase = .ready
@@ -128,6 +180,8 @@ public final class MusicModel {
 
     public func close() async {
         player.stop()
+        appleMusicListeningTask?.cancel()
+        appleMusicListeningTask = nil
         activeYouTubeTrack = nil
         spotifyPlayback = nil
         queue = []
@@ -340,6 +394,7 @@ public final class MusicModel {
         case .appleMusic:
             do {
                 try await providers.playAppleMusicTrack(id: track.sourceID)
+                trackAppleMusicListening()
             } catch {
                 notice = error.localizedDescription
             }

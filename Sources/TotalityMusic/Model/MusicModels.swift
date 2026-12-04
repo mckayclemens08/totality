@@ -120,7 +120,12 @@ public struct MusicTrack: Identifiable, Codable, Hashable, Sendable {
 
     public var formattedDuration: String {
         guard duration.isFinite, duration > 0 else { return "--:--" }
-        let total = Int(duration.rounded())
+        return Self.playbackTimeText(duration)
+    }
+
+    nonisolated static func playbackTimeText(_ seconds: TimeInterval) -> String {
+        guard seconds.isFinite, seconds >= 0 else { return "0:00" }
+        let total = Int(seconds.rounded())
         return String(format: "%d:%02d", total / 60, total % 60)
     }
 }

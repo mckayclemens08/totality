@@ -37,7 +37,7 @@ public struct SpotifyPlaybackRequest: Identifiable, Sendable {
 struct SpotifyPlaybackSheet: View {
     let playback: SpotifyPlaybackRequest
     let providers: MusicProviderManager
-    let updatePlaying: (Bool) -> Void
+    let updatePlaying: (Bool, TimeInterval?) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var problem: String?
 
@@ -110,14 +110,14 @@ struct SpotifyPlaybackSheet: View {
 private final class SpotifyPlaybackBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
     let playback: SpotifyPlaybackRequest
     let providers: MusicProviderManager
-    let updatePlaying: (Bool) -> Void
+    let updatePlaying: (Bool, TimeInterval?) -> Void
     let updateProblem: (String?) -> Void
     weak var webView: WKWebView?
     private var start: Task<Void, Never>?
     private var tokenRequest: Task<Void, Never>?
     private var disposed = false
 
-    init(playback: SpotifyPlaybackRequest, providers: MusicProviderManager, updatePlaying: @escaping (Bool) -> Void, updateProblem: @escaping (String?) -> Void) {
+    init(playback: SpotifyPlaybackRequest, providers: MusicProviderManager, updatePlaying: @escaping (Bool, TimeInterval?) -> Void, updateProblem: @escaping (String?) -> Void) {
         self.playback = playback
         self.providers = providers
         self.updatePlaying = updatePlaying
@@ -200,7 +200,9 @@ private final class SpotifyPlaybackBridge: NSObject, WKScriptMessageHandler, WKN
             }
         case "start_timeout": updateProblem("Spotify didn’t confirm playback. Try again or open the selection in Spotify.")
         case "disconnected": updateProblem("Spotify disconnected this playback device.")
-        case "playing": updatePlaying(body["value"] == "true")
+        case "playing":
+            let position = body["position"].flatMap { Double($0) }.map { $0 / 1000 }
+            updatePlaying(body["value"] == "true", position)
         case "clear": updateProblem(nil)
         case "premium": updateProblem("Spotify Premium is required for in-app playback.")
         case "authentication": updateProblem("Reconnect Spotify in Music settings and allow in-app playback.")
@@ -281,6 +283,7 @@ private final class SpotifyPlaybackBridge: NSObject, WKScriptMessageHandler, WKN
           clearTimeout(startTimer);
           status.value = 'Spotify player disconnected';
           notify('disconnected');
+          notify('playing', {value: 'false'});
         });
         player.addListener('player_state_changed', updateState);
         player.addListener('initialization_error', () => notify('unsupported'));
@@ -290,10 +293,19 @@ private final class SpotifyPlaybackBridge: NSObject, WKScriptMessageHandler, WKN
         player.addListener('autoplay_failed', () => { status.value = 'Tap Play to start audio'; });
         player.connect().then(connected => { if (!connected) notify('unsupported'); }).catch(() => notify('unsupported'));
       };
+      let pendingSeek;
+      function reportPosition(value) {
+        const playing = Boolean(value && !value.paused);
+        const position = !pendingSeek && value ? {position: String(value.position)} : {};
+        notify('playing', {value: String(playing), ...position});
+      }
       function updateState(value) {
+        if (state?.track_window.current_track.uri !== value?.track_window.current_track.uri) {
+          notify('playing', {value: 'false'});
+        }
         state = value;
         const playing = Boolean(value && !value.paused);
-        notify('playing', {value: String(playing)});
+        reportPosition(value);
         if (playing) notify('clear');
         play.setAttribute('aria-label', playing ? 'Pause' : 'Play');
         document.getElementById('play-icon').toggleAttribute('hidden', playing);
@@ -339,17 +351,25 @@ private final class SpotifyPlaybackBridge: NSObject, WKScriptMessageHandler, WKN
       };
       previous.onclick = () => player.previousTrack().catch(() => notify('playback'));
       next.onclick = () => player.nextTrack().catch(() => notify('playback'));
-      seek.onchange = () => player.seek(Number(seek.value)).catch(() => notify('playback'));
+      seek.onchange = async () => {
+        const request = Symbol();
+        pendingSeek = request;
+        reportPosition(state);
+        try { await player.seek(Number(seek.value)); }
+        catch { notify('playback'); }
+        finally { if (pendingSeek === request) pendingSeek = null; }
+      };
       let readingPosition = false;
       setInterval(async () => {
         const current = state;
-        if (!current || current.paused || readingPosition || document.activeElement === seek) return;
+        if (!current || current.paused || readingPosition || pendingSeek) return;
         readingPosition = true;
         try {
           const reported = await player.getCurrentState();
-          if (state === current && reported && document.activeElement !== seek &&
+          if (state === current && reported && !pendingSeek &&
               reported.track_window.current_track.uri === current.track_window.current_track.uri) {
-            seek.value = reported.position;
+            reportPosition(reported);
+            if (document.activeElement !== seek) seek.value = reported.position;
           }
         } catch {
           // Keep the last confirmed position until the player can report again.
@@ -368,7 +388,7 @@ private final class SpotifyPlaybackBridge: NSObject, WKScriptMessageHandler, WKN
 private struct SpotifyPlaybackWebView: UIViewRepresentable {
     let playback: SpotifyPlaybackRequest
     let providers: MusicProviderManager
-    let updatePlaying: (Bool) -> Void
+    let updatePlaying: (Bool, TimeInterval?) -> Void
     let updateProblem: (String?) -> Void
 
     func makeCoordinator() -> SpotifyPlaybackBridge {
@@ -383,7 +403,7 @@ private struct SpotifyPlaybackWebView: UIViewRepresentable {
 private struct SpotifyPlaybackWebView: NSViewRepresentable {
     let playback: SpotifyPlaybackRequest
     let providers: MusicProviderManager
-    let updatePlaying: (Bool) -> Void
+    let updatePlaying: (Bool, TimeInterval?) -> Void
     let updateProblem: (String?) -> Void
 
     func makeCoordinator() -> SpotifyPlaybackBridge {

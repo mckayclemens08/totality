@@ -563,6 +563,16 @@ public struct MusicProviderManager: Sendable {
         #endif
     }
 
+    var appleMusicListeningPosition: TimeInterval? {
+        #if canImport(MusicKit)
+        guard isAppleMusicPlaying else { return nil }
+        let time = ApplicationMusicPlayer.shared.playbackTime
+        return time.isFinite && time >= 0 ? time : nil
+        #else
+        return nil
+        #endif
+    }
+
     public func isAppleMusicAuthorized() -> Bool {
         #if canImport(MusicKit)
         return MusicAuthorization.currentStatus == .authorized
