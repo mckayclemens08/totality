@@ -190,24 +190,14 @@ public struct AIHomeView: View {
     }
 
     private var emptyGrantState: some View {
-        let theme = Theme.current
-        return VStack(alignment: .leading, spacing: Space.s3) {
-            Image(systemName: "sparkles")
-                .font(Typeface.title)
-                .foregroundStyle(theme.accent.color)
-                .accessibilityHidden(true)
-            Text("No modules connected")
-                .font(Typeface.headline)
-                .foregroundStyle(theme.textPrimary.color)
-            Text("Choose which modules Ask Totality can read and where it can suggest changes. Sending, posting, paying and deleting always require your approval.")
-                .font(Typeface.body)
-                .foregroundStyle(theme.textSecondary.color)
-                .fixedSize(horizontal: false, vertical: true)
-            HeaderPill("Choose what it can use", systemImage: "slider.horizontal.3", isProminent: true, expands: true) {
+        EmptyCard(
+            "Ask Totality can’t see anything yet", systemImage: "sparkles",
+            detail: "Choose which modules it may read, and which ones it may suggest changes in. Anything it wants to send, post or delete always asks you first."
+        ) {
+            HeaderPill("Choose what it can use", systemImage: "slider.horizontal.3", isProminent: true) {
                 showingAccess = true
             }
         }
-        .itemCard()
     }
 
     private var readyEmptyState: some View {

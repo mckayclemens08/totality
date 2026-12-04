@@ -73,13 +73,10 @@ struct ReaderFolderView: View {
                     VStack(spacing: 0) {
                         RefreshStatusLine(model.refresher)
                         if model.libraryRefreshFailed {
-                            HStack(spacing: Space.s2) {
-                                Label("Couldn’t refresh. Showing your saved library.", systemImage: "arrow.clockwise")
-                                    .font(Typeface.caption)
-                                    .foregroundStyle(theme.textSecondary.color)
-                                Spacer(minLength: 0)
-                                HeaderPill("Retry") { Task { await model.load() } }
-                            }
+                            StateBanner(
+                                "Couldn’t refresh the library", systemImage: "arrow.clockwise",
+                                detail: "Showing your saved library."
+                            ) { Task { await model.load() } }
                             .padding(.horizontal, Space.s4)
                             .padding(.vertical, Space.s2)
                         }
@@ -370,15 +367,16 @@ struct ReaderFolderView: View {
     @ViewBuilder private var content: some View {
         switch model.phase {
         case .loading:
-            ProgressView("Opening your Reader")
-                .font(Typeface.callout)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            LoadingCard("Reader", status: "Opening your library")
+                .padding(Space.s4)
+                .frame(maxHeight: .infinity, alignment: .top)
         case .failed:
-            ReaderMessage(
-                systemImage: "exclamationmark.triangle",
-                title: "Your Reader didn't open",
+            ProblemCard(
+                "Your Reader didn't open", systemImage: "exclamationmark.triangle",
                 detail: "This device's storage couldn't be read. Close the Reader and try again."
             )
+            .padding(Space.s4)
+            .frame(maxHeight: .infinity, alignment: .top)
         case .ready where isTop && model.isSearching:
             searchResults
         case .ready where folder != nil && current == nil:
@@ -427,13 +425,16 @@ struct ReaderFolderView: View {
     }
 
     private var emptyLibrary: some View {
-        ReaderMessage(
-            systemImage: "book",
-            title: "Nothing here yet",
+        EmptyCard(
+            "Your library is empty", systemImage: "book",
             detail: model.isSynced
                 ? "Write a doc, or import a PDF, EPUB, or Word file. Everything is encrypted before it leaves this device."
                 : "Write a doc, or import a PDF, EPUB, or Word file. Everything is encrypted before it's stored, and can't be recovered on a new device yet."
-        )
+        ) {
+            HeaderPill("Add to library", isProminent: true) { adding = true }
+        }
+        .padding(.horizontal, Space.s4)
+        .frame(maxHeight: .infinity, alignment: .top)
     }
 
     private var isEmptyLibrary: Bool {

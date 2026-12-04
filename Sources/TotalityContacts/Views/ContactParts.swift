@@ -213,42 +213,16 @@ struct PrivacyLine: View {
     }
 }
 
-struct PlaceholderBlock: View {
-    let height: CGFloat
-
-    var body: some View {
-        RoundedRectangle(cornerRadius: Radius.tile, style: .continuous)
-            .fill(Theme.current.surface.color)
-            .frame(height: height)
-            .neumorphic(.subtle, in: RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))
-            .accessibilityHidden(true)
-    }
-}
-
-/// A plain message filling the screen, for when Contacts can't open.
 struct ContactsMessage: View {
     let systemImage: String
     let title: String
     let detail: String
 
     var body: some View {
-        let theme = Theme.current
-        VStack(spacing: Space.s3) {
-            Spacer()
-            Image(systemName: systemImage)
-                .font(Typeface.display)
-                .foregroundStyle(theme.textSecondary.color)
-            Text(title)
-                .font(Typeface.title)
-                .foregroundStyle(theme.textPrimary.color)
-            Text(detail)
-                .font(Typeface.body)
-                .foregroundStyle(theme.textSecondary.color)
-                .multilineTextAlignment(.center)
-            Spacer()
+        ScrollView {
+            ProblemCard(title, systemImage: systemImage, detail: detail)
+                .padding(Space.s4)
         }
-        .padding(Space.s5)
-        .frame(maxWidth: .infinity)
     }
 }
 

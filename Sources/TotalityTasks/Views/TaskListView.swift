@@ -10,10 +10,13 @@ struct TaskListView: View {
     /// Shared lists, for Assigned to me at the top of Today (step 6).
     var shared: SharedListsModel? = nil
     var onOpenShared: (String, UUID) -> Void = { _, _ in }
+    let onAddToday: () -> Void
+    let onSeeUpcoming: () -> Void
     // Set from the Today options menu in the header.
     @AppStorage("tasks.splitToday") private var splitToday = false
     @State private var scheduling: ScheduleTarget?
     @State private var query = ""
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         let theme = Theme.current
@@ -66,35 +69,57 @@ struct TaskListView: View {
                 .padding(.bottom, Space.s3)
                 .plainRow()
         }
+        if tasks.isEmpty {
+            let hasUnreadable = model.unreadable > 0
+            let hasShared = shared?.assignedToMe.isEmpty == false
+            EmptyCard(
+                hasUnreadable || hasShared ? "No other tasks to show today" : "Nothing due today",
+                systemImage: hasUnreadable ? "exclamationmark.triangle" : "checkmark",
+                detail: hasUnreadable ? "Some tasks couldn’t be opened on this device." : hasShared ? nil : "You’re all caught up."
+            ) {
+                HeaderPill("Add a task", isProminent: true, action: onAddToday)
+                HeaderPill("See upcoming", action: onSeeUpcoming)
+            }
+            .padding(.top, Space.s6 + Space.s2)
+            .padding(.bottom, Space.s3)
+            .plainRow()
+            emptyTodayStats.plainRow()
+        }
         if !progress.isEmpty {
             TodayProgressView(progress: progress)
-                .padding(.bottom, Space.s4)
+                .padding(.vertical, Space.s3)
                 .plainRow()
         }
-        if tasks.isEmpty, !progress.isEmpty {
-            Text("Everything for today is done.")
-                .font(Typeface.callout)
-                .foregroundStyle(Theme.current.textSecondary.color)
-                .frame(maxWidth: .infinity)
-                .plainRow()
-        } else if tasks.isEmpty {
-            EmptyList(bucket: .today).plainRow()
-        } else if splitToday {
-            ForEach(TodayPart.allCases) { part in
-                let inPart = tasks.filter { TaskRules.part(of: $0) == part }
-                if !inPart.isEmpty {
-                    if let name = part.name { SectionHeading(text: name).plainRow() }
-                    rows(inPart)
+        if !tasks.isEmpty {
+            if splitToday {
+                ForEach(TodayPart.allCases) { part in
+                    let inPart = tasks.filter { TaskRules.part(of: $0) == part }
+                    if !inPart.isEmpty {
+                        if let name = part.name { SectionHeading(text: name).plainRow() }
+                        rows(inPart)
+                    }
                 }
+            } else {
+                rows(tasks)
             }
-        } else {
-            rows(tasks)
         }
         // Nothing done and nothing due would read "0 of 0", so the tile waits for something to count.
         if model.weekTally.of > 0 {
             WeekTile(byDay: model.doneByDay, tally: model.weekTally)
                 .padding(.top, Space.s4)
                 .plainRow()
+        }
+    }
+
+    private var emptyTodayStats: some View {
+        let upcoming = TaskStateTotals.upcomingWeek(from: model.tasks, today: model.today, in: model.calendar)
+        let done = TaskStateTotals.doneToday(from: model.tasks, today: model.today, in: model.calendar)
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(spacing: Space.s3))
+            : AnyLayout(HStackLayout(alignment: .top, spacing: Space.s3))
+        return layout {
+            StatTile("Upcoming", value: upcoming.formatted(), detail: "Next 7 days")
+            StatTile("Done today", value: done.formatted(), detail: done == 0 ? "No tasks completed yet" : "Tasks completed")
         }
     }
 

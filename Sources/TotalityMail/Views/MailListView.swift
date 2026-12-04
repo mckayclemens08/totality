@@ -30,23 +30,33 @@ struct MailListView: View {
         let theme = Theme.current
         let conversations = model.conversations
         let drafts = drafts
+        let notes = MailMailboxNotes(model: model)
         let visibleArticles = model.place == .inbox && !model.isSelecting
             ? articles.filter { model.query.isEmpty || "\($0.title) \($0.handle) \($0.subtitle)".localizedCaseInsensitiveContains(model.query) }
             : []
         VStack(spacing: Space.s2) {
             MailSampleNote(model: model)
-            MailMailboxNotes(model: model)
             MailAccountChips(model: model)
             if conversations.isEmpty, drafts.isEmpty, visibleArticles.isEmpty {
                 // Still a scroll, so a pull checks for mail here too.
                 GeometryReader { space in
                     ScrollView {
-                        empty.frame(minHeight: space.size.height)
+                        VStack(spacing: Space.s3) {
+                            if notes.isVisible { notes }
+                            empty
+                        }
+                        .frame(minHeight: space.size.height, alignment: .top)
                     }
                     .refreshable { await model.refresh(); await onRefreshArticles?() }
                 }
             } else {
                 List {
+                    if notes.isVisible {
+                        notes
+                            .listRowInsets(EdgeInsets(top: Space.s1, leading: 0, bottom: Space.s1, trailing: 0))
+                            .listRowBackground(Color.clear)
+                            .listRowSeparator(.hidden)
+                    }
                     // Subscribed articles, then drafts and conversations, each in one glass card, as on the canvas.
                     ForEach(Array(visibleArticles.enumerated()), id: \.element.id) { index, item in
                         Button {
@@ -138,13 +148,14 @@ struct MailListView: View {
 
     @ViewBuilder private var empty: some View {
         if case .loading = model.phase {
-            MailStateView(
-                systemImage: "tray", title: "Nothing here yet",
-                detail: "Mail already on this device shows as soon as it's open, and new mail joins it."
-            )
+            LoadingCard("Mail", status: "Fetching mail")
+                .padding(Space.s4)
         } else if model.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             let words = MailWording.empty(model.place)
-            MailStateView(systemImage: "tray", title: words.title, detail: words.detail)
+            MailStateView(
+                systemImage: "tray", title: words.title, detail: words.detail,
+                action: model.place == .inbox ? MailStateAction(label: "Compose") { onWrite(.new(in: model)) } : nil
+            )
         } else {
             VStack(spacing: Space.s4) {
                 MailStateView(
@@ -417,44 +428,49 @@ struct MailDraftRow: View {
 struct MailMailboxNotes: View {
     let model: MailModel
 
-    private var offline: String {
+    private var showsOffline: Bool { model.isOffline && (model.problemHasLasted || model.waiting > 0) }
+    private var showsServerProblem: Bool { model.checkFailed && model.problemHasLasted }
+
+    var isVisible: Bool {
+        showsOffline || showsServerProblem || !model.lastingOutsideProblems.isEmpty || model.mailbox.isFull
+    }
+
+    private var offlineDetail: String {
         switch model.waiting {
-        case 0: "You're offline. Your stored mail still opens."
-        case 1: "You're offline. 1 change is waiting, and it'll go through when you're back."
-        default: "You're offline. \(model.waiting) changes are waiting, and they'll go through when you're back."
+        case 0: "Your stored mail still opens."
+        case 1: "One change will sync when you're back online."
+        default: "\(model.waiting) changes will sync when you're back online."
         }
     }
 
     var body: some View {
         let theme = Theme.current
-        // Syncs are quiet: nothing says one is under way, and a problem shows once it has lasted.
-        if model.isOffline, model.problemHasLasted || model.waiting > 0 {
-            Label(offline, systemImage: "wifi.slash")
-                .font(Typeface.caption)
-                .foregroundStyle(theme.textSecondary.color)
-                .frame(maxWidth: .infinity, alignment: .leading)
+        VStack(spacing: Space.s2) {
+            // A problem shows once it has lasted, or when changes are waiting.
+            if showsOffline {
+                StateBanner("You're offline", detail: offlineDetail)
+                    .padding(.horizontal, Space.s4)
+            }
+            if showsServerProblem {
+                StateBanner(
+                    "Totality's mail server isn't answering", systemImage: "exclamationmark.triangle",
+                    detail: "Your stored mail still opens, and new mail comes in once the server is back."
+                ) { Task { await model.refresh() } }
                 .padding(.horizontal, Space.s4)
-        }
-        if model.checkFailed, model.problemHasLasted {
-            Label("Totality's server isn't answering. Your stored mail still opens, and new mail comes in once it's back.", systemImage: "exclamationmark.triangle")
-                .font(Typeface.caption)
-                .foregroundStyle(theme.textSecondary.color)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            ForEach(model.lastingOutsideProblems, id: \.self) { problem in
+                StateBanner(problem, systemImage: "exclamationmark.triangle") {
+                    Task { await model.refresh() }
+                }
                 .padding(.horizontal, Space.s4)
-        }
-        ForEach(model.lastingOutsideProblems, id: \.self) { problem in
-            Label(problem, systemImage: "exclamationmark.triangle")
-                .font(Typeface.caption)
-                .foregroundStyle(theme.danger.color)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, Space.s4)
-        }
-        if model.mailbox.isFull {
-            Label("Your mailbox is full, so new mail is going back to its senders. Delete some mail to make room.", systemImage: "externaldrive.badge.exclamationmark")
-                .font(Typeface.caption)
-                .foregroundStyle(theme.danger.color)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, Space.s4)
+            }
+            if model.mailbox.isFull {
+                Label("Your mailbox is full, so new mail is going back to its senders. Delete some mail to make room.", systemImage: "externaldrive.badge.exclamationmark")
+                    .font(Typeface.caption)
+                    .foregroundStyle(theme.danger.color)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, Space.s4)
+            }
         }
     }
 }

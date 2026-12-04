@@ -92,16 +92,14 @@ public struct MailHomeTile: View {
     }
 
     private func list(rows: Int) -> some View {
-        let theme = Theme.current
         let shown = conversations(rows)
         return VStack(alignment: .leading, spacing: Metric.tileRowGap) {
-            TileHeader(header, systemImage: "envelope")
             if shown.isEmpty {
-                Text("Your inbox is empty")
-                    .font(Typeface.headline)
-                    .foregroundStyle(theme.textSecondary.color)
+                TileQuiet("Mail", line: "Your inbox is empty")
+            } else {
+                TileHeader(header, systemImage: "envelope")
+                TileList(shown, isCentered: true, sparseDetail: "Only one conversation in your inbox") { row($0) }
             }
-            TileList(shown, isCentered: true) { row($0) }
         }
     }
 

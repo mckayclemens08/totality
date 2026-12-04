@@ -361,7 +361,8 @@ struct TileLabel: View {
         .clipShape(tileShape)
         .contentShape(tileShape)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(([module.name] + lines).joined(separator: ", "))
+        .accessibilityLabel(([module.name] + (content == nil && lines.isEmpty ? ["No data yet"] : lines))
+            .joined(separator: ", "))
     }
 
     @ViewBuilder
@@ -382,6 +383,8 @@ struct TileLabel: View {
             if let line {
                 TileCalm(line)
                     .tileLink(line, action: lineLink(0))
+            } else {
+                TileCalm("No data yet")
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)

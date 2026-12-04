@@ -364,13 +364,12 @@ public struct TasksHomeView: View {
     @ViewBuilder private var front: some View {
         switch model.phase {
         case .loading:
-            ProgressView("Opening your tasks")
-                .font(Typeface.callout)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            LoadingCard("Tasks", status: "Loading tasks")
+                .padding(Space.s4)
+                .frame(maxHeight: .infinity, alignment: .top)
         case .failed:
             TasksMessage(
-                systemImage: "exclamationmark.triangle",
-                title: "Your tasks didn't open",
+                systemImage: "exclamationmark.triangle", title: "Your tasks didn't open",
                 detail: "This device's storage couldn't be read. Close Tasks and try again. Nothing has been changed."
             )
             .pullsToRefresh(with: model.refresher)
@@ -386,10 +385,13 @@ public struct TasksHomeView: View {
                     onWaiting: { showsWaiting = true }
                 )
             } else {
-                TaskListView(model: model, bucket: bucket, expanded: $expanded, shared: shared) { room, task in
-                    openShared = SharedOpen(room: room, task: task)
-                }
-                    .id(bucket)
+                TaskListView(
+                    model: model, bucket: bucket, expanded: $expanded, shared: shared,
+                    onOpenShared: { room, task in openShared = SharedOpen(room: room, task: task) },
+                    onAddToday: { addingTo = .today },
+                    onSeeUpcoming: { withMotion(Motion.snappy) { bucket = .upcoming } }
+                )
+                .id(bucket)
             }
         }
     }
@@ -421,31 +423,15 @@ struct UndoBar: View {
     }
 }
 
-/// A full-screen message, for when Tasks can't open.
 struct TasksMessage: View {
     let systemImage: String
     let title: String
     let detail: String
 
     var body: some View {
-        let theme = Theme.current
         ScrollView {
-            VStack(spacing: Space.s3) {
-                Image(systemName: systemImage)
-                    .font(Typeface.display)
-                    .foregroundStyle(theme.textSecondary.color)
-                    .accessibilityHidden(true)
-                Text(title)
-                    .font(Typeface.title)
-                    .foregroundStyle(theme.textPrimary.color)
-                Text(detail)
-                    .font(Typeface.body)
-                    .foregroundStyle(theme.textSecondary.color)
-                    .multilineTextAlignment(.center)
-            }
-            .padding(Space.s6)
-            .frame(maxWidth: .infinity)
-            .padding(.top, Space.s8)
+            ProblemCard(title, systemImage: systemImage, detail: detail)
+                .padding(Space.s4)
         }
     }
 }

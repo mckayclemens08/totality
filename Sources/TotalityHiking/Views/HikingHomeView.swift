@@ -322,7 +322,7 @@ public struct HikingHomeView: View {
                           detail: "Try again somewhere with a clearer view of the sky. Your saved trails and hikes still open.")
             HeaderPill("Try again", systemImage: "arrow.clockwise") { Task { await model.pull() } }
         case .offline where model.nearby.isEmpty:
-            HikingMessage(systemImage: "wifi.slash", title: "You're offline", detail: "Trails nearby need a connection. Your saved trails and hikes still open, and recording works with no signal.")
+            ProblemCard("You're offline", systemImage: "wifi.slash", detail: "A connection is needed to find nearby trails. You can still open saved trails and hikes or record without a signal.")
         case .failed where model.nearby.isEmpty:
             HikingMessage(systemImage: "exclamationmark.arrow.triangle.2.circlepath", title: "Trails couldn't load", detail: "The trail service is busy or didn’t answer.")
             HeaderPill("Try again", systemImage: "arrow.clockwise") { Task { await model.pull() } }
@@ -338,9 +338,10 @@ public struct HikingHomeView: View {
                     .foregroundStyle(theme.textSecondary.color)
             }
             if model.nearbyState == .offline || model.nearbyState == .failed {
-                Label(model.nearbyState == .offline ? "You're offline. This is the last list." : "Couldn't refresh. This is the last list.", systemImage: "wifi.slash")
-                    .font(Typeface.caption)
-                    .foregroundStyle(theme.textSecondary.color)
+                let offline = model.nearbyState == .offline
+                StateBanner(offline ? "You're offline" : "Couldn't refresh nearby trails",
+                            systemImage: offline ? "wifi.slash" : "exclamationmark.triangle",
+                            detail: "Showing the last trail list.")
             }
             if model.nearbyState == .locationUnavailable || model.nearbyState == .failed {
                 HeaderPill("Try again", systemImage: "arrow.clockwise") { Task { await model.pull() } }
@@ -475,7 +476,17 @@ public struct HikingHomeView: View {
     private var hikeList: some View {
         let theme = Theme.current
         if model.hikes.isEmpty {
-            HikingMessage(systemImage: "figure.hiking", title: "No hikes yet", detail: "Tap Record when you set off. Where you go stays on this iPhone.")
+            EmptyCard(
+                "No hikes yet", systemImage: "figure.hiking",
+                detail: "Record a hike when you set off. Where you go stays on this iPhone."
+            ) {
+                if model.recording != nil {
+                    HeaderPill("View recording", isProminent: true) { showsRecording = true }
+                } else {
+                    HeaderPill("Start recording", isProminent: true) { model.startRecording() }
+                        .disabled(model.locationAccess == .denied)
+                }
+            }
         } else {
             ForEach(model.hikes) { hike in
                 Button {
@@ -504,13 +515,7 @@ public struct HikingHomeView: View {
     }
 
     private var loadingCards: some View {
-        VStack(spacing: Space.s3) {
-            ForEach(0..<3, id: \.self) { _ in
-                HikingCard { Text("Finding trails").font(Typeface.caption).foregroundStyle(Theme.current.textSecondary.color) }
-                    .redacted(reason: .placeholder)
-            }
-        }
-        .accessibilityLabel("Loading")
+        LoadingCard("Hiking", status: "Finding nearby trails")
     }
 
     @ViewBuilder

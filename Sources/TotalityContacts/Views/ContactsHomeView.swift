@@ -93,11 +93,8 @@ public struct ContactsHomeView: View {
         switch model.phase {
         case .loading:
             ScrollView {
-                VStack(spacing: Space.s4) {
-                    PlaceholderBlock(height: Space.s8 + Space.s4)
-                    PlaceholderBlock(height: Space.s8 * 5)
-                }
-                .padding(Space.s4)
+                LoadingCard("Contacts", status: "Loading contacts")
+                    .padding(Space.s4)
             }
         case .failed:
             ContactsMessage(
@@ -202,30 +199,25 @@ public struct ContactsHomeView: View {
         let theme = Theme.current
         return VStack(spacing: Space.s4) {
             ScreenTitle("Contacts")
-            Image(systemName: "person.crop.circle.badge.plus")
-                .font(.system(size: Space.s6 + Space.s2))
-                .foregroundStyle(theme.accent.color)
-                .frame(width: Space.s8 + Space.s6, height: Space.s8 + Space.s6)
-                .neumorphic(.raised, in: Circle())
-                .padding(.top, Space.s7)
-                .accessibilityHidden(true)
-            Text("No contacts yet")
-                .font(Typeface.title)
-                .foregroundStyle(theme.textPrimary.color)
-            Text("Bring in people from your iPhone, or add someone yourself.")
-                .font(Typeface.body)
-                .foregroundStyle(theme.textSecondary.color)
-                .multilineTextAlignment(.center)
+            EmptyCard(
+                "No contacts yet", systemImage: "person.crop.circle.badge.plus",
+                detail: "Bring in people from your iPhone, or add someone yourself."
+            ) {
+                VStack(spacing: Space.s2) {
+                    if model.device != nil, model.deviceAccess != .denied {
+                        HeaderPill("Import contacts", isProminent: true, expands: true) {
+                            Task { await chooseFromPhone() }
+                        }
+                    }
+                    HeaderPill("Add a contact", systemImage: "plus") { editing = ContactEditing(card: nil) }
+                }
+            }
             if let notice = model.notice {
                 NoticeLine(text: notice) { model.notice = nil }
             }
             if let progress = model.progress {
                 ImportProgress(progress: progress)
             }
-            if model.device != nil, model.deviceAccess != .denied {
-                TileButton("Choose from iPhone Contacts", systemImage: "iphone", isProminent: true) { Task { await chooseFromPhone() } }
-            }
-            TileButton("Add a contact", systemImage: "plus") { editing = ContactEditing(card: nil) }
             if model.deviceAccess == .denied, model.device != nil {
                 Text("Totality can't see your iPhone contacts. You can still add contacts here, or allow access in Settings.")
                     .font(Typeface.caption)

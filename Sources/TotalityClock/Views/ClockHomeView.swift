@@ -20,14 +20,13 @@ public struct ClockHomeView: View {
             header
             switch model.phase {
             case .loading:
-                ProgressView()
-                    .accessibilityLabel("Opening the Clock")
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                LoadingCard("Clock", status: "Opening the Clock")
+                    .padding(Space.s4)
+                Spacer()
             case .failed:
-                ClockEmpty(
-                    title: "The Clock couldn't open",
-                    detail: "Its records on this iPhone couldn't be read. Sign in, then open the Clock again.",
-                    button: nil
+                ProblemCard(
+                    "The Clock couldn't open", systemImage: "exclamationmark.triangle",
+                    detail: "Its records on this iPhone couldn't be read. Sign in, then open the Clock again."
                 )
                 .padding(Space.s4)
                 Spacer()

@@ -149,11 +149,14 @@ public struct MailHomeView: View {
             )
             .overlay(alignment: .top) { MailSampleNote(model: model) }
         case .failed:
-            MailStateView(
-                systemImage: "exclamationmark.triangle", title: "Your mail didn't open",
-                detail: "Totality couldn't reach your mailbox, and nothing on this device has changed.",
-                action: MailStateAction(label: "Try again") { Task { await model.refresh() } }
-            )
+            ProblemCard(
+                "Your mail didn't open", systemImage: "exclamationmark.triangle",
+                detail: "Totality couldn't reach your mailbox, and nothing on this device has changed."
+            ) {
+                HeaderPill("Try again", isProminent: true) { Task { await model.refresh() } }
+            }
+            .padding(Space.s4)
+            .frame(maxHeight: .infinity)
             .overlay(alignment: .top) { MailSampleNote(model: model) }
         case .noAccount:
             MailStateView(

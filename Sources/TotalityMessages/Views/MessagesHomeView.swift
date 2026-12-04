@@ -128,11 +128,15 @@ public struct MessagesHomeView: View {
     @ViewBuilder private var content: some View {
         switch model.phase {
         case .idle, .loading:
-            MessagesStateView(systemImage: "bubble.left.and.bubble.right", title: "Getting your messages", detail: "Connecting to Totality's Matrix server. Your messages here are end-to-end encrypted.", busy: true)
+            LoadingCard("Messages", status: "Getting your messages", detail: "Your messages here are end-to-end encrypted.")
+                .padding(Space.s4)
+                .frame(maxHeight: .infinity, alignment: .top)
         case .failed(let reason):
-            MessagesStateView(systemImage: "exclamationmark.bubble", title: "Messages couldn't open", detail: reason, action: .init(label: "Try again") {
-                Task { await model.connect() }
-            })
+            ProblemCard("Messages couldn't open", systemImage: "exclamationmark.bubble", detail: reason) {
+                HeaderPill("Try again", isProminent: true) { Task { await model.connect() } }
+            }
+            .padding(Space.s4)
+            .frame(maxHeight: .infinity, alignment: .top)
         case .unavailable(let reason):
             MessagesStateView(systemImage: "bubble.left", title: "Messages isn't here yet", detail: reason)
         case .ready:
@@ -152,7 +156,7 @@ public struct MessagesHomeView: View {
         return ScrollView {
             LazyVStack(alignment: .leading, spacing: Space.s3) {
                 if model.connection == .offline {
-                    Banner(text: "You're offline. Earlier messages still open, and new ones send when you're back.")
+                    StateBanner("You're offline", detail: "Earlier messages still open, and new ones send when you're back.")
                 }
                 if let notice = model.notice {
                     Banner(text: notice)
@@ -190,8 +194,10 @@ public struct MessagesHomeView: View {
                 if model.chats.isEmpty {
                     MessagesStateView(
                         systemImage: "bubble.left.and.bubble.right",
-                        title: "No conversations yet",
-                        detail: "Message anyone on Totality by their username. Only the two of you can read it.",
+                        title: model.connection == .offline ? "No conversations stored here" : "No conversations yet",
+                        detail: model.connection == .offline
+                            ? "When you're back online, your conversations can load again."
+                            : "Start a conversation with someone’s Totality username.",
                         action: .init(label: "New message") { composing = true }
                     )
                     .frame(minHeight: Space.s8 * 5)

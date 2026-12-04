@@ -97,21 +97,11 @@ struct ClockEmpty: View {
     var action: () -> Void = {}
 
     var body: some View {
-        let theme = Theme.current
-        VStack(alignment: .leading, spacing: Space.s3) {
-            Text(title)
-                .font(Typeface.headline)
-                .foregroundStyle(theme.textPrimary.color)
-            Text(detail)
-                .font(Typeface.callout.weight(.regular))
-                .foregroundStyle(theme.textSecondary.color)
-                .fixedSize(horizontal: false, vertical: true)
+        EmptyCard(title, systemImage: "clock", detail: detail) {
             if let button {
-                ClockButton(title: button, systemImage: "plus", isProminent: true, action: action)
-                    .padding(.top, Space.s2)
+                HeaderPill(button, systemImage: "plus", isProminent: true, action: action)
             }
         }
-        .itemCard()
     }
 }
 

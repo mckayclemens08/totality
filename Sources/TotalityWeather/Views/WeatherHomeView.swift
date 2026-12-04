@@ -80,12 +80,18 @@ public struct WeatherHomeView: View {
     private var content: some View {
         switch model.phase {
         case .loading:
-            ScrollView { loadingCards.padding(Space.s4) }
+            ScrollView {
+                LoadingCard("Weather", status: "Opening your saved places")
+                    .padding(Space.s4)
+            }
         case .failed:
-            ModuleMessageBody(
-                systemImage: "lock.slash", title: "Weather can't open",
-                detail: "Your places couldn't be read on this device. Your other content isn't affected."
-            )
+            ScrollView {
+                ProblemCard(
+                    "Weather can't open", systemImage: "lock.slash",
+                    detail: "Your places couldn't be read on this device. Your other content isn't affected."
+                )
+                .padding(Space.s4)
+            }
         case .ready:
             if model.isEmpty {
                 ScrollView { emptyState.padding(Space.s4) }
@@ -140,33 +146,35 @@ public struct WeatherHomeView: View {
     private func page(_ shown: WeatherModel.Shown) -> some View {
         let theme = Theme.current
         let date = Date()
+        let forecast = model.forecast(for: shown)
+        let problem = model.problemLine
+        let locationIsOff = shown.isHere && model.locationAccess == .denied
         VStack(alignment: .leading, spacing: Space.s4) {
-            if let line = model.problemLine {
-                Label(line, systemImage: line.hasPrefix("You're offline") ? "wifi.slash" : "exclamationmark.arrow.triangle.2.circlepath")
-                    .font(Typeface.caption)
-                    .foregroundStyle(line.hasPrefix("You're offline") ? theme.textSecondary.color : theme.danger.color)
+            if let problem {
+                let icon = problem.hasPrefix("You're offline") ? "wifi.slash" : "exclamationmark.arrow.triangle.2.circlepath"
+                StateBanner(problem, systemImage: icon)
             }
-            if shown.isHere, model.locationAccess == .denied {
+            if locationIsOff {
                 locationDenied
             }
-            // With a forecast the hero card names the place, as on the canvas; until then the name waits here.
-            if model.forecast(for: shown) == nil {
-            VStack(alignment: .leading, spacing: 0) {
-                if shown.isHere {
-                    Label("Current location", systemImage: "location.fill")
-                        .font(Typeface.tileLabel)
-                        .foregroundStyle(theme.textSecondary.color)
-                }
-                Text(shown.name)
-                    .font(Typeface.display)
-                    .foregroundStyle(theme.textPrimary.color)
-                    .accessibilityAddTraits(.isHeader)
-            }
-            }
-            if let forecast = model.forecast(for: shown) {
+            // The hero card names the place when a forecast is available.
+            if let forecast {
                 forecastBody(forecast, place: shown.name, isHere: shown.isHere, date: date)
             } else {
-                loadingCards
+                VStack(alignment: .leading, spacing: 0) {
+                    if shown.isHere {
+                        Label("Current location", systemImage: "location.fill")
+                            .font(Typeface.tileLabel)
+                            .foregroundStyle(theme.textSecondary.color)
+                    }
+                    Text(shown.name)
+                        .font(Typeface.display)
+                        .foregroundStyle(theme.textPrimary.color)
+                        .accessibilityAddTraits(.isHeader)
+                }
+                if problem == nil, !locationIsOff {
+                    LoadingCard("Weather", status: "Getting the forecast")
+                }
             }
         }
     }
@@ -311,41 +319,24 @@ public struct WeatherHomeView: View {
 
     // MARK: Empty, loading and denied
 
-    private var loadingCards: some View {
-        VStack(spacing: Space.s4) {
-            PlaceholderCard(height: Space.s8 + Space.s5)
-            PlaceholderCard(height: Space.s7)
-            PlaceholderCard(height: Space.s8 + Space.s6)
-            PlaceholderCard(height: Space.s8 * 3)
-        }
-    }
-
     private var emptyState: some View {
-        let theme = Theme.current
-        return VStack(spacing: Space.s4) {
-            Image(systemName: "cloud.sun")
-                .font(Typeface.display)
-                .foregroundStyle(theme.accent.color)
-                .padding(.top, Space.s7)
-            Text("Add a place to see its weather")
-                .font(Typeface.title)
-                .foregroundStyle(theme.textPrimary.color)
-                .multilineTextAlignment(.center)
-            if model.locationAccess != .denied {
-                TileButton("Use my location", systemImage: "location", isProminent: true) {
-                    Task { await model.useMyLocation() }
+        let denied = model.locationAccess == .denied
+        return EmptyCard(
+            "Add a place to see its weather", systemImage: "cloud.sun",
+            detail: denied
+                ? "Location is off for Totality. You can still add places by name."
+                : "Your location is asked for only while you use the app, rounded to about 1 km, and never saved."
+        ) {
+            VStack(spacing: Space.s2) {
+                if !denied {
+                    HeaderPill("Use my location", systemImage: "location", isProminent: true, expands: true) {
+                        Task { await model.useMyLocation() }
+                    }
                 }
+                HeaderPill("Search for a city", isProminent: denied, expands: true) { showsPlaces = true }
+                if denied { settingsButton }
             }
-            TileButton("Search for a city", systemImage: "magnifyingglass") { showsPlaces = true }
-            Text(model.locationAccess == .denied
-                 ? "Location is off for Totality. You can still add places by name."
-                 : "Your location is asked for only while you use the app, rounded to about 1 km, and never saved.")
-                .font(Typeface.caption)
-                .foregroundStyle(theme.textSecondary.color)
-                .multilineTextAlignment(.center)
-            if model.locationAccess == .denied { settingsButton }
         }
-        .frame(maxWidth: .infinity)
     }
 
     private var locationDenied: some View {
@@ -366,32 +357,5 @@ public struct WeatherHomeView: View {
             if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
         }
         #endif
-    }
-}
-
-/// A plain message filling the screen, for when Weather can't open.
-struct ModuleMessageBody: View {
-    let systemImage: String
-    let title: String
-    let detail: String
-
-    var body: some View {
-        let theme = Theme.current
-        VStack(spacing: Space.s3) {
-            Spacer()
-            Image(systemName: systemImage)
-                .font(Typeface.display)
-                .foregroundStyle(theme.textSecondary.color)
-            Text(title)
-                .font(Typeface.title)
-                .foregroundStyle(theme.textPrimary.color)
-            Text(detail)
-                .font(Typeface.body)
-                .foregroundStyle(theme.textSecondary.color)
-                .multilineTextAlignment(.center)
-            Spacer()
-        }
-        .padding(Space.s5)
-        .frame(maxWidth: .infinity)
     }
 }

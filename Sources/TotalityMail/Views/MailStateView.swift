@@ -16,24 +16,14 @@ struct MailStateView: View {
     var address: String = ""
 
     var body: some View {
-        let theme = Theme.current
         // The glass canvas's empty board (2026-12-02).
         EmptyCard(title, systemImage: systemImage, detail: detail) {
             VStack(spacing: Space.s3) {
                 if !address.isEmpty {
                     AddressLine("Your address", address: address)
-                        .fixedSize(horizontal: true, vertical: false)
                 }
                 if let action {
-                    Button(action: action.run) {
-                        Text(action.label)
-                            .font(Typeface.callout)
-                            .foregroundStyle(theme.accent.color)
-                            .padding(.horizontal, Space.s4)
-                            .padding(.vertical, Space.s2)
-                            .neumorphic(.subtle, in: Capsule())
-                    }
-                    .buttonStyle(SoftPress())
+                    HeaderPill(action.label, isProminent: true, action: action.run)
                 }
             }
         }

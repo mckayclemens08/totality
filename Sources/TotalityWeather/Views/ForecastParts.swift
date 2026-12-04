@@ -283,16 +283,3 @@ struct AlertCard: View {
         .accessibilityHint("Shows the alert")
     }
 }
-
-/// A quiet stand-in while a place's first forecast is on its way.
-struct PlaceholderCard: View {
-    let height: CGFloat
-
-    var body: some View {
-        RoundedRectangle(cornerRadius: Radius.tile, style: .continuous)
-            .fill(Theme.current.surface.color)
-            .frame(height: height)
-            .neumorphic(.subtle, in: RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))
-            .accessibilityHidden(true)
-    }
-}
