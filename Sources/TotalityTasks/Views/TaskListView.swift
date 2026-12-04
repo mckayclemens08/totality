@@ -6,7 +6,7 @@ import TotalityUI
 struct TaskListView: View {
     @Bindable var model: TasksModel
     let bucket: TaskBucket
-    @Binding var expanded: UUID?
+    @Binding var openTask: UUID?
     /// Shared lists, for Assigned to me at the top of Today (step 6).
     var shared: SharedListsModel? = nil
     var onOpenShared: (String, UUID) -> Void = { _, _ in }
@@ -42,7 +42,6 @@ struct TaskListView: View {
         .scrollContentBackground(.hidden)
         .environment(\.defaultMinListRowHeight, 0)
         .motion(Motion.smooth, value: model.tasks(in: bucket).map(\.id))
-        .motion(Motion.smooth, value: expanded)
         .pullsToRefresh(with: model.refresher)
         .sheet(item: $scheduling) { target in
             ScheduleSheet(model: model, target: target) { scheduling = nil }
@@ -167,18 +166,18 @@ struct TaskListView: View {
     }
 
     private func rows(_ tasks: [TaskItem]) -> some View {
-        TaskRows(model: model, tasks: tasks, bucket: bucket, expanded: $expanded, scheduling: $scheduling)
+        TaskRows(model: model, tasks: tasks, bucket: bucket, openTask: $openTask, scheduling: $scheduling)
     }
 }
 
-/// Tasks as rows of one glass card in a list: tap to open in place, swipe right to complete or left to schedule,
+/// Tasks as rows of one glass card in a list: tap to open the task, swipe right to complete or left to schedule,
 /// long press to pick several, and drag by the handle onto a list or above another task.
 struct TaskRows: View {
     let model: TasksModel
     let tasks: [TaskItem]
     /// The list they're shown in. Nil works it out for each task, as in a project.
     var bucket: TaskBucket?
-    @Binding var expanded: UUID?
+    @Binding var openTask: UUID?
     @Binding var scheduling: ScheduleTarget?
     var showsList = true
     @Environment(\.taskSelection) private var selection
@@ -187,9 +186,7 @@ struct TaskRows: View {
         ForEach(Array(tasks.enumerated()), id: \.element.id) { index, task in
             TaskRow(
                 model: model, task: task, bucket: bucket ?? TaskRules.bucket(of: task, today: model.today),
-                isExpanded: expanded == task.id,
-                onTap: { expanded = expanded == task.id ? nil : task.id },
-                onSchedule: { scheduling = $0 },
+                onTap: { openTask = task.id },
                 showsList: showsList, hasOwnCard: false
             )
             .dropsTask(above: task, in: tasks, model: model, selection: selection)
