@@ -89,6 +89,7 @@ struct RouteMap: View {
     let lines: [[GeoPoint]]
     var here: GeoPoint?
     var followsHere = false
+    var cornerRadius = Radius.md
 
     var body: some View {
         let theme = Theme.current
@@ -111,7 +112,7 @@ struct RouteMap: View {
         }
         .mapStyle(.standard(elevation: .realistic, pointsOfInterest: .excludingAll))
         .background(theme.surface.color)
-        .clipShape(RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
         .accessibilityLabel("Map of the route")
     }
 
