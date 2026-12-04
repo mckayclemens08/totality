@@ -6,7 +6,7 @@ import UniformTypeIdentifiers
 /// Writing a message: a new one, a reply, a forward, or a draft picked up again. It saves itself as a
 /// draft while it's written, and only a press on Send sends, after a few seconds to Undo.
 struct MailComposeView: View {
-    private static let bodyHeight = Space.s8 * 4
+    private static let bodyHeight = Space.s8 * 2
     private static let mostSuggestions = 5
 
     @Bindable var composer: MailComposer
@@ -16,6 +16,8 @@ struct MailComposeView: View {
     @State private var confirmingDiscard = false
     @FocusState private var focus: Focus?
     @State private var choosingPhotos = false
+    @ScaledMetric(relativeTo: .caption2) private var labelWidth = Space.s7 + Space.s2
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     enum Focus: Hashable {
         case field(MailField), subject, body
@@ -25,21 +27,21 @@ struct MailComposeView: View {
         switch composer.draft.origin?.kind {
         case .reply: "Reply"
         case .forward: "Forward"
-        case nil: "New Message"
+        case nil: "New message"
         }
     }
 
     var body: some View {
         let theme = Theme.current
         NavigationStack {
-            content
-                .background(Backdrop())
-                .navigationTitle(title)
-                #if os(iOS)
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbarBackground(.ultraThinMaterial, for: .navigationBar)
-                #endif
-                .toolbar { toolbar }
+            VStack(spacing: 0) {
+                header
+                content
+            }
+            .background(Backdrop())
+            #if os(iOS)
+            .toolbar(.hidden, for: .navigationBar)
+            #endif
         }
         .tint(theme.accent.color)
         .interactiveDismissDisabled(isBusy)
@@ -87,27 +89,42 @@ struct MailComposeView: View {
         }
     }
 
-    @ToolbarContentBuilder private var toolbar: some ToolbarContent {
-        switch composer.phase {
-        case .writing:
-            ToolbarItem(placement: .cancellationAction) {
-                Button("Close", action: onClose)
-            }
-            ToolbarItem(placement: .destructiveAction) {
-                ToolbarIcon("Discard", systemImage: "trash.fill") { confirmingDiscard = true }
-            }
-            ToolbarItem(placement: .confirmationAction) {
-                ToolbarIcon("Send", systemImage: "paperplane.fill", isEnabled: composer.canSend) {
-                    Task { await composer.pressSend() }
+    private var header: some View {
+        HStack(spacing: Space.s2) {
+            Group {
+                if composer.phase == .writing {
+                    HeaderButton("Close", systemImage: "chevron.left", action: onClose)
+                } else {
+                    Spacer(minLength: 0)
                 }
             }
-        case .finished, .discarded:
-            ToolbarItem(placement: .confirmationAction) {
-                Button("Done", action: onClose)
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            Text(title)
+                .font(Typeface.callout)
+                .foregroundStyle(Theme.current.textPrimary.color)
+                .multilineTextAlignment(.center)
+                .accessibilityAddTraits(.isHeader)
+                .layoutPriority(1)
+
+            Group {
+                switch composer.phase {
+                case .writing:
+                    HeaderPill("Send", isProminent: true) {
+                        Task { await composer.pressSend() }
+                    }
+                    .disabled(!composer.canSend)
+                case .finished, .discarded:
+                    HeaderPill("Done", isProminent: true, action: onClose)
+                case .holding, .sending:
+                    Spacer(minLength: 0)
+                }
             }
-        case .holding, .sending:
-            ToolbarItem(placement: .cancellationAction) { EmptyView() }
+            .frame(maxWidth: .infinity, alignment: .trailing)
         }
+        .frame(minHeight: Metric.headerButton)
+        .padding(.horizontal, Space.s4)
+        .padding(.vertical, Space.s2)
     }
 
     // MARK: The form
@@ -115,7 +132,7 @@ struct MailComposeView: View {
     private var form: some View {
         let theme = Theme.current
         return ScrollView {
-            VStack(alignment: .leading, spacing: Space.s3) {
+            VStack(alignment: .leading, spacing: Metric.tileGap) {
                 if let problem = composer.problem {
                     MailStrip(systemImage: "exclamationmark.triangle", text: problem, isWarning: true)
                 }
@@ -123,22 +140,7 @@ struct MailComposeView: View {
                 if let notice = composer.model.notice {
                     MailStrip(systemImage: "info.circle", text: notice)
                 }
-                VStack(alignment: .leading, spacing: 0) {
-                    if !composer.senders.isEmpty { fromLine }
-                    addressLine(.to)
-                    if composer.showsCopies {
-                        addressLine(.cc)
-                        addressLine(.bcc)
-                    }
-                }
-                .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.md))
-
-                TextField("Subject", text: $composer.draft.subject)
-                    .font(Typeface.body)
-                    .foregroundStyle(theme.textPrimary.color)
-                    .textFieldStyle(.plain)
-                    .focused($focus, equals: .subject)
-                    .raisedField()
+                addressCard
 
                 TextEditor(text: $composer.draft.body)
                     .font(Typeface.body)
@@ -146,19 +148,32 @@ struct MailComposeView: View {
                     .scrollContentBackground(.hidden)
                     .focused($focus, equals: .body)
                     .frame(minHeight: Self.bodyHeight)
-                    .raisedField(.block)
+                    .overlay(alignment: .topLeading) {
+                        if composer.draft.body.isEmpty {
+                            Text("Write your message")
+                                .font(Typeface.body)
+                                .foregroundStyle(theme.textTertiary.color)
+                                .padding(.leading, Space.s1)
+                                .padding(.top, Space.s2)
+                                .allowsHitTesting(false)
+                                .accessibilityHidden(true)
+                        }
+                    }
                     .accessibilityLabel("Message")
 
                 ForEach(composer.draft.attachments) { file in
                     attachmentRow(file)
                 }
-                attachButtons
+                draftTools
 
                 if let note = composer.routeNote {
                     Label(note.text, systemImage: note.isSealed ? "lock" : "info.circle")
                         .font(Typeface.caption)
                         .foregroundStyle(theme.textSecondary.color)
-                        .padding(.horizontal, Space.s1)
+                        .padding(.horizontal, Space.s3)
+                        .padding(.vertical, Space.s2)
+                        .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.field))
+                        .frame(maxWidth: .infinity)
                 }
             }
             .padding(Space.s4)
@@ -171,51 +186,103 @@ struct MailComposeView: View {
 
     // MARK: Addresses
 
-    /// Only shown when there's a choice: the Totality address, and each outside account that sends.
+    private var addressCard: some View {
+        let theme = Theme.current
+        return GlassGroup {
+            addressLine(.to)
+            if composer.showsCopies {
+                rowRule
+                addressLine(.cc)
+                rowRule
+                addressLine(.bcc)
+            }
+            rowRule
+            fromLine
+            rowRule
+            HStack(alignment: .firstTextBaseline, spacing: Space.s2) {
+                fieldLabel("Subject")
+                TextField(
+                    "Subject", text: $composer.draft.subject,
+                    prompt: Text("Add a subject").foregroundStyle(theme.textTertiary.color)
+                )
+                    .font(Typeface.body)
+                    .foregroundStyle(theme.textPrimary.color)
+                    .textFieldStyle(.plain)
+                    .focused($focus, equals: .subject)
+            }
+            .frame(minHeight: Metric.headerButton)
+        }
+    }
+
+    private var rowRule: some View {
+        Rectangle()
+            .fill(Theme.current.highlight.color)
+            .frame(height: Space.hairline)
+            .accessibilityHidden(true)
+    }
+
+    private func fieldLabel(_ title: String) -> some View {
+        Text(title)
+            .font(Typeface.tileLabel)
+            .tracking(Typeface.tileLabelTracking)
+            .textCase(.uppercase)
+            .foregroundStyle(Theme.current.textSecondary.color)
+            .frame(width: labelWidth, alignment: .leading)
+    }
+
     private var fromLine: some View {
         let theme = Theme.current
         return HStack(alignment: .firstTextBaseline, spacing: Space.s2) {
-            Text("From")
-                .font(Typeface.caption)
-                .foregroundStyle(theme.textSecondary.color)
-                .frame(width: Space.s6, alignment: .leading)
-            Menu {
-                Button(composer.model.mailbox.address) { composer.send(from: nil) }
-                ForEach(composer.senders, id: \.self) { account in
-                    Button(account.address) { composer.send(from: account) }
+            fieldLabel("From")
+            if composer.senders.isEmpty {
+                fromAddress
+            } else {
+                Menu {
+                    Button(composer.model.mailbox.address) { composer.send(from: nil) }
+                    ForEach(composer.senders, id: \.self) { account in
+                        Button(account.address) { composer.send(from: account) }
+                    }
+                } label: {
+                    HStack(spacing: Space.s1) {
+                        fromAddress
+                        Image(systemName: "chevron.up.chevron.down")
+                            .font(Typeface.caption)
+                            .foregroundStyle(theme.textSecondary.color)
+                    }
                 }
-            } label: {
-                HStack(spacing: Space.s1) {
-                    Text(composer.fromAddress)
-                        .font(Typeface.body)
-                        .foregroundStyle(theme.textPrimary.color)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                    Image(systemName: "chevron.up.chevron.down")
-                        .font(Typeface.caption)
-                        .foregroundStyle(theme.textSecondary.color)
-                }
+                .accessibilityLabel("From \(composer.fromAddress)")
             }
-            .accessibilityLabel("From \(composer.fromAddress)")
             Spacer(minLength: 0)
         }
-        .padding(Space.s3)
+        .frame(minHeight: Metric.headerButton)
+    }
+
+    private var fromAddress: some View {
+        Text(composer.fromAddress.isEmpty ? "No sending address" : composer.fromAddress)
+            .font(Typeface.body)
+            .foregroundStyle(Theme.current.textPrimary.color)
+            .lineLimit(1)
+            .truncationMode(.middle)
     }
 
     private func addressLine(_ field: MailField) -> some View {
         let theme = Theme.current
         let suggestions = focus == .field(field) ? Array(composer.suggestions(for: field).prefix(Self.mostSuggestions)) : []
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: Space.s2))
+            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: Space.s2))
         return VStack(alignment: .leading, spacing: Space.s2) {
-            HStack(alignment: .firstTextBaseline, spacing: Space.s2) {
-                Text(field.label)
-                    .font(Typeface.caption)
-                    .foregroundStyle(theme.textSecondary.color)
-                    .frame(width: Space.s6, alignment: .leading)
+            layout {
+                fieldLabel(field.label)
                 MailChipFlow(spacing: Space.s2) {
                     ForEach(composer.addresses(field), id: \.self) { address in
                         MailAddressChip(address: address) { composer.remove(address, from: field) }
                     }
-                    TextField(composer.addresses(field).isEmpty ? "Name or address" : "", text: typed(field))
+                    TextField(
+                        field.label, text: typed(field),
+                        prompt: Text(composer.addresses(field).isEmpty ? "Name or address" : "")
+                            .foregroundStyle(theme.textTertiary.color)
+                    )
                         .font(Typeface.body)
                         .foregroundStyle(theme.textPrimary.color)
                         .textFieldStyle(.plain)
@@ -226,7 +293,7 @@ struct MailComposeView: View {
                         #endif
                         .focused($focus, equals: .field(field))
                         .onSubmit { composer.commit(field) }
-                        .frame(minWidth: Space.s8 * 2)
+                        .frame(minWidth: Space.s8)
                         .accessibilityLabel(field.label)
                 }
                 if field == .to, !composer.showsCopies {
@@ -236,6 +303,8 @@ struct MailComposeView: View {
                         .buttonStyle(.plain)
                 }
             }
+            .padding(.vertical, Space.s1)
+            .frame(minHeight: Metric.headerButton)
             ForEach(suggestions, id: \.self) { person in
                 Button {
                     composer.choose(person, for: field)
@@ -251,7 +320,7 @@ struct MailComposeView: View {
                         }
                     }
                     .padding(.vertical, Space.s1)
-                    .padding(.leading, Space.s6 + Space.s2)
+                    .padding(.leading, labelWidth + Space.s2)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .contentShape(Rectangle())
                 }
@@ -259,7 +328,6 @@ struct MailComposeView: View {
                 .accessibilityHint("From people in your mail on this device")
             }
         }
-        .padding(Space.s3)
         .onChange(of: focus) { old, _ in
             if old == .field(field) { composer.commit(field) }
         }
@@ -306,19 +374,18 @@ struct MailComposeView: View {
             .accessibilityLabel("Remove \(file.name)")
         }
         .padding(Space.s3)
-        .neumorphic(.subtle, in: RoundedRectangle(cornerRadius: Radius.md))
+        .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.md))
     }
 
-    private var attachButtons: some View {
-        let theme = Theme.current
-        return HStack(spacing: Space.s4) {
-            Button("Attach a File", systemImage: "paperclip") { importing = true }
-            Button("Photos", systemImage: "photo.on.rectangle") { choosingPhotos = true }
+    private var draftTools: some View {
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: Space.s2))
+            : AnyLayout(HStackLayout(spacing: Space.s2))
+        return layout {
+            TileButton("Attach a File", systemImage: "paperclip") { importing = true }
+            TileButton("Photos", systemImage: "photo.on.rectangle") { choosingPhotos = true }
+            HeaderButton("Discard", systemImage: "trash") { confirmingDiscard = true }
         }
-        .font(Typeface.callout)
-        .foregroundStyle(theme.accent.color)
-        .buttonStyle(.plain)
-        .padding(.horizontal, Space.s1)
     }
 
     private func attach(_ urls: [URL]) {

@@ -5,47 +5,53 @@ import TotalityUI
 struct MailConversationView: View {
     let id: UUID
     let model: MailModel
+    let isPushed: Bool
     let onOpenLink: (URL) -> Void
     let onWrite: (MailComposer) -> Void
     let onClose: () -> Void
 
     @State private var open = Set<UUID>()
+    @State private var confirmingDelete = false
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     private var conversation: MailConversation? {
         model.mailbox.conversation(id, in: model.place)
     }
 
     var body: some View {
-        let theme = Theme.current
         Group {
             if let conversation {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: Space.s3) {
-                        if conversation.isUnreadable {
-                            unreadable
-                        } else {
-                            Text(conversation.subject)
-                                .font(Typeface.title)
-                                .foregroundStyle(theme.textPrimary.color)
-                                .textSelection(.enabled)
-                                .padding(.horizontal, Space.s1)
-                                .accessibilityAddTraits(.isHeader)
-                            ForEach(conversation.messages) { message in
-                                MailMessageView(
-                                    message: message, model: model, isOpen: open.contains(message.id),
-                                    onToggle: { toggle(message) }, onOpenLink: onOpenLink
-                                )
-                            }
-                            if conversation.latest.marks.folder != .drafts {
-                                answers(to: conversation.latest)
+                VStack(spacing: 0) {
+                    header(for: conversation)
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: Metric.tileGap) {
+                            if conversation.isUnreadable {
+                                unreadable
+                            } else {
+                                heading(for: conversation)
+                                ForEach(conversation.messages) { message in
+                                    MailMessageView(
+                                        message: message, model: model, isOpen: open.contains(message.id),
+                                        onToggle: { toggle(message) }, onOpenLink: onOpenLink
+                                    )
+                                }
                             }
                         }
+                        .padding(Space.s4)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    .padding(Space.s4)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .safeAreaInset(edge: .bottom, spacing: 0) { actionBar(for: conversation) }
+                    .edgeSwipeBack(isPushed ? onClose : nil)
                 }
-                .safeAreaInset(edge: .bottom) {
-                    MailActionBar(model: model, conversations: [conversation], onDone: closeIfGone)
+                .confirmationDialog("Delete this forever?", isPresented: $confirmingDelete, titleVisibility: .visible) {
+                    Button("Delete Forever", role: .destructive) {
+                        Task {
+                            await model.deleteForever([conversation])
+                            closeIfGone()
+                        }
+                    }
+                } message: {
+                    Text(OutsideWording.deletingForever(conversation.messages))
                 }
                 .task(id: conversation.id) {
                     open = Set(conversation.messages.filter { $0.marks.isUnread || $0.id == conversation.latest.id }.map(\.id))
@@ -57,9 +63,48 @@ struct MailConversationView: View {
         }
         .background(Backdrop())
         #if os(iOS)
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(.ultraThinMaterial, for: .navigationBar)
+        .toolbar(isPushed ? .hidden : .automatic, for: .navigationBar)
         #endif
+    }
+
+    private func header(for conversation: MailConversation) -> some View {
+        HStack(spacing: Space.s2) {
+            HeaderButton("Back", systemImage: "chevron.left", action: onClose)
+            Spacer(minLength: 0)
+            HeaderMenu("More", systemImage: "ellipsis") {
+                if !conversation.isUnreadable, conversation.latest.marks.folder != .drafts {
+                    let message = conversation.latest
+                    let me = model.mailbox.address
+                    if MailDraft.replyAll(to: message, me: me).recipients.count > MailDraft.reply(to: message, me: me).recipients.count {
+                        Button("Reply All", systemImage: "arrowshape.turn.up.left.2") {
+                            onWrite(.reply(to: message, all: true, in: model))
+                        }
+                        Divider()
+                    }
+                }
+                MailActionButtons(model: model, conversations: [conversation]) { confirmingDelete = true }
+            }
+        }
+        .padding(.horizontal, Space.s4)
+        .padding(.vertical, Space.s2)
+    }
+
+    private func heading(for conversation: MailConversation) -> some View {
+        VStack(alignment: .leading, spacing: Metric.tileGap) {
+            Text(conversation.subject)
+                .font(Typeface.screenTitle)
+                .foregroundStyle(Theme.current.textPrimary.color)
+                .textSelection(.enabled)
+                .accessibilityAddTraits(.isHeader)
+            Text(conversation.latest.outsideAccount?.provider.name ?? "Totality")
+                .font(Typeface.tileLabel)
+                .tracking(Typeface.tileLabelTracking)
+                .textCase(.uppercase)
+                .foregroundStyle(Theme.current.textSecondary.color)
+                .padding(.horizontal, Space.s3)
+                .padding(.vertical, Space.s1)
+                .background(Theme.current.highlight.color, in: Capsule())
+        }
     }
 
     private var unreadable: some View {
@@ -69,40 +114,41 @@ struct MailConversationView: View {
         )
     }
 
-    /// Reply, Reply All, and Forward, for the newest message. Reply All shows only when it would reach
-    /// more than Reply does.
-    private func answers(to message: MailMessage) -> some View {
-        let me = model.mailbox.address
-        let reachesMore = MailDraft.replyAll(to: message, me: me).recipients.count > MailDraft.reply(to: message, me: me).recipients.count
-        return HStack(spacing: Space.s3) {
-            answer("Reply", systemImage: "arrowshape.turn.up.left") { onWrite(.reply(to: message, all: false, in: model)) }
-            if reachesMore {
-                answer("Reply All", systemImage: "arrowshape.turn.up.left.2") { onWrite(.reply(to: message, all: true, in: model)) }
+    private func actionBar(for conversation: MailConversation) -> some View {
+        let message = conversation.latest
+        let canAnswer = !conversation.isUnreadable && message.marks.folder != .drafts
+        let place = model.place
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .trailing, spacing: Space.s2))
+            : AnyLayout(HStackLayout(spacing: Space.s2))
+        return layout {
+            if canAnswer {
+                HeaderPill("Reply", isProminent: true, expands: true) {
+                    onWrite(.reply(to: message, all: false, in: model))
+                }
+                HeaderPill("Forward") {
+                    Task { onWrite(await .forward(message, in: model)) }
+                }
             }
-            answer("Forward", systemImage: "arrowshape.turn.up.right") {
-                Task { onWrite(await .forward(message, in: model)) }
+            if MailActions.canArchive(in: place) {
+                HeaderButton("Archive", systemImage: "archivebox") { run(.archive, on: conversation) }
+            } else if place == .folder(.trash) || place == .folder(.spam) {
+                HeaderButton(place == .folder(.spam) ? "Not Spam" : "Restore", systemImage: "tray.and.arrow.down") {
+                    run(.move(.inbox), on: conversation)
+                }
             }
         }
-        .padding(.top, Space.s2)
+        .frame(maxWidth: .infinity, alignment: .trailing)
+        .padding(.horizontal, Space.s4)
+        .padding(.vertical, Space.s2)
+        .background(Backdrop())
     }
 
-    private func answer(_ label: String, systemImage: String, action: @escaping () -> Void) -> some View {
-        let theme = Theme.current
-        return Button(action: action) {
-            // Icon only: three words won't fit across a phone, and never wrap or truncate.
-            Label(label, systemImage: systemImage)
-                .labelStyle(.iconOnly)
-                .font(Typeface.callout)
-                .foregroundStyle(theme.textPrimary.color)
-                .lineLimit(1)
-                .padding(.horizontal, Space.s3)
-                .padding(.vertical, Space.s2)
-                .frame(maxWidth: .infinity)
-                .neumorphic(.subtle, in: Capsule())
-                .contentShape(Capsule())
+    private func run(_ action: MailAction, on conversation: MailConversation) {
+        Task {
+            await model.perform(action, on: [conversation])
+            closeIfGone()
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel(label)
     }
 
     private func toggle(_ message: MailMessage) {
