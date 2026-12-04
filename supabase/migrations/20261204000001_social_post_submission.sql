@@ -1,10 +1,16 @@
 -- Older clients can continue to insert posts without a submission ID.
-alter table public.social_posts add column submission_id uuid;
-alter table public.social_posts add constraint social_posts_owner_submission_key unique (owner_id, submission_id);
+-- Renumbered from 20261202000001 (that version is main's social_privacy_restore). Written so it is
+-- safe whether or not the Codex branch already applied it live.
+alter table public.social_posts add column if not exists submission_id uuid;
+do $$ begin
+    if not exists (select 1 from pg_constraint where conname = 'social_posts_owner_submission_key') then
+        alter table public.social_posts add constraint social_posts_owner_submission_key unique (owner_id, submission_id);
+    end if;
+end $$;
 grant insert (submission_id) on public.social_posts to authenticated;
 
 -- Runs under the caller's existing post policies, grants, validation, and rate limits.
-create function public.social_submit_post(
+create or replace function public.social_submit_post(
     p_submission_id uuid, p_title text, p_body text, p_tags text[], p_media jsonb
 ) returns uuid
 language plpgsql
