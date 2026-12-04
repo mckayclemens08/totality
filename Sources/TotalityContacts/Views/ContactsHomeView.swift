@@ -170,7 +170,8 @@ public struct ContactsHomeView: View {
         LazyVStack(alignment: .leading, spacing: 0) {
             ForEach(model.sections) { section in
                 SectionLetter(text: section.letter)
-                    .padding(.top, section == model.sections.first ? Space.s2 : Space.s3)
+                    .padding(.top, section == model.sections.first ? 0 : Space.s4)
+                    .padding(.bottom, Space.s1)
                     .accessibilityLabel("Section \(section.letter)")
                 ForEach(section.cards) { card in
                     Button { opened = card } label: {
@@ -181,8 +182,7 @@ public struct ContactsHomeView: View {
                 }
             }
         }
-        .padding(.horizontal, Space.s4)
-        .padding(.vertical, Space.s1)
+        .padding(Space.s4)
         .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))
         PrivacyLine()
     }
