@@ -6,6 +6,8 @@ import TotalityUI
 struct EventTile: View {
     let entry: CalendarEntry
     let isNext: Bool
+    /// Given on the day card, where each row ends with Done, "in 40 min" or its time, as on the canvas.
+    var now: Date?
 
     private var isOwn: Bool {
         if case .own = entry.source { true } else { false }
@@ -26,36 +28,68 @@ struct EventTile: View {
         return parts.joined(separator: " · ")
     }
 
+    /// On the day card the range already says when ("9:00 – 9:15 AM · Zoom"); elsewhere the start leads.
+    private var subtitle: String {
+        if caption.isEmpty { return time }
+        return now == nil || entry.isAllDay ? "\(time) · \(caption)" : caption
+    }
+
+    private var isOver: Bool {
+        guard let now else { return false }
+        return entry.end <= now && !entry.isAllDay
+    }
+
+    /// Done, "Now", "in 40 min" within the hour, or else the start time.
+    private var status: String? {
+        guard let now else { return nil }
+        if entry.isAllDay { return "All day" }
+        if entry.end <= now { return "Done" }
+        if entry.start <= now { return "Now" }
+        let minutes = Int(entry.start.timeIntervalSince(now) / 60)
+        if minutes < 60 { return "in \(max(minutes, 1)) min" }
+        return entry.start.formatted(date: .omitted, time: .shortened)
+    }
+
+    private var isSoon: Bool {
+        guard let status else { return false }
+        return status == "Now" || status.hasPrefix("in ")
+    }
+
     var body: some View {
         let theme = Theme.current
-        // A row of the day's glass card, as on the canvas (2026-12-02): a dot, the event and its time,
-        // and Next on the one coming up.
+        // A row of the day's glass card, as on the canvas (2026-12-02): a thin bar, the event and its
+        // time, and where it stands. Bars of events that are over are faint.
         HStack(spacing: Space.s3) {
-            Circle()
-                .fill(isNext ? theme.accent.color : theme.textSecondary.color)
-                .frame(width: Space.s2, height: Space.s2)
+            Capsule()
+                .fill(isOver ? theme.textPrimary.color.opacity(Glass.chip * 3) : theme.textPrimary.color)
+                .frame(width: Space.s1 - Space.hairline, height: Space.s6 + Space.s1 / 2)
+                .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: Space.s1 / 2) {
                 Text(entry.title)
                     .font(Typeface.tileRow.weight(.medium))
                     .foregroundStyle(theme.textPrimary.color)
                     .lineLimit(2)
-                Text(caption.isEmpty ? time : "\(time) · \(caption)")
+                Text(subtitle)
                     .font(Typeface.caption)
                     .monospacedDigit()
                     .foregroundStyle(theme.textSecondary.color)
                     .lineLimit(1)
             }
             Spacer(minLength: Space.s2)
-            if isNext {
-                Text("Next")
-                    .font(Typeface.micro)
-                    .foregroundStyle(theme.textPrimary.color)
-                    .padding(.horizontal, Space.s2 + Space.s1 / 2)
-                    .frame(height: Space.s5)
-                    .background(theme.textPrimary.color.opacity(Glass.chip), in: Capsule())
+            if let status {
+                if isSoon {
+                    GlassChip(status)
+                } else {
+                    Text(status)
+                        .font(Typeface.caption)
+                        .monospacedDigit()
+                        .foregroundStyle(theme.textSecondary.color)
+                }
+            } else if isNext {
+                GlassChip("Next")
             }
         }
-        .padding(.vertical, Space.s3)
+        .padding(.vertical, Space.s2 + Space.s1 / 2)
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .combine)
         .accessibilityValue(isNext ? "Next event" : "")

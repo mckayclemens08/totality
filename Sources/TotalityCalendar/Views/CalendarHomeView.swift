@@ -80,6 +80,12 @@ public struct CalendarHomeView: View {
         .pullsToRefresh(with: model.refresher)
     }
 
+    #if os(iOS)
+    private static let monthNamesItself = true
+    #else
+    private static let monthNamesItself = false
+    #endif
+
     private var isCreating: Binding<Bool> {
         Binding(get: { creating != nil }, set: { if !$0 { creating = nil } })
     }
@@ -132,7 +138,8 @@ public struct CalendarHomeView: View {
             )
         case .ready:
             VStack(spacing: Space.s3) {
-                header
+                // On the phone the month's card names it, as on the canvas.
+                if !Self.monthNamesItself || model.mode != .month { header }
                 if model.mode == .day { WeekStrip(model: model) }
                 if model.mode == .day || model.mode == .week, let forecast = model.dayForecast {
                     DayForecastChip(forecast: forecast)
