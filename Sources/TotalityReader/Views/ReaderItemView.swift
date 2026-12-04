@@ -28,6 +28,7 @@ struct ReaderItemView: View {
     @AppStorage(BookPage.plainTextKey) private var plainText = false
     @AppStorage(BookPage.scrollKey) private var scrolls = false
     @Environment(\.askTotality) private var askTotality
+    @Environment(\.dismiss) private var dismiss
     @State private var showingTypography = false
     @State private var readingSection: String?
 
@@ -50,7 +51,10 @@ struct ReaderItemView: View {
         .navigationBarTitleDisplayMode(.inline)
         // No bar band: the page runs up under clear glass buttons, as on the canvas (2026-12-03).
         .toolbarBackground(.hidden, for: .navigationBar)
+        // The round glass Back of the canvas, not the system's "‹ Reader" text (2026-12-04).
+        .navigationBarBackButtonHidden()
         #endif
+        .edgeSwipeBack { dismiss() }
         .task(id: item.id) {
             // Listen pressed on the home tile for something that had to open first.
             guard model.listenWhenOpened else { return }
@@ -61,6 +65,9 @@ struct ReaderItemView: View {
         .addToTasksSheet(Bindable(model).taskDraft, maker: model.taskMaker) { made in model.notice = made.line }
         .onPreferenceChange(ReaderSectionTitle.self) { readingSection = $0 }
         .toolbar {
+            ToolbarItem(placement: .navigation) {
+                HeaderButton("Back", systemImage: "chevron.left") { dismiss() }
+            }
             if item.kind != .note || along {
                 ToolbarItem(placement: .principal) {
                     VStack(spacing: Space.hairline) {
