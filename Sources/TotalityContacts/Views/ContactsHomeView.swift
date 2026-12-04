@@ -2,8 +2,10 @@ import SwiftUI
 import TotalityCore
 import TotalityUI
 
-/// Contacts' screen, as on the glass canvas (artboards Contacts and ContactsEmpty): Home and New in the
-/// header, the search box, favourites in a tile, the next birthday, the labels, then everyone under letters.
+/// People: Contacts' screen, as on the glass canvas (artboards Contacts and ContactsEmpty), with Recent
+/// calls under the search box (owner, 2026-12-04: Contacts and Calls in one module, Contacts' layout).
+/// Home and New in the header, the search box, calls, favourites, the next birthday, the labels, then
+/// everyone under letters.
 public struct ContactsHomeView: View {
     @Bindable private var model: ContactsModel
     private let onClose: (() -> Void)?
@@ -73,7 +75,7 @@ public struct ContactsHomeView: View {
                 HeaderButton("Home", systemImage: "chevron.left", action: onClose)
             }
             Spacer(minLength: 0)
-            AskTotalityButton(context: AIAskContext(id: "contacts.home", module: .contacts, title: "Contacts"))
+            AskTotalityButton(context: AIAskContext(id: "contacts.home", module: .contacts, title: "People"))
             if model.phase == .ready, !model.isEmpty {
                 HeaderMenu("More", systemImage: "ellipsis") {
                     Button("Choose from iPhone Contacts", systemImage: "iphone") { Task { await chooseFromPhone() } }
@@ -93,7 +95,7 @@ public struct ContactsHomeView: View {
         switch model.phase {
         case .loading:
             ScrollView {
-                LoadingCard("Contacts", status: "Loading contacts")
+                LoadingCard("People", status: "Loading contacts")
                     .padding(Space.s4)
             }
         case .failed:
@@ -120,6 +122,7 @@ public struct ContactsHomeView: View {
     private var list: some View {
         let theme = Theme.current
         SearchBoxButton { showsSearch = true }
+        if model.label == nil { RecentCallsCard(model: model) }
         if let label = model.label {
             HStack(alignment: .firstTextBaseline, spacing: Space.s3) {
                 Text(label)
@@ -198,7 +201,7 @@ public struct ContactsHomeView: View {
     private var emptyState: some View {
         let theme = Theme.current
         return VStack(spacing: Space.s4) {
-            ScreenTitle("Contacts")
+            ScreenTitle("People")
             EmptyCard(
                 "No contacts yet", systemImage: "person.crop.circle.badge.plus",
                 detail: "Bring in people from your iPhone, or add someone yourself."
@@ -212,6 +215,7 @@ public struct ContactsHomeView: View {
                     HeaderPill("Add a contact", systemImage: "plus") { editing = ContactEditing(card: nil) }
                 }
             }
+            RecentCallsCard(model: model)
             if let notice = model.notice {
                 NoticeLine(text: notice) { model.notice = nil }
             }

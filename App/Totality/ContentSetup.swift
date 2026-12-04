@@ -168,6 +168,8 @@ enum ContentSetup {
             SealedArea(store: stores.weatherCache, purposes: ForecastCache.sealedPurposes),
             SealedArea(store: stores.clock, purposes: ClockBook.sealedPurposes),
             SealedArea(store: stores.contacts, purposes: ContactVault.sealedPurposes),
+            // People's call history, beside the cards under its own suffix. Never synced.
+            SealedArea(store: stores.contacts, purposes: CallLog.sealedPurposes),
             SealedArea(store: stores.hiking, purposes: HikeLog.sealedPurposes),
             SealedArea(store: stores.ai, purposes: AIVault.sealedPurposes),
             SealedArea(files: stores.music, purposes: MusicVault.sealedPurposes, chunked: MusicVault.chunkedPurposes),
@@ -235,6 +237,7 @@ enum ContentSetup {
         let deviceContacts: (any DeviceContacts)? = nil
         #endif
         let contacts = ContactsModel(vault: contactVault, device: deviceContacts, defaults: defaults())
+        contacts.callLog = CallLog(store: stores.contacts, rootKey: rootKey)
         let hikeLog = HikeLog(store: stores.hiking, rootKey: rootKey)
         #if os(iOS)
         let hiking = HikingModel(log: hikeLog, location: SystemHikeLocation())

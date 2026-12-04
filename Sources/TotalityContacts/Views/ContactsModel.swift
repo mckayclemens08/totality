@@ -51,6 +51,14 @@ public final class ContactsModel {
     /// Public profiles, to check a handle exists before linking it and to show their photo.
     @ObservationIgnored public var profiles: (any ProfileDirectory)?
 
+    /// Voice calls, newest first, from the call log kept on this device.
+    public private(set) var calls: [CallRecord] = []
+    /// Whether calls can be made here: Messages is connected on an iPhone. The app keeps it current.
+    public var canCall = false
+    /// The app sets these: where the call history is kept, and how to call back the chat a call went through.
+    @ObservationIgnored public var callLog: CallLog?
+    @ObservationIgnored public var onCallBack: ((CallRecord) -> Void)?
+
     @ObservationIgnored private let vault: ContactVault?
     @ObservationIgnored public let directory: ContactsDirectory
     @ObservationIgnored public let device: (any DeviceContacts)?
@@ -148,7 +156,17 @@ public final class ContactsModel {
 
     // MARK: Opening
 
+    /// Keeps a finished call. A call that can't be kept is still listed until the app closes.
+    public func record(_ call: CallRecord) async {
+        if let callLog, let kept = try? await callLog.add(call) {
+            calls = kept
+        } else {
+            calls = CallHistory(calls: [call] + calls).calls
+        }
+    }
+
     public func load() async {
+        if let callLog { calls = await callLog.calls() }
         guard let vault else {
             phase = .failed
             return
