@@ -90,6 +90,12 @@ struct TaskListView: View {
         } else {
             rows(tasks)
         }
+        // Nothing done and nothing due would read "0 of 0", so the tile waits for something to count.
+        if model.weekTally.of > 0 {
+            WeekTile(byDay: model.doneByDay, tally: model.weekTally)
+                .padding(.top, Space.s4)
+                .plainRow()
+        }
     }
 
     @ViewBuilder private var upcoming: some View {
@@ -280,5 +286,43 @@ extension View {
         listRowBackground(Color.clear)
             .listRowSeparator(.hidden)
             .listRowInsets(EdgeInsets(top: vertical, leading: Space.s4, bottom: vertical, trailing: Space.s4))
+    }
+}
+
+/// "Done this week · 18 of 22", with a bar for each of the last seven days, as on the canvas.
+struct WeekTile: View {
+    let byDay: [Int]
+    let tally: (done: Int, of: Int)
+
+    var body: some View {
+        let theme = Theme.current
+        let most = max(byDay.max() ?? 0, 1)
+        HStack(alignment: .center) {
+            VStack(alignment: .leading, spacing: Space.s1) {
+                Text("DONE THIS WEEK")
+                    .font(Typeface.tileLabel)
+                    .tracking(Typeface.tileLabelTracking)
+                    .foregroundStyle(theme.textSecondary.color)
+                Text("\(tally.done) of \(tally.of)")
+                    .font(Typeface.headline)
+                    .monospacedDigit()
+                    .foregroundStyle(theme.textPrimary.color)
+            }
+            Spacer(minLength: Space.s3)
+            HStack(alignment: .bottom, spacing: Space.s1) {
+                ForEach(Array(byDay.enumerated()), id: \.offset) { _, count in
+                    Capsule()
+                        .fill(theme.textPrimary.color.opacity(count == 0 ? Glass.chip : 0.5))
+                        .frame(width: Space.s2, height: max(Space.s1, Space.s6 * CGFloat(count) / CGFloat(most)))
+                }
+            }
+            .frame(height: Space.s6, alignment: .bottom)
+            .accessibilityHidden(true)
+        }
+        .padding(.horizontal, Space.s4)
+        .padding(.vertical, Space.s4)
+        .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Done this week, \(tally.done) of \(tally.of)")
     }
 }
