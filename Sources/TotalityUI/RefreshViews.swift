@@ -20,15 +20,13 @@ public struct RefreshStatusLine: View {
 
     public var body: some View {
         if let problem = refresher.problem {
-            let theme = Theme.current
-            let offline = problem == Refresher.offlineLine
-            Label(problem, systemImage: offline ? "wifi.slash" : "exclamationmark.arrow.triangle.2.circlepath")
-                .font(Typeface.caption)
-                .foregroundStyle(offline ? theme.textSecondary.color : theme.danger.color)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, Space.s4)
-                .padding(.vertical, Space.s2)
-                .background(Backdrop())
+            if problem == Refresher.offlineLine {
+                StateBanner("You're offline", detail: "Showing what was saved at your last update.")
+                    .padding(.horizontal, Space.s4)
+            } else {
+                StateBanner(problem, systemImage: "exclamationmark.arrow.triangle.2.circlepath")
+                    .padding(.horizontal, Space.s4)
+            }
         }
     }
 }

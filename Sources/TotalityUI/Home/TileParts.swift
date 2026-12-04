@@ -244,21 +244,39 @@ public struct TileList<Item: Identifiable, Row: View>: View {
     let items: [Item]
     let spacing: CGFloat
     let isCentered: Bool
+    let sparseDetail: String?
     let row: (Item) -> Row
 
     public init(
         _ items: [Item],
         spacing: CGFloat = Metric.tileRowGap,
         isCentered: Bool = false,
+        sparseDetail: String? = nil,
         @ViewBuilder row: @escaping (Item) -> Row
     ) {
         self.items = items
         self.spacing = spacing
         self.isCentered = isCentered
+        self.sparseDetail = sparseDetail
         self.row = row
     }
 
-    public var body: some View {
+    @ViewBuilder public var body: some View {
+        if let sparseDetail, items.count == 1 {
+            ViewThatFits(in: .vertical) {
+                VStack(alignment: .leading, spacing: spacing) {
+                    rows(1)
+                    Spacer(minLength: Space.s1)
+                    TileCalm(sparseDetail)
+                }
+                rows(1)
+            }
+        } else {
+            fittingRows
+        }
+    }
+
+    @ViewBuilder private var fittingRows: some View {
         let list = ViewThatFits(in: .vertical) {
             ForEach(Array(stride(from: items.count, to: 0, by: -1)), id: \.self) { count in
                 rows(count)

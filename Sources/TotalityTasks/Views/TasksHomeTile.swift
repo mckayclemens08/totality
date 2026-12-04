@@ -174,7 +174,7 @@ public struct TasksHomeTile: View {
         if shown.isEmpty {
             TileCalm("Nothing planned today")
         } else {
-            TileList(shown, spacing: Metric.tileItemGap) { task in
+            TileList(shown, spacing: Metric.tileItemGap, sparseDetail: "Nothing else planned today") { task in
                 TileTaskLine(model: model, task: task, onOpen: onOpen)
             }
             .motion(Motion.smooth, value: shown.map(\.id))

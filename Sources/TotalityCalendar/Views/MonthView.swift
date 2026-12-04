@@ -4,6 +4,7 @@ import TotalityUI
 struct MonthView: View {
     let model: CalendarModel
     let onOpen: (CalendarEntry) -> Void
+    let onNew: () -> Void
 
     var body: some View {
         #if os(macOS)
@@ -78,11 +79,23 @@ struct MonthView: View {
         .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))
     }
 
-    private var selectedDay: some View {
-        let theme = Theme.current
+    @ViewBuilder private var selectedDay: some View {
         let entries = model.entries(on: model.selectedDay)
+        if entries.isEmpty, model.unreadable == 0 {
+            EmptyCard(
+                model.selectedDay == model.today ? "No events today" : "No events on this day",
+                systemImage: "calendar", detail: "New events and invites will show up here."
+            ) {
+                HeaderPill("New event", isProminent: true, action: onNew)
+            }
+        } else {
+            populatedDay(entries)
+        }
+    }
+
+    private func populatedDay(_ entries: [CalendarEntry]) -> some View {
+        let theme = Theme.current
         let next = model.nextEntry?.id
-        // The chosen day's events in one glass card, under its name, as on the canvas.
         return GlassGroup {
             Text(model.heading(for: model.selectedDay).uppercased())
                 .font(Typeface.tileLabel)
@@ -90,7 +103,7 @@ struct MonthView: View {
                 .foregroundStyle(theme.textSecondary.color)
                 .padding(.top, Space.s2)
             if entries.isEmpty {
-                Text("Nothing on this day.")
+                Text("No events can be shown for this day.")
                     .font(Typeface.tileRow)
                     .foregroundStyle(theme.textSecondary.color)
                     .padding(.vertical, Space.s3)

@@ -79,43 +79,30 @@ public struct LaunchView: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var lit = false
-    private let logo: Image?
 
-    public init(logo: Image? = nil) {
-        self.logo = logo
-    }
+    public init() {}
 
     public var body: some View {
         let theme = Theme.current
-        VStack(spacing: Space.s4) {
-            if let logo {
-                logo
-                    .renderingMode(.original)
-                    .resizable()
-                    .scaledToFit()
-                    .frame(width: Metric.launchMark, height: Metric.launchMark)
-                    .clipShape(RoundedRectangle(cornerRadius: Metric.launchMark * 0.26, style: .continuous))
-            } else {
-                BrandMark()
-            }
+        VStack(spacing: Space.s5) {
             Text("Totality")
-                .font(Typeface.title)
+                .font(Typeface.hero)
                 .foregroundStyle(theme.textPrimary.color)
-            HStack(spacing: Space.s2) {
-                ForEach(0..<3, id: \.self) { index in
-                    Circle()
-                        .fill(theme.textTertiary.color)
-                        .frame(width: Metric.launchDot, height: Metric.launchDot)
-                        // Under Reduce Motion the dots hold still.
-                        .opacity(reduceMotion ? 0.6 : (lit ? 1 : 0.3))
-                        .animation(reduceMotion ? nil : Motion.pulse.delay(Double(index) * 0.15), value: lit)
+            Capsule()
+                .fill(theme.highlightStrong.color)
+                .overlay(alignment: .leading) {
+                    Capsule()
+                        .fill(theme.accent.color)
+                        .scaleEffect(x: 0.58, y: 1, anchor: .leading)
+                        .opacity(!reduceMotion && lit ? Motion.pressOpacity : 1)
+                        .animation(reduceMotion ? nil : Motion.pulse, value: lit)
                 }
-            }
-            .accessibilityHidden(true)
+                .frame(width: Space.s8 * 2 + Space.s3, height: Space.s1)
+                .accessibilityHidden(true)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Backdrop().ignoresSafeArea())
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .ignore)
         .accessibilityLabel("Totality is opening")
         .onAppear { lit = true }
     }

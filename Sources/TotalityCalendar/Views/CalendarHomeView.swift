@@ -127,15 +127,16 @@ public struct CalendarHomeView: View {
     @ViewBuilder private var phaseContent: some View {
         switch model.phase {
         case .loading:
-            ProgressView("Opening your calendar")
-                .font(Typeface.callout)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            LoadingCard("Calendar", status: "Loading your calendar")
+                .padding(.horizontal, Space.s4)
+                .frame(maxHeight: .infinity, alignment: .top)
         case .failed:
-            CalendarMessage(
-                systemImage: "exclamationmark.triangle",
-                title: "Your calendar didn't open",
+            ProblemCard(
+                "Your calendar didn't open", systemImage: "exclamationmark.triangle",
                 detail: "This device's storage couldn't be read. Close the Calendar and try again."
             )
+            .padding(.horizontal, Space.s4)
+            .frame(maxHeight: .infinity, alignment: .top)
         case .ready:
             VStack(spacing: Space.s3) {
                 // On the phone the month's card names it, as on the canvas.
@@ -162,7 +163,10 @@ public struct CalendarHomeView: View {
     @ViewBuilder private var page: some View {
         switch model.mode {
         case .month:
-            MonthView(model: model) { path.append($0) }
+            MonthView(
+                model: model, onOpen: { path.append($0) },
+                onNew: { creating = model.newDraft() }
+            )
         case .day, .week:
             DayTimelineView(model: model, onOpen: { path.append($0) }) { day, hour in
                 creating = model.newDraft(on: day, hour: hour)
@@ -228,13 +232,16 @@ public struct CalendarHomeView: View {
         let theme = Theme.current
         let days = model.schedule
         if days.isEmpty && model.unreadable == 0 {
-            CalendarMessage(
-                systemImage: "calendar",
-                title: "Nothing coming up",
+            EmptyCard(
+                "Nothing coming up", systemImage: "calendar",
                 detail: model.isSynced
                     ? "Add an event, or show your Apple and Google calendars here. Events you add here are encrypted, and sync between your devices."
                     : "Add an event, or show your Apple and Google calendars here. Events you add here are encrypted and aren't synced between your devices yet."
-            )
+            ) {
+                HeaderPill("New event", isProminent: true) { creating = model.newDraft() }
+            }
+            .padding(.horizontal, Space.s4)
+            .frame(maxHeight: .infinity, alignment: .top)
         } else {
             let next = model.nextEntry?.id
             ScrollView {
@@ -350,13 +357,9 @@ struct GoogleSyncNote: View {
     let model: CalendarModel
 
     var body: some View {
-        let theme = Theme.current
-        // The refresh line covers being offline for every source, so this only adds Google's own problems.
+        // RefreshStatusLine already covers connection problems common to every calendar.
         if model.refresher.problem == nil, let status = model.googleStatus {
-            Label(status, systemImage: "exclamationmark.arrow.triangle.2.circlepath")
-                .font(Typeface.caption)
-                .foregroundStyle(theme.danger.color)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            StateBanner(status, systemImage: "exclamationmark.arrow.triangle.2.circlepath")
                 .padding(.horizontal, Space.s4)
         }
     }
@@ -368,22 +371,9 @@ struct CalendarMessage: View {
     let detail: String
 
     var body: some View {
-        let theme = Theme.current
-        VStack(spacing: Space.s3) {
-            Image(systemName: systemImage)
-                .font(Typeface.display)
-                .foregroundStyle(theme.textSecondary.color)
-                .accessibilityHidden(true)
-            Text(title)
-                .font(Typeface.title)
-                .foregroundStyle(theme.textPrimary.color)
-            Text(detail)
-                .font(Typeface.body)
-                .foregroundStyle(theme.textSecondary.color)
-                .multilineTextAlignment(.center)
-        }
-        .padding(Space.s6)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        EmptyCard(title, systemImage: systemImage, detail: detail)
+            .padding(.horizontal, Space.s4)
+            .frame(maxHeight: .infinity)
     }
 }
 

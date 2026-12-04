@@ -104,10 +104,11 @@ public struct CalendarHomeTile: View {
     @ViewBuilder private func fitting(_ limit: Int) -> some View {
         let shown = Array(upcoming.prefix(limit))
         if shown.isEmpty {
-            events([])
+            Spacer(minLength: Space.s2)
+            TileCalm("Nothing coming up")
         } else {
             let next = model.nextEntry
-            TileList(shown, spacing: Space.s2 + Space.s1 / 4) { entry in
+            TileList(shown, spacing: Space.s2 + Space.s1 / 4, sparseDetail: "Nothing else coming up") { entry in
                 card(entry, isNext: entry.id == next?.id)
             }
         }
@@ -135,20 +136,6 @@ public struct CalendarHomeTile: View {
                     }
                 }
                 .tileLink(model.heading(for: day)) { open(.day(day)) }
-            }
-        }
-    }
-
-    @ViewBuilder private func events(_ entries: [CalendarEntry]) -> some View {
-        if entries.isEmpty {
-            TileCalm("Nothing coming up")
-                .padding(.top, Space.s1)
-        } else {
-            let next = model.nextEntry
-            VStack(spacing: Space.s2) {
-                ForEach(entries) { entry in
-                    card(entry, isNext: entry.id == next?.id)
-                }
             }
         }
     }

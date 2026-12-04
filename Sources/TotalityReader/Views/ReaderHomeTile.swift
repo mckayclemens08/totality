@@ -172,9 +172,7 @@ public struct ReaderHomeTile: View {
             Text("Nothing here yet")
                 .font(Typeface.headline)
                 .foregroundStyle(theme.textPrimary.color)
-            Text("Add a file, a note or a Drive folder.")
-                .font(Typeface.tileDetail)
-                .foregroundStyle(theme.textSecondary.color)
+            TileCalm("Add a file, a note or a Drive folder.")
         }
     }
 }

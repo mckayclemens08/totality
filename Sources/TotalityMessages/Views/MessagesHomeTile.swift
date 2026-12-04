@@ -123,7 +123,7 @@ public struct MessagesHomeTile: View {
         let shown = Array(model.chats.prefix(rows))
         return VStack(alignment: .leading, spacing: Metric.tileRowGap) {
             TileHeader("Messages", systemImage: "bubble.left")
-            TileList(shown, isCentered: true) { chat in
+            TileList(shown, isCentered: true, sparseDetail: "Your only chat so far") { chat in
                 MessagesTileRow(chat: chat, title: model.people.title(of: chat), photo: photo(of: chat), line: line(for: chat))
                     .tileLink(label(chat)) { open(chat) }
             }

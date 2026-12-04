@@ -28,39 +28,14 @@ struct RemoveTileButton: View {
     }
 }
 
-/// The last tile while editing: a way back for the modules that were removed.
-struct AddModuleTile: View {
-    let width: CGFloat
-    let action: () -> Void
-
-    var body: some View {
-        let theme = Theme.current
-        Button(action: action) {
-            Label("Add module", systemImage: "plus")
-                .font(Typeface.callout)
-                .foregroundStyle(theme.textSecondary.color)
-                .frame(width: width, height: Space.s8)
-                .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.lg, style: .continuous))
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-    }
-}
-
 /// Home with every module removed: a note and the way back.
 struct EmptyHome: View {
     let width: CGFloat
     let action: () -> Void
 
     var body: some View {
-        let theme = Theme.current
-        VStack(spacing: Space.s4) {
-            Text("Add a module to see it on Home.")
-                .font(Typeface.body)
-                .foregroundStyle(theme.textSecondary.color)
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
-            AddModuleTile(width: width, action: action)
+        EmptyCard("Home has no tiles", systemImage: "square.grid.2x2", detail: "Add a module to see it on Home.") {
+            HeaderPill("Add a tile", systemImage: "plus", isProminent: true, action: action)
         }
         .frame(width: width)
         .padding(.top, Space.s6)
