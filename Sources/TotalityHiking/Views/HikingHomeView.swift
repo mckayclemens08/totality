@@ -2,13 +2,17 @@ import SwiftUI
 import TotalityCore
 import TotalityUI
 
-/// Hiking's screen, as in the mockup (issue 240): Nearby, Saved and Hikes, with Record in the header.
-/// Pull down on Nearby for a fresh list.
+/// Hiking opens on Saved with recording controls and the current month's totals above the trail list.
 public struct HikingHomeView: View {
     @Bindable private var model: HikingModel
     private let onClose: (() -> Void)?
+    @Environment(\.calendar) private var calendar
+    @Environment(\.timeZone) private var timeZone
+    @Environment(\.locale) private var locale
+    @Environment(\.scenePhase) private var scenePhase
     @State private var nearbyTakingLonger = false
-    @State private var section = Section.nearby
+    @State private var section = Section.saved
+    @State private var monthDate = Date()
     @State private var openTrail: TrailChoice?
     @State private var openHike: Hike?
     @State private var showsRecording = false
@@ -47,7 +51,6 @@ public struct HikingHomeView: View {
     }
 
     public var body: some View {
-        let theme = Theme.current
         VStack(spacing: 0) {
             header
             content
@@ -59,7 +62,18 @@ public struct HikingHomeView: View {
             if model.phase == .loading { await model.load() }
             openRequested()
             takePendingImport()
-            if model.nearbyState == .idle { await model.loadNearby() }
+        }
+        .onChange(of: section) {
+            if section == .nearby, model.nearbyState == .idle {
+                Task { await model.loadNearby() }
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
+            monthDate = Date()
+        }
+        .onChange(of: timeZone) { monthDate = Date() }
+        .onChange(of: scenePhase) {
+            if scenePhase == .active { monthDate = Date() }
         }
         .onChange(of: model.requestedItem) { openRequested() }
         .onChange(of: model.pendingImport) { takePendingImport() }
@@ -157,17 +171,60 @@ public struct HikingHomeView: View {
             AskTotalityButton(context: AIAskContext(id: "hiking.home", module: .hiking, title: "Hiking"))
             if model.phase == .ready {
                 HeaderButton("Statistics", systemImage: "chart.bar.fill") { showsStatistics = true }
-                if model.recording != nil {
-                    HeaderPill("Recording", systemImage: "record.circle", isProminent: true) { showsRecording = true }
-                } else {
-                    HeaderPill("Record", systemImage: "figure.hiking", isProminent: true) { model.startRecording() }
-                        .disabled(model.locationAccess == .denied)
-                }
             }
         }
         .frame(minHeight: Metric.headerButton)
         .padding(.horizontal, Space.s4)
         .padding(.top, Space.s2)
+    }
+
+    private var recordCard: some View {
+        GlassGroup {
+            HStack(spacing: Space.s3) {
+                VStack(alignment: .leading, spacing: Space.s1) {
+                    Text("RECORD")
+                        .font(Typeface.tileLabel)
+                        .tracking(Typeface.tileLabelTracking)
+                    Text(recordStatus)
+                        .font(Typeface.caption)
+                }
+                .foregroundStyle(Theme.current.textSecondary.color)
+                Spacer(minLength: Space.s2)
+                if model.recording != nil {
+                    HeaderPill("View recording", systemImage: "record.circle", isProminent: true) { showsRecording = true }
+                } else {
+                    HeaderPill("Start", systemImage: "figure.hiking", isProminent: true) { model.startRecording() }
+                        .accessibilityLabel("Start recording a hike")
+                        .disabled(model.locationAccess == .denied)
+                }
+            }
+        }
+    }
+
+    private var recordStatus: String {
+        if model.recording != nil { return "Hike in progress" }
+        switch model.locationAccess {
+        case .allowed: return "GPS ready"
+        case .notAsked: return "Uses your location"
+        case .denied: return "Location is off"
+        }
+    }
+
+    private var monthlyStats: some View {
+        var calendar = self.calendar
+        calendar.timeZone = timeZone
+        let totals = HikeStatistics.monthlyTotals(for: model.hikes, at: monthDate, calendar: calendar)
+        let units = model.units
+        let month = monthDate.formatted(Date.FormatStyle(locale: locale, calendar: calendar, timeZone: timeZone).month(.wide))
+        let detail = switch totals.hikes {
+        case 0: "No hikes yet"
+        case 1: "1 hike"
+        default: "\(totals.hikes) hikes"
+        }
+        return HStack(alignment: .top, spacing: Space.s3) {
+            StatTile(month, value: units.monthlyDistance(totals.metres, locale: locale), detail: detail)
+            StatTile("Climbed", value: units.height(totals.climb), detail: "this month")
+        }
     }
 
     @ViewBuilder
@@ -185,11 +242,17 @@ public struct HikingHomeView: View {
         case .ready:
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.s4) {
-                    ScreenTitle(title, subtitle: subtitle)
+                    recordCard
                         .padding(.top, Space.s3)
-                    // Pills line up with the title; their own padding is room for the shadow.
+                    monthlyStats
+                    if model.unreadableHikes > 0 {
+                        Text("Totals only include hikes that could be opened.")
+                            .font(Typeface.caption)
+                            .foregroundStyle(theme.textSecondary.color)
+                    }
                     FilterPills(Section.allCases, selection: $section) { $0.rawValue }
                         .padding(.horizontal, -Space.s2)
+                    ScreenTitle(title, subtitle: subtitle)
                     if let notice = model.notice {
                         Text(notice)
                             .font(Typeface.caption)

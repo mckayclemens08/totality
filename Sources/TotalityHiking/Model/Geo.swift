@@ -145,12 +145,18 @@ public struct HikeUnits: Sendable, Equatable {
     }
 
     public func distance(_ metres: Double) -> String {
-        if metric {
-            let km = metres / 1000
-            return km < 10 ? String(format: "%.1f km", km) : String(format: "%.0f km", km)
-        }
-        let miles = metres / 1609.344
-        return miles < 10 ? String(format: "%.1f mi", miles) : String(format: "%.0f mi", miles)
+        let (value, unit) = distanceInDisplayUnits(metres)
+        return String(format: value < 10 ? "%.1f" : "%.0f", value) + " " + unit
+    }
+
+    /// Keeps tenths for monthly distances and drops trailing zeroes, including for an empty month.
+    func monthlyDistance(_ metres: Double, locale: Locale) -> String {
+        let (value, unit) = distanceInDisplayUnits(metres)
+        return value.formatted(.number.precision(.fractionLength(0...1)).locale(locale)) + " " + unit
+    }
+
+    private func distanceInDisplayUnits(_ metres: Double) -> (Double, String) {
+        metric ? (metres / 1000, "km") : (metres / 1609.344, "mi")
     }
 
     public func height(_ metres: Double) -> String {

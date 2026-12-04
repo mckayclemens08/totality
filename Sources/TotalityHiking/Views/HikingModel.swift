@@ -283,9 +283,8 @@ public final class HikingModel {
 
     /// The distance walked in the month so far, and how many hikes.
     public func month(at date: Date = Date()) -> (metres: Double, count: Int) {
-        let calendar = Calendar.current
-        let these = hikes.filter { calendar.isDate($0.startedAt, equalTo: date, toGranularity: .month) }
-        return (these.reduce(0) { $0 + $1.metres }, these.count)
+        let totals = HikeStatistics.monthlyTotals(for: hikes, at: date, calendar: .autoupdatingCurrent)
+        return (totals.metres, totals.hikes)
     }
 
     public var glance: ModuleGlance? {
