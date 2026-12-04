@@ -1,0 +1,63 @@
+import Foundation
+import Testing
+import TotalityCore
+@testable import TotalityContacts
+
+@Suite struct CallLogTests {
+    private static let utc: Calendar = {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "UTC")!
+        calendar.locale = Locale(identifier: "en_US_POSIX")
+        return calendar
+    }()
+    // Friday 4 December 2026, 18:00 UTC.
+    private static let now = Date(timeIntervalSince1970: 1_796_407_200)
+
+    private func call(_ direction: CallRecord.Direction, hoursAgo: Double, duration: TimeInterval? = nil) -> CallRecord {
+        CallRecord(id: UUID(), room: "!room:usetotality.com", name: "Carter Nielson", direction: direction,
+                   startedAt: Self.now.addingTimeInterval(-hoursAgo * 3600), duration: duration)
+    }
+
+    @Test func detailsReadAsOnTheMockup() {
+        #expect(call(.outgoing, hoursAgo: 1, duration: 134).detail(now: Self.now, calendar: Self.utc) == "Outgoing · 2:14 · Today")
+        #expect(call(.missed, hoursAgo: 24).detail(now: Self.now, calendar: Self.utc) == "Missed · Yesterday")
+        #expect(call(.incoming, hoursAgo: 96, duration: 760).detail(now: Self.now, calendar: Self.utc) == "Incoming · 12:40 · Mon")
+        #expect(call(.unanswered, hoursAgo: 2).detail(now: Self.now, calendar: Self.utc) == "No answer · Today")
+        #expect(call(.declined, hoursAgo: 24 * 10).detail(now: Self.now, calendar: Self.utc) == "Declined · Nov 24")
+        #expect(CallRecord.length(3729) == "1:02:09")
+    }
+
+    @Test func keepsNewestFirstAndDropsTheOldest() async throws {
+        let log = CallLog(store: MemoryBlobStore(), rootKey: try ContentRootKey.generate())
+        #expect(await log.calls().isEmpty)
+        let older = call(.missed, hoursAgo: 50)
+        let newer = call(.outgoing, hoursAgo: 1, duration: 60)
+        try await log.add(older)
+        try await log.add(newer)
+        #expect(await log.calls() == [newer, older])
+        for hour in 0..<CallHistory.limit { try await log.add(call(.incoming, hoursAgo: Double(hour) / 10)) }
+        let kept = await log.calls()
+        #expect(kept.count == CallHistory.limit)
+        #expect(!kept.contains(older))
+    }
+
+    @Test func mergingKeepsEveryCallOnce() {
+        let a = call(.outgoing, hoursAgo: 1, duration: 30), b = call(.missed, hoursAgo: 2)
+        let merged = CallHistory.merged(CallHistory(calls: [a]), CallHistory(calls: [b, a]))
+        #expect(merged.calls == [a, b])
+        #expect(CallHistory.merged(merged, merged) == merged)
+    }
+
+    /// Sealed on the device: the stored bytes don't hold the name, and another key can't open them.
+    @Test func historyIsSealed() async throws {
+        let store = MemoryBlobStore()
+        let log = CallLog(store: store, rootKey: try ContentRootKey.generate())
+        try await log.add(call(.outgoing, hoursAgo: 1, duration: 60))
+        let names = try store.names()
+        #expect(names.count == 1 && names[0].hasSuffix(CallLog.suffix))
+        let bytes = try #require(try store.read(names[0]))
+        #expect(bytes.range(of: Data("Carter".utf8)) == nil)
+        let stranger = CallLog(store: store, rootKey: try ContentRootKey.generate())
+        #expect(await stranger.calls().isEmpty)
+    }
+}

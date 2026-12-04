@@ -203,6 +203,13 @@ struct RootView: View {
             await voiceCalls.watch(voiceService, chats: voiceChats)
         }
         .modifier(VoiceCallPresentation(calls: voiceCalls, people: messages.people, showingCalls: open == .calls))
+        // People keeps each finished call and calls back through the same chat.
+        .task(id: PeopleCallsKey(contacts: contacts.map(ObjectIdentifier.init), canCall: voiceService != nil)) {
+            guard let contacts else { return }
+            contacts.canCall = voiceService != nil
+            contacts.onCallBack = { [dialVoiceChat] call in dialVoiceChat(call.room) }
+            voiceCalls.onEnded = { [weak contacts] call in Task { await contacts?.record(call) } }
+        }
         #endif
         // Every minute while Totality is in front, the modules fetch what's new, so opening one never waits.
         .task(id: scenePhase) {
@@ -395,7 +402,7 @@ struct RootView: View {
         var jobs: [@MainActor () async -> Void] = []
         var needsMessages = !homeChoices.removed.contains(.messages)
         #if os(iOS) && canImport(MatrixRustSDK) && canImport(WebRTC)
-        needsMessages = needsMessages || !homeChoices.removed.contains(.calls)
+        needsMessages = needsMessages || !homeChoices.removed.contains(.contacts)
         #endif
         jobs.append { await openContentForHome(loadPhotos: false) }
         jobs.append { await syncHomeLayoutFromAccount() }
@@ -820,10 +827,6 @@ struct RootView: View {
         case .weather:
             guard let weather, weather.phase == .ready else { return nil }
             return AnyView(WeatherHomeTile(model: weather, size: size) { bringUp(.weather) })
-        #if os(iOS) && canImport(MatrixRustSDK) && canImport(WebRTC)
-        case .calls:
-            return AnyView(VoiceCallsTile(calls: voiceCalls, people: messages.people, chats: voiceChats, ready: voiceService != nil, size: size))
-        #endif
         case .contacts:
             guard let contacts, contacts.phase == .ready else { return nil }
             return AnyView(ContactsHomeTile(model: contacts, size: size) { bringUp(.contacts) })
@@ -1621,5 +1624,10 @@ private struct AskTotalityTarget: Identifiable {
 private struct VoiceWatchKey: Equatable {
     let service: ObjectIdentifier?
     let rooms: Set<String>
+}
+
+private struct PeopleCallsKey: Equatable {
+    let contacts: ObjectIdentifier?
+    let canCall: Bool
 }
 #endif

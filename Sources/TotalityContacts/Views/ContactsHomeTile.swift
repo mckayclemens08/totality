@@ -2,7 +2,9 @@ import SwiftUI
 import TotalityCore
 import TotalityUI
 
-/// Contacts' home tile at each size, as on the approved canvas (artboard ContactsTiles, issue 127's rule).
+/// People's home tile (Contacts and Calls in one) at each size, as on the approved canvas (artboard ContactsTiles, issue 127's rule).
+/// Once there are calls, it follows the People mockup (owner, 2026-12-04): Small is the latest call, Medium the
+/// favourites over the latest call, Large search, three recent calls and the favourites.
 /// Small is a glance: the next birthday, or the favourites' faces. Medium lists the favourites, each with
 /// Message and Call. Large has the favourites with their actions, upcoming birthdays, and a Search button that
 /// opens a sheet, since tiles hold no text fields.
@@ -25,9 +27,12 @@ public struct ContactsHomeTile: View {
                 quiet
             } else {
                 switch size {
-                case .small: small
-                case .medium: medium
-                case .large: large
+                case .small:
+                    if let latest = model.calls.first { smallCall(latest) } else { small }
+                case .medium:
+                    if let latest = model.calls.first { mediumCalls(latest) } else { medium }
+                case .large:
+                    if model.calls.isEmpty { large } else { largeCalls }
                 }
             }
         }
@@ -52,7 +57,7 @@ public struct ContactsHomeTile: View {
     }
 
     private var quiet: some View {
-        TileQuiet("Contacts", line: "No contacts yet")
+        TileQuiet("People", line: "No contacts yet")
     }
 
     // MARK: Small
@@ -82,7 +87,7 @@ public struct ContactsHomeTile: View {
             .buttonStyle(SoftPress())
         } else {
             VStack(alignment: .leading, spacing: Space.s2) {
-                TileHeader("Contacts", systemImage: "person.crop.circle", isTinted: true)
+                TileHeader("People", systemImage: "person.crop.circle", isTinted: true)
                 ForEach(people.prefix(2)) { card in
                     Button { open(card) } label: {
                         HStack(spacing: Space.s2) {
@@ -104,12 +109,93 @@ public struct ContactsHomeTile: View {
         }
     }
 
+    // MARK: With calls
+
+    private func smallCall(_ call: CallRecord) -> some View {
+        let theme = Theme.current
+        return Button(action: onOpen) {
+            VStack(alignment: .leading, spacing: Space.s1) {
+                TileHeader("People", systemImage: "person.crop.circle", isTinted: true)
+                PersonFace(photo: model.photo(forCaller: call.name), name: call.name, diameter: Space.s7)
+                    .padding(.top, Space.s2)
+                Spacer(minLength: 0)
+                Text(call.name)
+                    .font(Typeface.callout.weight(.bold))
+                    .foregroundStyle(theme.textPrimary.color)
+                    .lineLimit(1)
+                Text(call.detail(now: Date(), calendar: model.calendar))
+                    .font(Typeface.tileDetail.weight(call.isMissed ? .semibold : .regular))
+                    .foregroundStyle(call.isMissed ? theme.danger.color : theme.textSecondary.color)
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(SoftPress())
+    }
+
+    private func mediumCalls(_ call: CallRecord) -> some View {
+        let theme = Theme.current
+        return VStack(alignment: .leading, spacing: Space.s2) {
+            TileHeader("People", systemImage: "person.crop.circle", isTinted: true)
+            HStack(alignment: .top, spacing: Space.s2) {
+                ForEach(people) { card in
+                    Button { open(card) } label: {
+                        VStack(spacing: Space.s1) {
+                            PersonFace(photo: card.photo, name: card.shownName, diameter: Space.s6 + Space.s1)
+                            Text(card.shortName)
+                                .font(Typeface.tileLabel)
+                                .foregroundStyle(theme.textPrimary.color)
+                                .lineLimit(1)
+                        }
+                        .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(SoftPress())
+                    .accessibilityLabel(card.shownName)
+                }
+            }
+            Spacer(minLength: 0)
+            CallRow(model: model, call: call, compact: true)
+        }
+    }
+
+    private var largeCalls: some View {
+        let theme = Theme.current
+        return VStack(alignment: .leading, spacing: Space.s2) {
+            Button { searching = true } label: {
+                Label("Search people", systemImage: "magnifyingglass")
+                    .font(Typeface.callout.weight(.semibold))
+                    .foregroundStyle(theme.textSecondary.color)
+                    .padding(.horizontal, Space.s4)
+                    .frame(maxWidth: .infinity, minHeight: Space.s6 + Space.s2, alignment: .leading)
+                    .neumorphic(.subtle, in: Capsule())
+            }
+            .buttonStyle(SoftPress())
+            SectionLetter(text: "Recent calls")
+            ForEach(model.calls.prefix(3)) { call in
+                CallRow(model: model, call: call, compact: true)
+            }
+            Spacer(minLength: 0)
+            HStack(spacing: Space.s2) {
+                SectionLetter(text: "Favorites")
+                Spacer(minLength: 0)
+                ForEach(people) { card in
+                    Button { open(card) } label: {
+                        PersonFace(photo: card.photo, name: card.shownName, diameter: Space.s6)
+                    }
+                    .buttonStyle(SoftPress())
+                    .accessibilityLabel(card.shownName)
+                }
+            }
+        }
+    }
+
     // MARK: Medium
 
     private var medium: some View {
         let theme = Theme.current
         return VStack(alignment: .leading, spacing: Space.s2) {
-            TileHeader("Contacts", systemImage: "person.crop.circle", isTinted: true)
+            TileHeader("People", systemImage: "person.crop.circle", isTinted: true)
             HStack(alignment: .top, spacing: Space.s2) {
                 ForEach(people) { card in
                     VStack(spacing: Space.s1) {

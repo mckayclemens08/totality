@@ -73,6 +73,9 @@ public enum KeyPurpose: String, Sendable, Hashable {
     case clockDevice = "clock-device"
     /// One card in Contacts (issue 205). Its own purpose, so a card can't pass for anything else.
     case contact
+    /// People's call history, kept on this device only and never synced. Its own purpose, so it can't pass
+    /// for a card.
+    case callLog = "call-log"
     /// One hike recorded in Hiking, sealed on the iPhone (issue 240). Its own purpose, so it can't pass for
     /// anything else.
     case hike

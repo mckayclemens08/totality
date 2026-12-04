@@ -4,6 +4,7 @@ import AudioToolbox
 import SwiftUI
 @preconcurrency import MatrixRustSDK
 @preconcurrency import WebRTC
+import TotalityContacts
 import TotalityCore
 import TotalityMessages
 import TotalityUI
@@ -24,12 +25,18 @@ final class VoiceCalls {
         let chat: ChatSummary
         let offer: String?
         var phase: Phase
+        /// For the call history: who started it, when, and when it connected.
+        var outgoing = false
+        var startedAt = Date()
+        var connectedAt: Date?
     }
 
     private(set) var call: Call?
     private(set) var muted = false
     private(set) var speaker = false
     var notice: String?
+    /// Called once as each call ends, for People's call history.
+    @ObservationIgnored var onEnded: ((CallRecord) -> Void)?
     private var service: MatrixMessagesService?
     private struct Watcher {
         let timeline: Timeline
@@ -40,6 +47,7 @@ final class VoiceCalls {
     private var desiredRooms: Set<String> = []
     private var seen: [UUID: Date] = [:]
     private var peer: RTCPeerConnection?
+    private var declining = false
     private var microphone: RTCAudioTrack?
     private var timeout: Task<Void, Never>?
     private var monitor: Task<Void, Never>?
@@ -93,7 +101,7 @@ final class VoiceCalls {
     func dial(_ chat: ChatSummary) async {
         guard call == nil, let service else { return }
         let id = UUID()
-        call = Call(id: id, chat: chat, offer: nil, phase: .dialing)
+        call = Call(id: id, chat: chat, offer: nil, phase: .dialing, outgoing: true)
         notice = nil
         expire(id, after: .seconds(45))
         do {
@@ -127,6 +135,7 @@ final class VoiceCalls {
     private func hangUp(_ id: UUID) async {
         guard let call, call.id == id else { return }
         let service = service
+        declining = call.phase == .incoming
         reset()
         guard let service, self.service === service,
               let room = try? await eligibleRoom(call.chat, service: service),
@@ -155,7 +164,7 @@ final class VoiceCalls {
         if event.isOwn {
             guard signal.kind == .answer || signal.kind == .decline else { return }
             seen[signal.id] = Date()
-            if call?.id == signal.id, call?.chat.id == chat.id, call?.phase == .incoming { reset() }
+            if call?.id == signal.id, call?.chat.id == chat.id, call?.phase == .incoming { reset(log: false) }
             return
         }
         guard (try? await eligibleRoom(chat, service: service)) != nil, self.service === service,
@@ -292,6 +301,7 @@ final class VoiceCalls {
                 case .connected:
                     disconnectedSince = nil
                     self.call?.phase = .connected
+                    if self.call?.connectedAt == nil { self.call?.connectedAt = Date() }
                     self.timeout?.cancel()
                 case .failed, .closed:
                     self.failed(id)
@@ -331,9 +341,12 @@ final class VoiceCalls {
         Task { await hangUp(id) }
     }
 
-    private func reset() {
+    /// Ends the call here. `log` is false when it was answered or declined on another of this person's devices.
+    private func reset(log: Bool = true) {
         timeout?.cancel()
         monitor?.cancel()
+        if log, let call { onEnded?(Self.record(call, declined: declining)) }
+        declining = false
         call = nil
         let usedAudio = peer != nil
         peer?.close()
@@ -345,6 +358,20 @@ final class VoiceCalls {
     }
 
     private enum CallFailure: Error { case unavailable }
+
+    /// What People's call history keeps of a call that just ended: nothing of the call's audio or signals.
+    static func record(_ call: Call, declined: Bool, now: Date = Date()) -> CallRecord {
+        let direction: CallRecord.Direction = switch (call.outgoing, call.connectedAt != nil) {
+        case (true, true): .outgoing
+        case (true, false): .unanswered
+        case (false, true): .incoming
+        case (false, false): declined ? .declined : .missed
+        }
+        return CallRecord(
+            id: call.id, room: call.chat.id, name: call.chat.title, direction: direction,
+            startedAt: call.startedAt, duration: call.connectedAt.map { now.timeIntervalSince($0) }
+        )
+    }
 }
 
 private struct VoiceTimelineEvent: Sendable {
@@ -393,57 +420,6 @@ private final class VoiceTimelineListener: TimelineListener {
             return VoiceTimelineEvent(signal: signal, timestamp: MatrixMessagesService.date(event.timestamp), isOwn: event.sender == own)
         }
         if !events.isEmpty { update(events) }
-    }
-}
-
-struct VoiceCallsTile: View {
-    let calls: VoiceCalls
-    let people: MessagesPeople
-    let chats: [ChatSummary]
-    let ready: Bool
-    let size: TileSize
-
-    var body: some View {
-        let theme = Theme.current
-        VStack(alignment: .leading, spacing: Space.s2) {
-            TileHeader("Calls", systemImage: "phone.fill", isTinted: calls.call != nil)
-            if let call = calls.call {
-                callerRow(call.chat, detail: call.phase.rawValue, icon: "waveform")
-            } else if ready, !chats.isEmpty {
-                ForEach(chats.prefix(size == .small ? 1 : size == .medium ? 2 : 4)) { chat in
-                    callerRow(chat, detail: size == .small ? "Voice call" : nil, icon: "phone")
-                }
-            } else {
-                Label(ready ? "No conversations yet" : "Connect Messages", systemImage: "phone.bubble")
-                    .font(Typeface.tileDetail)
-                    .foregroundStyle(theme.textSecondary.color)
-                    .padding(.vertical, Space.s1)
-            }
-        }
-        .tilePadding()
-    }
-
-    private func callerRow(_ chat: ChatSummary, detail: String?, icon: String) -> some View {
-        let theme = Theme.current
-        return HStack(spacing: Space.s2) {
-            PersonFace(photo: chat.otherPerson.flatMap { people.profile(ofMatrixID: $0)?.photo }, name: chat.title, diameter: Space.s6)
-            VStack(alignment: .leading, spacing: Space.s1 / 2) {
-                Text(chat.title).font(Typeface.tileRow.weight(.semibold))
-                    .foregroundStyle(theme.textPrimary.color).lineLimit(1)
-                if let detail {
-                    Text(detail).font(Typeface.tileDetail)
-                        .foregroundStyle(theme.textSecondary.color).lineLimit(1)
-                }
-            }
-            Spacer(minLength: 0)
-            Image(systemName: icon)
-                .font(Typeface.tileLabel)
-                .foregroundStyle(theme.accent.color)
-                .accessibilityHidden(true)
-        }
-        .padding(Space.s2)
-        .neumorphic(.subtle, in: RoundedRectangle(cornerRadius: Radius.sm, style: .continuous))
-        .accessibilityElement(children: .combine)
     }
 }
 

@@ -206,7 +206,7 @@ struct NoticeLine: View {
 /// ciphertext (rule 5).
 struct PrivacyLine: View {
     var body: some View {
-        Label("Your contacts are end-to-end encrypted. Totality's server can't read them.", systemImage: "lock")
+        Label("Your contacts are end-to-end encrypted. Your call history is sealed on this iPhone and never uploaded.", systemImage: "lock")
             .font(Typeface.micro)
             .foregroundStyle(Theme.current.textSecondary.color)
             .padding(.horizontal, Space.s2)

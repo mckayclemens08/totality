@@ -67,7 +67,7 @@ public struct HomeLayout: Equatable, Sendable {
             .init(id: .photos, size: .small), .init(id: .web, size: .small),
             .init(id: .ai, size: .medium),
             .init(id: .player, size: .small), .init(id: .money, size: .small),
-            .init(id: .calls, size: .small), .init(id: .social, size: .small),
+            .init(id: .contacts, size: .small), .init(id: .social, size: .small),
         ]
         tiles = starting
         fit(to: modules)
