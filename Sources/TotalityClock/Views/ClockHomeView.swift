@@ -2,11 +2,12 @@ import SwiftUI
 import TotalityCore
 import TotalityUI
 
-/// The Clock (issue 204): World, Alarms, Timers and Stopwatch, as the approved mockup draws them.
+/// The Clock overview and its full alarm, city, timer and stopwatch screens.
 public struct ClockHomeView: View {
     private let model: ClockModel
     private let onClose: (() -> Void)?
-    @State private var tab: ClockModel.Tab = .alarms
+    @State private var tab: ClockModel.Tab?
+    @State private var newTimer = false
     @Environment(\.scenePhase) private var scenePhase
 
     public init(model: ClockModel, onClose: (() -> Void)? = nil) {
@@ -15,7 +16,6 @@ public struct ClockHomeView: View {
     }
 
     public var body: some View {
-        let theme = Theme.current
         VStack(spacing: 0) {
             header
             switch model.phase {
@@ -38,6 +38,7 @@ public struct ClockHomeView: View {
                     case .alarms: AlarmsView(model: model)
                     case .timers: TimersView(model: model)
                     case .stopwatch: StopwatchView(model: model)
+                    case nil: ClockOverview(model: model) { tab = $0 }
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -45,10 +46,30 @@ public struct ClockHomeView: View {
         }
         .background(Backdrop())
         .task { if model.phase == .loading { await model.load() } }
+        .task(id: model.focus.session.endsAt) {
+            model.refreshFocus()
+            guard let end = model.focus.session.endsAt else { return }
+            do {
+                try await Task.sleep(for: .seconds(max(0, end.timeIntervalSince(model.now))))
+                model.refreshFocus()
+            } catch {}
+        }
         .onAppear(perform: takeRequest)
         .onChange(of: model.requestedTab) { takeRequest() }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active { Task { await model.refreshAccess() } }
+            if phase == .active {
+                model.refreshFocus()
+                Task { await model.refreshAccess() }
+            }
+        }
+        .sheet(isPresented: $newTimer) {
+            LengthSheet(title: "New timer", action: "Start") { seconds, label in
+                newTimer = false
+                if let seconds {
+                    tab = .timers
+                    Task { await model.startTimer(seconds: seconds, label: label) }
+                }
+            }
         }
         .alert("Clock", isPresented: Binding(get: { model.notice != nil }, set: { if !$0 { model.notice = nil } })) {
             Button("OK", role: .cancel) { model.notice = nil }
@@ -64,22 +85,25 @@ public struct ClockHomeView: View {
     }
 
     private var header: some View {
-        VStack(alignment: .leading, spacing: Space.s3) {
-            HStack(spacing: Space.s3) {
-                if let onClose {
-                    HeaderButton("Home", systemImage: "chevron.left", action: onClose)
+        VStack(spacing: Space.s3) {
+            ModuleHeader("Clock", backTitle: tab == nil ? "Home" : "Clock", onBack: backAction) {
+                if tab != nil {
+                    AskTotalityButton(context: AIAskContext(id: "clock.home", module: .clock, title: "Clock"))
+                } else if model.phase == .ready {
+                    HeaderButton("New timer", systemImage: "plus") { newTimer = true }
                 }
-                Spacer(minLength: 0)
-                AskTotalityButton(context: AIAskContext(id: "clock.home", module: .clock, title: "Clock"))
             }
-            .frame(minHeight: Metric.headerButton)
-            ScreenTitle("Clock")
-            if model.phase == .ready {
-                ClockTabs(selection: $tab)
+            if model.phase == .ready, let selected = tab {
+                ClockTabs(selection: Binding(get: { tab ?? selected }, set: { tab = $0 }))
             }
         }
         .padding(.horizontal, Space.s4)
         .padding(.top, Space.s2)
         .padding(.bottom, Space.s2)
+    }
+
+    private var backAction: (() -> Void)? {
+        if tab != nil { return { tab = nil } }
+        return onClose
     }
 }

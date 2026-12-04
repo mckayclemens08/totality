@@ -31,6 +31,11 @@ public final class ClockModel {
     /// A tab another screen asked for, like the Home tile's timers.
     public var requestedTab: Tab?
 
+    private(set) var focus: FocusLog
+    private(set) var focusNotificationIssue: String?
+    @ObservationIgnored private var focusNotificationTask: Task<Void, Never>?
+    private static let focusKey = "clock.focus"
+
     @ObservationIgnored private let book: ClockBook?
     @ObservationIgnored let scheduler: any AlarmScheduling
     @ObservationIgnored private let sounds: ClockSounds
@@ -46,6 +51,8 @@ public final class ClockModel {
         self.sounds = sounds
         self.calendar = calendar
         clock = now
+        focus = UserDefaults.standard.data(forKey: Self.focusKey)
+            .flatMap { try? PropertyListDecoder().decode(FocusLog.self, from: $0) } ?? FocusLog()
     }
 
     public var now: Date { clock() }
@@ -92,6 +99,48 @@ public final class ClockModel {
         let was = access
         access = await scheduler.access()
         if was != .allowed, access == .allowed { await scheduleAll() }
+    }
+
+    // MARK: Focus
+
+    func refreshFocus() {
+        var updated = focus
+        FocusLog.advance(&updated, at: now)
+        keepFocus(updated)
+    }
+
+    func changeFocus(_ action: FocusSession.Action) {
+        var updated = focus
+        let changed = FocusLog.apply(action, to: &updated, at: now)
+        keepFocus(updated)
+        guard changed, focus == updated else { return }
+
+        focusNotificationIssue = nil
+        let previous = focusNotificationTask
+        previous?.cancel()
+        let session = updated.session
+        let clock = self.clock
+        focusNotificationTask = Task { [weak self] in
+            await previous?.value
+            guard !Task.isCancelled else { return }
+            do {
+                try await NotificationAlarms().replaceFocusNotifications(for: session, now: clock)
+            } catch {
+                if !Task.isCancelled, self?.focus.session == session {
+                    self?.focusNotificationIssue = "Focus alerts couldn't be set. Check notification settings."
+                }
+            }
+        }
+    }
+
+    private func keepFocus(_ updated: FocusLog) {
+        guard updated != focus else { return }
+        guard let data = try? PropertyListEncoder().encode(updated) else {
+            notice = "Your focus progress couldn't be saved on this device."
+            return
+        }
+        UserDefaults.standard.set(data, forKey: Self.focusKey)
+        focus = updated
     }
 
     private func scheduleAll() async {

@@ -66,6 +66,45 @@ public struct NotificationAlarms: AlarmScheduling {
         await remove { $0 == Self.timerID(id) }
     }
 
+    /// Focus uses notifications so the countdown is controlled by the Clock's saved session.
+    func replaceFocusNotifications(for session: FocusSession, now: @Sendable () -> Date) async throws {
+        let focusID = Self.prefix + "focus.work"
+        let breakID = Self.prefix + "focus.break"
+        let center = UNUserNotificationCenter.current()
+        center.removePendingNotificationRequests(withIdentifiers: [focusID, breakID])
+        guard let end = session.endsAt else { return }
+
+        let access = await self.access()
+        let permission = access == .notAsked ? await requestAccess() : access
+        try Task.checkCancellation()
+        guard permission == .allowed else { throw AlarmSchedulingError.notAllowed }
+
+        let breakEnd = session.phase == .focus ? end.addingTimeInterval(FocusSession.breakSeconds) : end
+        if session.phase == .focus {
+            try await scheduleFocusNotification(
+                id: focusID, title: "Focus session complete", body: "Your five-minute break has started.",
+                after: end.timeIntervalSince(now()), center: center
+            )
+        }
+        try Task.checkCancellation()
+        let afterBreak = session.number == FocusSession.roundSize ? "Your focus round is complete." : "Start your next focus session when you're ready."
+        try await scheduleFocusNotification(
+            id: breakID, title: "Break complete", body: afterBreak,
+            after: breakEnd.timeIntervalSince(now()), center: center
+        )
+    }
+
+    private func scheduleFocusNotification(
+        id: String, title: String, body: String, after seconds: TimeInterval, center: UNUserNotificationCenter
+    ) async throws {
+        guard seconds > 0 else { return }
+        let request = UNNotificationRequest(
+            identifier: id, content: Self.content(title: title, body: body, sound: nil),
+            trigger: UNTimeIntervalNotificationTrigger(timeInterval: seconds, repeats: false)
+        )
+        try await center.add(request)
+    }
+
     public func bedtimeReminder(_ sleep: SleepSchedule?) async {
         await remove { $0.hasPrefix(Self.prefix + "bedtime.") }
         guard let sleep, sleep.isOn, await access() == .allowed else { return }
