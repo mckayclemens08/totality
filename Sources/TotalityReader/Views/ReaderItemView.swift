@@ -29,6 +29,7 @@ struct ReaderItemView: View {
     @AppStorage(BookPage.scrollKey) private var scrolls = false
     @Environment(\.askTotality) private var askTotality
     @State private var showingTypography = false
+    @State private var readingSection: String?
 
     private var isBook: Bool { item.kind == .file && BookPage.opens(item.mime) }
 
@@ -36,7 +37,7 @@ struct ReaderItemView: View {
         let along = Self.appliesReadAlong(isOn: readAlong, listen: model.listen, for: item.id)
         Group {
             if item.kind == .note {
-                NoteEditor(item: item, model: model, readAlong: along)
+                NoteEditor(item: item, model: model, readAlong: along) { readerActions }
             } else if item.mime == "application/pdf" {
                 PDFReader(item: item, model: model, readAlong: along)
             } else if isBook, !plainText {
@@ -58,68 +59,81 @@ struct ReaderItemView: View {
         }
         .sheet(isPresented: $showingTypography) { ReadingTypographySheet() }
         .addToTasksSheet(Bindable(model).taskDraft, maker: model.taskMaker) { made in model.notice = made.line }
+        .onPreferenceChange(ReaderSectionTitle.self) { readingSection = $0 }
         .toolbar {
-            // The canvas's reading header: the title and its kind in the middle. A doc shows its own big
-            // title on the page instead.
-            if item.kind != .note {
+            if item.kind != .note || along {
                 ToolbarItem(placement: .principal) {
-                    VStack(spacing: 0) {
+                    VStack(spacing: Space.hairline) {
                         Text(item.displayTitle)
-                            .font(Typeface.callout.weight(.medium))
+                            .font(Typeface.tileRow.weight(.medium))
                             .foregroundStyle(Theme.current.textPrimary.color)
                             .lineLimit(1)
-                        Text(item.typeName)
-                            .font(Typeface.micro)
-                            .foregroundStyle(Theme.current.textSecondary.color)
-                            .lineLimit(1)
+                            .accessibilityAddTraits(.isHeader)
+                        HStack(spacing: Space.s1) {
+                            Text(readingSection ?? item.typeName)
+                                .lineLimit(1)
+                            if model.listen.current?.id == item.id {
+                                Text("·")
+                                    .accessibilityHidden(true)
+                                Text(model.listen.progress.formatted(.percent.precision(.fractionLength(0))))
+                                    .fixedSize()
+                            }
+                        }
+                        .font(Typeface.tileDetail)
+                        .foregroundStyle(Theme.current.textSecondary.color)
                     }
                     .accessibilityElement(children: .combine)
                 }
-            }
-            // Text settings, the canvas's "Aa", for text that reflows. A doc has its own writing tools.
-            if item.kind != .note, item.mime != "application/pdf" {
                 ToolbarItem(placement: .primaryAction) {
-                    Button { showingTypography = true } label: {
-                        Text("Aa").font(Typeface.callout)
-                    }
-                    .accessibilityLabel("Text settings")
+                    HeaderMenu("More reading actions", systemImage: "ellipsis") { readerActions }
                 }
-            }
-            ToolbarItem(placement: .primaryAction) {
-                Menu {
-                    // Listen and Ask live here, so the header keeps to one or two glass buttons.
-                    Button("Listen", systemImage: "headphones") {
-                        Task { await model.startListening(to: item.id) }
-                    }
-                    if let askTotality {
-                        Button("Ask Totality", systemImage: "sparkles") {
-                            askTotality(AIAskContext(
-                                id: item.id.uuidString,
-                                module: .reader,
-                                title: item.displayTitle,
-                                detail: item.typeName,
-                                date: item.updatedAt
-                            ))
+                if item.kind != .note, item.mime != "application/pdf" {
+                    ToolbarItem(placement: .primaryAction) {
+                        HeaderButton("Text settings", systemImage: "textformat") {
+                            showingTypography = true
                         }
                     }
-                    Button("Add to Listen queue", systemImage: "text.badge.plus") {
-                        Task { await model.addToQueue(item.id) }
-                    }
-                    if model.taskMaker != nil {
-                        Button("Add to Tasks", systemImage: "checkmark.circle") { model.addToTasks(item, quote: nil) }
-                    }
-                    if isBook {
-                        Section("Reading options") {
-                            Toggle("Plain text", isOn: $plainText)
-                            Toggle("Scroll instead of pages", isOn: $scrolls).disabled(plainText)
-                        }
-                    }
-                } label: {
-                    ToolbarGlyph(systemImage: "ellipsis")
                 }
-                .accessibilityLabel("More reading actions")
             }
         }
+    }
+
+    @ViewBuilder private var readerActions: some View {
+        Button("Listen", systemImage: "headphones") {
+            Task { await model.startListening(to: item.id) }
+        }
+        if let askTotality {
+            Button("Ask Totality", systemImage: "sparkles") {
+                askTotality(AIAskContext(
+                    id: item.id.uuidString,
+                    module: .reader,
+                    title: item.displayTitle,
+                    detail: item.typeName,
+                    date: item.updatedAt
+                ))
+            }
+        }
+        Button("Add to Listen queue", systemImage: "text.badge.plus") {
+            Task { await model.addToQueue(item.id) }
+        }
+        if model.taskMaker != nil {
+            Button("Add to Tasks", systemImage: "checkmark.circle") { model.addToTasks(item, quote: nil) }
+        }
+        if isBook {
+            Section("Reading options") {
+                Toggle("Plain text", isOn: $plainText)
+                Toggle("Scroll instead of pages", isOn: $scrolls).disabled(plainText)
+            }
+        }
+    }
+}
+
+/// The section currently on screen, supplied by the active document view.
+struct ReaderSectionTitle: PreferenceKey {
+    static let defaultValue: String? = nil
+
+    static func reduce(value: inout String?, nextValue: () -> String?) {
+        if let title = nextValue() { value = title }
     }
 }
 
@@ -155,15 +169,17 @@ private struct FileReader: View {
         Group {
             if readAlong, let text, let document {
                 ReadAlongView(item: item, model: model, text: text, headings: headings(of: document), chapter: $chapter)
+            } else if document != nil, blocks.isEmpty {
+                ReaderMessage(systemImage: "doc.text", title: "Nothing to read here", detail: "This file has no text to display.")
             } else if let document {
                 GeometryReader { geometry in
                     ScrollViewReader { reader in
                         ScrollView {
-                            LazyVStack(alignment: .leading, spacing: Space.s3) {
+                            LazyVStack(alignment: .leading, spacing: Space.s4) {
                                 ForEach(blocks) { block in
                                     BlockText(block: block)
                                         .id(block.id)
-                                        .padding(.top, block.isSectionBreak ? (Space.s5 - Space.s3) : 0)
+                                        .padding(.top, block.isSectionBreak ? (Space.s5 - Space.s4) : 0)
                                         .background(
                                             GeometryReader { blockGeo in
                                                 Color.clear.preference(
@@ -176,6 +192,7 @@ private struct FileReader: View {
                             }
                             .frame(maxWidth: Space.s8 * 10, alignment: .leading)
                             .padding(Space.s4)
+                            .padding(.horizontal, Space.s2)
                             .frame(maxWidth: .infinity)
                         }
                         .coordinateSpace(name: Self.coordinateSpaceName)
@@ -216,24 +233,28 @@ private struct FileReader: View {
             } else if let problem {
                 ReaderMessage(systemImage: "doc.questionmark", title: "This can't be shown", detail: problem)
             } else {
-                ProgressView()
+                ProgressView("Opening document")
+                    .font(Typeface.callout)
+                    .foregroundStyle(theme.textSecondary.color)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Backdrop())
         .navigationTitle(item.displayTitle)
+        .preference(
+            key: ReaderSectionTitle.self,
+            value: readAlong ? nil : chapters.first { $0.index == currentAnchorBlockID?.section }?.title
+        )
         .toolbar {
             if chapters.count > 1 {
                 ToolbarItem(placement: .primaryAction) {
-                    Menu {
+                    HeaderMenu("Chapters", systemImage: "list.bullet") {
                         ForEach(chapters, id: \.index) { chapter in
                             Button(chapter.title) {
                                 target = chapter.index
                                 self.chapter = chapter.title
                             }
                         }
-                    } label: {
-                        ToolbarGlyph(systemImage: "list.bullet").accessibilityLabel("Chapters")
                     }
                 }
             }
@@ -440,6 +461,8 @@ private struct PDFReader: View {
                 ReaderMessage(systemImage: "doc.questionmark", title: "This can't be shown", detail: problem)
             } else {
                 ProgressView("Opening PDF")
+                    .font(Typeface.callout)
+                    .foregroundStyle(theme.textSecondary.color)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)

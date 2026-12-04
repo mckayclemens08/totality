@@ -45,58 +45,19 @@ struct ListenBar: View {
 
             ListenProgress(value: listen.progress)
 
-            HStack(spacing: 0) {
+            HStack(spacing: Space.s1) {
                 speedButton
-                Spacer(minLength: Space.s2)
-                compactControl("gobackward", label: "Previous sentence") { listen.skip(by: -1) }
-                Group {
-                    if listen.isPreparing {
-                        ProgressView()
-                            .frame(width: Space.s7, height: Space.s7)
-                            .accessibilityLabel("Preparing playback")
-                    } else {
-                        Button {
-                            listen.togglePause()
-                        } label: {
-                            Image(systemName: listen.isPaused ? "play.fill" : "pause.fill")
-                                .font(Typeface.headline)
-                                .foregroundStyle(theme.accentOn.color)
-                                .frame(width: Space.s7, height: Space.s7)
-                                .background(theme.accent.color, in: Circle())
-                                .contentShape(Circle())
-                        }
-                        .buttonStyle(SoftPress())
-                        .accessibilityLabel(listen.isPaused ? "Play" : "Pause")
-                    }
-                }
-                .padding(.horizontal, Space.s3)
-                compactControl("goforward", label: "Next sentence") { listen.skip(by: 1) }
-                Spacer(minLength: Space.s2)
-                VStack(alignment: .trailing, spacing: 0) {
-                    if let remaining = sleepTimer.formattedRemaining {
-                        Label(remaining, systemImage: "moon.fill")
-                            .font(Typeface.micro)
-                            .monospacedDigit()
-                            .foregroundStyle(theme.textSecondary.color)
-                            .accessibilityLabel("Sleep timer \(remaining)")
-                    }
-                    if let track = listen.current {
-                        // In a long file one sentence is less than a pixel of bar, so this shows it's moving.
-                        Text(Self.label(forSentence: listen.sentence, of: track.script.sentences.count))
-                            .font(Typeface.micro)
-                            .monospacedDigit()
-                            .foregroundStyle(theme.textSecondary.color)
-                            .lineLimit(1)
-                            .accessibilityLabel("Sentence \(Self.label(forSentence: listen.sentence, of: track.script.sentences.count))")
-                    }
-                }
-                moreMenu
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                transportButtons
+                    .layoutPriority(1)
+                positionAndOptions
+                    .frame(maxWidth: .infinity, alignment: .trailing)
             }
             .foregroundStyle(theme.textPrimary.color)
         }
         .padding(.horizontal, Space.s4)
         .padding(.vertical, Space.s3)
-        .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))
+        .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.lg, style: .continuous))
         .onAppear {
             if !didRestoreSpeed {
                 didRestoreSpeed = true
@@ -115,6 +76,52 @@ struct ListenBar: View {
         .sheet(isPresented: $showsSpeed) {
             speedSheet
         }
+    }
+
+    private var transportButtons: some View {
+        let theme = Theme.current
+        return HStack(spacing: Space.s2) {
+            compactControl("gobackward", label: "Previous sentence") { listen.skip(by: -1) }
+            if listen.isPreparing {
+                ProgressView()
+                    .frame(width: Space.s7, height: Space.s7)
+                    .accessibilityLabel("Preparing playback")
+            } else {
+                Button {
+                    listen.togglePause()
+                } label: {
+                    Image(systemName: listen.isPaused ? "play.fill" : "pause.fill")
+                        .font(Typeface.headline)
+                        .foregroundStyle(theme.accentOn.color)
+                        .frame(width: Space.s7, height: Space.s7)
+                        .background(theme.accent.color, in: Circle())
+                        .contentShape(Circle())
+                }
+                .buttonStyle(SoftPress())
+                .accessibilityLabel(listen.isPaused ? "Play" : "Pause")
+            }
+            compactControl("goforward", label: "Next sentence") { listen.skip(by: 1) }
+        }
+    }
+
+    private var positionAndOptions: some View {
+        VStack(alignment: .trailing, spacing: 0) {
+            if let remaining = sleepTimer.formattedRemaining {
+                Label(remaining, systemImage: "moon.fill")
+                    .accessibilityLabel("Sleep timer \(remaining)")
+            }
+            if let track = listen.current {
+                let position = Self.label(forSentence: listen.sentence, of: track.script.sentences.count)
+                Text(position)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.trailing)
+                    .accessibilityLabel("Sentence \(position)")
+            }
+            moreMenu
+        }
+        .font(Typeface.tileDetail)
+        .monospacedDigit()
+        .foregroundStyle(Theme.current.textSecondary.color)
     }
 
     private func compactControl(_ systemImage: String, label: String, action: @escaping () -> Void) -> some View {
@@ -163,7 +170,8 @@ struct ListenBar: View {
         } label: {
             Image(systemName: "ellipsis")
                 .font(Typeface.callout)
-                .modifier(TapTarget())
+                .frame(minWidth: Metric.headerButton, minHeight: Space.s6)
+                .contentShape(Rectangle())
         }
         .menuStyle(.button)
         .buttonStyle(.plain)
@@ -175,13 +183,14 @@ struct ListenBar: View {
             Text(Self.label(forSpeed: listen.speed))
                 .font(Typeface.caption.weight(.medium))
                 .monospacedDigit()
+                .fixedSize()
                 .padding(.horizontal, Space.s3)
                 .frame(height: Space.s6 + Space.s1 / 2)
-                .background(Theme.current.textPrimary.color.opacity(Glass.chip), in: Capsule())
+                .neumorphic(.raised, in: Capsule())
                 .frame(minHeight: Space.s7)
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(SoftPress())
         .accessibilityLabel("Playback speed")
         .accessibilityValue(Self.label(forSpeed: listen.speed))
     }

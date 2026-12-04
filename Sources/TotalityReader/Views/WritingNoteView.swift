@@ -7,19 +7,20 @@ import UIKit
 
 /// A doc open for writing: its title, the writing page, and the format bar. Opens and saves through the
 /// same path the Reader always has, and converts an older doc to Markdown the first time it opens.
-struct NoteEditor: View {
+struct NoteEditor<ReaderActions: View>: View {
     let item: ReaderItem
     let model: ReaderModel
     let readAlong: Bool
+    @ViewBuilder let readerActions: () -> ReaderActions
 
     private struct Draft: Equatable {
         var title: String
         var revision: Int
     }
 
-    private static let savePause = Duration.milliseconds(600)
+    private static var savePause: Duration { .milliseconds(600) }
     /// A longer stop in writing keeps a version, as closing the doc does.
-    private static let versionPause = Duration.seconds(30)
+    private static var versionPause: Duration { .seconds(30) }
 
     @State private var editor = WritingEditorController()
     @State private var title = ""
@@ -82,6 +83,14 @@ struct NoteEditor: View {
         Binding(get: { editor.linkRequest != nil }, set: { if !$0 { editor.linkRequest = nil } })
     }
 
+    private var saveStatus: String {
+        if failed { return "Couldn't open note" }
+        if case .failed = editor.phase { return "Editor unavailable" }
+        if saved == nil || editor.phase == .starting { return "Opening note…" }
+        if draft == saved { return "Saved" }
+        return isSaving ? "Saving…" : "Unsaved changes"
+    }
+
     var body: some View {
         lifecycle(sheets(chrome(content)))
     }
@@ -138,30 +147,37 @@ struct NoteEditor: View {
             if let address = editor.linkRequest { linkAddress = address }
         }
         .toolbar {
-            if !readAlong, saved != nil {
+            if !readAlong {
+                ToolbarItem(placement: .principal) {
+                    Text(saveStatus)
+                        .font(Typeface.tileDetail)
+                        .foregroundStyle(Theme.current.textSecondary.color)
+                        .lineLimit(1)
+                }
                 ToolbarItem(placement: .primaryAction) {
-                    Menu {
-                        // Outline moved in here, so the header stays as light as the canvas's (2026-12-03).
-                        Button("Outline", systemImage: "list.bullet.indent") { showsOutline.toggle() }
-                        Button("Insert block…", systemImage: "plus.rectangle.on.rectangle") { showsCommands = true }
-                        Button("Find and replace", systemImage: "magnifyingglass") { showsFind = true }
-                        Button("Linked from", systemImage: "link") { showsBacklinks = true }
-                        Button("Tags", systemImage: "number") { showsTags = true }
-                        Button("Export", systemImage: "square.and.arrow.up") { showsExport = true }
-                        Button("Version history", systemImage: "clock.arrow.circlepath") {
-                            // What's on the page is saved first, so the newest version is what's there now.
-                            Task {
-                                await editor.flush()
-                                await save()
-                                showsVersions = true
+                    HeaderMenu("More note actions", systemImage: "ellipsis") {
+                        if saved != nil {
+                            Section("Writing tools") {
+                                Button("Outline", systemImage: "list.bullet.indent") { showsOutline.toggle() }
+                                Button("Insert block…", systemImage: "plus.rectangle.on.rectangle") { showsCommands = true }
+                                Button("Find and replace", systemImage: "magnifyingglass") { showsFind = true }
+                                Button("Linked from", systemImage: "link") { showsBacklinks = true }
+                                Button("Tags", systemImage: "number") { showsTags = true }
+                                Button("Export", systemImage: "square.and.arrow.up") { showsExport = true }
+                                Button("Version history", systemImage: "clock.arrow.circlepath") {
+                                    Task {
+                                        await editor.flush()
+                                        await save()
+                                        showsVersions = true
+                                    }
+                                }
+                                Toggle("Markdown source", systemImage: "chevron.left.forwardslash.chevron.right", isOn: settings.sourceMode)
+                                Toggle("Focus mode", isOn: settings.focus)
+                                Toggle("Typewriter scrolling", isOn: settings.typewriter)
+                                Button("Writing settings and targets", systemImage: "slider.horizontal.3") { showsSettings = true }
                             }
                         }
-                        Toggle("Markdown source", systemImage: "chevron.left.forwardslash.chevron.right", isOn: settings.sourceMode)
-                        Toggle("Focus mode", isOn: settings.focus)
-                        Toggle("Typewriter scrolling", isOn: settings.typewriter)
-                        Button("Writing settings and targets", systemImage: "slider.horizontal.3") { showsSettings = true }
-                    } label: {
-                        ToolbarGlyph(systemImage: "textformat").accessibilityLabel("Writing tools")
+                        Section { readerActions() }
                     }
                 }
             }
@@ -341,7 +357,22 @@ struct NoteEditor: View {
     private var writing: some View {
         let theme = Theme.current
         return VStack(alignment: .leading, spacing: Space.s2) {
-            // Writing or the article view of it, as two glass pills (redesign of the branch's toggle).
+            if saved != nil {
+                TextField("Title", text: $title)
+                    .font(Typeface.display)
+                    .textFieldStyle(.plain)
+                    .foregroundStyle(theme.textPrimary.color)
+                    .padding(.horizontal, Space.s4)
+                    .padding(.top, Space.s3)
+                if !focus, editor.phase == .ready {
+                    WritingCountsLine(stats: editor.stats, docTarget: docTarget, goals: goals, editedAt: version)
+                } else if let version {
+                    Text("Edited \(version.formatted(.relative(presentation: .named)))")
+                        .font(Typeface.caption)
+                        .foregroundStyle(theme.textSecondary.color)
+                        .padding(.horizontal, Space.s4)
+                }
+            }
             if saved != nil, model.publishArticle != nil {
                 HStack(spacing: Space.s2) {
                     FilterPill("Writing", isSelected: !showsArticle) { editor.focus() }
@@ -358,23 +389,17 @@ struct NoteEditor: View {
                 .padding(.top, Space.s2)
             }
             if articleDraft != nil {
-                Label("Article draft", systemImage: "newspaper")
-                    .font(Typeface.caption.weight(.semibold))
-                    .foregroundStyle(theme.textSecondary.color)
-                    .padding(.horizontal, Space.s4)
-            }
-            // The canvas's note: a big serif title, then when it was last edited (2026-12-03).
-            TextField("Title", text: $title)
-                .font(Typeface.screenTitle)
-                .textFieldStyle(.plain)
-                .foregroundStyle(theme.textPrimary.color)
+                Label {
+                    Text("Article draft")
+                        .font(Typeface.tileLabel)
+                        .tracking(Typeface.tileLabelTracking)
+                        .textCase(.uppercase)
+                } icon: {
+                    Image(systemName: "newspaper")
+                        .font(Typeface.tileLabel)
+                }
+                .foregroundStyle(theme.textSecondary.color)
                 .padding(.horizontal, Space.s4)
-                .padding(.top, Space.s2)
-            if let version {
-                Text("Edited \(version.formatted(.relative(presentation: .named)))")
-                    .font(Typeface.caption)
-                    .foregroundStyle(theme.textSecondary.color)
-                    .padding(.horizontal, Space.s4)
             }
             if showsFind {
                 WritingFindBar(controller: editor) { showsFind = false }
@@ -392,7 +417,9 @@ struct NoteEditor: View {
             WritingEditorView(controller: editor, webView: editor.webView)
                 .overlay {
                     if saved == nil || editor.phase == .starting {
-                        ProgressView()
+                        ProgressView("Opening note")
+                            .font(Typeface.callout)
+                            .foregroundStyle(theme.textSecondary.color)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                             .background(Backdrop())
                     }
@@ -407,7 +434,7 @@ struct NoteEditor: View {
                         onDismiss: { editor.dismissSlash() }
                     )
                 }
-                if focus {
+                if saved != nil, focus {
                     HStack {
                         Spacer(minLength: 0)
                         Button {
@@ -418,24 +445,22 @@ struct NoteEditor: View {
                                 .foregroundStyle(theme.textSecondary.color)
                                 .padding(.horizontal, Space.s3)
                                 .padding(.vertical, Space.s2)
-                                .neumorphic(.subtle, in: Capsule())
+                                .neumorphic(.raised, in: Capsule())
                         }
                         .buttonStyle(.plain)
                         .padding(.trailing, Space.s4)
                         .padding(.bottom, Space.s2)
                     }
-                } else {
-                    VStack(spacing: Space.s1) {
-                        WritingCountsLine(stats: editor.stats, docTarget: docTarget, goals: goals)
-                        WritingFormatBar(
-                            controller: editor,
-                            sourceMode: settings.sourceMode,
-                            onCommands: { showsCommands = true },
-                            onCite: { showsCite = true },
-                            onCrossRef: { showsCrossRef = true },
-                            onDocLink: { showsDocLink = true }
-                        )
-                    }
+                } else if saved != nil, editor.phase == .ready {
+                    WritingFormatBar(
+                        controller: editor,
+                        sourceMode: settings.sourceMode,
+                        compact: true,
+                        onCommands: { showsCommands = true },
+                        onCite: { showsCite = true },
+                        onCrossRef: { showsCrossRef = true },
+                        onDocLink: { showsDocLink = true }
+                    )
                     .padding(.bottom, Space.s2)
                 }
             }
@@ -574,6 +599,7 @@ struct ConversionNotice: View {
 struct WritingFormatBar: View {
     let controller: WritingEditorController
     var sourceMode: Binding<Bool> = .constant(false)
+    var compact = false
     var onCommands: () -> Void = {}
     var onCite: () -> Void = {}
     var onCrossRef: () -> Void = {}
@@ -589,10 +615,11 @@ struct WritingFormatBar: View {
                 HStack(spacing: 0) {
                     iconButton("bold", label: "Bold", isOn: format.bold) { controller.run("bold") }
                     iconButton("italic", label: "Italic", isOn: format.italic) { controller.run("italic") }
-                    textButton("H1", label: "Heading", isOn: format.heading == 1) { controller.run("heading", 1) }
+                    textButton(compact ? "H" : "H1", label: "Heading", isOn: format.heading == 1) { controller.run("heading", 1) }
+                    if compact { checklist(isOn: format.list == "task") }
                     textButton("H2", label: "Subheading", isOn: format.heading == 2) { controller.run("heading", 2) }
                     textButton("H3", label: "Minor heading", isOn: format.heading == 3) { controller.run("heading", 3) }
-                    iconButton("checklist", label: "Checklist", isOn: format.list == "task") { controller.run("task") }
+                    if !compact { checklist(isOn: format.list == "task") }
                     iconButton("list.bullet", label: "Bulleted list", isOn: format.list == "bullet") { controller.run("bullet") }
                     iconButton("list.number", label: "Numbered list", isOn: format.list == "numbered") { controller.run("numbered") }
                     iconButton("text.quote", label: "Quote", isOn: format.quote) { controller.run("quote") }
@@ -614,6 +641,7 @@ struct WritingFormatBar: View {
                     #endif
                 }
             }
+            .frame(maxWidth: compact ? Metric.headerButton * 4 : .infinity)
             Button(action: onCommands) {
                 Text("/ Insert")
                     .font(Typeface.callout.weight(.medium))
@@ -649,12 +677,16 @@ struct WritingFormatBar: View {
         return Button(action: action) {
             content()
                 .foregroundStyle(isOn ? theme.accent.color : theme.textPrimary.color)
-                .frame(width: Space.s6 + Space.s2, height: Space.s6 + Space.s1 + Space.s1 / 2)
+                .frame(width: compact ? Metric.headerButton : Space.s6 + Space.s2, height: Space.s6 + Space.s1 + Space.s1 / 2)
                 // On is a soft chip, never pressed in.
                 .background(isOn ? theme.textPrimary.color.opacity(Glass.chip) : .clear, in: Capsule())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label)
         .accessibilityAddTraits(isOn ? .isSelected : [])
+    }
+
+    private func checklist(isOn: Bool) -> some View {
+        iconButton("checklist", label: "Checklist", isOn: isOn) { controller.run("task") }
     }
 }

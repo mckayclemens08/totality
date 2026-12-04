@@ -155,24 +155,43 @@ struct WritingCountsLine: View {
     let stats: WritingStats
     let docTarget: Int?
     let goals: WritingGoals
+    var editedAt: Date? = nil
 
     var body: some View {
-        let theme = Theme.current
-        HStack(spacing: Space.s3) {
-            Text(Self.summary(stats, docTarget: docTarget))
-            Spacer(minLength: 0)
-            if goals.dailyTarget > 0 {
-                Text("Today \(goals.written.formatted()) of \(goals.dailyTarget.formatted())")
-                ProgressView(value: WritingGoals.progress(goals.written, of: goals.dailyTarget) ?? 0)
-                    .frame(width: Space.s7)
-                    .tint(theme.accent.color)
-                    .accessibilityLabel("Today's goal")
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: Space.s3) {
+                metadata
+                Spacer(minLength: 0)
+                dailyProgress
+            }
+            .fixedSize(horizontal: true, vertical: false)
+            VStack(alignment: .leading, spacing: Space.s1) {
+                metadata
+                dailyProgress
             }
         }
         .font(Typeface.caption)
-        .foregroundStyle(theme.textSecondary.color)
+        .foregroundStyle(Theme.current.textSecondary.color)
         .monospacedDigit()
         .padding(.horizontal, Space.s4)
+    }
+
+    private var metadata: some View {
+        let counts = Self.summary(stats, docTarget: docTarget)
+        let edited = editedAt.map { "Edited \($0.formatted(.relative(presentation: .named)))" }
+        return Text(edited.map { "\($0) · \(counts)" } ?? counts)
+    }
+
+    @ViewBuilder private var dailyProgress: some View {
+        if goals.dailyTarget > 0 {
+            HStack(spacing: Space.s2) {
+                Text("Today \(goals.written.formatted()) of \(goals.dailyTarget.formatted())")
+                ProgressView(value: WritingGoals.progress(goals.written, of: goals.dailyTarget) ?? 0)
+                    .frame(width: Space.s7)
+                    .tint(Theme.current.accent.color)
+                    .accessibilityLabel("Today's goal")
+            }
+        }
     }
 
     nonisolated static func summary(_ stats: WritingStats, docTarget: Int?) -> String {
