@@ -15,36 +15,81 @@ struct PostTopIcons: View {
             RepostControl(model: model, post: post)
                 .font(Typeface.caption)
                 .buttonStyle(SoftPress())
-            Button { Task { await model.toggleSaved(post) } } label: {
-                Image(systemName: post.saved ? "bookmark.fill" : "bookmark")
-                    .font(Typeface.callout)
-                    .foregroundStyle(post.saved ? Theme.current.accent.color : Theme.current.textSecondary.color)
-                    .frame(minWidth: Space.s6, minHeight: Space.s6)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(SoftPress())
-            .accessibilityLabel(post.saved ? "Unsave" : "Save")
+            PostSaveButton(model: model, post: post)
             PostMoreMenu(model: model, post: post, onGone: onGone)
         }
     }
 }
 
-/// Like, comments and share, plain icons with their counts, grouped on the left under the post.
+private struct PostSaveButton: View {
+    let model: SocialModel
+    let post: SocialPost
+
+    var body: some View {
+        let theme = Theme.current
+        Button { Task { await model.toggleSaved(post) } } label: {
+            Image(systemName: post.saved ? "bookmark.fill" : "bookmark")
+                .font(Typeface.callout)
+                .foregroundStyle(post.saved ? theme.accent.color : theme.textSecondary.color)
+                .frame(minWidth: Space.s6, minHeight: Space.s6)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(SoftPress())
+        .accessibilityLabel(post.saved ? "Unsave" : "Save")
+    }
+}
+
+/// Like, comments and share. On the feed card, save and repost sit with the other actions.
 struct PostPlainActions: View {
     let model: SocialModel
     let post: SocialPost
     /// Pressing the comment icon: the card opens the post, and the post's own screen has nothing to open.
     var onComments: (() -> Void)?
+    var inFeed = false
     @AppStorage(LikeCountsPreference.key) private var hideEverywhere = false
 
     var body: some View {
+        Group {
+            if inFeed {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: Space.s2) {
+                        reactions
+                        Spacer(minLength: Space.s2)
+                        feedExtras
+                    }
+                    VStack(alignment: .leading, spacing: 0) {
+                        reactions
+                        feedExtras
+                    }
+                }
+            } else {
+                HStack(spacing: Space.s5) {
+                    reactions
+                    Spacer(minLength: 0)
+                }
+            }
+        }
+        .font(inFeed ? Typeface.caption : Typeface.callout)
+        .lineLimit(1)
+        .buttonStyle(SoftPress())
+    }
+
+    private var reactions: some View {
         let theme = Theme.current
-        HStack(spacing: Space.s5) {
+        let likeTitle = LikeText.count(post, hideEverywhere: hideEverywhere)
+        let likeIcon = post.liked ? "heart.fill" : "heart"
+        return HStack(spacing: inFeed ? Space.s3 : Space.s5) {
             Button { Task { await model.toggleLike(post) } } label: {
-                Label(LikeText.count(post, hideEverywhere: hideEverywhere), systemImage: post.liked ? "heart.fill" : "heart")
-                    .foregroundStyle(post.liked ? theme.accent.color : theme.textSecondary.color)
-                    .frame(minHeight: Space.s6)
-                    .contentShape(Rectangle())
+                Group {
+                    if inFeed && !post.media.isEmpty {
+                        Image(systemName: likeIcon).font(Typeface.callout)
+                    } else {
+                        Label(likeTitle, systemImage: likeIcon)
+                    }
+                }
+                .foregroundStyle(post.liked ? theme.accent.color : theme.textSecondary.color)
+                .frame(minHeight: Space.s6)
+                .contentShape(Rectangle())
             }
             .accessibilityLabel(post.liked ? "Unlike" : "Like")
             Button { onComments?() } label: {
@@ -58,17 +103,26 @@ struct PostPlainActions: View {
             if model.canShare(post) {
                 Button { model.share(post) } label: {
                     Image(systemName: "paperplane")
+                        .font(Typeface.callout)
                         .foregroundStyle(theme.textSecondary.color)
                         .frame(minWidth: Space.s6, minHeight: Space.s6)
                         .contentShape(Rectangle())
                 }
                 .accessibilityLabel("Share to a chat")
             }
-            Spacer(minLength: 0)
         }
-        .font(Typeface.callout)
-        .lineLimit(1)
-        .buttonStyle(SoftPress())
+    }
+
+    private var feedExtras: some View {
+        HStack(spacing: Space.s2) {
+            RepostControl(model: model, post: post)
+            PostSaveButton(model: model, post: post)
+            if !post.media.isEmpty, !hideEverywhere, !post.likesHidden {
+                Text(post.likes == 1 ? "1 like" : "\(post.likes) likes")
+                    .foregroundStyle(Theme.current.textSecondary.color)
+                    .fixedSize()
+            }
+        }
     }
 }
 
