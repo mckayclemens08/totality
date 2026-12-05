@@ -23,6 +23,9 @@ struct ReaderItemView: View {
 
     let item: ReaderItem
     let model: ReaderModel
+    /// More actions from whoever opened this, such as a Drive file's Edit and Import, so the header keeps
+    /// one More menu.
+    var extraActions: AnyView?
 
     @AppStorage(Self.readAlongKey) private var readAlong = false
     @AppStorage(BookPage.plainTextKey) private var plainText = false
@@ -106,6 +109,10 @@ struct ReaderItemView: View {
     }
 
     @ViewBuilder private var readerActions: some View {
+        if let extraActions {
+            extraActions
+            Divider()
+        }
         Button("Listen", systemImage: "headphones") {
             Task { await model.startListening(to: item.id) }
         }

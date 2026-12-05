@@ -281,6 +281,10 @@ public struct RestSocialServer: SocialServer {
         let response: URLResponse
         do {
             (data, response) = try await session.data(for: request)
+        } catch let error as URLError where error.code == .cancelled || Task.isCancelled {
+            // A screen reloading over itself cancels the older request. That's not Social failing.
+            _ = error
+            throw CancellationError()
         } catch let error as URLError where confirmsPost && [.networkConnectionLost, .timedOut].contains(error.code) {
             throw SocialError.postDeliveryUnknown
         } catch let error as URLError where [.notConnectedToInternet, .networkConnectionLost, .timedOut, .cannotConnectToHost, .dataNotAllowed].contains(error.code) {

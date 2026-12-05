@@ -270,3 +270,17 @@ public struct StreamingConnectionStatus: Equatable, Sendable {
         self.note = note
     }
 }
+
+/// What Music is playing right now, whichever source it comes from.
+public struct MusicNowPlaying: Equatable {
+    public let title: String
+    public let subtitle: String
+    public let sourceName: String
+    public let systemImage: String
+    public let isPlaying: Bool
+    public let progress: Double
+    public let currentTime: TimeInterval
+    public let duration: TimeInterval
+    public let artworkURL: URL?
+    public let isSpotify: Bool
+}

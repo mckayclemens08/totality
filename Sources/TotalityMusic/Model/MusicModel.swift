@@ -34,15 +34,11 @@ public final class MusicModel {
             if activeYouTubeTrack?.id != oldValue?.id { youTubeSample = nil }
         }
     }
-    public var spotifyPlayback: SpotifyPlaybackRequest? {
-        didSet {
-            if spotifyPlayback?.id != oldValue?.id {
-                spotifyIsPlaying = false
-                spotifySample = nil
-            }
-        }
-    }
-    private var spotifyIsPlaying = false
+    /// Spotify's player, which keeps running after its screen closes.
+    public let spotify: SpotifyPlayer
+    /// Set each time Spotify playback starts, so Music can bring its player up.
+    public private(set) var spotifyStartID: UUID?
+    private var spotifyIsPlaying: Bool { spotify.request != nil && spotify.isPlaying }
     @ObservationIgnored private var spotifySample: ListeningSample?
     @ObservationIgnored private var youTubeSample: ListeningSample?
     @ObservationIgnored private var appleMusicListeningTask: Task<Void, Never>?
@@ -64,9 +60,7 @@ public final class MusicModel {
         youTubeSample = current
     }
 
-    func spotifyPlaybackChanged(_ playing: Bool, position: TimeInterval?, requestID: UUID) {
-        guard spotifyPlayback?.id == requestID else { return }
-        spotifyIsPlaying = playing
+    private func spotifyPlaybackChanged(_ playing: Bool, position: TimeInterval?) {
         guard !player.isPlaying, let position, position.isFinite, position >= 0 else {
             spotifySample = nil
             return
@@ -114,7 +108,14 @@ public final class MusicModel {
         self.subsonic = subsonic
         self.providers = providers
         self.player = MusicAudioPlayer()
+        self.spotify = SpotifyPlayer(providers: providers)
         self.player.audioFocus = audioFocus
+        spotify.onPlayback = { [weak self] playing, position in
+            self?.spotifyPlaybackChanged(playing, position: position)
+        }
+        spotify.onChange = { [weak self] in self?.publishSpotify() }
+        player.routeAction = { [weak self] action in self?.route(action) ?? false }
+        player.onFocusLost = { [weak self] in self?.spotify.pause() }
         self.player.onTrackFinished = { [weak self] in
             Task { @MainActor in
                 await self?.advanceAfterFinish()
@@ -171,6 +172,10 @@ public final class MusicModel {
         phase = .loading
         catalog = (try? await vault.loadCatalog()) ?? MusicCatalog()
         phase = .ready
+        // An earlier sync could save a Spotify entry with no name; it showed as a blank row that couldn't play.
+        let before = catalog.tracks.count
+        catalog.tracks.removeAll { $0.source == .spotify && $0.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        if catalog.tracks.count != before { _ = try? await vault.saveCatalog(catalog) }
     }
 
     public func reload() async {
@@ -183,7 +188,7 @@ public final class MusicModel {
         appleMusicListeningTask?.cancel()
         appleMusicListeningTask = nil
         activeYouTubeTrack = nil
-        spotifyPlayback = nil
+        stopSpotify()
         queue = []
         artworkCache = [:]
         catalog = MusicCatalog()
@@ -302,7 +307,7 @@ public final class MusicModel {
     func playSpotifyPlaylist(_ playlist: SpotifyPlaylist) {
         player.pause()
         activeYouTubeTrack = nil
-        spotifyPlayback = SpotifyPlaybackRequest(title: playlist.name, subtitle: "Spotify playlist", source: .playlist(playlist))
+        startSpotify(SpotifyPlaybackRequest(title: playlist.name, subtitle: "Spotify playlist", source: .playlist(playlist)))
     }
 
     public func playNext(_ track: MusicTrack) {
@@ -367,6 +372,7 @@ public final class MusicModel {
 
     private func startPlayback(of track: MusicTrack) async {
         activeYouTubeTrack = nil
+        if track.source != .spotify { stopSpotify() }
         switch track.source {
         case .upload:
             do {
@@ -402,7 +408,7 @@ public final class MusicModel {
             player.pause()
             let following = queue.dropFirst(queueIndex + 1).prefix { $0.source == .spotify }
             let uris = [track.sourceID] + following.prefix(99).map(\.sourceID)
-            spotifyPlayback = SpotifyPlaybackRequest(title: track.title, subtitle: track.subtitle, source: .tracks(uris))
+            startSpotify(SpotifyPlaybackRequest(title: track.title, subtitle: track.subtitle, source: .tracks(uris)))
         case .youTubeMusic:
             player.pause()
             activeYouTubeTrack = track
@@ -489,7 +495,7 @@ public final class MusicModel {
     }
 
     public func disconnectSpotify() async {
-        spotifyPlayback = nil
+        stopSpotify()
         providers.disconnectSpotify()
         let now = Date()
         for track in catalog.tracks where track.source == .spotify {
@@ -528,13 +534,112 @@ public final class MusicModel {
                 .map { ("\($0.source.rawValue):\($0.sourceID)", $0.id) },
             uniquingKeysWith: { first, _ in first }
         )
-        for item in fetched {
+        // Drop entries a provider sent with no name, which can't be played (an empty Spotify row).
+        catalog.tracks.removeAll { $0.source == source && $0.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        for item in fetched where !item.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             let key = "\(item.source.rawValue):\(item.sourceID)"
             if existingKeys[key] == nil {
                 catalog.tracks.append(item)
             }
         }
     }
+
+    // MARK: Spotify & now playing
+
+    private func startSpotify(_ request: SpotifyPlaybackRequest) {
+        // Spotify takes over from Music's own player, so its Now Playing card and lock-screen entry go.
+        if player.currentTrack != nil { player.stop() }
+        spotifySample = nil
+        spotify.play(request)
+        spotifyStartID = request.id
+    }
+
+    private func stopSpotify() {
+        guard spotify.request != nil else { return }
+        spotifySample = nil
+        spotify.stop()
+    }
+
+    private func publishSpotify() {
+        guard let request = spotify.request else {
+            player.publishExternal(nil)
+            return
+        }
+        player.publishExternal(NowPlayingSummary(
+            module: .player,
+            title: spotify.track?.title ?? request.title,
+            subtitle: spotify.track?.subtitle ?? request.subtitle,
+            badge: .spotify,
+            isPlaying: spotify.isPlaying,
+            progress: spotify.progress,
+            canSkipForward: spotify.canNext,
+            canSkipBackward: spotify.canPrevious,
+            handlesSystemControls: false
+        ))
+    }
+
+    /// Sends app-wide transport controls to Spotify while it's playing, and skips to the queue otherwise.
+    private func route(_ action: AudioTransportCoordinator.Action) -> Bool {
+        if spotify.request != nil {
+            switch action {
+            case .togglePlayPause: spotify.togglePlay()
+            case .skipForward: spotify.next()
+            case .skipBackward: spotify.previous()
+            case .stop: stopSpotify()
+            }
+            return true
+        }
+        switch action {
+        case .skipForward: Task { await skipNext() }
+        case .skipBackward: Task { await skipPrevious() }
+        case .togglePlayPause, .stop: return false
+        }
+        return true
+    }
+
+    /// Whatever Music is playing, from any source, for its cards, bar and Home tile.
+    public var nowPlaying: MusicNowPlaying? {
+        if let request = spotify.request {
+            return MusicNowPlaying(
+                title: spotify.track?.title ?? request.title,
+                subtitle: spotify.track?.subtitle ?? (request.subtitle == "Spotify playlist" ? "" : request.subtitle),
+                sourceName: MusicSourceKind.spotify.displayName,
+                systemImage: MusicSourceKind.spotify.systemImage,
+                isPlaying: spotify.isPlaying,
+                progress: spotify.progress,
+                currentTime: spotify.position,
+                duration: spotify.duration,
+                artworkURL: spotify.track?.artwork ?? request.artwork,
+                isSpotify: true
+            )
+        }
+        guard let track = player.currentTrack else { return nil }
+        return MusicNowPlaying(
+            title: track.title,
+            subtitle: track.subtitle,
+            sourceName: track.source.displayName,
+            systemImage: track.source.systemImage,
+            isPlaying: player.isPlaying,
+            progress: player.progress,
+            currentTime: player.currentTime,
+            duration: player.duration,
+            artworkURL: nil,
+            isSpotify: false
+        )
+    }
+
+    public func togglePlayback() {
+        if spotify.request != nil { spotify.togglePlay() } else { player.togglePause() }
+    }
+
+    public func skipForward() async {
+        if spotify.request != nil { spotify.next() } else { await skipNext() }
+    }
+
+    public func skipBackward() async {
+        if spotify.request != nil { spotify.previous() } else { await skipPrevious() }
+    }
+
 }
 
 /// Registry entry for Music so Universal Search & ModuleRegistry work without cross-module imports.

@@ -14,9 +14,14 @@ struct MusicOverview: View {
     var body: some View {
         let theme = Theme.current
         VStack(spacing: Space.s3) {
-            nowPlaying(theme)
-            MusicUpNext(model: model, limit: 3) { track in
-                Task { await model.play(track, in: model.queue) }
+            // Only when there's something in them: empty ones were filler above the track list.
+            if model.nowPlaying != nil || model.player.errorMessage != nil {
+                nowPlaying(theme)
+            }
+            if model.nowPlaying?.isSpotify != true, model.queue.count > model.queueIndex + 1 {
+                MusicUpNext(model: model, limit: 3) { track in
+                    Task { await model.play(track, in: model.queue) }
+                }
             }
             HStack(spacing: Space.s3) {
                 Button(action: openPlaylists) {
@@ -47,26 +52,28 @@ struct MusicOverview: View {
                 HStack {
                     tileLabel("Now playing", theme)
                     Spacer(minLength: Space.s2)
-                    if let track = model.player.currentTrack {
-                        GlassChip(track.source.displayName)
+                    if let playing = model.nowPlaying {
+                        GlassChip(playing.sourceName)
                     }
                 }
-                if let errorMessage = model.player.errorMessage {
+                if model.nowPlaying?.isSpotify != true, let errorMessage = model.player.errorMessage {
                     Text(errorMessage)
                         .font(Typeface.tileRow)
                         .foregroundStyle(theme.textSecondary.color)
-                } else if let track = model.player.currentTrack {
+                } else if let playing = model.nowPlaying {
                     HStack(spacing: Space.s3) {
                         Button(action: openPlayer) {
                             HStack(spacing: Space.s3) {
-                                trackArtwork(track, theme)
+                                trackArtwork(playing, theme)
                                 VStack(alignment: .leading, spacing: Space.s1) {
-                                    Text(track.title)
+                                    Text(playing.title)
                                         .font(Typeface.headline)
                                         .foregroundStyle(theme.textPrimary.color)
-                                    Text(track.subtitle)
-                                        .font(Typeface.caption)
-                                        .foregroundStyle(theme.textSecondary.color)
+                                    if !playing.subtitle.isEmpty {
+                                        Text(playing.subtitle)
+                                            .font(Typeface.caption)
+                                            .foregroundStyle(theme.textSecondary.color)
+                                    }
                                 }
                                 .lineLimit(1)
                             }
@@ -74,18 +81,18 @@ struct MusicOverview: View {
                         }
                         .buttonStyle(SoftPress())
                         HeaderPill(
-                            model.player.isPlaying ? "Pause" : "Play",
-                            systemImage: model.player.isPlaying ? "pause.fill" : "play.fill",
-                            isProminent: true, iconOnly: true, action: model.player.togglePause
+                            playing.isPlaying ? "Pause" : "Play",
+                            systemImage: playing.isPlaying ? "pause.fill" : "play.fill",
+                            isProminent: true, iconOnly: true, action: model.togglePlayback
                         )
                     }
-                    ProgressView(value: model.player.progress)
+                    ProgressView(value: playing.progress)
                         .tint(theme.textPrimary.color)
                         .accessibilityLabel("Playback progress")
                     HStack {
-                        Text(MusicTrack.playbackTimeText(model.player.currentTime))
+                        Text(MusicTrack.playbackTimeText(playing.currentTime))
                         Spacer()
-                        Text(MusicTrack.playbackTimeText(model.player.duration))
+                        Text(MusicTrack.playbackTimeText(playing.duration))
                     }
                     .font(Typeface.micro)
                     .foregroundStyle(theme.textSecondary.color)
@@ -100,15 +107,23 @@ struct MusicOverview: View {
         }
     }
 
-    private func trackArtwork(_ track: MusicTrack, _ theme: Theme) -> some View {
+    private func trackArtwork(_ playing: MusicNowPlaying, _ theme: Theme) -> some View {
         ZStack {
             theme.highlight.color
-            if let artwork {
+            if let url = playing.artworkURL {
+                AsyncImage(url: url) { image in
+                    image.resizable().scaledToFill()
+                } placeholder: {
+                    Image(systemName: playing.systemImage)
+                        .font(Typeface.headline)
+                        .foregroundStyle(theme.textPrimary.color)
+                }
+            } else if !playing.isSpotify, let artwork {
                 Image(decorative: artwork, scale: 1)
                     .resizable()
                     .scaledToFill()
             } else {
-                Image(systemName: track.source.systemImage)
+                Image(systemName: playing.systemImage)
                     .font(Typeface.headline)
                     .foregroundStyle(theme.textPrimary.color)
             }
