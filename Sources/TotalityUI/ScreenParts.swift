@@ -337,3 +337,18 @@ public struct HeaderMenu<MenuContent: View>: View {
         .accessibilityLabel(title)
     }
 }
+
+extension View {
+    /// Fades the top of a scrolling area, so content passing under a screen's header softens out
+    /// instead of being cut off at a hard edge. Only the content's opacity changes, so it works in
+    /// light and dark alike.
+    public func topEdgeFade(_ height: CGFloat = Space.s5) -> some View {
+        mask {
+            VStack(spacing: 0) {
+                LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom)
+                    .frame(height: height)
+                Rectangle()
+            }
+        }
+    }
+}
