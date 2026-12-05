@@ -112,6 +112,7 @@ public struct WeatherHomeView: View {
                 ScrollView {
                     page(shown)
                         .padding(.horizontal, Space.s4)
+                        .padding(.top, Space.s4)
                         .padding(.bottom, Space.s6)
                 }
                 .refreshable { await model.pull() }

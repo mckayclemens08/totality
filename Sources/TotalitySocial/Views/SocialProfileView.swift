@@ -93,7 +93,7 @@ struct SocialProfileView: View {
             VStack(alignment: .leading, spacing: Space.s3) {
                 if let profile {
                     header(profile)
-                        .padding(.horizontal, isMe ? Space.s4 : 0)
+                        .padding(.horizontal, Space.s4)
                     profileTabs
                     profilePosts(profile)
                 } else if let problem {
@@ -105,7 +105,7 @@ struct SocialProfileView: View {
                     loading("Loading profile…")
                 }
             }
-            .padding(.top, isMe ? Space.s2 : 0)
+            .padding(.top, Space.s2)
             .padding(.bottom, Space.s4)
         }
         // Pinned above the scroll, as glass buttons with no band behind them (redesign).
@@ -186,10 +186,10 @@ struct SocialProfileView: View {
                 .padding(.horizontal, Space.s4)
             }
             if !shownPosts.isEmpty {
-                PostGrid(model: model, posts: shownPosts, photos: model.photos, layout: isMe ? .ownProfile : .otherProfile, onShow: { post in
+                PostGrid(model: model, posts: shownPosts, photos: model.photos, layout: .ownProfile, onShow: { post in
                     if post.id == shownPosts.last?.id && !pagingFailed { Task { await loadMore() } }
                 }) { open(.post($0.id)) }
-                .padding(.horizontal, isMe ? Space.s4 : 0)
+                .padding(.horizontal, Space.s4)
             } else if problem == nil {
                 if !hasPosts {
                     loading("Loading \(tab.rawValue.lowercased())…")
@@ -305,38 +305,23 @@ struct SocialProfileView: View {
     /// Internal so renders can draw it without the scroll view.
     @ViewBuilder
     func header(_ profile: SocialProfile) -> some View {
-        if isMe {
-            let shape = RoundedRectangle(cornerRadius: Radius.lg, style: .continuous)
-            VStack(alignment: .leading, spacing: Space.s3) {
-                ownCoverRow(profile)
-                    .padding(.bottom, Space.s5)
-                identity(profile)
-                profileDetails(profile)
+        // Everyone's profile uses the same glass card as your own (owner, 2026-12-05).
+        let shape = RoundedRectangle(cornerRadius: Radius.lg, style: .continuous)
+        VStack(alignment: .leading, spacing: Space.s3) {
+            Group {
+                if isMe { ownCoverRow(profile) } else { avatar(profile) }
             }
-            .padding(Space.s4)
-            .background(alignment: .top) {
-                cover.frame(height: Space.s8 * 2 + Space.s4)
-            }
-            .clipShape(shape)
-            .neumorphic(.raised, in: shape)
-        } else {
-            let identityLayout = typeSize.isAccessibilitySize
-                ? AnyLayout(VStackLayout(alignment: .leading, spacing: Space.s2))
-                : AnyLayout(HStackLayout(alignment: .bottom, spacing: Space.s3))
-            VStack(alignment: .leading, spacing: Space.s3) {
-                identityLayout {
-                    avatar(profile)
-                    identity(profile)
-                        .padding(.bottom, Space.s1)
-                }
-                profileDetails(profile)
-            }
-            .padding(.horizontal, Space.s4)
-            .padding(.top, Space.s8 + Space.s6)
-            .background(alignment: .top) {
-                cover.frame(height: Space.s8 * 2 + Space.s5)
-            }
+            .padding(.bottom, Space.s5)
+            identity(profile)
+            profileDetails(profile)
         }
+        .padding(Space.s4)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(alignment: .top) {
+            cover.frame(height: Space.s8 * 2 + Space.s4)
+        }
+        .clipShape(shape)
+        .neumorphic(.raised, in: shape)
     }
 
     @ViewBuilder
@@ -441,7 +426,7 @@ struct SocialProfileView: View {
     private func identity(_ profile: SocialProfile) -> some View {
         let theme = Theme.current
         return VStack(alignment: .leading, spacing: Space.s1) {
-            Text(profile.name).font(isMe ? Typeface.display : Typeface.title)
+            Text(profile.name).font(Typeface.display)
                 .foregroundStyle(theme.textPrimary.color)
                 .accessibilityAddTraits(.isHeader)
             Text(Handle.display(profile.username)).font(Typeface.tileRow)
@@ -456,7 +441,7 @@ struct SocialProfileView: View {
     private func avatar(_ profile: SocialProfile) -> some View {
         let theme = Theme.current
         return StoryFace(photo: model.photos[username], name: profile.name, ring: model.ring(for: username),
-                  diameter: Space.s8 + (isMe ? Space.s5 : Space.s4))
+                  diameter: Space.s8 + Space.s5)
             .onTapGesture { if model.ring(for: username) != nil { model.requestedStories = username } }
             .overlay(alignment: .bottomTrailing) {
                 if isMe {
@@ -499,12 +484,9 @@ struct SocialProfileView: View {
 
     private func statLabel(_ value: Int, _ label: String) -> some View {
         let theme = Theme.current
-        let layout = isMe || typeSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: Space.s1))
-            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: Space.s1))
-        return layout {
+        return VStack(alignment: .leading, spacing: Space.s1) {
             Text(value.formatted())
-                .font(isMe ? Typeface.statNumber : Typeface.callout)
+                .font(Typeface.statNumber)
                 .foregroundStyle(theme.textPrimary.color)
                 .monospacedDigit()
                 .fixedSize(horizontal: true, vertical: false)
@@ -548,6 +530,8 @@ struct SocialProfileView: View {
             backgroundImage = nil
             loadedBackgroundKey = nil
             problem = "This profile is unavailable."
+        } catch is CancellationError {
+            // A newer load replaced this one; it shows the result.
         } catch {
             problem = SocialModel.message(error)
         }

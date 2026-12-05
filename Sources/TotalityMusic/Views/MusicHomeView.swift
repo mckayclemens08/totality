@@ -41,6 +41,7 @@ public struct MusicHomeView: View {
     @State private var spotifyPlaylistIssue: String?
     @State private var loadingSpotifyPlaylists = false
     @State private var showingNowPlaying = false
+    @State private var showingSpotifyPlayer = false
     @State private var pendingPlayerTrack: (track: MusicTrack, queue: [MusicTrack])?
     @State private var miniArtwork: CGImage?
     @State private var oauthPKCE: MusicProviderManager.PKCEChallenge?
@@ -73,8 +74,8 @@ public struct MusicHomeView: View {
                     .padding(Space.s4)
                 }
 
-                if let track = model.player.currentTrack {
-                    miniPlayer(track: track, theme: theme)
+                if let playing = model.nowPlaying {
+                    miniPlayer(playing, theme: theme)
                 }
             }
             .background(Backdrop())
@@ -137,10 +138,11 @@ public struct MusicHomeView: View {
                     selectedSpotifyPlaylist = nil
                 }
             }
-            .sheet(item: Bindable(model).spotifyPlayback) { playback in
-                SpotifyPlaybackSheet(playback: playback, providers: model.providers) { playing, position in
-                    model.spotifyPlaybackChanged(playing, position: position, requestID: playback.id)
-                }
+            .sheet(isPresented: $showingSpotifyPlayer) {
+                SpotifyPlayerSheet(model: model) { showingSpotifyPlayer = false }
+            }
+            .onChange(of: model.spotifyStartID) { _, started in
+                if started != nil { showingSpotifyPlayer = true }
             }
             .sheet(item: Bindable(model).activeYouTubeTrack) { track in
                 YouTubeTrackPlayerSheet(track: track) { position, rate in
@@ -253,7 +255,9 @@ public struct MusicHomeView: View {
                 artwork: miniArtwork,
                 spotifyCount: spotifyPlaylists.count,
                 spotifyDetail: spotifyOverviewDetail,
-                openPlayer: { showingNowPlaying = true },
+                openPlayer: {
+                    if model.nowPlaying?.isSpotify == true { showingSpotifyPlayer = true } else { showingNowPlaying = true }
+                },
                 openPlaylists: { model.selectTab(.playlists) },
                 openSpotify: { model.selectTab(spotifyConnected ? .playlists : .connections) }
             )
@@ -520,95 +524,127 @@ public struct MusicHomeView: View {
 
     @ViewBuilder
     private func playlistsContent(theme: Theme) -> some View {
-        if model.connections.contains(where: { $0.provider == .spotify && $0.isConnected }) {
+        if spotifyConnected {
             spotifyPlaylistsContent(theme: theme)
         }
-        HStack {
-            Text("Mixed-source playlists")
-                .font(Typeface.headline)
-                .foregroundStyle(theme.textPrimary.color)
-            Spacer(minLength: 0)
-            HeaderPill("New Playlist", systemImage: "plus", isProminent: true) {
-                showingNewPlaylist = true
+        VStack(alignment: .leading, spacing: Space.s2) {
+            sectionHeader("Your playlists", theme: theme) {
+                HeaderButton("New playlist", systemImage: "plus") { showingNewPlaylist = true }
             }
-        }
-
-        if model.catalog.playlists.isEmpty {
-            VStack(alignment: .leading, spacing: Space.s2) {
-                Text("No playlists yet")
-                    .font(Typeface.headline)
-                    .foregroundStyle(theme.textPrimary.color)
-                Text("Create a playlist to combine encrypted files you uploaded with tracks from OpenSubsonic, Apple Music, Spotify, and YouTube Music.")
-                    .font(Typeface.body)
-                    .foregroundStyle(theme.textSecondary.color)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .itemCard()
-        } else {
-            ForEach(model.catalog.playlists) { playlist in
-                let tracks = model.tracks(in: playlist)
-                Button {
-                    selectedPlaylist = playlist
-                } label: {
-                    HStack(spacing: Space.s3) {
-                        Image(systemName: "music.note.list")
-                            .font(Typeface.title)
-                            .foregroundStyle(theme.accent.color)
-                        VStack(alignment: .leading, spacing: Space.s1 / 2) {
-                            Text(playlist.name)
-                                .font(Typeface.headline)
-                                .foregroundStyle(theme.textPrimary.color)
-                            Text(tracks.count == 1 ? "1 track" : "\(tracks.count) tracks")
-                                .font(Typeface.caption)
-                                .foregroundStyle(theme.textSecondary.color)
+            if model.catalog.playlists.isEmpty {
+                EmptyCard(
+                    "No playlists yet",
+                    systemImage: "music.note.list",
+                    detail: "Mix files you uploaded with tracks from OpenSubsonic, Apple Music, Spotify and YouTube Music."
+                )
+            } else {
+                GlassGroup {
+                    ForEach(model.catalog.playlists) { playlist in
+                        let count = model.tracks(in: playlist).count
+                        playlistRow(
+                            playlist.name, detail: count == 1 ? "1 track" : "\(count) tracks", artwork: nil, theme: theme
+                        ) {
+                            selectedPlaylist = playlist
                         }
-                        Spacer(minLength: 0)
-                        Image(systemName: "chevron.right")
-                            .foregroundStyle(theme.textSecondary.color)
                     }
-                    .itemCard()
                 }
-                .buttonStyle(SoftPress())
             }
         }
     }
 
     private func spotifyPlaylistsContent(theme: Theme) -> some View {
         VStack(alignment: .leading, spacing: Space.s2) {
-            HStack {
-                Text("Spotify playlists").font(Typeface.headline)
-                Spacer(minLength: 0)
-                Button {
-                    showingNewSpotifyPlaylist = true
-                } label: {
-                    Image(systemName: "plus")
-                }
-                .accessibilityLabel("Create a private Spotify playlist")
-                .disabled(creatingSpotifyPlaylist)
-                Button {
+            sectionHeader("Spotify", theme: theme) {
+                HeaderButton("Refresh Spotify playlists", systemImage: "arrow.clockwise") {
                     Task { await loadSpotifyPlaylists() }
-                } label: {
-                    Image(systemName: "arrow.clockwise")
                 }
-                .accessibilityLabel("Refresh Spotify playlists")
                 .disabled(loadingSpotifyPlaylists)
-            }
-            if loadingSpotifyPlaylists {
-                ProgressView()
-            } else if let spotifyPlaylistIssue {
-                Text(spotifyPlaylistIssue).font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
-            } else if spotifyPlaylists.isEmpty {
-                Text("No Spotify playlists found.").font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
-            }
-            ForEach(spotifyPlaylists) { playlist in
-                Button { selectedSpotifyPlaylist = playlist } label: {
-                    Label(playlist.name, systemImage: "music.note.list")
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .itemCard()
+                HeaderButton("Create a private Spotify playlist", systemImage: "plus") {
+                    showingNewSpotifyPlaylist = true
                 }
-                .buttonStyle(SoftPress())
+                .disabled(creatingSpotifyPlaylist)
+            }
+            if loadingSpotifyPlaylists && spotifyPlaylists.isEmpty {
+                GlassGroup {
+                    ProgressView("Loading playlists…")
+                        .font(Typeface.tileRow)
+                        .foregroundStyle(theme.textSecondary.color)
+                        .tint(theme.textSecondary.color)
+                        .padding(.vertical, Space.s2)
+                }
+            } else if let spotifyPlaylistIssue {
+                EmptyCard("Couldn’t load playlists", systemImage: "exclamationmark.triangle", detail: spotifyPlaylistIssue)
+            } else if spotifyPlaylists.isEmpty {
+                EmptyCard("No Spotify playlists", systemImage: "music.note.list", detail: "Playlists you make or follow on Spotify show up here.")
+            } else {
+                GlassGroup {
+                    ForEach(spotifyPlaylists) { playlist in
+                        playlistRow(playlist.name, detail: nil, artwork: playlist.artwork, theme: theme) {
+                            selectedSpotifyPlaylist = playlist
+                        }
+                    }
+                }
             }
         }
+    }
+
+    private func sectionHeader<Actions: View>(
+        _ title: String, theme: Theme, @ViewBuilder actions: () -> Actions
+    ) -> some View {
+        HStack(spacing: Space.s2) {
+            Text(title.uppercased())
+                .font(Typeface.tileLabel)
+                .tracking(Typeface.tileLabelTracking)
+                .foregroundStyle(theme.textSecondary.color)
+                .accessibilityAddTraits(.isHeader)
+            Spacer(minLength: 0)
+            actions()
+        }
+        .padding(.leading, Space.s1)
+    }
+
+    private func playlistRow(
+        _ name: String, detail: String?, artwork: URL?, theme: Theme, action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: Space.s3) {
+                ZStack {
+                    theme.textPrimary.color.opacity(Glass.chip)
+                    if let artwork {
+                        AsyncImage(url: artwork) { image in
+                            image.resizable().scaledToFill()
+                        } placeholder: {
+                            Image(systemName: "music.note.list").foregroundStyle(theme.textSecondary.color)
+                        }
+                    } else {
+                        Image(systemName: "music.note.list").foregroundStyle(theme.textSecondary.color)
+                    }
+                }
+                .font(Typeface.callout)
+                .frame(width: Metric.headerButton, height: Metric.headerButton)
+                .clipShape(.rect(cornerRadius: Radius.sm, style: .continuous))
+                .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: Space.s1 / 2) {
+                    Text(name)
+                        .font(Typeface.tileRow)
+                        .foregroundStyle(theme.textPrimary.color)
+                        .lineLimit(1)
+                    if let detail {
+                        Text(detail)
+                            .font(Typeface.caption)
+                            .foregroundStyle(theme.textSecondary.color)
+                    }
+                }
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right")
+                    .font(Typeface.caption.weight(.semibold))
+                    .foregroundStyle(theme.textTertiary.color)
+                    .accessibilityHidden(true)
+            }
+            .padding(.vertical, Space.s2)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(SoftPress())
     }
 
     private var spotifyOverviewDetail: String {
@@ -858,56 +894,62 @@ public struct MusicHomeView: View {
 
     // MARK: Mini Player
 
-    private func miniPlayer(track: MusicTrack, theme: Theme) -> some View {
+    private func miniPlayer(_ playing: MusicNowPlaying, theme: Theme) -> some View {
         Button {
-            showingNowPlaying = true
+            if playing.isSpotify { showingSpotifyPlayer = true } else { showingNowPlaying = true }
         } label: {
             VStack(spacing: 0) {
                 GeometryReader { proxy in
                     Rectangle()
                         .fill(theme.accent.color)
-                        .frame(width: max(0, proxy.size.width * model.player.progress), height: 2)
+                        .frame(width: max(0, proxy.size.width * playing.progress), height: Space.hairline * 2)
                 }
-                .frame(height: 2)
+                .frame(height: Space.hairline * 2)
 
                 HStack(spacing: Space.s3) {
                     ZStack {
                         theme.highlight.color
-                        if let art = miniArtwork {
+                        if let url = playing.artworkURL {
+                            AsyncImage(url: url) { image in
+                                image.resizable().scaledToFill()
+                            } placeholder: {
+                                Image(systemName: playing.systemImage)
+                                    .foregroundStyle(theme.accent.color)
+                            }
+                        } else if !playing.isSpotify, let art = miniArtwork {
                             Image(decorative: art, scale: 1)
                                 .resizable()
                                 .scaledToFill()
                         } else {
-                            Image(systemName: track.source.systemImage)
+                            Image(systemName: playing.systemImage)
                                 .foregroundStyle(theme.accent.color)
                         }
                     }
-                    .frame(width: 38, height: 38)
+                    .frame(width: Metric.headerButton - Space.s1, height: Metric.headerButton - Space.s1)
                     .clipShape(.rect(cornerRadius: Space.s2))
                     .accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(track.title)
+                    VStack(alignment: .leading, spacing: Space.s1 / 2) {
+                        Text(playing.title)
                             .font(Typeface.callout.weight(.semibold))
                             .foregroundStyle(theme.textPrimary.color)
                             .lineLimit(1)
-                        Text("\(track.subtitle) · \(track.source.privacyBadge)")
+                        Text(playing.subtitle.isEmpty ? playing.sourceName : "\(playing.subtitle) · \(playing.sourceName)")
                             .font(Typeface.micro)
                             .foregroundStyle(theme.textSecondary.color)
                             .lineLimit(1)
                     }
                     Spacer(minLength: 0)
-                    Button {
-                        model.player.togglePause()
-                    } label: {
-                        Image(systemName: model.player.isPlaying ? "pause.fill" : "play.fill")
+                    Button(action: model.togglePlayback) {
+                        Image(systemName: playing.isPlaying ? "pause.fill" : "play.fill")
                             .font(Typeface.headline)
                             .foregroundStyle(theme.textPrimary.color)
                             .frame(width: Space.s6, height: Space.s6)
                     }
                     .buttonStyle(SoftPress())
+                    .accessibilityLabel(playing.isPlaying ? "Pause" : "Play")
 
                     Button {
-                        Task { await model.skipNext() }
+                        Task { await model.skipForward() }
                     } label: {
                         Image(systemName: "forward.fill")
                             .font(Typeface.callout)
@@ -915,6 +957,7 @@ public struct MusicHomeView: View {
                             .frame(width: Space.s6, height: Space.s6)
                     }
                     .buttonStyle(SoftPress())
+                    .accessibilityLabel("Next track")
                 }
                 .padding(.horizontal, Space.s4)
                 .padding(.vertical, Space.s3)

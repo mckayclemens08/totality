@@ -47,7 +47,7 @@ struct DriveFileView: View {
                     DriveImage(data: file.data)
                         .navigationTitle(item.displayTitle)
                 } else {
-                    ReaderItemView(item: item, model: model)
+                    ReaderItemView(item: item, model: model, extraActions: AnyView(driveActions(file)))
                         // A saved change is a new version, so the viewer reads it again.
                         .id(file.version ?? "")
                 }
@@ -62,23 +62,6 @@ struct DriveFileView: View {
                 .padding(.horizontal, Space.s4)
                 .padding(.vertical, Space.s1)
                 .background(Backdrop())
-        }
-        .toolbar {
-            if case .ready(_, let file) = phase {
-                ToolbarItem(placement: .primaryAction) {
-                    Menu {
-                        if file.entry.isEditableText {
-                            Button("Edit", systemImage: "pencil") { editing = true }
-                        }
-                        Button(importing ? "Importing…" : "Import to Reader", systemImage: "square.and.arrow.down") {
-                            Task { await importToReader(file) }
-                        }
-                        .disabled(importing)
-                    } label: {
-                        ToolbarGlyph(systemImage: "ellipsis").accessibilityLabel("Drive file actions")
-                    }
-                }
-            }
         }
         .sheet(isPresented: $editing) {
             if case .ready(_, let file) = phase, let drive = model.drive {
@@ -103,6 +86,16 @@ struct DriveFileView: View {
             editing = false
             phase = .failed("This file was closed. Open it again from its folder.")
         }
+    }
+
+    @ViewBuilder private func driveActions(_ file: DriveOpenedFile) -> some View {
+        if file.entry.isEditableText {
+            Button("Edit", systemImage: "pencil") { editing = true }
+        }
+        Button(importing ? "Importing…" : "Import to Reader", systemImage: "square.and.arrow.down") {
+            Task { await importToReader(file) }
+        }
+        .disabled(importing)
     }
 
     private var noticeShown: Binding<Bool> {

@@ -24,7 +24,7 @@ extension StoryBackground {
 
     var name: String {
         switch self {
-        case .accent: "App colour"
+        case .accent: "App color"
         case .blush: "Red"
         case .sage: "Green"
         case .lilac: "Purple"
@@ -876,7 +876,11 @@ struct StoryComposer: View {
             }
             .font(Typeface.caption)
             .foregroundStyle(theme.textSecondary.color)
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: Metric.headerButton + Space.s2))], spacing: Space.s2) {
+            // One row, one column per colour, so every name gets the same width and none wraps.
+            LazyVGrid(
+                columns: Array(repeating: GridItem(.flexible(), spacing: Space.s1), count: StoryBackground.allCases.count),
+                spacing: Space.s2
+            ) {
                 ForEach(StoryBackground.allCases) { choice in
                     Button { background = choice } label: {
                         VStack(spacing: Space.s1) {
@@ -893,6 +897,8 @@ struct StoryComposer: View {
                             Text(choice.name)
                                 .font(Typeface.caption)
                                 .foregroundStyle(theme.textSecondary.color)
+                                .lineLimit(1)
+                                .fixedSize()
                         }
                     }
                     .buttonStyle(SoftPress())

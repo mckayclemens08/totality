@@ -325,7 +325,9 @@ public struct MusicProviderManager: Sendable {
 
     private func spotifyTrack(_ track: [String: Any]) -> MusicTrack? {
         guard let uri = track["uri"] as? String, uri.hasPrefix("spotify:track:"),
-              let name = track["name"] as? String else { return nil }
+              let name = track["name"] as? String,
+              !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              track["is_local"] as? Bool != true, track["is_playable"] as? Bool != false else { return nil }
         let artists = (track["artists"] as? [[String: Any]] ?? []).compactMap { $0["name"] as? String }.joined(separator: ", ")
         let album = (track["album"] as? [String: Any])?["name"] as? String ?? ""
         let milliseconds = (track["duration_ms"] as? Double) ?? 0

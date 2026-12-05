@@ -25,6 +25,9 @@ public struct NowPlayingSummary: Sendable, Equatable {
     public let itemID: UUID?
     public let canSkipForward: Bool
     public let canSkipBackward: Bool
+    /// False when the audio's own engine drives the Lock Screen (Spotify's web player does), so the
+    /// app's remote commands stay out of the way and a lock-screen tap never acts twice.
+    public let handlesSystemControls: Bool
 
     public init(
         module: ModuleID,
@@ -35,7 +38,8 @@ public struct NowPlayingSummary: Sendable, Equatable {
         progress: Double = 0,
         itemID: UUID? = nil,
         canSkipForward: Bool = false,
-        canSkipBackward: Bool = false
+        canSkipBackward: Bool = false,
+        handlesSystemControls: Bool = true
     ) {
         self.module = module
         self.title = title
@@ -46,6 +50,7 @@ public struct NowPlayingSummary: Sendable, Equatable {
         self.itemID = itemID
         self.canSkipForward = canSkipForward
         self.canSkipBackward = canSkipBackward
+        self.handlesSystemControls = handlesSystemControls
     }
 }
 
@@ -98,6 +103,7 @@ public final class AudioTransportCoordinator {
         let commandsChanged = self.summary?.isPlaying != summary.isPlaying
             || self.summary?.canSkipForward != summary.canSkipForward
             || self.summary?.canSkipBackward != summary.canSkipBackward
+            || self.summary?.handlesSystemControls != summary.handlesSystemControls
         #endif
         self.summary = summary
         #if canImport(MediaPlayer)
@@ -156,7 +162,8 @@ public final class AudioTransportCoordinator {
     private static func bind(_ command: MPRemoteCommand, to action: Action, whilePlaying: Bool? = nil) {
         _ = command.addTarget { @Sendable _ in
             Task { @MainActor in
-                guard let owner = Self.remoteOwner, let summary = owner.summary else { return }
+                guard let owner = Self.remoteOwner, let summary = owner.summary,
+                      summary.handlesSystemControls else { return }
                 if let whilePlaying, summary.isPlaying != whilePlaying { return }
                 owner.perform(action)
             }
@@ -167,6 +174,8 @@ public final class AudioTransportCoordinator {
     private func syncRemoteCommands() {
         guard Self.remoteOwner === self else { return }
         let commands = MPRemoteCommandCenter.shared()
+        // Leave the Lock Screen to the audio's own engine when it drives it.
+        if summary?.handlesSystemControls == false { return }
         let canToggle = canPerform(.togglePlayPause)
         commands.playCommand.isEnabled = canToggle && summary?.isPlaying == false
         commands.pauseCommand.isEnabled = canToggle && summary?.isPlaying == true

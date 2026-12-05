@@ -33,6 +33,11 @@ public final class MusicAudioPlayer {
         }
     }
 
+    /// Lets Music handle a transport control first (for Spotify); returns true when it did.
+    @ObservationIgnored public var routeAction: ((AudioTransportCoordinator.Action) -> Bool)?
+    /// Called when another module takes audio focus, so Music can pause Spotify too.
+    @ObservationIgnored public var onFocusLost: (() -> Void)?
+
     @ObservationIgnored private let standaloneTransport = AudioTransportCoordinator()
     private var transport: AudioTransportCoordinator { audioFocus ?? standaloneTransport }
 
@@ -379,9 +384,31 @@ public final class MusicAudioPlayer {
     }
 
     private func registerTransport() {
-        transport.registerPauseHandler(for: .player) { [weak self] in self?.pause() }
-        transport.register(.togglePlayPause, for: .player) { [weak self] in self?.togglePause() }
-        transport.register(.stop, for: .player) { [weak self] in self?.stop() }
+        transport.registerPauseHandler(for: .player) { [weak self] in
+            self?.pause()
+            self?.onFocusLost?()
+        }
+        transport.register(.togglePlayPause, for: .player) { [weak self] in
+            if self?.routeAction?(.togglePlayPause) != true { self?.togglePause() }
+        }
+        transport.register(.stop, for: .player) { [weak self] in
+            if self?.routeAction?(.stop) != true { self?.stop() }
+        }
+        transport.register(.skipForward, for: .player) { [weak self] in _ = self?.routeAction?(.skipForward) }
+        transport.register(.skipBackward, for: .player) { [weak self] in _ = self?.routeAction?(.skipBackward) }
+    }
+
+    /// Shows playback this player doesn't run itself (Spotify) in the app-wide transport, or clears it.
+    public func publishExternal(_ summary: NowPlayingSummary?) {
+        guard let summary else {
+            if currentTrack == nil || !isPlaying { transport.releaseFocus(for: .player) }
+            return
+        }
+        if transport.activeModule == .player {
+            transport.updateSummary(summary)
+        } else {
+            transport.claimFocus(for: .player, summary: summary)
+        }
     }
 
     private func publishNowPlaying() {

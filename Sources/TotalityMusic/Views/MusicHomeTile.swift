@@ -29,9 +29,22 @@ public struct MusicHomeTile: View {
 
     private func smallView(theme: Theme) -> some View {
         VStack(alignment: .leading, spacing: Space.s2) {
-            TileHeader("Music", systemImage: "music.note", isTinted: model.player.isPlaying)
+            TileHeader("Music", systemImage: "music.note", isTinted: model.isListening)
             Spacer(minLength: 0)
-            if let track = model.player.currentTrack ?? model.catalog.tracks.first {
+            if let playing = model.nowPlaying {
+                Text(playing.title)
+                    .font(Typeface.tileDetail)
+                    .foregroundStyle(theme.textPrimary.color)
+                    .lineLimit(2)
+                HStack(spacing: Space.s2) {
+                    Text(playing.sourceName)
+                        .font(Typeface.caption)
+                        .foregroundStyle(theme.textSecondary.color)
+                        .lineLimit(1)
+                    Spacer(minLength: 0)
+                    nowPlayingPill(playing, theme: theme)
+                }
+            } else if let track = model.catalog.tracks.first {
                 Text(track.title)
                     .font(Typeface.tileDetail)
                     .foregroundStyle(theme.textPrimary.color)
@@ -55,9 +68,25 @@ public struct MusicHomeTile: View {
 
     private func mediumView(theme: Theme) -> some View {
         VStack(alignment: .leading, spacing: Space.s2) {
-            TileHeader("Music", systemImage: "music.note", isTinted: model.player.isPlaying)
+            TileHeader("Music", systemImage: "music.note", isTinted: model.isListening)
             Spacer(minLength: 0)
-            if let track = model.player.currentTrack ?? model.catalog.tracks.first {
+            if let playing = model.nowPlaying {
+                HStack(spacing: Space.s3) {
+                    VStack(alignment: .leading, spacing: Space.s1 / 2) {
+                        Text(playing.title)
+                            .font(Typeface.headline)
+                            .foregroundStyle(theme.textPrimary.color)
+                            .lineLimit(1)
+                        Text(playing.subtitle.isEmpty ? playing.sourceName : "\(playing.subtitle) · \(playing.sourceName)")
+                            .font(Typeface.caption)
+                            .foregroundStyle(theme.textSecondary.color)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 0)
+                    nowPlayingPill(playing, theme: theme)
+                }
+                progressBar(playing.progress, theme: theme)
+            } else if let track = model.catalog.tracks.first {
                 HStack(spacing: Space.s3) {
                     VStack(alignment: .leading, spacing: Space.s1 / 2) {
                         Text(track.title)
@@ -71,19 +100,6 @@ public struct MusicHomeTile: View {
                     }
                     Spacer(minLength: 0)
                     playPill(for: track, theme: theme)
-                }
-                if model.player.currentTrack != nil {
-                    GeometryReader { proxy in
-                        RoundedRectangle(cornerRadius: 2)
-                            .fill(theme.highlight.color)
-                            .frame(height: 4)
-                            .overlay(alignment: .leading) {
-                                RoundedRectangle(cornerRadius: 2)
-                                    .fill(theme.accent.color)
-                                    .frame(width: max(0, proxy.size.width * model.player.progress), height: 4)
-                            }
-                    }
-                    .frame(height: 4)
                 }
             } else {
                 Text("Upload encrypted audio files, connect OpenSubsonic, or link Spotify, Apple Music, or YouTube Music.")
@@ -125,6 +141,31 @@ public struct MusicHomeTile: View {
                 }
             }
         }
+    }
+
+    private func progressBar(_ progress: Double, theme: Theme) -> some View {
+        GeometryReader { proxy in
+            Capsule()
+                .fill(theme.highlight.color)
+                .overlay(alignment: .leading) {
+                    Capsule()
+                        .fill(theme.accent.color)
+                        .frame(width: max(0, proxy.size.width * progress))
+                }
+        }
+        .frame(height: Space.s1)
+    }
+
+    private func nowPlayingPill(_ playing: MusicNowPlaying, theme: Theme) -> some View {
+        Button(action: model.togglePlayback) {
+            Image(systemName: playing.isPlaying ? "pause.fill" : "play.fill")
+                .font(Typeface.caption.weight(.semibold))
+                .foregroundStyle(theme.accentOn.color)
+                .frame(width: Space.s6, height: Space.s6)
+                .background(theme.accent.color, in: Circle())
+        }
+        .buttonStyle(SoftPress())
+        .accessibilityLabel(playing.isPlaying ? "Pause \(playing.title)" : "Play \(playing.title)")
     }
 
     private func playPill(for track: MusicTrack, theme: Theme) -> some View {
