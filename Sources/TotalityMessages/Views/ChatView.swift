@@ -181,6 +181,8 @@ struct ChatView: View {
             GeometryReader { viewport in
                 transcript(minHeight: viewport.size.height)
             }
+            // Older messages soften out as they reach the header, rather than being cut off.
+            .topEdgeFade()
             if let notice = model.notice {
                 Banner(text: notice).padding(.horizontal, Space.s4)
             }
