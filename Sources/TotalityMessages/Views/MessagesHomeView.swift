@@ -289,9 +289,12 @@ private struct ChatRow: View {
             if let person = chat.otherPerson {
                 PersonFace(photo: messages.people.profile(ofMatrixID: person)?.photo, name: title)
             } else if chat.isChannel {
+                // On a round glass avatar like every other conversation.
                 Image(systemName: "megaphone.fill")
-                    .foregroundStyle(theme.accent.color)
+                    .font(Typeface.caption)
+                    .foregroundStyle(theme.textSecondary.color)
                     .frame(width: Space.s7, height: Space.s7)
+                    .neumorphic(.raised, in: Circle())
                     .accessibilityLabel("Broadcast channel")
             } else {
                 GroupAvatar(title: chat.title, location: chat.photo, messages: messages)

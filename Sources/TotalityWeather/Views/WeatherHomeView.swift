@@ -58,20 +58,22 @@ public struct WeatherHomeView: View {
         }
     }
 
+    /// The canvas header: back, "Weather" centred, Places, and a More menu holding Ask, the map and
+    /// settings, so the title stays centred.
     private var header: some View {
-        HStack(spacing: Space.s3) {
-            if let onClose {
-                HeaderButton("Home", systemImage: "chevron.left", action: onClose)
-            }
-            Spacer(minLength: 0)
-            AskTotalityButton(context: AIAskContext(id: "weather.home", module: .weather, title: "Weather"))
+        let ask = AIAskContext(id: "weather.home", module: .weather, title: "Weather")
+        return ModuleHeader("Weather", onBack: onClose) {
             if model.phase == .ready {
-                HeaderButton("Map", systemImage: "map") { showsMap = true }
-                HeaderButton("Weather settings", systemImage: "slider.horizontal.3") { showsSettings = true }
-                HeaderPill("Places", systemImage: "list.bullet") { showsPlaces = true }
+                HeaderMenu("More", systemImage: "ellipsis") {
+                    AskTotalityMenuButton(context: ask)
+                    Button("Map", systemImage: "map") { showsMap = true }
+                    Button("Weather settings", systemImage: "slider.horizontal.3") { showsSettings = true }
+                }
+                HeaderButton("Places", systemImage: "list.bullet") { showsPlaces = true }
+            } else {
+                AskTotalityButton(context: ask)
             }
         }
-        .frame(minHeight: Metric.headerButton)
         .padding(.horizontal, Space.s4)
         .padding(.top, Space.s2)
     }

@@ -69,23 +69,23 @@ public struct ContactsHomeView: View {
         var id: Int { contacts.count }
     }
 
+    /// The canvas header: back, "People" centred, and two actions (Ask joins the More menu once
+    /// there are contacts, so the title stays centred).
     private var header: some View {
-        HStack(spacing: Space.s3) {
-            if let onClose {
-                HeaderButton("Home", systemImage: "chevron.left", action: onClose)
-            }
-            Spacer(minLength: 0)
-            AskTotalityButton(context: AIAskContext(id: "contacts.home", module: .contacts, title: "People"))
+        let ask = AIAskContext(id: "contacts.home", module: .contacts, title: "People")
+        return ModuleHeader("People", onBack: onClose) {
             if model.phase == .ready, !model.isEmpty {
                 HeaderMenu("More", systemImage: "ellipsis") {
+                    AskTotalityMenuButton(context: ask)
                     Button("Choose from iPhone Contacts", systemImage: "iphone") { Task { await chooseFromPhone() } }
                     Button("Recently Deleted", systemImage: "trash") { showsDeleted = true }
                     Button("Contacts settings", systemImage: "slider.horizontal.3") { showsSettings = true }
                 }
                 HeaderButton("New contact", systemImage: "plus") { editing = ContactEditing(card: nil) }
+            } else {
+                AskTotalityButton(context: ask)
             }
         }
-        .frame(minHeight: Metric.headerButton)
         .padding(.horizontal, Space.s4)
         .padding(.top, Space.s2)
     }
