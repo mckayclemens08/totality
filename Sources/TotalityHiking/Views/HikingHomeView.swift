@@ -163,17 +163,12 @@ public struct HikingHomeView: View {
     }
 
     private var header: some View {
-        HStack(spacing: Space.s3) {
-            if let onClose {
-                HeaderButton("Home", systemImage: "chevron.left", action: onClose)
-            }
-            Spacer(minLength: 0)
+        ModuleHeader("Hiking", onBack: onClose) {
             AskTotalityButton(context: AIAskContext(id: "hiking.home", module: .hiking, title: "Hiking"))
             if model.phase == .ready {
                 HeaderButton("Statistics", systemImage: "chart.bar.fill") { showsStatistics = true }
             }
         }
-        .frame(minHeight: Metric.headerButton)
         .padding(.horizontal, Space.s4)
         .padding(.top, Space.s2)
     }

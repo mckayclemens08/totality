@@ -19,8 +19,10 @@ struct ForecastCard<Content: View>: View {
         let theme = Theme.current
         VStack(alignment: .leading, spacing: Space.s2) {
             if let title {
-                Text(title)
+                // Small capitals, as every card label on the canvas ("NEXT HOURS").
+                Text(title.uppercased())
                     .font(Typeface.tileLabel)
+                    .tracking(Typeface.tileLabelTracking)
                     .foregroundStyle(theme.textSecondary.color)
                     .accessibilityAddTraits(.isHeader)
             }

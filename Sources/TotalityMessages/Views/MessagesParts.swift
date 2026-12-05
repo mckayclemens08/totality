@@ -39,8 +39,10 @@ struct Banner: View {
             .font(Typeface.caption)
             .foregroundStyle(theme.textPrimary.color)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(Space.s3)
-            .neumorphic(.subtle, in: RoundedRectangle(cornerRadius: Radius.sm))
+            .padding(.horizontal, Space.s4)
+            .padding(.vertical, Space.s3)
+            // A glass card, as every notice on the canvas.
+            .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))
             .transition(.opacity)
     }
 }

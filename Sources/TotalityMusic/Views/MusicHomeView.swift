@@ -259,10 +259,8 @@ public struct MusicHomeView: View {
             )
         }
 
-        TextField("Search songs, artists, or albums", text: Bindable(model).searchQuery)
-            .font(Typeface.body)
-            .foregroundStyle(theme.textPrimary.color)
-            .raisedField(.line)
+        // The shared search box, whose placeholder meets AA (the bare field's was too faint).
+        SearchBox("Search songs, artists, or albums", text: Bindable(model).searchQuery)
 
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: Space.s2) {
