@@ -53,7 +53,7 @@ public enum ContentKind: String, Codable, Sendable, CaseIterable {
 }
 
 public enum ModuleID: String, Codable, Sendable, CaseIterable {
-    case reader, calendar, mail, player, photos, money, ai, messages, calls, social, web, tasks, weather, clock, contacts, hiking, news
+    case reader, calendar, mail, player, photos, money, ai, messages, calls, social, web, tasks, weather, clock, contacts, hiking, news, health
 }
 
 /// Where an object's key lives, matching `content_objects.key_ref`.

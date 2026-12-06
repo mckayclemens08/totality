@@ -96,6 +96,7 @@ public enum NotificationWording {
         case .contacts: "Contacts"
         case .hiking: "Hiking"
         case .news: "News"
+        case .health: "Health"
         case .web: "Web"
         case .calls: "Call"
         case .money: "Money"
