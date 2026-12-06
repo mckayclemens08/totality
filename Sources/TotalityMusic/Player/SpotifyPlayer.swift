@@ -262,6 +262,52 @@ public final class SpotifyPlayer {
     // MARK: Page
 
     fileprivate static let origin = URL(string: "https://app.usetotality.com/")!
+
+    /// Runs inside Spotify's player frame only. It takes the track details from Totality's page and
+    /// sets that frame's media session, which is the one the Lock Screen and Control Center show, and
+    /// sends the Lock Screen's buttons back up. It accepts messages from Totality's page alone.
+    fileprivate static let frameScript = """
+    (() => {
+      if (window.top === window || location.origin !== 'https://sdk.scdn.co' || !('mediaSession' in navigator)) return;
+      const parentOrigin = 'https://app.usetotality.com';
+      const session = navigator.mediaSession;
+      const send = (action, extra = {}) => window.parent.postMessage({totalitySessionAction: action, ...extra}, parentOrigin);
+      let installed = false;
+      function install() {
+        if (installed) return;
+        installed = true;
+        const set = (action, handler) => { try { session.setActionHandler(action, handler); } catch {} };
+        set('play', () => send('play'));
+        set('pause', () => send('pause'));
+        set('previoustrack', () => send('previoustrack'));
+        set('nexttrack', () => send('nexttrack'));
+        set('seekbackward', null);
+        set('seekforward', null);
+        set('seekto', details => send('seekto', {seekTime: details.seekTime}));
+      }
+      window.addEventListener('message', event => {
+        if (event.source !== window.parent || event.origin !== parentOrigin || !('totalityNowPlaying' in (event.data ?? {}))) return;
+        const info = event.data.totalityNowPlaying;
+        install();
+        if (!info?.track) { session.metadata = null; session.playbackState = 'none'; return; }
+        const t = info.track;
+        if (!session.metadata || session.metadata.title !== t.name || session.metadata.artist !== t.artists) {
+          session.metadata = new MediaMetadata({
+            title: t.name, artist: t.artists, album: t.album,
+            artwork: t.image ? [{src: t.image, sizes: '640x640'}] : []
+          });
+        }
+        session.playbackState = info.playing ? 'playing' : 'paused';
+        try {
+          session.setPositionState({
+            duration: Math.max(info.duration, info.position, 1) / 1000,
+            position: Math.min(info.position, Math.max(info.duration, 1)) / 1000,
+            playbackRate: 1
+          });
+        } catch {}
+      });
+    })();
+    """
     fileprivate static let page = """
     <!doctype html><html lang="en"><meta charset="utf-8">
     <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' https://sdk.scdn.co; connect-src https://*.spotify.com https://*.scdn.co wss://*.spotify.com; frame-src https://sdk.scdn.co https://*.spotify.com; img-src https:; media-src https: blob:; worker-src blob:;">
@@ -294,7 +340,27 @@ public final class SpotifyPlayer {
           } : null
         };
       }
+      // Spotify's audio plays inside its own frame, and the Lock Screen reads that frame's media
+      // session, so the details are passed down to it as well (owner, 2026-12-06: still blank).
+      const sdkOrigin = 'https://sdk.scdn.co';
+      function forwardSession(info) {
+        document.querySelectorAll('iframe').forEach(frame => {
+          try {
+            if (new URL(frame.src).origin === sdkOrigin) frame.contentWindow?.postMessage({totalityNowPlaying: info ?? null}, sdkOrigin);
+          } catch {}
+        });
+      }
+      window.addEventListener('message', event => {
+        if (event.origin !== sdkOrigin) return;
+        const action = event.data?.totalitySessionAction;
+        if (action === 'play') player?.resume();
+        else if (action === 'pause') player?.pause();
+        else if (action === 'previoustrack') player?.previousTrack();
+        else if (action === 'nexttrack') player?.nextTrack();
+        else if (action === 'seekto' && Number.isFinite(event.data.seekTime)) player?.seek(Math.round(event.data.seekTime * 1000));
+      });
       function updateSession(info) {
+        forwardSession(info);
         if (!('mediaSession' in navigator)) return;
         const session = navigator.mediaSession;
         if (!info?.track) { session.metadata = null; session.playbackState = 'none'; return; }
@@ -389,6 +455,8 @@ private final class SpotifyPlayerBridge: NSObject, WKScriptMessageHandler, WKNav
         configuration.mediaTypesRequiringUserActionForPlayback = []
         #endif
         configuration.userContentController.add(WeakMessageHandler(self), name: "spotifyPlayer")
+        configuration.userContentController.addUserScript(WKUserScript(
+            source: SpotifyPlayer.frameScript, injectionTime: .atDocumentStart, forMainFrameOnly: false))
         let view = WKWebView(frame: CGRect(x: 0, y: 0, width: 1, height: 1), configuration: configuration)
         view.navigationDelegate = self
         #if os(iOS)

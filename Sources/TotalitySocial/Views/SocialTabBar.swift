@@ -53,30 +53,24 @@ struct SocialTabBar: View {
     let onSelect: (SocialTab) -> Void
 
     var body: some View {
-        ViewThatFits(in: .horizontal) {
-            capsule(showsTitle: true)
-            capsule(showsTitle: false)
-        }
-        .padding(.horizontal, Space.s4)
-        .padding(.top, Space.s2)
-        .padding(.bottom, Space.s1)
-        .frame(maxWidth: .infinity)
+        capsule
+            .padding(.horizontal, Space.s4)
+            .padding(.top, Space.s2)
+            .padding(.bottom, Space.s1)
+            .frame(maxWidth: .infinity)
     }
 
-    private func capsule(showsTitle: Bool) -> some View {
-        HStack(spacing: Space.s1) {
+    /// Five plain icons, the current one in a filled circle; the + is an icon like the rest
+    /// (approved redesign, 2026-12-05). Icons never turn into words (owner, 2026-12-06).
+    private var capsule: some View {
+        HStack(spacing: Space.s2) {
             ForEach(SocialTab.allCases) { tab in
-                if tab == .newPost {
-                    AddButton(tab.title) { onSelect(tab) }
-                } else {
-                    TabItem(
-                        tab: tab,
-                        title: tab == .feed ? feedTitle : tab.title,
-                        showsTitle: showsTitle && tab == selected,
-                        isSelected: tab == selected
-                    ) { onSelect(tab) }
-                    .disabled(tab.destination(me: me) == nil)
-                }
+                TabItem(
+                    tab: tab,
+                    title: tab == .feed ? feedTitle : tab.title,
+                    isSelected: tab == selected
+                ) { onSelect(tab) }
+                .disabled(tab.destination(me: me) == nil)
             }
         }
         .padding(Space.s1)
@@ -87,25 +81,15 @@ struct SocialTabBar: View {
 private struct TabItem: View {
     let tab: SocialTab
     let title: String
-    let showsTitle: Bool
     let isSelected: Bool
     let action: () -> Void
 
     var body: some View {
         let theme = Theme.current
         Button(action: action) {
-            Group {
-                if showsTitle {
-                    Text(title)
-                        .font(Typeface.tileRow.weight(.medium))
-                        .fixedSize()
-                        .padding(.horizontal, Space.s3)
-                } else {
-                    Image(systemName: tab.systemImage)
-                        .font(Typeface.headline)
-                        .frame(width: Metric.headerButton)
-                }
-            }
+            Image(systemName: tab.systemImage)
+                .font(Typeface.headline)
+                .frame(width: Metric.headerButton)
             .foregroundStyle(isSelected ? theme.accentOn.color : theme.textPrimary.color)
             .frame(minHeight: Metric.headerButton)
             .background {
