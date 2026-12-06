@@ -27,6 +27,8 @@ public struct SocialHomeView: View {
         case profile(String)
         /// Someone's Followers (or Following) list.
         case people(String, followers: Bool)
+        /// Someone on Bluesky, read-only (issue 303).
+        case blueskyProfile(String)
     }
 
     public var body: some View {
@@ -50,9 +52,20 @@ public struct SocialHomeView: View {
                 case .people(let name, let followers): FollowListView(model: model, username: name, followers: followers, open: open)
                         .edgeSwipeBack(back)
                         .noticeBanner($model.notice)
+                case .blueskyProfile(let handle): BlueskyProfileView(model: model, handle: handle, open: open)
+                        .edgeSwipeBack(back)
+                        .noticeBanner($model.notice)
                 }
             }
             .hidesNavigationBar()
+        }
+        .sheet(item: $model.blueskyConnectFor) { post in BlueskyConnectSheet(model: model, post: post) }
+        .alert(model.blueskyFailure?.title ?? "", isPresented: Binding(
+            get: { model.blueskyFailure != nil }, set: { if !$0 { model.blueskyFailure = nil } }
+        )) {
+            Button("Close", role: .cancel) {}
+        } message: {
+            Text(model.blueskyFailure?.detail ?? "")
         }
         // Any #tag link, in a post's text or on a card, opens that tag's posts.
         .environment(\.openURL, OpenURLAction { url in
@@ -115,7 +128,15 @@ public struct SocialHomeView: View {
         Task { try? await model.loadFollowing() }
     }
 
-    func open(_ route: Route) { path.append(route) }
+    /// A Totality username never has a dot, and a Bluesky handle always does, so a Bluesky author's
+    /// profile opens as their read-only Bluesky page wherever it's tapped.
+    func open(_ route: Route) {
+        if case .profile(let name) = route, name.contains(".") {
+            path.append(Route.blueskyProfile(name))
+        } else {
+            path.append(route)
+        }
+    }
 
     func openStories(_ author: String) {
         let rings = model.storyRings
@@ -207,6 +228,13 @@ public struct SocialHomeView: View {
                 .frame(maxWidth: .infinity)
         default:
             if model.phase == .offline { OfflineLine { Task { await model.refresh() } } }
+            if model.feed == .forYou, model.blueskyOn, let problem = model.blueskyProblem {
+                Text(problem)
+                    .font(Typeface.caption)
+                    .foregroundStyle(Theme.current.textSecondary.color)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, Space.s1)
+            }
             if model.feed == .forYou, !model.tags.isEmpty || model.tag != nil { tagChips }
             feedPosts
         }
@@ -251,9 +279,9 @@ public struct SocialHomeView: View {
         }
     }
 
-    private var visibleForYou: [SocialPost] { model.forYou }
+    private var visibleForYou: [SocialPost] { model.mixedForYou }
     private var visibleFollowing: [SocialPost] {
-        friendsOnly ? model.following.filter { $0.audience != .everyone } : model.following
+        friendsOnly ? model.following.filter { $0.audience != .everyone } : model.mixedFollowing
     }
 
     /// The top tags, plus the one being filtered when a tapped #tag isn't among them.
@@ -470,7 +498,7 @@ struct AudienceTag: View {
     }
 }
 
-private struct FeedLoadingCard: View {
+struct FeedLoadingCard: View {
     var body: some View {
         let theme = Theme.current
         HStack(spacing: Space.s3) {

@@ -47,6 +47,9 @@ struct SocialSettingsView: View {
                             .disabled(model.privateReason != nil)
                     }
 
+                    label("For you")
+                    GlassGroup { BlueskySettingsSection(model: model).padding(.vertical, Space.s3) }
+
                     label("Interactions")
                     GlassGroup {
                         reachMenu("Who can comment", choices: Reach.allCases, selection: setting(\.whoCanComment))

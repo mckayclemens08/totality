@@ -32,6 +32,7 @@ struct PostTile: View {
             }
             .clipShape(shape)
             .contentShape(shape)
+            .contextMenu { if post.bluesky != nil { BlueskyPostMenuItems(model: model, post: post) } }
         }
     }
 
@@ -262,6 +263,14 @@ struct PostFooter: View {
             }
             VStack(alignment: .leading, spacing: Space.s2) {
                 who
+                if let handle = post.bluesky?.handle, showsAuthor {
+                    Text(handle)
+                        .font(Typeface.micro)
+                        .foregroundStyle(quiet)
+                        .lineLimit(1)
+                        .padding(.top, -Space.s2 + 2)
+                        .shadow(color: onPhoto ? PhotoOverlay.textShadow.color : .clear, radius: 2, y: 1)
+                }
                 actions
             }
         }
@@ -287,7 +296,9 @@ struct PostFooter: View {
             }
             .shadow(color: onPhoto ? PhotoOverlay.textShadow.color : .clear, radius: 2, y: 1)
             Spacer(minLength: Space.s2)
-            if post.audience != .everyone {
+            if post.bluesky != nil {
+                FromBlueskyChip(onPhoto: onPhoto)
+            } else if post.audience != .everyone {
                 Text(post.audience.name)
                     .font(Typeface.micro)
                     .foregroundStyle(onPhoto ? PhotoOverlay.ink.color : Theme.current.textSecondary.color)
@@ -311,8 +322,24 @@ struct PostFooter: View {
             .accessibilityLabel(post.liked ? "Unlike" : "Like")
             .accessibilityValue(hidden ? "" : (post.likes == 1 ? "1 like" : "\(post.likes) likes"))
             Button(action: onComments) { count("message", post.comments) }
-                .accessibilityLabel(post.comments == 1 ? "1 comment" : "\(post.comments) comments")
-            SendMenu(model: model, post: post, color: ink)
+                .accessibilityLabel(post.bluesky != nil ? (post.comments == 1 ? "1 reply" : "\(post.comments) replies")
+                                    : post.comments == 1 ? "1 comment" : "\(post.comments) comments")
+            if post.bluesky != nil {
+                // A Bluesky post shows its reposts as a count, since a repost goes to Bluesky (mockup screen 2).
+                Button { Task { await model.toggleRepost(post) } } label: { count("arrow.2.squarepath", post.reposts) }
+                    .opacity(post.reposted ? 1 : 0.85)
+                    .accessibilityLabel(post.reposted ? "Undo repost on Bluesky" : "Repost on Bluesky")
+                    .accessibilityValue(post.reposts == 1 ? "1 repost" : "\(post.reposts) reposts")
+                if model.canShare(post) {
+                    Button { model.share(post) } label: {
+                        Image(systemName: "paperplane").font(Typeface.callout)
+                            .frame(minWidth: Space.s6, minHeight: Space.s6).contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("Send to a chat")
+                }
+            } else {
+                SendMenu(model: model, post: post, color: ink)
+            }
             Spacer(minLength: 0)
             Button { Task { await model.toggleSaved(post) } } label: {
                 Image(systemName: post.saved ? "bookmark.fill" : "bookmark")
