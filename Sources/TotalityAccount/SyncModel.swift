@@ -57,6 +57,38 @@ public final class SyncModel {
         return (lastReport?.failed ?? 0) == 0 && (lastReport?.rejected ?? 0) == 0
     }
 
+    /// Which kind of item didn't sync, and why, for the Sync screen. Only the item's type and the error's
+    /// type and code, never its content (owner, 2026-12-05: "1 item won't sync").
+    public var failureDetails: [String] {
+        guard let lastReport, lastReport.failed > 0 else { return [] }
+        return lastReport.failures.map(Self.describe)
+    }
+
+    nonisolated static func describe(_ failure: String) -> String {
+        let parts = failure.split(separator: ":", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
+        let kinds = Set((parts.first ?? "").split(separator: "/").map(String.init))
+        let reason = parts.count > 1 ? parts[1] : ""
+        let area: String
+        if !kinds.isDisjoint(with: ["file", "doc", "note", "reader_places"]) { area = "A Reader item" }
+        else if kinds.contains("reader_drive") { area = "Your Drive folders" }
+        else if !kinds.isDisjoint(with: ["mail_marks", "mail_settings", "mail_keys", "mail_draft", "mail_outside"]) { area = "A Mail item" }
+        else if !kinds.isDisjoint(with: ["task", "task_list"]) { area = "A task" }
+        else if kinds.contains("event") { area = "A calendar event" }
+        else if kinds.contains("bookmark") { area = "A bookmark" }
+        else if !kinds.isDisjoint(with: ["music_catalog", "audio"]) { area = "Your music library" }
+        else if kinds.contains("contact") { area = "A contact" }
+        else if kinds.contains("clock_items") { area = "Your clocks and alarms" }
+        else if kinds.contains("weather_places") { area = "Your weather places" }
+        else if kinds.contains("home_layout") { area = "Your Home layout" }
+        else { area = "An item" }
+        let why: String
+        if reason.contains("changedOnServer") || reason.contains("changedLocally") { why = "it changed while syncing, and the next sync sorts it out" }
+        else if reason.contains("NSURLErrorDomain") { why = "the server couldn’t be reached" }
+        else if reason.contains("AccountError") { why = "the server turned it down" }
+        else { why = "something went wrong" }
+        return "\(area) didn’t sync: \(why). (\(reason))"
+    }
+
     public var heldRemovals: Int {
         lastReport?.heldRemovals ?? 0
     }
