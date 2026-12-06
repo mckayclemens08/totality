@@ -46,6 +46,18 @@ struct HealthProgressView: View {
                         }
                     }
                     .chartYScale(domain: .automatic(includesZero: false))
+                    .chartXAxis {
+                        AxisMarks { _ in
+                            AxisGridLine().foregroundStyle(theme.highlight.color)
+                            AxisValueLabel().foregroundStyle(theme.textSecondary.color)
+                        }
+                    }
+                    .chartYAxis {
+                        AxisMarks { _ in
+                            AxisGridLine().foregroundStyle(theme.highlight.color)
+                            AxisValueLabel().foregroundStyle(theme.textSecondary.color)
+                        }
+                    }
                     .frame(height: 160)
                     HealthNote("From Apple Health · \(weights.count) weigh-in\(weights.count == 1 ? "" : "s")")
                 } else {
@@ -66,6 +78,13 @@ struct HealthProgressView: View {
                 .chartXAxis {
                     AxisMarks(values: volume.map(\.week)) { _ in
                         AxisValueLabel(format: .dateTime.day(), centered: true)
+                            .foregroundStyle(theme.textSecondary.color)
+                    }
+                }
+                .chartYAxis {
+                    AxisMarks { _ in
+                        AxisGridLine().foregroundStyle(theme.highlight.color)
+                        AxisValueLabel().foregroundStyle(theme.textSecondary.color)
                     }
                 }
                 .frame(height: 140)

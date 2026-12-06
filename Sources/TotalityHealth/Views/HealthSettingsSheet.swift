@@ -38,8 +38,8 @@ struct HealthSettingsSheet: View {
                                 .disabled(typed == nil || typed == model.goals)
                         }
                         Text(model.settings.goalsSet
-                             ? "Kept sealed on this iPhone."
-                             : "These are a starting point until you set your own. Kept sealed on this iPhone.")
+                             ? (model.keepsItems ? "Sealed on this iPhone before it syncs." : "Kept sealed on this iPhone.")
+                             : (model.keepsItems ? "These are a starting point until you set your own. Sealed on this iPhone before it syncs." : "These are a starting point until you set your own. Kept sealed on this iPhone."))
                             .font(Typeface.caption)
                             .foregroundStyle(theme.textSecondary.color)
                     }

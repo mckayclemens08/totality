@@ -135,7 +135,7 @@ enum ContentSetup {
             // Music catalog, playlists, and chunk-sealed uploaded tracks & cover art.
             try FileBlobStore(directory: base.appendingPathComponent("Music", isDirectory: true)),
             try FileBlobStore(directory: base.appendingPathComponent("News", isDirectory: true)),
-            // Health's goals and body details, sealed. Never synced in this step (issue 304).
+            // Health's own items (goals, food diary, workouts, routines, foods and exercises), sealed.
             try FileBlobStore(directory: base.appendingPathComponent("Health", isDirectory: true))
         )
     }
@@ -178,6 +178,7 @@ enum ContentSetup {
             SealedArea(files: stores.music, purposes: MusicVault.sealedPurposes, chunked: MusicVault.chunkedPurposes),
             SealedArea(store: stores.news, purposes: NewsLibrary.sealedPurposes),
             SealedArea(store: stores.health, purposes: HealthBook.sealedPurposes),
+            SealedArea(store: stores.health, purposes: HealthVault.sealedPurposes),
         ])
     }
 
@@ -285,12 +286,7 @@ enum ContentSetup {
             }
         }
         let news = NewsModel(library: NewsLibrary(store: stores.news, rootKey: rootKey))
-        #if canImport(HealthKit)
-        let healthSource: (any HealthReading)? = HealthKitSource()
-        #else
-        let healthSource: (any HealthReading)? = nil
-        #endif
-        let health = HealthModel(book: HealthBook(store: stores.health, rootKey: rootKey), source: healthSource, defaults: defaults())
+        let healthVault = HealthVault(store: stores.health, rootKey: rootKey)
         let registry = try ModuleRegistry(handlers: [
             ReaderModule(vault: readerVault, refresh: { await refresh(.reader) }),
             CalendarModule(
@@ -324,6 +320,19 @@ enum ContentSetup {
             news,
             HealthModule(),
         ], profiles: AccountSetup.profiles)
+        #if canImport(HealthKit)
+        let healthSource: (any HealthReading)? = HealthKitSource()
+        #else
+        let healthSource: (any HealthReading)? = nil
+        #endif
+        let health = HealthModel(
+            vault: healthVault,
+            book: HealthBook(store: stores.health, rootKey: rootKey),
+            source: healthSource,
+            foods: AccountSetup.searchToken.map { FoodClient(token: $0) },
+            activities: { [registry] start, end in await registry.activities(from: start, to: end) },
+            defaults: defaults()
+        )
         contacts.profiles = AccountSetup.profiles
         contacts.taskMaker = registry.taskMaker
         // Reminders ring from this iPhone alone: local notifications and places iOS watches.
@@ -348,7 +357,7 @@ enum ContentSetup {
             tasks,
             // The Drive record syncs whether or not this build can sign in to Google, so links made on
             // another device aren't lost here.
-            [readerVault, calendarVault, webVault, drive, places, taskVault, home, weatherBook, clockBook, contactVault, musicVault],
+            [readerVault, calendarVault, webVault, drive, places, taskVault, home, weatherBook, clockBook, contactVault, musicVault, healthVault],
             registry,
             MailContent(rootKey: rootKey, store: stores.mail),
             PhotosContent(rootKey: rootKey, store: stores.photos),

@@ -114,7 +114,7 @@ struct TrainingView: View {
                         .multilineTextAlignment(.leading)
                     Text(last)
                         .font(Typeface.micro)
-                        .foregroundStyle(theme.textTertiary.color)
+                        .foregroundStyle(theme.textSecondary.color)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())

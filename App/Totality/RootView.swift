@@ -996,8 +996,15 @@ struct RootView: View {
             hiking = content.hiking
             health = content.health
             news = content.news
-            // A hike shared from Hiking opens Social's composer with it. Nothing posts until Post is pressed.
-            content.hiking.onShare = { draft in shareToSocial(draft) }
+            // A hike or workout shared opens Social's composer with it. Nothing posts until Post is pressed.
+            content.hiking.onShare = { draft in
+                if !shareToSocial(draft) { hiking?.notice = "Sign in to share to Social" }
+            }
+            content.health.onShare = { draft in
+                if !shareToSocial(draft) { health?.notice = "Sign in to share to Social" }
+            }
+            // A workout sent to chat opens Messages' send sheet. Nothing goes out until Send is pressed.
+            content.health.onSendToChat = { request in shareRequest = request }
             content.ai.bridge = AppAIToolBridge(
                 calendar: content.calendar, mail: mail, tasks: content.tasks, reader: content.reader,
                 weather: content.weather, messages: messages, contacts: content.contacts, hiking: content.hiking,
@@ -1150,15 +1157,14 @@ struct RootView: View {
     /// So the Social tile shows the newest posts without opening Social first. Not while it's off Home.
     /// Opens Social's composer with a post another module started (issue 240). The person checks it, picks
     /// who sees it and presses Post; nothing is sent before that.
-    private func shareToSocial(_ draft: PostDraft) {
+    @discardableResult
+    private func shareToSocial(_ draft: PostDraft) -> Bool {
         if social == nil { social = makeSocial() }
-        guard let social else {
-            hiking?.notice = "Sign in to share to Social"
-            return
-        }
+        guard let social else { return false }
         social.draft = draft
         social.homeRequest = .compose
         bringUp(.social)
+        return true
     }
 
     private func openSocialForHome() async {
@@ -1397,6 +1403,7 @@ struct RootView: View {
             await weather?.reload()
             await clock?.reload()
             await contacts?.load()
+            try? await health?.reloadStored()
             await ai?.load()
             // Marks from another device, so Mail is already up to date when it's opened.
             await mail.current.showStored()

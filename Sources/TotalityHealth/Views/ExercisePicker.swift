@@ -35,12 +35,13 @@ struct ExercisePicker: View {
                     .padding(.horizontal, -Space.s2)
                     if found.isEmpty {
                         HealthNote("No exercise by that name. You can make it yourself.")
-                    }
-                    GlassGroup {
-                        ForEach(Array(found.enumerated()), id: \.element.id) { index, exercise in
-                            if index > 0 { Divider().overlay(theme.highlight.color) }
-                            Button { tap(exercise.id) } label: { row(exercise) }
-                                .buttonStyle(SoftPress())
+                    } else {
+                        GlassGroup {
+                            ForEach(Array(found.enumerated()), id: \.element.id) { index, exercise in
+                                if index > 0 { Divider().overlay(theme.highlight.color) }
+                                Button { tap(exercise.id) } label: { row(exercise) }
+                                    .buttonStyle(SoftPress())
+                            }
                         }
                     }
                     HeaderPill("Make your own exercise", systemImage: "plus") { making = true }
