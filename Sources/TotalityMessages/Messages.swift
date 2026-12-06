@@ -286,12 +286,19 @@ public protocol MessagesService: AnyObject, Sendable {
     /// Backs up message keys under the secret from the recovery key, or opens the backup with it, which
     /// also verifies this device. Nil when this device doesn't have the recovery key. Never resets.
     func settleKeys(recoverySecret: String?) async -> MessageKeys
+    /// Only when the person chose it, after being told what it costs: the backup on the server can't
+    /// be opened with this account's recovery secret, so it's repaired if it can be and otherwise
+    /// replaced by a new one under the same secret. The old backup's history can't come to a new phone.
+    func startNewBackup(recoverySecret: String) async -> MessageKeys
     func wakeSync() async
     func stop() async
 }
 
 public extension MessagesService {
     func wakeSync() async {}
+    func startNewBackup(recoverySecret: String) async -> MessageKeys {
+        .failed("Messages couldn't start a new backup here.")
+    }
 }
 
 /// One open conversation.
@@ -401,7 +408,7 @@ public enum MessageKeys: Equatable, Sendable {
         case .backedUp: "Your message history is backed up with your recovery key, and this device is verified."
         case .needsRecoveryKey: "Set up your recovery key to back up your message history and verify this device. Messages works without it, but a new phone won't get your history."
         case .canRestore: "Your message history is backed up. Enter your recovery key to restore it on this device."
-        case .doesntOpen: "This device has a recovery key, but it couldn’t open the Messages history backup. New messages still work. Older messages may stay locked on this device."
+        case .doesntOpen: "Backup is paused. New messages aren’t being saved for a new phone."
         case .failed(let reason): reason
         }
     }

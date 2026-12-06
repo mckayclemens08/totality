@@ -17,6 +17,7 @@ public struct MessagesHomeView: View {
     @State private var makingGroup = false
     @State private var makingChannel = false
     @State private var showingBlocked = false
+    @State private var fixingBackup = false
     @State private var showingPrivacy = false
     @AppStorage(MessagesPreferences.shareReadAndTypingKey) private var shareReadAndTyping = true
     @AppStorage(MessagesPreferences.newChatsDisappearKey) private var newChatsDisappear = Disappearing.off.rawValue
@@ -109,6 +110,9 @@ public struct MessagesHomeView: View {
                 if let chat { opened = chat }
             }
         }
+        .sheet(isPresented: $fixingBackup) {
+            BackupFixSheet(model: model) { fixingBackup = false }
+        }
         .sheet(isPresented: $showingBlocked) {
             BlockedView(model: model) { showingBlocked = false }
         }
@@ -161,7 +165,9 @@ public struct MessagesHomeView: View {
                 if let notice = model.notice {
                     Banner(text: notice)
                 }
-                if model.keys != .backedUp, let summary = model.keys.summary {
+                if model.keys == .doesntOpen {
+                    BackupPausedCard { fixingBackup = true }
+                } else if model.keys != .backedUp, let summary = model.keys.summary {
                     VStack(alignment: .leading, spacing: Space.s2) {
                         Banner(text: summary)
                         if model.keys == .needsRecoveryKey, let onOpenAccount {
@@ -170,7 +176,7 @@ public struct MessagesHomeView: View {
                         } else if model.keys == .canRestore, let onOpenAccount {
                             HeaderPill(LockedMessage.restoreLabel, systemImage: "key", action: onOpenAccount)
                         }
-                        if model.keys == .doesntOpen || backupCheckFailed {
+                        if backupCheckFailed {
                             HeaderPill("Retry history backup", systemImage: "arrow.clockwise") {
                                 Task { await model.settleKeys() }
                             }

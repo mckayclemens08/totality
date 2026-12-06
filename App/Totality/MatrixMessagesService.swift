@@ -380,6 +380,28 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
         return .backedUp
     }
 
+    func startNewBackup(recoverySecret secret: String) async -> MessageKeys {
+        let encryption = client.encryption()
+        guard encryption.recoveryState() == .incomplete else {
+            return await settleKeys(recoverySecret: secret)
+        }
+        // The gentle way first: when the secret opens the storage and only the backup inside it is
+        // broken, this makes a new backup and keeps everything the storage held.
+        if (try? await encryption.recoverAndFixBackup(recoveryKey: secret)) != nil, encryption.recoveryState() == .enabled {
+            return .backedUp
+        }
+        // Otherwise the person chose to replace it: this removes the old backup and its storage from
+        // the server, then sets up new ones under the same secret, so the recovery key still opens them.
+        // Keys on this phone are untouched.
+        do {
+            try await encryption.disableRecovery()
+            _ = try await encryption.enableRecovery(waitForBackupsToUpload: false, passphrase: secret, progressListener: RecoveryProgress())
+            return .backedUp
+        } catch {
+            return .failed("Messages couldn't start the new backup. Check your connection and try again.")
+        }
+    }
+
     // MARK: Starting and opening chats
 
     func startChat(with username: String) async throws -> String {

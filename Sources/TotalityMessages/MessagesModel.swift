@@ -179,6 +179,28 @@ public final class MessagesModel {
         if mine == generation { keys = result }
     }
 
+    /// Repairs or replaces a backup this account's recovery secret can't open, only when the person
+    /// chose Start new backup. True once history is backed up again.
+    public func startNewBackup() async -> Bool {
+        guard let service, phase == .ready, keys == .doesntOpen else { return false }
+        let mine = generation
+        guard let secret = await recoverySecret(service.account) else {
+            if mine == generation { keys = .needsRecoveryKey }
+            return false
+        }
+        let result = await service.startNewBackup(recoverySecret: secret)
+        guard mine == generation else { return false }
+        if result == .backedUp {
+            keys = .backedUp
+            return true
+        }
+        backupProblem = result.summary
+        return false
+    }
+
+    /// Why Start new backup didn't work, shown in its sheet. The backup itself stays as it was reported.
+    public var backupProblem: String?
+
     /// Ensures the sync service is running when woken in the background by a push notification.
     public func wakeSync() async {
         await service?.wakeSync()
