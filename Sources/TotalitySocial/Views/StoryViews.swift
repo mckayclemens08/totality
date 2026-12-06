@@ -805,23 +805,34 @@ struct StoryComposer: View {
     /// nothing goes up until Share.
     var body: some View {
         ZStack {
-            canvas.ignoresSafeArea()
+            // The video picker is a scrolling card, so it keeps the safe area and starts below the
+            // Cancel and audience row (owner, 2026-12-06: it sat under them).
+            if kind == .video { canvas } else { canvas.ignoresSafeArea() }
             VStack(spacing: Space.s3) {
                 HStack {
-                    OnPhotoButton(title: "Cancel", systemImage: "xmark", action: onClose)
+                    if kind == .video {
+                        HeaderButton("Cancel", systemImage: "xmark", action: onClose)
+                    } else {
+                        OnPhotoButton(title: "Cancel", systemImage: "xmark", action: onClose)
+                    }
                     Spacer()
                     Button { choosingAudience = true } label: {
-                        HStack(spacing: Space.s1 + 2) {
+                        let chip = HStack(spacing: Space.s1 + 2) {
                             Image(systemName: audience.systemImage)
                             Text(audience.name)
                             Image(systemName: "chevron.down").font(Typeface.micro)
                         }
                         .font(Typeface.caption.weight(.medium))
-                        .foregroundStyle(PhotoOverlay.ink.color)
                         .padding(.horizontal, Space.s3)
                         .frame(height: Metric.headerButton - Space.s1)
-                        .background(.ultraThinMaterial, in: Capsule())
-                        .background(PhotoOverlay.chip.color, in: Capsule())
+                        if kind == .video {
+                            chip.foregroundStyle(Theme.current.textPrimary.color)
+                                .neumorphic(.raised, in: Capsule())
+                        } else {
+                            chip.foregroundStyle(PhotoOverlay.ink.color)
+                                .background(.ultraThinMaterial, in: Capsule())
+                                .background(PhotoOverlay.chip.color, in: Capsule())
+                        }
                     }
                     .buttonStyle(SoftPress())
                     .accessibilityLabel("Who can see this: \(audience.name)")
@@ -873,15 +884,19 @@ struct StoryComposer: View {
             }
             .padding(.horizontal, Space.s4)
             .padding(.bottom, Space.s2)
-            .background(alignment: .top) {
-                LinearGradient(colors: [PhotoOverlay.topFade.color, .clear], startPoint: .top, endPoint: .bottom)
-                    .frame(height: Space.s8 * 2).ignoresSafeArea().allowsHitTesting(false)
-                    .opacity(kind == .text ? 0 : 1)
-            }
-            .background(alignment: .bottom) {
-                LinearGradient(colors: [.clear, PhotoOverlay.bottomFade.color], startPoint: .top, endPoint: .bottom)
-                    .frame(height: Space.s8 * 3).ignoresSafeArea().allowsHitTesting(false)
-                    .opacity(kind == .text ? 0 : 1)
+            .background {
+                // Only a photo needs the fades that keep white controls readable, and they run to the very
+                // edges, under the status bar and the home indicator.
+                VStack(spacing: 0) {
+                    LinearGradient(colors: [PhotoOverlay.topFade.color, .clear], startPoint: .top, endPoint: .bottom)
+                        .frame(height: Space.s8 * 2)
+                    Spacer(minLength: 0)
+                    LinearGradient(colors: [.clear, PhotoOverlay.bottomFade.color], startPoint: .top, endPoint: .bottom)
+                        .frame(height: Space.s8 * 3)
+                }
+                .ignoresSafeArea()
+                .allowsHitTesting(false)
+                .opacity(kind == .photo ? 1 : 0)
             }
         }
         .sheet(isPresented: $choosingAudience) { audienceSheet }
@@ -953,11 +968,11 @@ struct StoryComposer: View {
             .clipped()
         case .video:
             ZStack {
-                Backdrop()
+                Backdrop().ignoresSafeArea()
                 ScrollView {
                     VideoPickSection(pick: video)
                         .padding(.horizontal, Space.s4)
-                        .padding(.top, Space.s8 + Space.s5)
+                        .padding(.top, Metric.headerButton + Space.s5)
                         .padding(.bottom, Space.s8 * 3)
                 }
             }
@@ -987,17 +1002,30 @@ struct StoryComposer: View {
         }
     }
 
+    @ViewBuilder
     private var captionField: some View {
-        TextField("Caption", text: $text, prompt: Text("Add a caption").foregroundStyle(PhotoOverlay.secondaryInk.color), axis: .vertical)
+        let shape = RoundedRectangle(cornerRadius: Radius.sm + 4, style: .continuous)
+        let field = TextField("Caption", text: $text, prompt: Text("Add a caption").foregroundStyle(
+            kind == .photo ? PhotoOverlay.secondaryInk.color : Theme.current.textTertiary.color), axis: .vertical)
             .font(Typeface.tileRow)
-            .foregroundStyle(PhotoOverlay.ink.color)
-            .tint(PhotoOverlay.ink.color)
             .lineLimit(1...4)
-            .padding(.horizontal, Space.s3)
-            .padding(.vertical, Space.s2 + 2)
-            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: Radius.sm + 4, style: .continuous))
-            .background(PhotoOverlay.chip.color, in: RoundedRectangle(cornerRadius: Radius.sm + 4, style: .continuous))
-            .frame(maxWidth: .infinity, alignment: .leading)
+        if kind == .photo {
+            field
+                .padding(.horizontal, Space.s3)
+                .padding(.vertical, Space.s2 + 2)
+                .foregroundStyle(PhotoOverlay.ink.color)
+                .tint(PhotoOverlay.ink.color)
+                .background(.ultraThinMaterial, in: shape)
+                .background(PhotoOverlay.chip.color, in: shape)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+            // The video picker sits on the app's own backdrop, so its caption is a raised field in the theme.
+            field
+                .foregroundStyle(Theme.current.textPrimary.color)
+                .tint(Theme.current.accent.color)
+                .raisedField()
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
     }
 
     private var audienceSheet: some View {

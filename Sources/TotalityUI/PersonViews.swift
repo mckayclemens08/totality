@@ -24,8 +24,9 @@ public struct PersonFace: View {
 
     public var body: some View {
         let theme = Theme.current
+        let image = Self.image(from: photo)
         Group {
-            if let image = Self.image(from: photo) {
+            if let image {
                 Image(decorative: image, scale: 1).resizable().scaledToFill()
             } else {
                 Text(PublicProfile.initials(of: name))
@@ -39,6 +40,9 @@ public struct PersonFace: View {
             if overPhoto {
                 Circle().fill(theme.surface.color)
                     .overlay { Circle().strokeBorder(ProfileBackgroundStyle.ink.color, lineWidth: Space.s1 / 2) }
+            } else if image == nil {
+                // Initials need a visible disc: a raised clear circle vanishes on dark glass (owner, 2026-12-06).
+                Circle().fill(theme.highlight.color)
             } else {
                 Color.clear.neumorphic(.raised, in: Circle())
             }
