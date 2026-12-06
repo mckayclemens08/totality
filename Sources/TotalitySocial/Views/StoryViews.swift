@@ -126,6 +126,15 @@ extension View {
         sheet(item: item, content: content)
         #endif
     }
+
+    /// The story composer, full screen on iPhone.
+    func storyComposerCover<Content: View>(isPresented: Binding<Bool>, @ViewBuilder content: @escaping () -> Content) -> some View {
+        #if os(iOS)
+        fullScreenCover(isPresented: isPresented, content: content)
+        #else
+        sheet(isPresented: isPresented, content: content)
+        #endif
+    }
 }
 
 /// Stories full screen. Photos and text stay five seconds, a video for its length. Tap the right side for
@@ -160,23 +169,43 @@ struct StoryViewer: View {
 
     private var paused: Bool { holding || viewersStory != nil || confirmingDelete }
 
+    /// The story fills the screen, and everything else sits on it (approved redesign, 2026-12-05): progress
+    /// lines and who posted it at the top, the caption, who can see it and when it goes at the foot.
     var body: some View {
-        let theme = Theme.current
-        VStack(spacing: Space.s2) {
+        ZStack {
+            PhotoOverlay.backdrop.color.ignoresSafeArea()
             if let story {
-                bars
-                top(story)
                 stage(story)
-                foot(story)
+                    .ignoresSafeArea()
+                VStack(spacing: Space.s3) {
+                    bars
+                    top(story)
+                    Spacer(minLength: 0)
+                    foot(story)
+                }
+                .padding(.horizontal, Space.s4)
+                .padding(.bottom, Space.s3)
+                .background(alignment: .top) {
+                    LinearGradient(colors: [PhotoOverlay.topFade.color, .clear], startPoint: .top, endPoint: .bottom)
+                        .frame(height: Space.s8 * 2 + Space.s5)
+                        .ignoresSafeArea()
+                        .allowsHitTesting(false)
+                }
+                .background(alignment: .bottom) {
+                    LinearGradient(colors: [.clear, PhotoOverlay.bottomFade.color], startPoint: .top, endPoint: .bottom)
+                        .frame(height: Space.s8 * 3)
+                        .ignoresSafeArea()
+                        .allowsHitTesting(false)
+                }
             } else {
-                EmptyFeed(systemImage: "circle.dashed", title: "That story is gone", detail: "Stories vanish after 24 hours.")
-                HeaderPill("Close", isProminent: true, action: onClose)
-                Spacer()
+                VStack(spacing: Space.s4) {
+                    EmptyFeed(systemImage: "circle.dashed", title: "That story is gone", detail: "Stories vanish after 24 hours.")
+                    HeaderPill("Close", isProminent: true, action: onClose)
+                    Spacer()
+                }
+                .background(Backdrop().ignoresSafeArea())
             }
         }
-        .padding(.horizontal, Space.s3)
-        .padding(.bottom, Space.s2)
-        .background(Backdrop().ignoresSafeArea())
         .offset(y: max(0, drag))
         .gesture(DragGesture(minimumDistance: 20)
             .onChanged { drag = $0.translation.height }
@@ -210,18 +239,17 @@ struct StoryViewer: View {
     }
 
     private var bars: some View {
-        let theme = Theme.current
         let stories = rings[ringIndex].stories
         return HStack(spacing: Space.s1) {
             ForEach(stories.indices, id: \.self) { index in
                 GeometryReader { geo in
                     let fraction = index < storyIndex ? 1 : index == storyIndex ? progress : 0
                     ZStack(alignment: .leading) {
-                        Capsule().fill(theme.highlightStrong.color)
-                        Capsule().fill(theme.accent.color).frame(width: geo.size.width * min(1, fraction))
+                        Capsule().fill(PhotoOverlay.ink.color.opacity(0.4))
+                        Capsule().fill(PhotoOverlay.ink.color).frame(width: geo.size.width * min(1, fraction))
                     }
                 }
-                .frame(height: 3)
+                .frame(height: 2.5)
             }
         }
         .padding(.top, Space.s2)
@@ -230,63 +258,46 @@ struct StoryViewer: View {
     }
 
     private func top(_ story: SocialStory) -> some View {
-        let theme = Theme.current
-        return HStack(spacing: Space.s2) {
-            PersonFace(photo: model.photos[story.author], name: story.displayName, diameter: Space.s6)
-            VStack(alignment: .leading, spacing: 0) {
-                Text(story.author == model.me ? "Your story" : story.displayName).font(Typeface.headline).foregroundStyle(theme.textPrimary.color)
-                Text(story.date.formatted(.relative(presentation: .numeric))).font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
-            }
+        HStack(spacing: Space.s3) {
+            PersonFace(photo: model.photos[story.author], name: story.displayName, diameter: Space.s6 + 2, overPhoto: true)
+            (Text(story.author == model.me ? "Your story" : story.displayName).font(Typeface.tileRow.weight(.medium))
+             + Text("  · \(story.date.formatted(.relative(presentation: .numeric, unitsStyle: .narrow)))")
+                .font(Typeface.caption).foregroundStyle(PhotoOverlay.secondaryInk.color))
+                .foregroundStyle(PhotoOverlay.ink.color)
+                .lineLimit(1)
+                .shadow(color: PhotoOverlay.textShadow.color, radius: 2, y: 1)
             Spacer(minLength: 0)
-            Button(action: onClose) {
-                Image(systemName: "xmark").font(Typeface.callout).foregroundStyle(theme.textSecondary.color)
-                    .frame(width: Metric.headerButton, height: Metric.headerButton)
-                    .neumorphic(.subtle, in: Circle())
-            }
-            .buttonStyle(SoftPress())
-            .accessibilityLabel("Close")
+            OnPhotoButton(title: "Close", systemImage: "xmark", action: onClose)
         }
     }
 
+    /// What the story is, edge to edge: words on their colour, a photo, or a video.
     private func stage(_ story: SocialStory) -> some View {
-        let theme = Theme.current
-        let shape = RoundedRectangle(cornerRadius: Radius.lg, style: .continuous)
-        return ZStack(alignment: .bottomLeading) {
+        ZStack {
             switch story.kind {
             case .text:
                 let background = story.background ?? .accent
                 Rectangle().fill(background.fill.color)
                 Text(story.text)
-                    .font(Typeface.title)
+                    .font(Typeface.display)
                     .multilineTextAlignment(.center)
                     .foregroundStyle(background.ink.color)
-                    .padding(Space.s5)
+                    .padding(Space.s6)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             case .photo:
-                Rectangle().fill(theme.surface.color)
                 if let photo = story.photo {
-                    PostPhoto(model: model, item: photo, side: 1600, fit: true)
+                    PostPhoto(model: model, item: photo, side: 1600)
                         .id(story.id)
                 }
             case .video:
-                Rectangle().fill(theme.surface.color)
                 if let video = story.video {
                     StoryVideo(model: model, item: video, paused: paused) { ready = true }
                         .id(story.id)
                 }
             }
-            if story.kind != .text, !story.text.isEmpty {
-                Text(story.text)
-                    .font(Typeface.headline)
-                    .foregroundStyle(theme.textPrimary.color)
-                    .padding(Space.s3)
-                    .background(theme.surface.color.opacity(0.85), in: RoundedRectangle(cornerRadius: Radius.sm, style: .continuous))
-                    .padding(Space.s3)
-            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .clipShape(shape)
-        .neumorphic(.raised, in: shape)
+        .clipped()
         .overlay {
             // Tap the left third to go back, anywhere else for the next; hold to pause.
             GeometryReader { geo in
@@ -304,21 +315,48 @@ struct StoryViewer: View {
     }
 
     private func foot(_ story: SocialStory) -> some View {
-        let theme = Theme.current
         let left = max(0, story.expires.timeIntervalSinceNow)
-        return HStack(spacing: Space.s2) {
-            if story.author == model.me {
-                HeaderPill("Seen by…") { viewersStory = story }
-                HeaderPill("Delete") { confirmingDelete = true }
+        let hours = Int((left / 3600).rounded(.up))
+        return VStack(alignment: .leading, spacing: Space.s3) {
+            if story.kind != .text, !story.text.isEmpty {
+                Text(story.text)
+                    .font(Typeface.tileRow)
+                    .foregroundStyle(PhotoOverlay.ink.color)
+                    .shadow(color: PhotoOverlay.textShadow.color, radius: 2, y: 1)
+                    .lineLimit(4)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .allowsHitTesting(false)
             }
-            Spacer(minLength: 0)
-            VStack(alignment: .trailing, spacing: 2) {
-                Label(story.audience.label, systemImage: story.audience.systemImage)
+            HStack(spacing: Space.s2) {
+                if story.author == model.me {
+                    Button { viewersStory = story } label: {
+                        Label("Seen by", systemImage: "eye")
+                            .font(Typeface.caption.weight(.medium))
+                            .foregroundStyle(PhotoOverlay.ink.color)
+                            .padding(.horizontal, Space.s3)
+                            .frame(height: Metric.headerButton - Space.s1)
+                            .background(.ultraThinMaterial, in: Capsule())
+                            .background(PhotoOverlay.chip.color, in: Capsule())
+                    }
+                    .buttonStyle(SoftPress())
+                }
+                Text(story.author == model.me ? "\(story.audience.name) · gone in \(hours)h" : "Gone in \(hours)h")
                     .font(Typeface.micro)
-                    .foregroundStyle(story.audience.isEncrypted ? theme.success.color : theme.textSecondary.color)
-                Text("Vanishes in \(Int((left / 3600).rounded(.up)))h").font(Typeface.micro).foregroundStyle(theme.textSecondary.color)
+                    .foregroundStyle(PhotoOverlay.secondaryInk.color)
+                    .accessibilityLabel("\(story.audience.label). Vanishes in \(hours) hours")
+                if story.author != model.me, story.audience != .everyone {
+                    Text(story.audience.name)
+                        .font(Typeface.micro)
+                        .foregroundStyle(PhotoOverlay.ink.color)
+                        .padding(.horizontal, Space.s2).padding(.vertical, 3)
+                        .background(PhotoOverlay.chip.color, in: Capsule())
+                        .accessibilityLabel(story.audience.label)
+                }
+                Spacer(minLength: 0)
+                if story.author == model.me {
+                    OnPhotoButton(title: "Delete story", systemImage: "trash") { confirmingDelete = true }
+                }
             }
-            .multilineTextAlignment(.trailing)
         }
     }
 
@@ -725,29 +763,6 @@ private struct PickLabel: View {
     }
 }
 
-/// The photo picked for a story, or the raised tile to pick one.
-private struct StoryPhotoTile: View {
-    let photo: Attachment?
-
-    var body: some View {
-        let theme = Theme.current
-        let shape = RoundedRectangle(cornerRadius: Radius.lg, style: .continuous)
-        ZStack {
-            if let photo, let image = PhotoDecode.image(photo.data, side: 800) {
-                Image(image, scale: 1, label: Text("Photo for the story")).resizable().scaledToFit()
-            } else {
-                VStack(spacing: Space.s2) {
-                    Image(systemName: "photo.badge.plus").font(Typeface.title).foregroundStyle(theme.accent.color)
-                    Text("Choose a photo").font(Typeface.callout).foregroundStyle(theme.textSecondary.color)
-                }
-            }
-        }
-        .frame(maxWidth: .infinity).frame(height: 260)
-        .clipShape(shape)
-        .neumorphic(.raised, in: shape)
-    }
-}
-
 // MARK: New story
 
 /// A new story: a photo, a video or text on a colour. Picked audience, its label, and nothing goes up until
@@ -783,16 +798,58 @@ struct StoryComposer: View {
         }
     }
 
+    @State private var choosingAudience = false
+
+    /// The story fills the screen and you make it right there (approved redesign, 2026-12-05): words typed
+    /// onto a colour, or a photo or video with its caption on it. Who can see it is a chip at the top;
+    /// nothing goes up until Share.
     var body: some View {
-        let theme = Theme.current
-        ScrollView {
-            VStack(alignment: .leading, spacing: Space.s4) {
+        ZStack {
+            canvas.ignoresSafeArea()
+            VStack(spacing: Space.s3) {
                 HStack {
-                    Button("Cancel", action: onClose).font(Typeface.body).foregroundStyle(theme.textSecondary.color)
+                    OnPhotoButton(title: "Cancel", systemImage: "xmark", action: onClose)
                     Spacer()
-                    Text("New story").font(Typeface.headline).foregroundStyle(theme.textPrimary.color)
-                    Spacer()
-                    HeaderPill(sharing ? "Posting…" : "Post story", isProminent: true) {
+                    Button { choosingAudience = true } label: {
+                        HStack(spacing: Space.s1 + 2) {
+                            Image(systemName: audience.systemImage)
+                            Text(audience.name)
+                            Image(systemName: "chevron.down").font(Typeface.micro)
+                        }
+                        .font(Typeface.caption.weight(.medium))
+                        .foregroundStyle(PhotoOverlay.ink.color)
+                        .padding(.horizontal, Space.s3)
+                        .frame(height: Metric.headerButton - Space.s1)
+                        .background(.ultraThinMaterial, in: Capsule())
+                        .background(PhotoOverlay.chip.color, in: Capsule())
+                    }
+                    .buttonStyle(SoftPress())
+                    .accessibilityLabel("Who can see this: \(audience.name)")
+                }
+                Spacer(minLength: 0)
+                if kind == .text {
+                    swatches
+                } else {
+                    captionField
+                }
+                if let problem = kind == .photo ? photoProblem : nil {
+                    Text(problem).font(Typeface.caption).foregroundStyle(PhotoOverlay.ink.color)
+                        .padding(Space.s2).background(PhotoOverlay.chip.color, in: RoundedRectangle(cornerRadius: Radius.sm))
+                }
+                HStack(spacing: Space.s5) {
+                    ForEach(SocialStory.Kind.allCases) { choice in
+                        Button { kind = choice } label: {
+                            Text(choice == .text ? "Words" : choice.name)
+                                .font(Typeface.callout)
+                                .foregroundStyle(controlInk.opacity(kind == choice ? 1 : 0.6))
+                                .frame(minHeight: Metric.headerButton)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(SoftPress())
+                        .accessibilityAddTraits(kind == choice ? .isSelected : [])
+                    }
+                    Spacer(minLength: 0)
+                    Button {
                         Task {
                             sharing = true
                             if await model.postStory(audience, kind: kind, text: text, background: background, attachments: attachments) {
@@ -801,45 +858,33 @@ struct StoryComposer: View {
                             }
                             sharing = false
                         }
+                    } label: {
+                        Text(sharing ? "Sharing…" : "Share")
+                            .font(Typeface.callout)
+                            .foregroundStyle(controlPaper)
+                            .fixedSize()
+                            .padding(.horizontal, Space.s5)
+                            .frame(height: Metric.headerButton - Space.s1)
+                            .background(controlInk.opacity(canShare ? 1 : 0.5), in: Capsule())
                     }
+                    .buttonStyle(SoftPress())
                     .disabled(!canShare)
                 }
-                HStack(spacing: Space.s2) {
-                    ForEach(SocialStory.Kind.allCases) { choice in
-                        FilterPill(choice.name, isSelected: kind == choice) { kind = choice }.frame(maxWidth: .infinity)
-                    }
-                }
-                switch kind {
-                case .text: textCard
-                case .photo: photoSection
-                case .video: VideoPickSection(pick: video)
-                }
-                if kind != .text {
-                    VStack(alignment: .leading, spacing: Space.s2) {
-                        Text("Caption").font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
-                        TextField("Optional", text: $text, axis: .vertical).lineLimit(1...4).raisedField(.block)
-                    }
-                }
-                VStack(alignment: .leading, spacing: Space.s2) {
-                    Text("Who can see this").font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
-                    ForEach(Audience.allCases) { choice in
-                        AudienceRow(
-                            audience: choice, isSelected: audience == choice,
-                            isAvailable: !choice.isEncrypted || model.privateReason == nil,
-                            count: choice == .closeFriends ? model.closeFriends.count : nil,
-                            onEdit: choice == .closeFriends && model.privateReason == nil ? { editingCloseFriends = true } : nil
-                        ) { audience = choice }
-                    }
-                    if let reason = model.privateReason {
-                        Text(reason).font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
-                    }
-                }
-                Text("Gone after 24 hours. Totality's server deletes the story and its file then. Only you see who opened it.")
-                    .font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
             }
-            .padding(Space.s4)
+            .padding(.horizontal, Space.s4)
+            .padding(.bottom, Space.s2)
+            .background(alignment: .top) {
+                LinearGradient(colors: [PhotoOverlay.topFade.color, .clear], startPoint: .top, endPoint: .bottom)
+                    .frame(height: Space.s8 * 2).ignoresSafeArea().allowsHitTesting(false)
+                    .opacity(kind == .text ? 0 : 1)
+            }
+            .background(alignment: .bottom) {
+                LinearGradient(colors: [.clear, PhotoOverlay.bottomFade.color], startPoint: .top, endPoint: .bottom)
+                    .frame(height: Space.s8 * 3).ignoresSafeArea().allowsHitTesting(false)
+                    .opacity(kind == .text ? 0 : 1)
+            }
         }
-        .background(Backdrop().ignoresSafeArea())
+        .sheet(isPresented: $choosingAudience) { audienceSheet }
         .sheet(isPresented: $editingCloseFriends) { CloseFriendsView(model: model) { editingCloseFriends = false } }
         .photoChooser(isPresented: $choosingPhoto) { media in
             photoProblem = nil
@@ -854,74 +899,133 @@ struct StoryComposer: View {
         .onDisappear { video.discard() }
     }
 
-    private var textCard: some View {
-        let theme = Theme.current
-        let shape = RoundedRectangle(cornerRadius: Radius.lg, style: .continuous)
-        return VStack(alignment: .leading, spacing: Space.s3) {
-            TextField("Story text", text: $text, prompt: Text("Say something").foregroundStyle(background.ink.color), axis: .vertical)
-                .font(Typeface.title)
-                .multilineTextAlignment(.center)
-                .foregroundStyle(background.ink.color)
-                .tint(background.ink.color)
-                .lineLimit(3...8)
-                .padding(Space.s5)
-                .frame(maxWidth: .infinity, minHeight: 200)
-                .background(background.fill.color, in: shape)
-            HStack(spacing: Space.s2) {
-                Text("Background color")
-                Spacer(minLength: 0)
-                Text("\(text.count) / \(StoryLimits.text)")
-                    .monospacedDigit()
-                    .foregroundStyle(text.count > StoryLimits.text ? theme.danger.color : theme.textSecondary.color)
+    /// The controls take the words' ink on a colour, so they read on the pale one too; white over a photo.
+    /// The video picker sits on the page backdrop, so it takes the page's ink.
+    private var controlInk: Color {
+        switch kind {
+        case .text: background.ink.color
+        case .photo: PhotoOverlay.ink.color
+        case .video: Theme.current.accent.color
+        }
+    }
+    private var controlPaper: Color {
+        switch kind {
+        case .text: background.fill.color
+        case .photo: PhotoOverlay.backdrop.color
+        case .video: Theme.current.accentOn.color
+        }
+    }
+
+    /// The whole screen: the colour with the words typed on it, the photo, or the video picker.
+    @ViewBuilder
+    private var canvas: some View {
+        switch kind {
+        case .text:
+            ZStack {
+                background.fill.color
+                TextField("Story text", text: $text, prompt: Text("Say something").foregroundStyle(background.ink.color.opacity(0.6)), axis: .vertical)
+                    .font(Typeface.display)
+                    .multilineTextAlignment(.center)
+                    .foregroundStyle(background.ink.color)
+                    .tint(background.ink.color)
+                    .lineLimit(1...8)
+                    .padding(.horizontal, Space.s6)
             }
-            .font(Typeface.caption)
-            .foregroundStyle(theme.textSecondary.color)
-            // One row, one column per colour, so every name gets the same width and none wraps.
-            LazyVGrid(
-                columns: Array(repeating: GridItem(.flexible(), spacing: Space.s1), count: StoryBackground.allCases.count),
-                spacing: Space.s2
-            ) {
-                ForEach(StoryBackground.allCases) { choice in
-                    Button { background = choice } label: {
-                        VStack(spacing: Space.s1) {
-                            let swatch = RoundedRectangle(cornerRadius: Radius.sm, style: .continuous)
-                            swatch.fill(choice.fill.color)
-                                .frame(width: Metric.headerButton, height: Metric.headerButton)
-                                .overlay {
-                                    if background == choice {
-                                        Image(systemName: "checkmark")
-                                            .font(Typeface.body.weight(.semibold))
-                                            .foregroundStyle(choice.ink.color)
-                                    }
-                                }
-                            Text(choice.name)
-                                .font(Typeface.caption)
-                                .foregroundStyle(theme.textSecondary.color)
-                                .lineLimit(1)
-                                .fixedSize()
-                        }
+        case .photo:
+            ZStack {
+                PhotoOverlay.backdrop.color
+                if let photo, let image = PhotoDecode.image(photo.data, side: 1600) {
+                    Image(image, scale: 1, label: Text("Photo for the story")).resizable().scaledToFill()
+                        .onTapGesture { choosingPhoto = true }
+                } else {
+                    Button { choosingPhoto = true } label: {
+                        Label("Choose a photo", systemImage: "photo")
+                            .font(Typeface.callout)
+                            .foregroundStyle(PhotoOverlay.ink.color)
+                            .padding(.horizontal, Space.s5)
+                            .frame(height: Metric.headerButton)
+                            .background(PhotoOverlay.chip.color, in: Capsule())
+                            .overlay { Capsule().stroke(PhotoOverlay.ink.color.opacity(0.2), lineWidth: Space.hairline) }
                     }
                     .buttonStyle(SoftPress())
-                    .accessibilityLabel(choice.name)
-                    .accessibilityAddTraits(background == choice ? .isSelected : [])
+                }
+            }
+            .clipped()
+        case .video:
+            ZStack {
+                Backdrop()
+                ScrollView {
+                    VideoPickSection(pick: video)
+                        .padding(.horizontal, Space.s4)
+                        .padding(.top, Space.s8 + Space.s5)
+                        .padding(.bottom, Space.s8 * 3)
                 }
             }
         }
     }
 
-    private var photoSection: some View {
-        let theme = Theme.current
-        return VStack(alignment: .leading, spacing: Space.s2) {
-            Button { choosingPhoto = true } label: {
-                StoryPhotoTile(photo: photo)
+    private var swatches: some View {
+        HStack(spacing: Space.s3) {
+            ForEach(StoryBackground.allCases) { choice in
+                Button { background = choice } label: {
+                    Circle()
+                        .fill(choice.fill.color)
+                        .frame(width: Space.s6 - 2, height: Space.s6 - 2)
+                        .overlay { Circle().stroke(background.ink.color.opacity(choice == background ? 1 : 0.5), lineWidth: choice == background ? 3 : 1.5) }
+                        .padding(Space.s1)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(SoftPress())
+                .accessibilityLabel(choice.name)
+                .accessibilityAddTraits(background == choice ? .isSelected : [])
             }
-            .buttonStyle(SoftPress())
-            .accessibilityLabel(photo == nil ? "Choose a photo" : "Choose another photo")
-            if let photoProblem {
-                Text(photoProblem).font(Typeface.caption).foregroundStyle(theme.danger.color)
-            } else {
-                Text("Made smaller on this iPhone, and where and when it was taken is left off.").font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
+            if text.count > StoryLimits.text - 40 {
+                Text("\(text.count) / \(StoryLimits.text)")
+                    .font(Typeface.micro.monospacedDigit())
+                    .foregroundStyle(background.ink.color)
             }
         }
+    }
+
+    private var captionField: some View {
+        TextField("Caption", text: $text, prompt: Text("Add a caption").foregroundStyle(PhotoOverlay.secondaryInk.color), axis: .vertical)
+            .font(Typeface.tileRow)
+            .foregroundStyle(PhotoOverlay.ink.color)
+            .tint(PhotoOverlay.ink.color)
+            .lineLimit(1...4)
+            .padding(.horizontal, Space.s3)
+            .padding(.vertical, Space.s2 + 2)
+            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: Radius.sm + 4, style: .continuous))
+            .background(PhotoOverlay.chip.color, in: RoundedRectangle(cornerRadius: Radius.sm + 4, style: .continuous))
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var audienceSheet: some View {
+        let theme = Theme.current
+        return VStack(alignment: .leading, spacing: Space.s3) {
+            Text("Who can see this story").font(Typeface.headline).foregroundStyle(theme.textPrimary.color)
+                .padding(.top, Space.s5)
+            ForEach(Audience.allCases) { choice in
+                AudienceRow(
+                    audience: choice, isSelected: audience == choice,
+                    isAvailable: !choice.isEncrypted || model.privateReason == nil,
+                    count: choice == .closeFriends ? model.closeFriends.count : nil,
+                    onEdit: choice == .closeFriends && model.privateReason == nil ? { editingCloseFriends = true } : nil
+                ) {
+                    audience = choice
+                    choosingAudience = false
+                }
+            }
+            if let reason = model.privateReason {
+                Text(reason).font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
+            }
+            Text("Gone after 24 hours. Totality's server deletes the story and its file then. Only you see who opened it. Photos are made smaller on this iPhone, and where and when they were taken is left off.")
+                .font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, Space.s5)
+        .background(Backdrop().ignoresSafeArea())
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
     }
 }

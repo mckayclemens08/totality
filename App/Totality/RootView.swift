@@ -55,6 +55,7 @@ struct RootView: View {
     @State private var social: SocialModel?
     /// A post Social asked to send to a chat, which Messages' picker takes over (share to chat, 2026-11-26).
     @State private var shareRequest: ShareRequest?
+    @State private var profileEditor: ProfileEditorSheet.Mode?
     /// Quick add from the Tasks tile, over the home page.
     @State private var quickAddingTask = false
     @State private var messages: MessagesModel
@@ -748,6 +749,10 @@ struct RootView: View {
                     ) { linkedProfile = nil }
                 }
             }
+            .sheet(item: Binding(get: { isTop ? profileEditor : nil }, set: { profileEditor = $0 }),
+                   onDismiss: { social?.profileChanged() }) { mode in
+                if let account { ProfileEditorSheet(model: account, mode: mode) { profileEditor = nil } }
+            }
             .sheet(item: $shareRequest) { request in
                 ShareToChatSheet(model: messages, request: request) { shareRequest = nil }
                     .presentationDetents([.large])
@@ -1192,6 +1197,8 @@ struct RootView: View {
             }
         }
         model.onShare = { request in shareRequest = request }
+        model.onEditProfile = { profileEditor = .edit }
+        model.onShareProfile = { profileEditor = .share }
         #if os(iOS)
         NotificationsSetup.connect(social: model)
         #endif

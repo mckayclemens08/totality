@@ -39,97 +39,12 @@ private struct PostSaveButton: View {
     }
 }
 
-/// Like, comments and share. On the feed card, save and repost sit with the other actions.
-struct PostPlainActions: View {
-    let model: SocialModel
-    let post: SocialPost
-    /// Pressing the comment icon: the card opens the post, and the post's own screen has nothing to open.
-    var onComments: (() -> Void)?
-    var inFeed = false
-    @AppStorage(LikeCountsPreference.key) private var hideEverywhere = false
-
-    var body: some View {
-        Group {
-            if inFeed {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: Space.s2) {
-                        reactions
-                        Spacer(minLength: Space.s2)
-                        feedExtras
-                    }
-                    VStack(alignment: .leading, spacing: 0) {
-                        reactions
-                        feedExtras
-                    }
-                }
-            } else {
-                HStack(spacing: Space.s5) {
-                    reactions
-                    Spacer(minLength: 0)
-                }
-            }
-        }
-        .font(inFeed ? Typeface.caption : Typeface.callout)
-        .lineLimit(1)
-        .buttonStyle(SoftPress())
-    }
-
-    private var reactions: some View {
-        let theme = Theme.current
-        let likeTitle = LikeText.count(post, hideEverywhere: hideEverywhere)
-        let likeIcon = post.liked ? "heart.fill" : "heart"
-        return HStack(spacing: inFeed ? Space.s3 : Space.s5) {
-            Button { Task { await model.toggleLike(post) } } label: {
-                Group {
-                    if inFeed && !post.media.isEmpty {
-                        Image(systemName: likeIcon).font(Typeface.callout)
-                    } else {
-                        Label(likeTitle, systemImage: likeIcon)
-                    }
-                }
-                .foregroundStyle(post.liked ? theme.accent.color : theme.textSecondary.color)
-                .frame(minHeight: Space.s6)
-                .contentShape(Rectangle())
-            }
-            .accessibilityLabel(post.liked ? "Unlike" : "Like")
-            Button { onComments?() } label: {
-                Label("\(post.comments)", systemImage: "bubble.right")
-                    .foregroundStyle(theme.textSecondary.color)
-                    .frame(minHeight: Space.s6)
-                    .contentShape(Rectangle())
-            }
-            .disabled(onComments == nil)
-            .accessibilityLabel(post.comments == 1 ? "1 comment" : "\(post.comments) comments")
-            if model.canShare(post) {
-                Button { model.share(post) } label: {
-                    Image(systemName: "paperplane")
-                        .font(Typeface.callout)
-                        .foregroundStyle(theme.textSecondary.color)
-                        .frame(minWidth: Space.s6, minHeight: Space.s6)
-                        .contentShape(Rectangle())
-                }
-                .accessibilityLabel("Share to a chat")
-            }
-        }
-    }
-
-    private var feedExtras: some View {
-        HStack(spacing: Space.s2) {
-            RepostControl(model: model, post: post)
-            PostSaveButton(model: model, post: post)
-            if !post.media.isEmpty, !hideEverywhere, !post.likesHidden {
-                Text(post.likes == 1 ? "1 like" : "\(post.likes) likes")
-                    .foregroundStyle(Theme.current.textSecondary.color)
-                    .fixedSize()
-            }
-        }
-    }
-}
-
 /// The ... menu on a post, with the sheets its items open. One menu for the card and the detail.
 struct PostMoreMenu: View {
     let model: SocialModel
     let post: SocialPost
+    /// Drawn over a photo: a white icon on a dark round chip.
+    var onPhoto = false
     var onGone: () -> Void = {}
     @State private var confirmingDelete = false
     @State private var reportingPost = false
@@ -172,11 +87,15 @@ struct PostMoreMenu: View {
                 Button("Report post", systemImage: "flag") { reportingPost = true }
             }
         } label: {
-            Image(systemName: "ellipsis")
-                .font(Typeface.callout)
-                .foregroundStyle(Theme.current.textSecondary.color)
-                .frame(minWidth: Space.s6, minHeight: Space.s6)
-                .contentShape(Rectangle())
+            if onPhoto {
+                OnPhotoChip(systemImage: "ellipsis")
+            } else {
+                Image(systemName: "ellipsis")
+                    .font(Typeface.callout)
+                    .foregroundStyle(Theme.current.textSecondary.color)
+                    .frame(minWidth: Space.s6, minHeight: Space.s6)
+                    .contentShape(Rectangle())
+            }
         }
         .buttonStyle(SoftPress())
         .accessibilityLabel("More")
@@ -197,5 +116,32 @@ struct PostMoreMenu: View {
                  : "It's removed from your encrypted room. People who already opened it keep what they saw.")
         }
         .addToTasksSheet($taskDraft, maker: model.taskMaker) { _ in model.notice = "Added to Tasks." }
+    }
+}
+
+/// A round button laid over a photo: a white icon on a soft dark chip, readable on any picture.
+struct OnPhotoButton: View {
+    let title: String
+    let systemImage: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) { OnPhotoChip(systemImage: systemImage) }
+            .buttonStyle(SoftPress())
+            .accessibilityLabel(title)
+    }
+}
+
+struct OnPhotoChip: View {
+    let systemImage: String
+
+    var body: some View {
+        Image(systemName: systemImage)
+            .font(Typeface.callout)
+            .foregroundStyle(PhotoOverlay.ink.color)
+            .frame(width: Metric.headerButton, height: Metric.headerButton)
+            .background(.ultraThinMaterial, in: Circle())
+            .background(PhotoOverlay.chip.color, in: Circle())
+            .contentShape(Circle())
     }
 }

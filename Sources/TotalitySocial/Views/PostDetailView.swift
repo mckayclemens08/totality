@@ -16,11 +16,15 @@ struct PostDetailView: View {
     @State private var reporting: SocialComment?
     /// The author's settings that matter here: whether you may comment.
     @State private var authorProfile: SocialProfile?
+    @State private var showingComments = false
+    @State private var captionOpen = false
 
     var body: some View {
         let theme = Theme.current
         Group {
-            if let post = model.post(id) {
+            if let post = model.post(id), Self.fillsScreen(post) {
+                fullScreen(post)
+            } else if let post = model.post(id) {
                 ScrollView {
                     VStack(alignment: .leading, spacing: Space.s4) {
                         if post.isArticle {
@@ -182,7 +186,7 @@ struct PostDetailView: View {
     private func actions(_ post: SocialPost) -> some View {
         let theme = Theme.current
         return VStack(alignment: .leading, spacing: Space.s2) {
-            PostPlainActions(model: model, post: post)
+            PostFooter(model: model, post: post, showsAuthor: false, onAuthor: { open(.profile(post.author)) }, onComments: {})
             if post.isArticle, post.audience == .everyone, post.author != model.me {
                 ArticleSubscribeButton(model: model, handle: post.author)
             }
@@ -259,6 +263,136 @@ struct PostDetailView: View {
         }
         .padding(Space.s3)
         .background(Backdrop())
+    }
+
+    /// Photos and videos open full screen; words, audio and articles open as a page.
+    static func fillsScreen(_ post: SocialPost) -> Bool {
+        !post.isArticle && (post.video != nil || !post.photos.isEmpty)
+    }
+
+    /// A photo or video filling the screen, with the caption, who posted it and the actions over its foot,
+    /// and the comments in a sheet (approved redesign, 2026-12-05).
+    private func fullScreen(_ post: SocialPost) -> some View {
+        GeometryReader { geo in
+            ZStack(alignment: .bottom) {
+                PhotoOverlay.backdrop.color
+                Group {
+                    if let video = post.video {
+                        VideoCard(model: model, item: video, cover: post.photos.first, height: geo.size.height + geo.safeAreaInsets.top + geo.safeAreaInsets.bottom)
+                    } else {
+                        TileMedia(model: model, post: post, dotsInset: Space.s8 * 3)
+                    }
+                }
+                // A filled photo is wider than the screen; hold it to the screen so the caption and ••• stay on it.
+                .frame(width: geo.size.width, height: geo.size.height + geo.safeAreaInsets.top + geo.safeAreaInsets.bottom)
+                .clipped()
+                .likesOnDoubleTap { Task { await model.like(post) } }
+                VStack(alignment: .leading, spacing: Space.s4) {
+                    caption(post, maxHeight: geo.size.height * 0.4)
+                    PostFooter(model: model, post: post, onPhoto: true,
+                               onAuthor: { open(.profile(post.author)) }, onComments: { showingComments = true })
+                    Button { showingComments = true } label: {
+                        Text(post.comments == 0 ? "Add a comment" : post.comments == 1 ? "View 1 comment" : "View all \(post.comments) comments")
+                            .font(Typeface.caption)
+                            .foregroundStyle(PhotoOverlay.secondaryInk.color)
+                            .frame(minHeight: Space.s6)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(SoftPress())
+                }
+                .padding(.horizontal, Space.s5)
+                .padding(.top, Space.s8 + Space.s5)
+                .padding(.bottom, geo.safeAreaInsets.bottom + Space.s3)
+                .background {
+                    LinearGradient(colors: [.clear, PhotoOverlay.bottomFade.color.opacity(0.3), PhotoOverlay.bottomFade.color.opacity(1.25)],
+                                   startPoint: .top, endPoint: .bottom)
+                        .allowsHitTesting(false)
+                }
+            }
+            .ignoresSafeArea()
+            .overlay(alignment: .top) {
+                HStack {
+                    OnPhotoButton(title: "Back", systemImage: "chevron.left") { dismiss() }
+                    Spacer()
+                    PostMoreMenu(model: model, post: post, onPhoto: true) { dismiss() }
+                }
+                .padding(.horizontal, Space.s4)
+                .padding(.top, Space.s1)
+            }
+        }
+        .hidesNavigationBar()
+        .task(id: post.comments) { await loadComments(post) }
+        .task { if post.audience == .everyone { authorProfile = try? await model.profile(post.author) } }
+        .sheet(isPresented: $showingComments) { commentsSheet(post) }
+        .sheet(item: $reporting) { comment in
+            ReportSheet(model: model, username: comment.author, post: post, comment: comment) { reporting = nil }
+        }
+    }
+
+    /// The caption over the photo: three lines, then "more" opens the rest, which scrolls in the lower part
+    /// of the screen so the photo always shows (owner, 2026-12-05).
+    @ViewBuilder
+    private func caption(_ post: SocialPost, maxHeight: CGFloat) -> some View {
+        let text = [post.title, post.body].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n")
+        if !text.isEmpty {
+            let long = text.count > 120 || text.filter { $0 == "\n" }.count >= 2
+            Group {
+                if captionOpen {
+                    ScrollView {
+                        Text(PostTags.linked(text)).frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .frame(maxHeight: maxHeight)
+                    .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    Text(PostTags.linked(text)).lineLimit(3)
+                }
+            }
+            .font(Typeface.tileRow)
+            .foregroundStyle(PhotoOverlay.ink.color)
+            .tint(PhotoOverlay.ink.color)
+            .shadow(color: PhotoOverlay.textShadow.color, radius: 2, y: 1)
+            if long {
+                Button(captionOpen ? "less" : "more") { withAnimation(Motion.snappy) { captionOpen.toggle() } }
+                    .font(Typeface.caption.weight(.semibold))
+                    .foregroundStyle(PhotoOverlay.secondaryInk.color)
+                    .buttonStyle(SoftPress())
+                    .padding(.top, -Space.s3)
+            }
+        }
+    }
+
+    private func commentsSheet(_ post: SocialPost) -> some View {
+        let theme = Theme.current
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .firstTextBaseline, spacing: Space.s2) {
+                Text("Comments").font(Typeface.headline).foregroundStyle(theme.textPrimary.color)
+                Text("\(post.comments)").font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
+                Spacer()
+            }
+            .padding(.horizontal, Space.s5)
+            .padding(.top, Space.s5)
+            .padding(.bottom, Space.s3)
+            ScrollView {
+                VStack(alignment: .leading, spacing: Space.s4) {
+                    if comments.isEmpty && commentsProblem == nil {
+                        Text("No comments yet.").font(Typeface.callout).foregroundStyle(theme.textSecondary.color)
+                    }
+                    commentList
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, Space.s5)
+            }
+            if post.audience == .everyone, let authorProfile, !authorProfile.canComment, post.author != model.me {
+                Text("\(post.displayName) has turned comments off for you.")
+                    .font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
+                    .frame(maxWidth: .infinity).padding(Space.s3)
+            } else {
+                commentBox(post)
+            }
+        }
+        .background(Backdrop().ignoresSafeArea())
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
     }
 
     private func loadComments(_ post: SocialPost) async {

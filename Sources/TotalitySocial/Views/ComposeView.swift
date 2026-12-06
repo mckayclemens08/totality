@@ -45,11 +45,18 @@ struct ComposeView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.s4) {
-                    HStack(spacing: Space.s2) {
-                        ForEach(Kind.allCases) { choice in
-                            FilterPill(choice.rawValue, isSelected: kind == choice) { kind = choice }
-                                .frame(maxWidth: .infinity)
+                    // Pick the kind first, as round glass buttons with a word under each (redesign 2026-12-05).
+                    HStack(alignment: .top, spacing: 0) {
+                        KindButton(title: "Photo", systemImage: "photo", isSelected: kind == .photo) { kind = .photo }
+                        KindButton(title: "Video", systemImage: "video", isSelected: kind == .video) { kind = .video }
+                        KindButton(title: "Words", systemImage: "text.alignleft", isSelected: kind == .text) { kind = .text }
+                        if let write = model.onWriteArticle {
+                            KindButton(title: "Article", systemImage: "doc.text", isSelected: false) {
+                                onClose()
+                                write()
+                            }
                         }
+                        KindButton(title: "Audio", systemImage: "mic", isSelected: kind == .audio) { kind = .audio }
                     }
                     switch kind {
                     case .text: EmptyView()
@@ -77,8 +84,9 @@ struct ComposeView: View {
                                 Text(tags.map { "#" + $0 }.joined(separator: " ")).foregroundStyle(theme.accent.color)
                             }
                             Spacer()
-                            Text("\(text.count) / \(PostLimits.body)")
-                                .foregroundStyle(text.count > PostLimits.body ? theme.danger.color : theme.textSecondary.color)
+                            let limit = PostLimits.bodyLimit(hasMedia: kind != .text)
+                            Text("\(text.count) / \(limit)")
+                                .foregroundStyle(text.count > limit ? theme.danger.color : theme.textSecondary.color)
                         }
                         .font(Typeface.caption)
                     }
@@ -496,5 +504,37 @@ struct CloseFriendsView: View {
         .padding(Space.s4)
         .background(Backdrop().ignoresSafeArea())
         .onAppear { chosen = model.closeFriends }
+    }
+}
+
+/// One kind of post in the composer's row: a round glass button, solid ink when chosen, with its name under it.
+private struct KindButton: View {
+    let title: String
+    let systemImage: String
+    let isSelected: Bool
+    let action: () -> Void
+
+    var body: some View {
+        let theme = Theme.current
+        Button(action: action) {
+            VStack(spacing: Space.s2) {
+                Image(systemName: systemImage)
+                    .font(Typeface.callout)
+                    .foregroundStyle(isSelected ? theme.accentOn.color : theme.textSecondary.color)
+                    .frame(width: Space.s7, height: Space.s7)
+                    .background {
+                        if isSelected { Circle().fill(theme.accent.color) }
+                    }
+                    .neumorphic(isSelected ? .flat : .raised, in: Circle())
+                Text(title)
+                    .font(Typeface.micro)
+                    .foregroundStyle(isSelected ? theme.textPrimary.color : theme.textTertiary.color)
+            }
+            .frame(maxWidth: .infinity)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(SoftPress())
+        .accessibilityLabel(title)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }

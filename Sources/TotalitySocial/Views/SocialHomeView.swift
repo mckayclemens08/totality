@@ -10,7 +10,8 @@ public struct SocialHomeView: View {
     @State private var path = NavigationPath()
     @State private var composing = false
     @State private var publishedPost: UUID?
-    @State private var readsOnly = false
+    /// Friends is Following narrowed to the posts only friends can see (Friends and Close friends).
+    @State private var friendsOnly = false
     @State private var tab = SocialTab.feed
     @State private var newStory = false
     /// The stories open in the viewer, taken when it opened, and whose to start with.
@@ -76,7 +77,7 @@ public struct SocialHomeView: View {
             model.requestsStoryComposer = false
             newStory = true
         }
-        .sheet(isPresented: $newStory) { StoryComposer(model: model) { newStory = false } }
+        .storyComposerCover(isPresented: $newStory) { StoryComposer(model: model) { newStory = false } }
         .storyCover(item: $watching) { watch in
             StoryViewer(model: model, rings: watch.rings, start: watch.author) { watching = nil }
         }
@@ -151,36 +152,38 @@ public struct SocialHomeView: View {
         }
     }
 
+    /// The feeds as plain words, the chosen one in full ink (approved redesign, 2026-12-05).
     private var header: some View {
-        ModuleHeader("Social", backTitle: "Back to home", onBack: onClose) {
-            HeaderButton("Add to story", systemImage: "plus") { newStory = true }
-                .disabled(model.me == nil)
+        HStack(spacing: Space.s3) {
+            HeaderButton("Back to home", systemImage: "chevron.left", action: onClose)
+            ViewThatFits(in: .horizontal) {
+                feedWords(spacing: Space.s4)
+                feedWords(spacing: Space.s3)
+                feedWords(spacing: Space.s2)
+                ScrollView(.horizontal, showsIndicators: false) { feedWords(spacing: Space.s3) }
+            }
+            Spacer(minLength: 0)
+            AskTotalityButton(context: AIAskContext(id: "social.home", module: .social, title: "Social"))
         }
         .padding(.horizontal, Space.s4)
         .padding(.top, Space.s2)
+        .padding(.bottom, Space.s1)
     }
 
-    private var feedControls: some View {
-        HStack(spacing: Space.s2) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: Space.s2) {
-                    ForEach(SocialModel.Feed.allCases) { feed in
-                        FeedTab(title: feed.name, isSelected: model.feed == feed) { model.feed = feed }
-                    }
-                }
-                .padding(.horizontal, Space.s1)
-            }
-            AskTotalityButton(context: AIAskContext(id: "social.home", module: .social, title: "Social"))
+    private func feedWords(spacing: CGFloat) -> some View {
+        HStack(spacing: spacing) {
+            FeedTab(title: "For you", isSelected: model.feed == .forYou) { model.feed = .forYou; friendsOnly = false }
+            FeedTab(title: "Following", isSelected: model.feed == .following && !friendsOnly) { model.feed = .following; friendsOnly = false }
+            FeedTab(title: "Friends", isSelected: model.feed == .following && friendsOnly) { model.feed = .following; friendsOnly = true }
         }
     }
 
     private var content: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: Metric.tileGap) {
+            LazyVStack(alignment: .leading, spacing: Space.s5) {
                 if model.me != nil {
                     StoryRowView(model: model, onOpen: openStories) { newStory = true }
                 }
-                feedControls
                 feedContent
             }
             .padding(.horizontal, Space.s4)
@@ -204,14 +207,6 @@ public struct SocialHomeView: View {
                 .frame(maxWidth: .infinity)
         default:
             if model.phase == .offline { OfflineLine { Task { await model.refresh() } } }
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: Space.s2) {
-                    FilterPill("All posts", isSelected: !readsOnly) { readsOnly = false }
-                    FilterPill("Reads", isSelected: readsOnly) { readsOnly = true }
-                }
-                .padding(Space.s1)
-            }
-            .scrollClipDisabled()
             if model.feed == .forYou, !model.tags.isEmpty || model.tag != nil { tagChips }
             feedPosts
         }
@@ -224,8 +219,11 @@ public struct SocialHomeView: View {
 
         if posts.isEmpty && model.isLoading {
             FeedLoadingCard()
-        } else if posts.isEmpty && readsOnly {
-            emptyReads(following: following)
+        } else if posts.isEmpty && friendsOnly {
+            EmptyFeed(
+                systemImage: "lock", title: "No friends' posts yet",
+                detail: "Posts your friends share with Friends or Close friends show up here. They're end-to-end encrypted."
+            )
         } else if posts.isEmpty {
             if following {
                 EmptyFeed(
@@ -241,10 +239,9 @@ public struct SocialHomeView: View {
             }
         } else {
             ForEach(posts) { post in
-                FeedPostCard(
+                PostTile(
                     model: model,
                     post: post,
-                    previewsMedia: !following,
                     onAuthor: { open(.profile(post.author)) },
                     onOpen: { open(.post(post.id)) }
                 )
@@ -254,24 +251,10 @@ public struct SocialHomeView: View {
         }
     }
 
-    private func emptyReads(following: Bool) -> some View {
-        VStack(spacing: Space.s2) {
-            EmptyFeed(
-                systemImage: "doc.text", title: "No articles here yet",
-                detail: following
-                    ? "Articles from people you follow will show up here."
-                    : model.tag.map { "No articles tagged #\($0)." } ?? "New public articles will show up here."
-            )
-            if following {
-                HeaderPill("Explore articles", systemImage: "sparkles") { model.feed = .forYou }
-            } else if let write = model.onWriteArticle {
-                HeaderPill("Write an article", systemImage: "square.and.pencil", action: write)
-            }
-        }
+    private var visibleForYou: [SocialPost] { model.forYou }
+    private var visibleFollowing: [SocialPost] {
+        friendsOnly ? model.following.filter { $0.audience != .everyone } : model.following
     }
-
-    private var visibleForYou: [SocialPost] { readsOnly ? model.forYou.filter(\.isArticle) : model.forYou }
-    private var visibleFollowing: [SocialPost] { readsOnly ? model.following.filter(\.isArticle) : model.following }
 
     /// The top tags, plus the one being filtered when a tapped #tag isn't among them.
     private var chipTags: [String] {
@@ -293,7 +276,7 @@ public struct SocialHomeView: View {
     }
 }
 
-/// A feed selector, underlined in the accent when it's the one showing.
+/// A feed's name as a plain word: full ink when it's the one showing, quiet otherwise.
 private struct FeedTab: View {
     let title: String
     let isSelected: Bool
@@ -303,16 +286,9 @@ private struct FeedTab: View {
         let theme = Theme.current
         Button(action: action) {
             Text(title)
-                .font(Typeface.tileLabel)
-                .tracking(Typeface.tileLabelTracking)
-                .textCase(.uppercase)
-                .foregroundStyle(isSelected ? theme.textPrimary.color : theme.textSecondary.color)
+                .font(Typeface.headline)
+                .foregroundStyle(isSelected ? theme.textPrimary.color : theme.textTertiary.color)
                 .fixedSize()
-                .padding(.horizontal, Space.s2)
-                .padding(.vertical, Space.s1)
-                .overlay(alignment: .bottom) {
-                    if isSelected { Capsule().fill(theme.accent.color).frame(height: Metric.selectionOutline).offset(y: Space.s1) }
-                }
                 .frame(minHeight: Metric.headerButton)
                 .contentShape(Rectangle())
         }
@@ -418,111 +394,6 @@ struct GridCard: View {
     }
 }
 
-/// A feed card places the audience with the author, then leads with media or text.
-private struct FeedPostCard: View {
-    let model: SocialModel
-    let post: SocialPost
-    let previewsMedia: Bool
-    let onAuthor: () -> Void
-    let onOpen: () -> Void
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: Space.s2) {
-            if let by = post.repostedBy { RepostedLine(by: by, me: model.me) }
-            authorRow
-            if post.media.isEmpty {
-                postText
-                actions
-            } else {
-                if previewsMedia {
-                    FeedMediaPreview(model: model, post: post)
-                        .likesOnDoubleTap(onOpen: onOpen, onLike: like)
-                } else {
-                    PostMediaView(model: model, post: post, photoHeight: post.isArticle ? Space.s8 * 3 : Space.s8 * 4)
-                }
-                actions
-                if post.title != nil || post.isArticle || !post.body.isEmpty { postText }
-            }
-            TagLine(model: model, tags: post.tags)
-        }
-        .padding(Space.s3)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))
-    }
-
-    private var authorRow: some View {
-        let theme = Theme.current
-        let ring = model.ring(for: post.author)
-        let timestamp = post.date.formatted(.relative(presentation: .numeric))
-        let handle = Handle.display(post.author)
-        return HStack(spacing: Space.s2) {
-            if let ring {
-                Button {
-                    model.requestedStories = post.author
-                } label: {
-                    StoryFace(photo: model.photos[post.author], name: post.displayName, ring: ring, diameter: Space.s6)
-                }
-                .buttonStyle(SoftPress())
-            } else {
-                Button(action: onAuthor) {
-                    PersonFace(photo: model.photos[post.author], name: post.displayName, diameter: Space.s6 + Space.s1)
-                }
-                .buttonStyle(SoftPress())
-                .accessibilityLabel("Open \(post.displayName)'s profile")
-            }
-            Button(action: onAuthor) {
-                VStack(alignment: .leading, spacing: Space.hairline) {
-                    Text(post.displayName)
-                        .font(Typeface.tileRow.weight(.medium))
-                        .foregroundStyle(theme.textPrimary.color)
-                        .lineLimit(1)
-                    ViewThatFits(in: .horizontal) {
-                        Text("\(handle) · \(timestamp)")
-                            .fixedSize(horizontal: true, vertical: false)
-                        Text(timestamp)
-                    }
-                    .font(Typeface.tileDetail)
-                    .foregroundStyle(theme.textSecondary.color)
-                    .lineLimit(1)
-                    .accessibilityLabel("\(handle), \(timestamp)")
-                }
-            }
-            .buttonStyle(SoftPress())
-            .frame(maxWidth: .infinity, alignment: .leading)
-            AudienceTag(audience: post.audience, asPill: true)
-            PostMoreMenu(model: model, post: post)
-        }
-    }
-
-    private var postText: some View {
-        VStack(alignment: .leading, spacing: Space.s2) {
-            if let title = post.title, !title.isEmpty {
-                Text(title)
-                    .font(post.isArticle ? Typeface.title : Typeface.headline)
-                    .lineLimit(previewsMedia ? 3 : nil)
-            }
-            if post.isArticle {
-                ArticleFeedSummary(post: post)
-            } else if !post.body.isEmpty {
-                Text(post.body)
-                    .font(post.media.isEmpty ? Typeface.title : Typeface.tileRow)
-                    .lineLimit(previewsMedia ? (post.media.isEmpty ? 8 : 3) : 10)
-            }
-        }
-        .foregroundStyle(Theme.current.textPrimary.color)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .likesOnDoubleTap(onOpen: onOpen, onLike: like)
-    }
-
-    private var actions: some View {
-        PostPlainActions(model: model, post: post, onComments: onOpen, inFeed: true)
-    }
-
-    private func like() {
-        Task { await model.like(post) }
-    }
-}
-
 /// "Maya Chen reposted" above a post that's in a feed or profile because someone reposted it.
 struct RepostedLine: View {
     let by: Reposter
@@ -617,21 +488,22 @@ private struct FeedLoadingCard: View {
 }
 
 /// The loading state: soft blank cards in the grid's shape, never a spinner over everything.
+/// Two tile shapes while posts load: one column, like the timeline they stand in for.
 struct LoadingGrid: View {
     var body: some View {
         let theme = Theme.current
-        HStack(alignment: .top, spacing: Space.s3) {
-            ForEach([[200.0, 120.0], [140.0, 180.0]], id: \.self) { heights in
-                VStack(spacing: Space.s3) {
-                    ForEach(heights, id: \.self) { height in
-                        VStack(alignment: .leading, spacing: Space.s2) {
-                            RoundedRectangle(cornerRadius: Radius.sm).fill(theme.highlight.color).frame(height: height)
-                            Capsule().fill(theme.highlight.color).frame(height: Space.s2).padding(.trailing, Space.s6)
-                        }
-                        .padding(Space.s3)
-                        .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
+        VStack(spacing: Space.s5) {
+            ForEach([true, false], id: \.self) { tall in
+                VStack(alignment: .leading, spacing: Space.s3) {
+                    RoundedRectangle(cornerRadius: Radius.sm).fill(theme.highlight.color)
+                        .aspectRatio(tall ? 4.0 / 5.0 : 3.0, contentMode: .fit)
+                    HStack(spacing: Space.s3) {
+                        Circle().fill(theme.highlight.color).frame(width: Space.s6, height: Space.s6)
+                        Capsule().fill(theme.highlight.color).frame(height: Space.s2).padding(.trailing, Space.s8)
                     }
                 }
+                .padding(Space.s3)
+                .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
             }
         }
         .padding(.horizontal, Space.s4)

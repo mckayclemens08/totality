@@ -443,3 +443,22 @@ public enum Glass {
     public static let streakAngle: Double = -24
     public static let streakBlur: CGFloat = 48
 }
+
+/// Text and fades laid over people's photos (Social tiles, 2026-12-05). The same in light and dark, since
+/// the photo underneath decides the background: white text on a soft dark fade.
+public enum PhotoOverlay {
+    /// Names, captions and icons on a photo.
+    public static let ink = ColorToken(0xFFFFFF)
+    /// Times and counts on a photo.
+    public static let secondaryInk = ColorToken(0xFFFFFF, opacity: 0.88)
+    /// The top fade behind a caption, strongest at the very top.
+    public static let topFade = ColorToken(0x000000, opacity: 0.30)
+    /// The bottom fade behind who posted it and the actions, strongest at the very bottom.
+    public static let bottomFade = ColorToken(0x000000, opacity: 0.40)
+    /// A chip or round button sitting on a photo.
+    public static let chip = ColorToken(0x000000, opacity: 0.36)
+    /// Behind a photo that doesn't fill the screen.
+    public static let backdrop = ColorToken(0x000000)
+    /// The soft drop shadow that keeps text readable on pale photos.
+    public static let textShadow = ColorToken(0x000000, opacity: 0.30)
+}

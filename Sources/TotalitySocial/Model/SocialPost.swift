@@ -300,7 +300,12 @@ public enum PostTags {
 public enum PostLimits {
     public static let title = 120
     public static let body = 5000
+    /// A photo, video or audio post's caption: short, so it never covers the picture (owner, 2026-12-05: "500 works").
+    public static let caption = 500
     public static let comment = 1000
+
+    /// The most text a post may have: a Words post gets the full length, a caption the short one.
+    public static func bodyLimit(hasMedia: Bool) -> Int { hasMedia ? caption : body }
 
     /// With media, the text may be empty: a photo or a clip is a post on its own.
     public static func problem(title: String, body: String, hasMedia: Bool = false) -> String? {
@@ -308,7 +313,11 @@ public enum PostLimits {
         let body = body.trimmingCharacters(in: .whitespacesAndNewlines)
         if title.isEmpty && body.isEmpty && !hasMedia { return "Write something first." }
         if title.count > Self.title { return "The title is \(title.count - Self.title) characters too long." }
-        if body.count > Self.body { return "The post is \(body.count - Self.body) characters too long." }
+        let limit = bodyLimit(hasMedia: hasMedia)
+        if body.count > limit {
+            return hasMedia ? "The caption is \(body.count - limit) characters too long."
+                            : "The post is \(body.count - limit) characters too long."
+        }
         return nil
     }
 }
