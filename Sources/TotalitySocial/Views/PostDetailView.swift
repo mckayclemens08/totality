@@ -80,7 +80,7 @@ struct PostDetailView: View {
                     }
                 }
                 .task(id: post.comments) { await loadComments(post) }
-                .task { if post.audience == .everyone { authorProfile = try? await model.profile(post.author) } }
+                .task { if post.audience == .everyone, post.bluesky == nil { authorProfile = try? await model.profile(post.author) } }
                 .sheet(item: $reporting) { comment in
                     ReportSheet(model: model, username: comment.author, post: post, comment: comment) { reporting = nil }
                 }
@@ -223,7 +223,7 @@ struct PostDetailView: View {
                         Text("\(post.date, format: .dateTime.month(.abbreviated).day()) · \(post.readingMinutes) min read")
                             .font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
                     } else {
-                        Text("\(Handle.display(post.author)) · \(post.date.formatted(.relative(presentation: .numeric)))")
+                        Text("\(post.bluesky?.handle ?? Handle.display(post.author)) · \(post.date.formatted(.relative(presentation: .numeric)))")
                             .font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
                     }
                 }
@@ -252,9 +252,16 @@ struct PostDetailView: View {
                 ShareLink(item: url) { Label("Share public article", systemImage: "square.and.arrow.up") }
                     .buttonStyle(.bordered)
             }
-            Label(post.audience.label, systemImage: post.audience.systemImage)
-                .font(Typeface.caption)
-                .foregroundStyle(post.audience.isEncrypted ? theme.success.color : theme.textSecondary.color)
+            if post.bluesky != nil {
+                // Literally true (non-negotiable 5): it's a public post on Bluesky, not on Totality.
+                Label("From Bluesky: public on Bluesky, not posted on Totality", systemImage: "cloud")
+                    .font(Typeface.caption)
+                    .foregroundStyle(theme.textSecondary.color)
+            } else {
+                Label(post.audience.label, systemImage: post.audience.systemImage)
+                    .font(Typeface.caption)
+                    .foregroundStyle(post.audience.isEncrypted ? theme.success.color : theme.textSecondary.color)
+            }
         }
     }
 
@@ -380,7 +387,7 @@ struct PostDetailView: View {
         }
         .hidesNavigationBar()
         .task(id: post.comments) { await loadComments(post) }
-        .task { if post.audience == .everyone { authorProfile = try? await model.profile(post.author) } }
+        .task { if post.audience == .everyone, post.bluesky == nil { authorProfile = try? await model.profile(post.author) } }
         .sheet(isPresented: $showingComments) { commentsSheet(post) }
         .sheet(item: $reporting) { comment in
             ReportSheet(model: model, username: comment.author, post: post, comment: comment) { reporting = nil }

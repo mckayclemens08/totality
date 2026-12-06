@@ -148,12 +148,12 @@ public final class SocialModel {
     /// People waiting for you to approve their follow, while your account is private.
     public private(set) var followRequests: [String] = []
     /// Your saved public posts, newest first.
-    public private(set) var saved: [SocialPost] = []
+    public internal(set) var saved: [SocialPost] = []
 
     let server: any SocialServer
     let privatePosts: PrivatePosts?
     let profiles: (any ProfileDirectory)?
-    public private(set) var photos: [String: Data] = [:]
+    public internal(set) var photos: [String: Data] = [:]
     private var privateFeed: [SocialPost] = []
     /// Live stories: public ones from the server and encrypted ones from the rooms, each marked viewed or not.
     public internal(set) var stories: [SocialStory] = []
@@ -177,10 +177,34 @@ public final class SocialModel {
     /// opens, before Messages has loaded the room it lives in. Usernames only, kept on this device.
     let remembered: UserDefaults
 
+    // Bluesky in For you (issue 303). Read straight from Bluesky on this iPhone; see SocialModel+Bluesky.
+    @ObservationIgnored let blueskyClient = BlueskyClient()
+    /// Your switch. On by default in the app (owner, 2026-12-06: "start on"); off in tests and previews,
+    /// which never reach Bluesky.
+    public internal(set) var showBluesky: Bool
+    /// Totality's switch for everyone, read from the website.
+    public internal(set) var blueskyAllowed = true
+    public internal(set) var blueskyPosts: [SocialPost] = []
+    /// Your Bluesky timeline's original posts, for Following, once you've connected.
+    public internal(set) var blueskyFollowing: [SocialPost] = []
+    /// "Bluesky posts can't load right now. Showing Totality posts."
+    public internal(set) var blueskyProblem: String?
+    var blueskyHiddenSet: Set<String> = []
+    @ObservationIgnored var blueskyRecords: [String: BlueskyRecords] = [:]
+    /// The post whose like, reply or repost asked you to connect Bluesky first (mockup screen 4).
+    public var blueskyConnectFor: SocialPost?
+    public var blueskyFailure: BlueskyFailure?
+    /// Your Bluesky sign-in on this iPhone, one per Totality account. Made once Social knows who you are.
+    public internal(set) var blueskyAccount: BlueskyAccount?
+    @ObservationIgnored var blueskySessionStore: (String) -> any BlueskySessionStore = { KeychainBlueskySessionStore(totalityAccount: $0) }
+    public var blueskyHandle: String? { blueskyAccount?.session?.handle }
+    public var blueskyConnected: Bool { blueskyAccount?.session != nil }
+
     public init(server: any SocialServer, privateRooms: (any SharedRooms)? = nil, profiles: (any ProfileDirectory)? = nil,
                 remembered: UserDefaults? = nil, feedNow: @escaping @MainActor () -> ContinuousClock.Instant = { ContinuousClock.now }) {
         // The app passes its own defaults; anything else (tests, previews) remembers only for this model.
         self.remembered = remembered ?? UserDefaults(suiteName: "social.unsaved." + UUID().uuidString) ?? .standard
+        showBluesky = remembered.map { $0.object(forKey: Self.showBlueskyKey) as? Bool ?? true } ?? false
         self.server = server
         privatePosts = privateRooms.map(PrivatePosts.init)
         self.profiles = profiles
@@ -212,6 +236,7 @@ public final class SocialModel {
             // Someone else signed in since the last load: nothing of the last account's may stay on screen.
             if let old = self.me, old != me { forgetAccount() }
             self.me = me
+            if blueskyAccount == nil { blueskyAccount = BlueskyAccount(store: blueskySessionStore(me)) }
             if closeFriends.isEmpty { closeFriends = rememberedCloseFriends(of: me) }
             loadReaderReceipts(for: me)
             savedPrivate.formUnion(rememberedPrivateSaves(of: me))
@@ -219,8 +244,10 @@ public final class SocialModel {
             tags = (try? await server.topTags()) ?? tags
             settings = (try? await server.settings()) ?? settings
             if settings.privateAccount { followRequests = (try? await server.followRequests()) ?? followRequests }
+            async let bluesky: Void = loadBluesky()
             await loadForYou(excludingShown: excludingShown)
             try await loadFollowing(forHome: excludingShown)
+            await bluesky
             phase = .ready
             if !excludingShown { await removeLeftoverMedia() }
         } catch let error as SocialError {
@@ -281,6 +308,11 @@ public final class SocialModel {
         openedSharedPost = nil
         invalidateSharedAudience()
         notice = nil
+        blueskyPosts = []
+        blueskyFollowing = []
+        blueskyHiddenSet = []
+        blueskyRecords = [:]
+        blueskyAccount = nil
     }
 
     func loadForYou(excludingShown: Bool = false) async {
@@ -348,7 +380,7 @@ public final class SocialModel {
         }
     }
 
-    public var posts: [SocialPost] { feed == .forYou ? forYou : following }
+    public var posts: [SocialPost] { feed == .forYou ? mixedForYou : mixedFollowing }
 
     /// The home tile: the newest from people you follow, else what For You has. Nil until Social has
     /// loaded, so the tile never claims it's empty while it's loading.
@@ -361,7 +393,7 @@ public final class SocialModel {
 
     /// For You never shows a post twice: what's been on screen is told to the server in batches.
     public func didShow(_ post: SocialPost) {
-        guard post.audience == .everyone, feed == .forYou else { return }
+        guard post.audience == .everyone, post.bluesky == nil, feed == .forYou else { return }
         seenThisSession.insert(post.id)
         shown.insert(post.id)
     }
@@ -545,6 +577,12 @@ public final class SocialModel {
     /// on this device with the key from its room post.
     public func mediaData(_ item: PostMedia) async throws -> Data {
         if let found = mediaCache[item.path] { return found }
+        if item.store == .bluesky {
+            guard let url = URL(string: item.path) else { throw SocialError.failed("That photo has a bad address.") }
+            let data = try await blueskyClient.image(url)
+            remember(data, at: item.path)
+            return data
+        }
         let stored = try await server.media(item)
         let data = try item.key.map { try MediaSeal.open(stored, key: $0) } ?? stored
         // Videos are too big to keep in memory; `videoFile` keeps them on disk instead.
@@ -600,6 +638,7 @@ public final class SocialModel {
     }
 
     public func toggleLike(_ post: SocialPost) async {
+        if let ref = post.bluesky { return await toggleBlueskyLike(self.post(post.id) ?? post, ref: ref) }
         let liked = !post.liked
         update(post.id) { $0.liked = liked; $0.likes += liked ? 1 : -1 }
         do {
@@ -618,6 +657,7 @@ public final class SocialModel {
     /// reposted, and neither can your own.
     public func toggleRepost(_ post: SocialPost) async {
         let post = self.post(post.id) ?? post
+        if let ref = post.bluesky { return await toggleBlueskyRepost(post, ref: ref) }
         guard post.canRepost(by: me) else {
             notice = post.audience == .everyone ? nil : "Only public posts can be reposted."
             return
@@ -646,11 +686,21 @@ public final class SocialModel {
     }
 
     public func comments(on post: SocialPost) async throws -> [SocialComment] {
+        if post.bluesky != nil {
+            let replies = try await blueskyReplies(to: post)
+            for reply in replies where photos[reply.handle] == nil {
+                if let url = reply.avatar, let data = try? await blueskyClient.image(url) { photos[reply.handle] = data }
+            }
+            return replies.map {
+                SocialComment(id: BlueskyAPI.id(for: $0.id), parent: nil, author: $0.handle, authorName: $0.name, body: $0.body, date: $0.date)
+            }
+        }
         if post.audience == .everyone { return try await server.comments(on: post.id) }
         return privatePosts?.comments(on: post) ?? []
     }
 
     public func comment(_ text: String, on post: SocialPost, replyingTo parent: UUID?) async -> Bool {
+        if post.bluesky != nil { return await replyOnBluesky(text, to: post) }
         let body = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !body.isEmpty, body.count <= PostLimits.comment else {
             notice = body.isEmpty ? "Write a comment first." : "That comment is too long."
@@ -672,8 +722,10 @@ public final class SocialModel {
         }
     }
 
-    private func update(_ id: UUID, _ change: (inout SocialPost) -> Void) {
+    func update(_ id: UUID, _ change: (inout SocialPost) -> Void) {
         if let i = forYou.firstIndex(where: { $0.id == id }) { change(&forYou[i]) }
+        if let i = blueskyPosts.firstIndex(where: { $0.id == id }) { change(&blueskyPosts[i]) }
+        if let i = blueskyFollowing.firstIndex(where: { $0.id == id }) { change(&blueskyFollowing[i]) }
         if let i = following.firstIndex(where: { $0.id == id }) { change(&following[i]) }
         if let i = saved.firstIndex(where: { $0.id == id }) { change(&saved[i]) }
         if var p = opened[id] { change(&p); opened[id] = p }
@@ -684,7 +736,13 @@ public final class SocialModel {
     }
 
     public func post(_ id: UUID) -> SocialPost? {
-        forYou.first { $0.id == id } ?? following.first { $0.id == id } ?? saved.first { $0.id == id } ?? opened[id]
+        forYou.first { $0.id == id } ?? following.first { $0.id == id } ?? saved.first { $0.id == id }
+            ?? blueskyPosts.first { $0.id == id } ?? blueskyFollowing.first { $0.id == id } ?? opened[id]
+    }
+
+    /// Keeps a post opened from somewhere outside the feeds (a Bluesky profile), so its page can find it.
+    func remember(opened post: SocialPost) {
+        if self.post(post.id) == nil { opened[post.id] = post }
     }
 
     private func canShowPrivatePost(_ post: SocialPost, to viewer: String) -> Bool {
@@ -1128,6 +1186,7 @@ public final class SocialModel {
     // MARK: Saves
 
     public func toggleSaved(_ post: SocialPost) async {
+        if let ref = post.bluesky { return await toggleBlueskySaved(self.post(post.id) ?? post, ref: ref) }
         guard post.audience == .everyone else {
             toggleSavedPrivate(post)
             return
@@ -1160,7 +1219,7 @@ public final class SocialModel {
     public func loadSaved() async {
         defer { savedLoaded = true }
         do {
-            let onServer = try await server.saved()
+            let onServer = try await server.saved() + (await savedBluesky())
             let mine = (following + privateFeed).filter { $0.audience != .everyone && savedPrivate.contains($0.id) }
             var seen = Set<UUID>()
             saved = (onServer + mine.map { var p = $0; p.saved = true; return p }).filter { seen.insert($0.id).inserted }
