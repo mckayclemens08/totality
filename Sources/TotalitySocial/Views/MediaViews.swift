@@ -278,28 +278,6 @@ struct ProgressTrack: View {
     }
 }
 
-/// A For You preview with the feed's full-width media and a paired preview for two photos.
-struct FeedMediaPreview: View {
-    let model: SocialModel
-    let post: SocialPost
-
-    var body: some View {
-        if post.video == nil, post.photos.count == 2 {
-            HStack(spacing: Metric.tileBleed) {
-                ForEach(Array(post.photos.enumerated()), id: \.offset) { index, photo in
-                    PostPhoto(model: model, item: photo, side: 600)
-                        .frame(minWidth: 0, maxWidth: .infinity)
-                        .frame(height: Space.s8 * 2 + Space.s5)
-                        .clipShape(RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
-                        .accessibilityLabel("Photo \(index + 1) of \(post.photos.count)")
-                }
-            }
-        } else {
-            GridCover(model: model, post: post, inFeed: true)
-        }
-    }
-}
-
 /// The top of a grid card for a post with media: its first photo with a count, or the audio tile.
 struct GridCover: View {
     let model: SocialModel

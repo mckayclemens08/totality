@@ -93,6 +93,13 @@ public final class SocialModel {
     public var onListenToArticle: (@MainActor (SocialPost) -> Void)?
     public var onWriteArticle: (@MainActor () -> Void)?
     public var onMessage: (@MainActor (String) -> Void)?
+    /// Opens the editor for your photo, name, bio and links, which Account owns.
+    public var onEditProfile: (@MainActor () -> Void)?
+    /// Opens Account's Share profile screen.
+    public var onShareProfile: (@MainActor () -> Void)?
+    /// Goes up when your profile changed somewhere else, so an open profile screen loads it again.
+    public private(set) var profileRevision = 0
+    public func profileChanged() { profileRevision += 1 }
     /// Keeps a private card for someone in Contacts. Only their handle and shown name go over.
     public var contactMaker: (any ContactMaker)?
     /// Wakes these people's phones after a public like, comment or follow, so their notifications come
