@@ -1,0 +1,13 @@
+{
+  "client_id": "https://app.usetotality.com/oauth/bluesky-client-metadata.json",
+  "client_name": "Totality",
+  "client_uri": "https://app.usetotality.com",
+  "policy_uri": "https://usetotality.com/privacy",
+  "application_type": "native",
+  "grant_types": ["authorization_code", "refresh_token"],
+  "response_types": ["code"],
+  "redirect_uris": ["com.usetotality.app:/oauth/bluesky"],
+  "scope": "atproto transition:generic",
+  "token_endpoint_auth_method": "none",
+  "dpop_bound_access_tokens": true
+}

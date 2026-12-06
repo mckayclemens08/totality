@@ -62,29 +62,33 @@ struct PostMoreMenu: View {
                 body: post.body,
                 date: post.date
             ))
-            if model.taskMaker != nil {
-                Button("Add to Tasks", systemImage: "checklist") { taskDraft = model.taskDraft(post) }
-            }
-            if model.receiver != nil {
-                Button(model.isSavedToReader(post) ? "Saved to Reader" : "Save to Reader", systemImage: "books.vertical") {
-                    Task {
-                        if let ref = await model.saveToReader(post), model.onOpenInReader != nil {
-                            savedReaderNote = ref
-                            confirmingReaderSave = true
+            if post.bluesky != nil {
+                BlueskyPostMenuItems(model: model, post: post)
+            } else {
+                if model.taskMaker != nil {
+                    Button("Add to Tasks", systemImage: "checklist") { taskDraft = model.taskDraft(post) }
+                }
+                if model.receiver != nil {
+                    Button(model.isSavedToReader(post) ? "Saved to Reader" : "Save to Reader", systemImage: "books.vertical") {
+                        Task {
+                            if let ref = await model.saveToReader(post), model.onOpenInReader != nil {
+                                savedReaderNote = ref
+                                confirmingReaderSave = true
+                            }
                         }
                     }
+                    .disabled(model.isSavingToReader(post) || model.isSavedToReader(post))
                 }
-                .disabled(model.isSavingToReader(post) || model.isSavedToReader(post))
-            }
-            if post.author == model.me {
-                Button("Delete post", systemImage: "trash", role: .destructive) { confirmingDelete = true }
-            } else {
-                if post.audience == .everyone {
-                    Button("Not interested", systemImage: "hand.thumbsdown") {
-                        Task { await model.notInterested(post); onGone() }
+                if post.author == model.me {
+                    Button("Delete post", systemImage: "trash", role: .destructive) { confirmingDelete = true }
+                } else {
+                    if post.audience == .everyone {
+                        Button("Not interested", systemImage: "hand.thumbsdown") {
+                            Task { await model.notInterested(post); onGone() }
+                        }
                     }
+                    Button("Report post", systemImage: "flag") { reportingPost = true }
                 }
-                Button("Report post", systemImage: "flag") { reportingPost = true }
             }
         } label: {
             if onPhoto {

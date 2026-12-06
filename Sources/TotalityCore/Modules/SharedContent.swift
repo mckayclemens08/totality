@@ -63,20 +63,27 @@ public struct ShareRequest: Identifiable, Equatable, Sendable {
     /// A web link, for public items only. Nil means Copy link is off, and why is `linkReason`.
     public let link: URL?
     public let linkReason: String?
+    /// Sends `link` itself as the message, for something that lives outside Totality (a Bluesky post).
+    public let sendsLinkOnly: Bool
 
     public var id: UUID { ref.id }
 
-    public init(ref: ContentRef, author: String, authorName: String, snippet: String, link: URL?, linkReason: String?) {
+    public init(ref: ContentRef, author: String, authorName: String, snippet: String, link: URL?, linkReason: String?,
+                sendsLinkOnly: Bool = false) {
         self.ref = ref
         self.author = author
         self.authorName = authorName
         self.snippet = snippet
         self.link = link
         self.linkReason = linkReason
+        self.sendsLinkOnly = sendsLinkOnly && link != nil
     }
 
     /// The text that goes in the message.
-    public var messageText: String { SharedContentLink.text(for: ref, author: author) }
+    public var messageText: String {
+        if sendsLinkOnly, let link { return link.absoluteString }
+        return SharedContentLink.text(for: ref, author: author)
+    }
 }
 
 public enum ShareLimits {

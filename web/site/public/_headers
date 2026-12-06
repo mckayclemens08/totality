@@ -15,3 +15,9 @@
   Cache-Control: public, max-age=31536000, immutable
 /assets/*
   Cache-Control: public, max-age=31536000, immutable
+/config/*
+  Cache-Control: public, max-age=300
+  Access-Control-Allow-Origin: *
+/oauth/*
+  Cache-Control: public, max-age=300
+  Access-Control-Allow-Origin: *

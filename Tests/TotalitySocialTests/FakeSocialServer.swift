@@ -149,6 +149,7 @@ struct FakeSocial: SocialServer {
             switch item.store {
             case .totality: world.files[item.path]
             case .stories: world.storyFiles[item.path]
+            case .bluesky: Data?.none
             case nil: world.oldFiles[item.path]
             }
         }
@@ -164,6 +165,7 @@ struct FakeSocial: SocialServer {
                 switch item.store {
                 case .totality: world.files[item.path] = nil
                 case .stories: world.storyFiles[item.path] = nil
+                case .bluesky: break
                 case nil: world.oldFiles[item.path] = nil
                 }
             }

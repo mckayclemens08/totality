@@ -94,6 +94,12 @@ public protocol SocialServer: Sendable {
     func viewStory(_ id: UUID, author: String) async throws
     /// Who opened one of your stories, newest first.
     func storyViewers(_ id: UUID) async throws -> [String]
+
+    // Bluesky (issue 303): only what you saved and whom you hid, both private to you.
+    func blueskySaves() async throws -> [String]
+    func setBlueskySaved(_ saved: Bool, uri: String) async throws
+    func blueskyHidden() async throws -> [String]
+    func setBlueskyHidden(_ hidden: Bool, did: String) async throws
 }
 
 /// `SocialServer` over Supabase's REST interface. Everything is a call to one of the `social_*` functions
@@ -113,6 +119,11 @@ public extension SocialServer {
     func uploadMedia(_ data: Data, contentType: String) async throws -> String {
         try await uploadMedia(data, contentType: contentType, store: .totality)
     }
+
+    func blueskySaves() async throws -> [String] { [] }
+    func setBlueskySaved(_ saved: Bool, uri: String) async throws {}
+    func blueskyHidden() async throws -> [String] { [] }
+    func setBlueskyHidden(_ hidden: Bool, did: String) async throws {}
 }
 
 public struct RestSocialServer: SocialServer {
@@ -466,6 +477,8 @@ public struct RestSocialServer: SocialServer {
             // Signed in, so a file can't be hotlinked from elsewhere on the web.
             data = try await send(URLRequest(url: shelf(item.store ?? .totality).appendingPathComponent(item.path)), signedIn: true,
                                   timeout: item.kind == .video ? 600 : 60, toSupabase: false)
+        case .bluesky:
+            throw SocialError.failed("That photo is on Bluesky.")
         case nil:
             data = try await send(URLRequest(url: base.appendingPathComponent("storage/v1/object/public/\(Self.bucket)/" + item.path)),
                                   signedIn: false, timeout: 60)
@@ -653,6 +666,39 @@ public struct RestSocialServer: SocialServer {
 
     public func saved() async throws -> [SocialPost] {
         await withRepostCounts(try await rpc("social_saved", as: PostRow.self).map(\.post))
+    }
+
+    // MARK: Bluesky (issue 303)
+
+    struct BlueskySaveRow: Decodable { let uri: String }
+    struct BlueskyHiddenRow: Decodable { let did: String }
+
+    public func blueskySaves() async throws -> [String] {
+        let data = try await request("social_bluesky_saves", method: "GET", query: [
+            URLQueryItem(name: "select", value: "uri"), URLQueryItem(name: "order", value: "created_at.desc"),
+        ])
+        return try JSONDecoder().decode([BlueskySaveRow].self, from: data).map(\.uri)
+    }
+
+    public func setBlueskySaved(_ saved: Bool, uri: String) async throws {
+        if saved {
+            do { _ = try await request("social_bluesky_saves", body: ["uri": uri]) } catch SocialError.refused("Already done.") {}
+        } else {
+            _ = try await request("social_bluesky_saves", method: "DELETE", query: [URLQueryItem(name: "uri", value: "eq.\(uri)")])
+        }
+    }
+
+    public func blueskyHidden() async throws -> [String] {
+        let data = try await request("social_bluesky_hidden", method: "GET", query: [URLQueryItem(name: "select", value: "did")])
+        return try JSONDecoder().decode([BlueskyHiddenRow].self, from: data).map(\.did)
+    }
+
+    public func setBlueskyHidden(_ hidden: Bool, did: String) async throws {
+        if hidden {
+            do { _ = try await request("social_bluesky_hidden", body: ["did": did]) } catch SocialError.refused("Already done.") {}
+        } else {
+            _ = try await request("social_bluesky_hidden", method: "DELETE", query: [URLQueryItem(name: "did", value: "eq.\(did)")])
+        }
     }
 
     // MARK: Reposts
