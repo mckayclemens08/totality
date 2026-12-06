@@ -97,9 +97,12 @@ public enum KeyPurpose: String, Sendable, Hashable {
     /// Local offline music cache index.
     case musicCache = "music-cache"
     case news = "news-device"
-    /// Health's goals and body details for the goal calculator, sealed on the iPhone (issue 304). Never
-    /// synced until Health's sync lands.
+    /// Health's goals and body details from before sync, sealed on the iPhone (issue 304). Read once and
+    /// moved into a synced `healthItem`.
     case healthDevice = "health-device"
+    /// One synced Health item (kind `health_item`): a workout, routine, day of food, saved food or exercise,
+    /// or the goals (issue 304).
+    case healthItem = "health-item"
 }
 
 /// The root of a user's private content. Lives on devices and in the key backup, never on a server.

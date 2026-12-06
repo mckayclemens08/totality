@@ -8,6 +8,7 @@ struct HealthAccessSheet: View {
     let onDone: () -> Void
     @State private var chosen: Set<HealthReadKind> = []
     @State private var connecting = false
+    @State private var saves = true
 
     var body: some View {
         let theme = Theme.current
@@ -47,6 +48,27 @@ struct HealthAccessSheet: View {
                             }
                         }
                     }
+                    GlassGroup {
+                        Toggle(isOn: $saves) {
+                            HStack(spacing: Space.s3) {
+                                Image(systemName: "square.and.arrow.down")
+                                    .font(Typeface.callout)
+                                    .foregroundStyle(theme.textPrimary.color)
+                                    .frame(width: Space.s5)
+                                    .accessibilityHidden(true)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("Save workouts and food")
+                                        .font(Typeface.callout)
+                                        .foregroundStyle(theme.textPrimary.color)
+                                    Text("Finished workouts, hikes and what you log go to Apple Health")
+                                        .font(Typeface.caption)
+                                        .foregroundStyle(theme.textSecondary.color)
+                                }
+                            }
+                        }
+                        .tint(theme.accent.color)
+                        .padding(.vertical, Space.s3)
+                    }
                     Text("Read on this iPhone only. Totality never uploads your Apple Health data, and your Health numbers are never public.")
                         .font(Typeface.caption)
                         .foregroundStyle(theme.textSecondary.color)
@@ -55,7 +77,7 @@ struct HealthAccessSheet: View {
                         HeaderPill(connecting ? "Opening Apple Health…" : "Continue", isProminent: true, expands: true) {
                             Task {
                                 connecting = true
-                                await model.connect(chosen)
+                                await model.connect(chosen, saves: saves)
                                 connecting = false
                                 onDone()
                             }
@@ -72,6 +94,9 @@ struct HealthAccessSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             #endif
         }
-        .onAppear { chosen = model.chosen }
+        .onAppear {
+            chosen = model.chosen
+            saves = model.savesToHealth
+        }
     }
 }

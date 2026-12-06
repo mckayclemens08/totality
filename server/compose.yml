@@ -74,6 +74,8 @@ services:
       SUPABASE_URL: ${SUPABASE_URL:?}
       SUPABASE_ANON_KEY: ${SUPABASE_ANON_KEY:?}
       SEARXNG_SECRET: ${SEARXNG_SECRET:?}
+      # Health's food search (issue 304). Optional: without it, names are searched at Open Food Facts.
+      FDC_API_KEY: ${FDC_API_KEY:-}
       PYTHONDONTWRITEBYTECODE: "1"
     command: python /app/gateway.py
     depends_on: [searxng]

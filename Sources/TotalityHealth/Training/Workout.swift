@@ -54,10 +54,12 @@ public struct Workout: Codable, Equatable, Hashable, Sendable, Identifiable {
     public var entries: [WorkoutEntry]
     /// Set once the workout was saved to Apple Health, so it's never saved twice.
     public var savedToHealth: Bool
+    /// When it was last changed, so the newer of two devices' copies wins.
+    public var updatedAt: Date
 
     public init(
         id: UUID = UUID(), title: String, routineID: UUID? = nil, startedAt: Date, endedAt: Date? = nil,
-        entries: [WorkoutEntry] = [], savedToHealth: Bool = false
+        entries: [WorkoutEntry] = [], savedToHealth: Bool = false, updatedAt: Date? = nil
     ) {
         self.id = id
         self.title = title
@@ -66,6 +68,7 @@ public struct Workout: Codable, Equatable, Hashable, Sendable, Identifiable {
         self.endedAt = endedAt
         self.entries = entries
         self.savedToHealth = savedToHealth
+        self.updatedAt = updatedAt ?? startedAt
     }
 
     public var isFinished: Bool { endedAt != nil }
@@ -79,11 +82,13 @@ public struct Routine: Codable, Equatable, Hashable, Sendable, Identifiable {
     public var id: UUID
     public var name: String
     public var exerciseIDs: [String]
+    public var updatedAt: Date
 
-    public init(id: UUID = UUID(), name: String, exerciseIDs: [String]) {
+    public init(id: UUID = UUID(), name: String, exerciseIDs: [String], updatedAt: Date = Date()) {
         self.id = id
         self.name = name
         self.exerciseIDs = exerciseIDs
+        self.updatedAt = updatedAt
     }
 }
 

@@ -164,10 +164,24 @@ public struct HealthSettings: Codable, Equatable, Sendable {
     /// False until the person sets goals, by the calculator or by hand.
     public var goalsSet: Bool
     public var body: BodyDetails?
+    /// When these were last changed, so the newer of two devices' copies wins.
+    public var updatedAt: Date
 
-    public init(goals: HealthGoals = .starting, goalsSet: Bool = false, body: BodyDetails? = nil) {
+    public init(goals: HealthGoals = .starting, goalsSet: Bool = false, body: BodyDetails? = nil, updatedAt: Date = .distantPast) {
         self.goals = goals
         self.goalsSet = goalsSet
         self.body = body
+        self.updatedAt = updatedAt
+    }
+
+    private enum CodingKeys: String, CodingKey { case goals, goalsSet, body, updatedAt }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        goals = try c.decode(HealthGoals.self, forKey: .goals)
+        goalsSet = try c.decode(Bool.self, forKey: .goalsSet)
+        body = try c.decodeIfPresent(BodyDetails.self, forKey: .body)
+        // Saved on this iPhone before sync, which didn't keep a time.
+        updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? .distantPast
     }
 }

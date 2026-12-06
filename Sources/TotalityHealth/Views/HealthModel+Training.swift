@@ -1,0 +1,244 @@
+import Foundation
+import TotalityCore
+
+/// Lifting (issue 304, screens 5a to 5c), and hikes from Hiking.
+extension HealthModel {
+    public var activeWorkout: Workout? { contents.workouts.first { !$0.isFinished } }
+    public var finishedWorkouts: [Workout] { contents.workouts.filter(\.isFinished) }
+    public var routines: [Routine] { contents.routines }
+    public var lastWorkout: Workout? { finishedWorkouts.first }
+
+    /// Every exercise to pick from: the person's own first, then the built-in list.
+    public var exercises: [Exercise] { contents.library.exercises + ExerciseCatalog.builtIn }
+
+    public func exercise(_ id: String) -> Exercise? {
+        contents.library.exercises.first { $0.id == id } ?? ExerciseCatalog.byID[id]
+    }
+
+    public func exerciseName(_ id: String) -> String { exercise(id)?.name ?? "Exercise" }
+
+    /// Starts a workout, empty or from a routine, with last time's sets ready to tick.
+    @discardableResult
+    public func startWorkout(_ routine: Routine? = nil) async -> Workout? {
+        if let active = activeWorkout { return active }
+        let start = now()
+        let entries = (routine?.exerciseIDs ?? []).map { entry(for: $0, at: start) }
+        let workout = Workout(title: routine?.name ?? Self.emptyTitle(at: start), routineID: routine?.id, startedAt: start, entries: entries, updatedAt: start)
+        guard await keep(.workout(workout)) else { return nil }
+        contents.workouts.insert(workout, at: 0)
+        return workout
+    }
+
+    /// A new exercise in a workout: last time's sets, unticked, or one empty set.
+    func entry(for exerciseID: String, at date: Date) -> WorkoutEntry {
+        let previous = TrainingStats.previousSets(for: exerciseID, in: finishedWorkouts, before: date)
+        let sets = previous.isEmpty ? [WorkoutSet(kilograms: 0, reps: 0)] : previous.map { WorkoutSet(kilograms: $0.kilograms, reps: $0.reps) }
+        return WorkoutEntry(exerciseID: exerciseID, sets: sets)
+    }
+
+    public func addExercise(_ exerciseID: String) async {
+        guard var workout = activeWorkout else { return }
+        workout.entries.append(entry(for: exerciseID, at: workout.startedAt))
+        await updateActive(workout)
+    }
+
+    /// Saves the workout in progress, so nothing is lost if the app closes.
+    public func updateActive(_ workout: Workout) async {
+        var changed = workout
+        changed.updatedAt = now()
+        guard await keep(.workout(changed)) else { return }
+        if let index = contents.workouts.firstIndex(where: { $0.id == changed.id }) { contents.workouts[index] = changed }
+    }
+
+    /// Ticks a set done (or not). A tick starts the rest timer.
+    public func toggleSet(_ setID: UUID, in entryID: UUID) async {
+        guard var workout = activeWorkout,
+              let e = workout.entries.firstIndex(where: { $0.id == entryID }),
+              let s = workout.entries[e].sets.firstIndex(where: { $0.id == setID }) else { return }
+        workout.entries[e].sets[s].isDone.toggle()
+        if workout.entries[e].sets[s].isDone { startRest() }
+        await updateActive(workout)
+    }
+
+    /// The previous workout's sets for an exercise, to show beside each set.
+    public func previousSets(for exerciseID: String, before date: Date) -> [WorkoutSet] {
+        TrainingStats.previousSets(for: exerciseID, in: finishedWorkouts, before: date)
+    }
+
+    /// Ends the workout in progress. Unticked sets are dropped; with nothing done, it's thrown away.
+    public func finishWorkout() async -> Workout? {
+        guard var workout = activeWorkout else { return nil }
+        restEnds = nil
+        workout.entries = workout.entries.compactMap { entry in
+            var kept = entry
+            kept.sets = entry.doneSets
+            return kept.sets.isEmpty ? nil : kept
+        }
+        guard !workout.entries.isEmpty else {
+            await discardWorkout()
+            return nil
+        }
+        workout.endedAt = now()
+        if savesToHealth, connected, let source {
+            let record = HealthWorkoutRecord(
+                syncID: "totality.workout.\(workout.id.uuidString.lowercased())", kind: .strength,
+                start: workout.startedAt, end: workout.endedAt ?? workout.startedAt
+            )
+            do {
+                try await source.save(record)
+                workout.savedToHealth = true
+            } catch {
+                notice = "Saved here, but Apple Health didn't take the workout."
+            }
+        }
+        await updateActive(workout)
+        if let index = contents.workouts.firstIndex(where: { $0.id == workout.id }) { contents.workouts[index].endedAt = workout.endedAt }
+        return contents.workouts.first { $0.id == workout.id }
+    }
+
+    public func discardWorkout() async {
+        guard let workout = activeWorkout else { return }
+        restEnds = nil
+        await delete(workout)
+    }
+
+    public func delete(_ workout: Workout) async {
+        do {
+            try await vault?.delete(workout.id)
+            contents.workouts.removeAll { $0.id == workout.id }
+        } catch {
+            notice = "That workout couldn't be deleted. Try again."
+        }
+    }
+
+    public func records(in workout: Workout) -> [PersonalRecord] {
+        TrainingStats.records(in: workout, history: finishedWorkouts)
+    }
+
+    // MARK: Routines
+
+    public func saveRoutine(_ routine: Routine) async {
+        var changed = routine
+        changed.updatedAt = now()
+        guard await keep(.routine(changed)) else { return }
+        contents.routines.removeAll { $0.id == changed.id }
+        contents.routines.append(changed)
+        contents.routines.sort { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+
+    public func deleteRoutine(_ routine: Routine) async {
+        do {
+            try await vault?.delete(routine.id)
+            contents.routines.removeAll { $0.id == routine.id }
+        } catch {
+            notice = "That routine couldn't be deleted. Try again."
+        }
+    }
+
+    /// When a routine was last done, for its row.
+    public func lastDone(_ routine: Routine) -> Date? {
+        finishedWorkouts.first { $0.routineID == routine.id }?.startedAt
+    }
+
+    public func addExercise(name: String, muscle: Exercise.Muscle, equipment: Exercise.Equipment) async -> Exercise? {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let exercise = Exercise.custom(name: trimmed, muscle: muscle, equipment: equipment)
+        var library = contents.library
+        library.exercises.insert(exercise, at: 0)
+        guard await keep(.library(library)) else { return nil }
+        contents.library = library
+        return exercise
+    }
+
+    // MARK: Rest timer
+
+    public func startRest() {
+        restEnds = now().addingTimeInterval(restLength)
+    }
+
+    public func adjustRest(by seconds: TimeInterval) {
+        guard let ends = restEnds else { return }
+        restEnds = max(ends.addingTimeInterval(seconds), now())
+        restLength = max(15, restLength + seconds)
+    }
+
+    public func skipRest() {
+        restEnds = nil
+    }
+
+    // MARK: The week
+
+    /// The days this week with a workout or a hike, for the week strip.
+    public var activeDaysThisWeek: Set<Int> {
+        TrainingStats.activeDays(in: now(), dates: finishedWorkouts.map(\.startedAt) + activities.map(\.start))
+    }
+
+    // MARK: Sharing (issue 304, answer 5)
+
+    /// The plain words a shared workout carries: what, when, how much. Never body weight or food.
+    public func summary(of workout: Workout) -> String {
+        var lines = ["\(workout.title) · \(workout.startedAt.formatted(date: .abbreviated, time: .omitted))"]
+        lines.append("\(HealthClock.minutes(workout.seconds)) · \(units.weight(workout.volume)) lifted · \(workout.doneSetCount) sets")
+        for entry in workout.entries {
+            guard let best = entry.bestSet else { continue }
+            lines.append("\(exerciseName(entry.exerciseID)): \(entry.doneSets.count) sets, best \(setText(best))")
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    /// "82.5 kg × 8", or "× 12" for a bodyweight set.
+    public func setText(_ set: WorkoutSet) -> String {
+        set.kilograms > 0 ? "\(units.weight(set.kilograms)) × \(set.reps)" : "× \(set.reps)"
+    }
+
+    public func shareToSocial(_ workout: Workout) {
+        guard let onShare else {
+            notice = "Sharing to Social isn't available here."
+            return
+        }
+        onShare(PostDraft(title: workout.title, body: summary(of: workout), source: ref(for: workout)))
+    }
+
+    public func sendInMessages(_ workout: Workout) {
+        guard let onSendToChat else {
+            notice = "Sending in Messages isn't available here."
+            return
+        }
+        let text = summary(of: workout)
+        onSendToChat(ShareRequest(
+            ref: ref(for: workout), author: "", authorName: workout.title, snippet: String(text.prefix(120)),
+            link: nil, linkReason: "A workout is private, so it has no link.", text: text
+        ))
+    }
+
+    func ref(for workout: Workout) -> ContentRef {
+        ContentRef(module: .health, kind: .healthItem, id: workout.id, keyRef: .crk(objectID: workout.id), preview: .init(title: workout.title))
+    }
+
+    // MARK: Hikes (issue 304, answer 10)
+
+    /// Saves hikes Hiking recorded to Apple Health as hiking workouts, once each.
+    func saveHikesToHealth() async {
+        guard savesToHealth, connected, let source, vault != nil else { return }
+        let waiting = activities.filter { $0.kind == .hike && !contents.library.savedHikes.contains($0.id) }
+        guard !waiting.isEmpty else { return }
+        var library = contents.library
+        for hike in waiting {
+            let record = HealthWorkoutRecord(
+                syncID: "totality.hike.\(hike.id.lowercased())", kind: .hiking, start: hike.start, end: hike.end, metres: hike.metres
+            )
+            guard (try? await source.save(record)) != nil else { continue }
+            library.savedHikes.insert(hike.id)
+        }
+        if library != contents.library, await keep(.library(library)) { contents.library = library }
+    }
+
+    static func emptyTitle(at date: Date) -> String {
+        switch Calendar.current.component(.hour, from: date) {
+        case 4..<12: "Morning workout"
+        case 12..<17: "Afternoon workout"
+        default: "Evening workout"
+        }
+    }
+}

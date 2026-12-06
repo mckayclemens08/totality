@@ -2,14 +2,17 @@ import SwiftUI
 import TotalityCore
 import TotalityUI
 
-/// Health's Today screen, as in the approved mockup (issue 304, screen 2): what was eaten against the goal,
-/// then four numbers from Apple Health. Until Apple Health is connected, one card asks to connect it and the
-/// goals still work (screen 8a). Pull down to read Apple Health again.
+/// Health, as in the approved mockup (issue 304): Today, Food, Training and Progress. Today is what was
+/// eaten against the goal, four numbers from Apple Health and the last workout. Until Apple Health is
+/// connected, one card asks to connect it and food and training still work (screen 8a). Pull down to read
+/// Apple Health again.
 public struct HealthHomeView: View {
     @Bindable private var model: HealthModel
     private let onClose: (() -> Void)?
     @State private var showsAccess = false
     @State private var showsSettings = false
+    @State private var showsWorkout = false
+    @State private var viewing: Workout?
 
     public init(model: HealthModel, onClose: (() -> Void)? = nil) {
         self.model = model
@@ -32,13 +35,25 @@ public struct HealthHomeView: View {
         .sheet(isPresented: $showsSettings) {
             HealthSettingsSheet(model: model) { showsSettings = false }
         }
+        .sheet(item: $viewing) { workout in
+            WorkoutSummaryView(model: model, workout: workout, isNew: false) { viewing = nil }
+        }
+        #if os(iOS)
+        .fullScreenCover(isPresented: $showsWorkout) {
+            ActiveWorkoutView(model: model) { showsWorkout = false }
+        }
+        #else
+        .sheet(isPresented: $showsWorkout) {
+            ActiveWorkoutView(model: model) { showsWorkout = false }
+        }
+        #endif
         .alert(model.notice ?? "", isPresented: Binding(get: { model.notice != nil }, set: { if !$0 { model.notice = nil } })) {
             Button("OK") { model.notice = nil }
         }
     }
 
     private var header: some View {
-        ModuleHeader("Health", onBack: onClose) {
+        ModuleHeader(model.tab == .today ? "Health" : model.tab.name, onBack: onClose) {
             if model.phase == .ready {
                 HeaderMenu("More", systemImage: "ellipsis") {
                     if model.isAvailable {
@@ -69,13 +84,28 @@ public struct HealthHomeView: View {
                 .padding(Space.s4)
             }
         case .ready:
-            ScrollView {
-                today
+            VStack(spacing: 0) {
+                FilterPills(HealthModel.Tab.allCases, selection: $model.tab) { $0.name }
+                    .padding(.horizontal, Space.s2)
+                ScrollView {
+                    Group {
+                        switch model.tab {
+                        case .today: today
+                        case .food: FoodDiaryView(model: model)
+                        case .training: TrainingView(model: model, showsWorkout: $showsWorkout)
+                        case .progress: HealthProgressView(model: model)
+                        }
+                    }
                     .padding(.horizontal, Space.s4)
-                    .padding(.top, Space.s4)
+                    .padding(.top, Space.s3)
                     .padding(.bottom, Space.s6)
+                }
+                .refreshable {
+                    try? await model.reloadStored()
+                    await model.refresh()
+                }
+                .scrollDismissesKeyboard(.interactively)
             }
-            .refreshable { await model.refresh() }
         }
     }
 
@@ -93,6 +123,12 @@ public struct HealthHomeView: View {
                 }
                 .buttonStyle(SoftPress())
             }
+            if let workout = model.activeWorkout {
+                Button { showsWorkout = true } label: {
+                    workoutCard(title: "Workout in progress", detail: "\(workout.title) · started \(HealthClock.time(workout.startedAt))", records: 0)
+                }
+                .buttonStyle(SoftPress())
+            }
             if model.connected {
                 readings
                 if model.reading == .failed {
@@ -105,7 +141,38 @@ public struct HealthHomeView: View {
                     .foregroundStyle(theme.textSecondary.color)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            lastWorkout
         }
+    }
+
+    @ViewBuilder
+    private var lastWorkout: some View {
+        if let workout = model.lastWorkout, model.activeWorkout == nil {
+            Button { viewing = workout } label: {
+                workoutCard(
+                    title: workout.title,
+                    detail: "\(workout.startedAt.formatted(.relative(presentation: .named)).capitalizedFirst) · \(HealthClock.minutes(workout.seconds)) · \(model.units.weight(workout.volume)) lifted",
+                    records: model.records(in: workout).count
+                )
+            }
+            .buttonStyle(SoftPress())
+        }
+    }
+
+    private func workoutCard(title: String, detail: String, records: Int) -> some View {
+        let theme = Theme.current
+        return HStack(spacing: Space.s3) {
+            Image(systemName: "dumbbell")
+                .font(Typeface.headline)
+                .foregroundStyle(theme.textSecondary.color)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(Typeface.headline).foregroundStyle(theme.textPrimary.color)
+                Text(detail).font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
+            }
+            Spacer()
+            if records > 0 { GlassChip("\(records) PR\(records == 1 ? "" : "s")") }
+        }
+        .itemCard()
     }
 
     private var connectCard: some View {

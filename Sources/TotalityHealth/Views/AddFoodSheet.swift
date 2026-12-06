@@ -1,0 +1,438 @@
+import SwiftUI
+import TotalityCore
+import TotalityUI
+
+/// Adding food (mockup screen 4b): search with a barcode button, results, recent and saved foods, then a
+/// serving picker with live numbers.
+struct AddFoodSheet: View {
+    @Bindable var model: HealthModel
+    let meal: Meal
+    let date: Date
+    let onDone: () -> Void
+
+    @State private var query = ""
+    @State private var results: [FoodItem] = []
+    @State private var searching = false
+    @State private var problem: String?
+    @State private var path: [FoodItem] = []
+    @State private var scanning = false
+    @State private var making = false
+
+    var body: some View {
+        NavigationStack(path: $path) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: Space.s4) {
+                    HStack(spacing: Space.s2) {
+                        SearchBox("Search foods", text: $query)
+                            .onSubmit { Task { await search() } }
+                        #if os(iOS)
+                        if BarcodeScanner.isAvailable {
+                            HeaderButton("Scan a barcode", systemImage: "barcode.viewfinder") { scanning = true }
+                        }
+                        #endif
+                    }
+                    if searching {
+                        LoadingCard("Food", status: "Searching")
+                    } else if let problem {
+                        ProblemCard("Search didn't work", systemImage: "wifi.slash", detail: problem)
+                    }
+                    if !results.isEmpty {
+                        HealthSectionLabel("Results")
+                        list(results)
+                    } else if !query.isEmpty, !searching, problem == nil, didSearch {
+                        HealthNote("Nothing found for “\(query)”. Try fewer words, or make it yourself.")
+                    }
+                    if query.isEmpty || results.isEmpty {
+                        if !model.recentFoods.isEmpty {
+                            HealthSectionLabel("Recent")
+                            list(model.recentFoods)
+                        }
+                        if !model.savedFoods.isEmpty {
+                            HealthSectionLabel("Your foods")
+                            list(model.savedFoods)
+                        }
+                    }
+                    HeaderPill("Make your own food", systemImage: "plus") { making = true }
+                    HealthNote("Search sends only the words you type, through Totality's server. Foods come from USDA FoodData Central (public domain) and Open Food Facts (open data).")
+                }
+                .padding(Space.s4)
+            }
+            .background(Backdrop())
+            .navigationTitle("Add to \(meal.name)")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel", action: onDone) }
+            }
+            .navigationDestination(for: FoodItem.self) { food in
+                ServingPicker(model: model, food: food, meal: meal, existing: nil, date: date, onDone: onDone)
+            }
+            .task(id: query) {
+                // Searches once typing pauses.
+                guard query.trimmingCharacters(in: .whitespaces).count >= 2 else {
+                    results = []
+                    problem = nil
+                    return
+                }
+                try? await Task.sleep(for: .milliseconds(450))
+                guard !Task.isCancelled else { return }
+                await search()
+            }
+            #if os(iOS)
+            .fullScreenCover(isPresented: $scanning) {
+                BarcodeScanner { code in
+                    scanning = false
+                    Task { await lookUp(code) }
+                } onCancel: { scanning = false }
+            }
+            #endif
+            .sheet(isPresented: $making) {
+                CustomFoodSheet(model: model) { food in
+                    making = false
+                    if let food { path.append(food) }
+                }
+            }
+        }
+    }
+
+    @State private var didSearch = false
+
+    private func list(_ foods: [FoodItem]) -> some View {
+        GlassGroup {
+            ForEach(Array(foods.enumerated()), id: \.element.id) { index, food in
+                if index > 0 { Divider().overlay(Theme.current.highlight.color) }
+                NavigationLink(value: food) { FoodRow(food: food, units: model.units) }
+                    .buttonStyle(SoftPress())
+            }
+        }
+    }
+
+    private func search() async {
+        let words = query
+        searching = true
+        problem = nil
+        defer { searching = false }
+        do {
+            let found = try await model.searchFoods(words)
+            guard words == query else { return }
+            results = found
+            didSearch = true
+        } catch is CancellationError {
+        } catch let error as FoodLookupError {
+            problem = Self.words(for: error)
+        } catch {
+            problem = Self.words(for: .unavailable)
+        }
+    }
+
+    private func lookUp(_ code: String) async {
+        searching = true
+        problem = nil
+        defer { searching = false }
+        do {
+            if let food = try await model.lookUpBarcode(code) {
+                path.append(food)
+            } else {
+                problem = "No food database knows that barcode yet. You can make it yourself."
+            }
+        } catch let error as FoodLookupError {
+            problem = Self.words(for: error)
+        } catch {
+            problem = Self.words(for: .unavailable)
+        }
+    }
+
+    static func words(for error: FoodLookupError) -> String {
+        switch error {
+        case .offline: "You're offline. Recent and saved foods still work."
+        case .signedOut: "Sign in to search foods. Recent and saved foods still work."
+        case .limitReached: "That's a lot of searching for now. Try again in a minute."
+        case .unavailable: "The food databases didn't answer. Try again, or make the food yourself."
+        }
+    }
+}
+
+struct FoodRow: View {
+    let food: FoodItem
+    let units: HealthUnits
+
+    var body: some View {
+        let theme = Theme.current
+        let serving = food.servings.first
+        let grams = serving?.grams ?? 100
+        let n = food.nutrients(grams: grams)
+        var detail = serving.map { "\($0.name)" } ?? "100 g"
+        if n.protein >= 1 { detail += " · \(Int(n.protein.rounded())) g protein" }
+        if let brand = food.brand, !brand.isEmpty { detail = brand + " · " + detail }
+        return HStack(alignment: .firstTextBaseline) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(food.name)
+                    .font(Typeface.body)
+                    .foregroundStyle(theme.textPrimary.color)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+                Text(detail)
+                    .font(Typeface.caption)
+                    .foregroundStyle(theme.textSecondary.color)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: Space.s2)
+            Text(units.energyValue(n.kilocalories).formatted())
+                .font(Typeface.body)
+                .monospacedDigit()
+                .foregroundStyle(theme.textPrimary.color)
+        }
+        .padding(.vertical, Space.s3)
+        .contentShape(Rectangle())
+    }
+}
+
+/// How much was eaten, in grams, ounces or one of the food's servings, with the numbers as they'll be logged.
+struct ServingPicker: View {
+    enum Unit: Hashable { case grams, ounces, serving(Int) }
+
+    @Bindable var model: HealthModel
+    let food: FoodItem
+    @State var meal: Meal
+    let existing: FoodEntry?
+    let date: Date
+    let onDone: () -> Void
+
+    @State private var unit = Unit.grams
+    @State private var amount = ""
+
+    init(model: HealthModel, food: FoodItem, meal: Meal, existing: FoodEntry?, date: Date, onDone: @escaping () -> Void) {
+        self.model = model
+        self.food = food
+        _meal = State(initialValue: meal)
+        self.existing = existing
+        self.date = date
+        self.onDone = onDone
+        if let existing, let serving = existing.serving, let index = food.servings.firstIndex(of: serving) {
+            _unit = State(initialValue: .serving(index))
+            _amount = State(initialValue: FoodText.number(existing.servingCount))
+        } else if let existing {
+            _amount = State(initialValue: FoodText.number(existing.grams))
+        } else if !food.servings.isEmpty {
+            _unit = State(initialValue: .serving(0))
+            _amount = State(initialValue: "1")
+        } else {
+            _amount = State(initialValue: "100")
+        }
+    }
+
+    private static let gramsPerOunce = 28.349523125
+
+    private var grams: Double {
+        let value = HealthNumbers.parse(amount) ?? 0
+        switch unit {
+        case .grams: return value
+        case .ounces: return value * Self.gramsPerOunce
+        case .serving(let index): return value * (food.servings.indices.contains(index) ? food.servings[index].grams : 0)
+        }
+    }
+
+    private var units: [Unit] { [.grams, .ounces] + food.servings.indices.map { Unit.serving($0) } }
+
+    private func label(_ unit: Unit) -> String {
+        switch unit {
+        case .grams: "g"
+        case .ounces: "oz"
+        case .serving(let index): food.servings[index].name
+        }
+    }
+
+    var body: some View {
+        let theme = Theme.current
+        let n = food.nutrients(grams: grams)
+        ScrollView {
+            VStack(alignment: .leading, spacing: Space.s4) {
+                VStack(alignment: .leading, spacing: Space.s1) {
+                    Text(food.name)
+                        .font(Typeface.title)
+                        .foregroundStyle(theme.textPrimary.color)
+                    if let brand = food.brand, !brand.isEmpty {
+                        Text(brand).font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
+                    }
+                }
+                FilterPills(units, selection: $unit, title: label)
+                    .padding(.horizontal, -Space.s2)
+                    .onChange(of: unit) { old, new in convert(from: old, to: new) }
+                HStack(alignment: .firstTextBaseline, spacing: Space.s2) {
+                    HealthNumberField(prompt: "0", text: $amount, width: Space.s8 + Space.s6)
+                    Text(unit == .grams ? "g" : unit == .ounces ? "oz" : "×")
+                        .font(Typeface.callout)
+                        .foregroundStyle(theme.textSecondary.color)
+                    Spacer()
+                    VStack(alignment: .trailing, spacing: 0) {
+                        Text(model.units.energyValue(n.kilocalories).formatted())
+                            .font(Typeface.number)
+                            .monospacedDigit()
+                            .foregroundStyle(theme.textPrimary.color)
+                        Text(model.units.energy.symbol)
+                            .font(Typeface.caption)
+                            .foregroundStyle(theme.textSecondary.color)
+                    }
+                }
+                HStack(spacing: Space.s3) {
+                    HealthFigure(value: "\(Int(n.protein.rounded())) g", label: "protein")
+                    HealthFigure(value: "\(Int(n.carbs.rounded())) g", label: "carbs")
+                    HealthFigure(value: "\(Int(n.fat.rounded())) g", label: "fat")
+                }
+                .itemCard()
+                HealthSectionLabel("Meal")
+                FilterPills(Meal.allCases, selection: $meal) { $0.name }
+                    .padding(.horizontal, -Space.s2)
+                HeaderPill(existing == nil ? "Add to \(meal.name)" : "Save", isProminent: true, expands: true) {
+                    Task { await save() }
+                }
+                .disabled(grams <= 0)
+                if let existing {
+                    HeaderPill("Remove", systemImage: "trash", expands: true) {
+                        Task {
+                            await model.removeFood(existing, on: date)
+                            onDone()
+                        }
+                    }
+                }
+                if food.source == .custom, existing == nil {
+                    HealthNote("Your own food. It's kept with your Health items and synced, sealed.")
+                }
+            }
+            .padding(Space.s4)
+        }
+        .background(Backdrop())
+        .navigationTitle(existing == nil ? "Amount" : "Edit")
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        #endif
+        .toolbar {
+            if existing != nil {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel", action: onDone) }
+            }
+        }
+    }
+
+    /// Keeps the same amount of food when the unit changes.
+    private func convert(from old: Unit, to new: Unit) {
+        let value = HealthNumbers.parse(amount) ?? 0
+        let before: Double
+        switch old {
+        case .grams: before = value
+        case .ounces: before = value * Self.gramsPerOunce
+        case .serving(let index): before = value * food.servings[index].grams
+        }
+        switch new {
+        case .grams: amount = FoodText.number(before.rounded())
+        case .ounces: amount = FoodText.number((before / Self.gramsPerOunce * 10).rounded() / 10)
+        case .serving(let index):
+            let each = food.servings[index].grams
+            amount = each > 0 ? FoodText.number((before / each * 4).rounded() / 4) : "1"
+        }
+    }
+
+    private func save() async {
+        guard grams > 0 else { return }
+        var serving: Serving?
+        var count = 1.0
+        if case .serving(let index) = unit {
+            serving = food.servings[index]
+            count = HealthNumbers.parse(amount) ?? 1
+        }
+        if var entry = existing {
+            entry.meal = meal
+            entry.grams = grams
+            entry.serving = serving
+            entry.servingCount = count
+            await model.updateFood(entry, on: date)
+        } else {
+            await model.addFood(food, grams: grams, serving: serving, count: count, meal: meal, on: date)
+        }
+        onDone()
+    }
+}
+
+/// A food of the person's own: a name and what one serving holds.
+struct CustomFoodSheet: View {
+    @Bindable var model: HealthModel
+    let onDone: (FoodItem?) -> Void
+
+    @State private var name = ""
+    @State private var servingName = "1 serving"
+    @State private var grams = "100"
+    @State private var energy = ""
+    @State private var protein = ""
+    @State private var carbs = ""
+    @State private var fat = ""
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: Space.s3) {
+                    TextField("", text: $name, prompt: placeholder("Name, such as Mum's lasagne"))
+                        .font(Typeface.body)
+                        .raisedField()
+                    HealthSectionLabel("One serving")
+                    TextField("", text: $servingName, prompt: placeholder("Serving, such as 1 slice"))
+                        .font(Typeface.body)
+                        .raisedField()
+                    GlassGroup {
+                        row("Weighs", unit: "g", text: $grams)
+                        Divider().overlay(Theme.current.highlight.color)
+                        row("Energy", unit: model.units.energy.symbol, text: $energy)
+                        Divider().overlay(Theme.current.highlight.color)
+                        row("Protein", unit: "g", text: $protein)
+                        Divider().overlay(Theme.current.highlight.color)
+                        row("Carbs", unit: "g", text: $carbs)
+                        Divider().overlay(Theme.current.highlight.color)
+                        row("Fat", unit: "g", text: $fat)
+                    }
+                    HeaderPill("Save food", isProminent: true, expands: true) { Task { await save() } }
+                        .disabled(made == nil)
+                    HealthNote("Kept with your Health items, sealed on this iPhone before it syncs.")
+                }
+                .padding(Space.s4)
+            }
+            .background(Backdrop())
+            .navigationTitle("Your own food")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { onDone(nil) } }
+            }
+        }
+    }
+
+    private func row(_ title: String, unit: String, text: Binding<String>) -> some View {
+        HStack {
+            Text(title).font(Typeface.callout).foregroundStyle(Theme.current.textPrimary.color)
+            Spacer()
+            HealthNumberField(prompt: "0", text: text)
+            Text(unit).font(Typeface.caption).foregroundStyle(Theme.current.textSecondary.color).frame(width: Space.s6, alignment: .leading)
+        }
+        .padding(.vertical, Space.s2)
+    }
+
+    private var made: FoodItem? {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let weight = HealthNumbers.parse(grams), weight > 0 else { return nil }
+        let each = Nutrients(
+            kilocalories: model.units.kilocalories(from: HealthNumbers.parse(energy) ?? 0),
+            protein: HealthNumbers.parse(protein) ?? 0, carbs: HealthNumbers.parse(carbs) ?? 0, fat: HealthNumbers.parse(fat) ?? 0
+        )
+        guard !each.isEmpty else { return nil }
+        let label = servingName.trimmingCharacters(in: .whitespacesAndNewlines)
+        return FoodItem.custom(
+            name: trimmed, per100g: each.scaled(by: 100 / weight),
+            servings: [Serving(name: label.isEmpty ? "1 serving" : label, grams: weight)]
+        )
+    }
+
+    private func save() async {
+        guard let food = made else { return }
+        await model.saveFood(food)
+        onDone(food)
+    }
+}

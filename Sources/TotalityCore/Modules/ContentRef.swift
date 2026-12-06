@@ -50,6 +50,10 @@ public enum ContentKind: String, Codable, Sendable, CaseIterable {
     case musicCatalog = "music_catalog"
     /// A device-only reference to a publisher URL. It never enters the content_objects enum.
     case newsArticle = "news_article"
+    /// One of Health's own things: a workout, a routine, a day's food, a saved food or exercise, or the goals
+    /// (issue 304). One kind for all of them, so the server can't tell a meal from a workout. Everything is in
+    /// the sealed metadata; Apple Health's own numbers never become a row.
+    case healthItem = "health_item"
 }
 
 public enum ModuleID: String, Codable, Sendable, CaseIterable {

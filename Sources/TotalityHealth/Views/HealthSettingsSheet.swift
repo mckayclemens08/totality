@@ -12,6 +12,7 @@ struct HealthSettingsSheet: View {
     @State private var fat = ""
     @State private var steps = ""
     @State private var showsCalculator = false
+    @State private var exportFiles: HealthExportFiles?
 
     var body: some View {
         let theme = Theme.current
@@ -66,7 +67,33 @@ struct HealthSettingsSheet: View {
                                 .font(Typeface.caption)
                                 .foregroundStyle(theme.textSecondary.color)
                                 .fixedSize(horizontal: false, vertical: true)
+                            if model.connected {
+                                Toggle("Save workouts and food to Apple Health", isOn: Binding(
+                                    get: { model.savesToHealth },
+                                    set: { on in Task { await model.setSavesToHealth(on) } }
+                                ))
+                                .font(Typeface.callout)
+                                .tint(theme.accent.color)
+                                .padding(.vertical, Space.s2)
+                            }
                         }
+                    }
+                    if model.keepsItems {
+                        VStack(alignment: .leading, spacing: Space.s2) {
+                            sectionLabel("Your data")
+                            HeaderPill("Export food diary and workouts", systemImage: "square.and.arrow.up") { exportFiles = model.exportFiles() }
+                            Text("Two CSV files, in your units. Your goals, diary, workouts, routines and own foods sync to your other devices, sealed on this iPhone first. Apple Health's numbers never leave it.")
+                                .font(Typeface.caption)
+                                .foregroundStyle(theme.textSecondary.color)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    VStack(alignment: .leading, spacing: Space.s2) {
+                        sectionLabel("Data sources")
+                        Text("Foods: USDA FoodData Central (public domain) and Open Food Facts (Open Database License, openfoodfacts.org). Exercises: free-exercise-db by yuhonas (public domain).")
+                            .font(Typeface.caption)
+                            .foregroundStyle(theme.textSecondary.color)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
                 .padding(Space.s4)
@@ -79,6 +106,11 @@ struct HealthSettingsSheet: View {
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) { Button("Done", action: onDone) }
             }
+            #if os(iOS)
+            .sheet(item: $exportFiles, onDismiss: { HealthExportFiles.clearAll() }) { files in
+                HealthShareSheet(items: files.urls)
+            }
+            #endif
             .navigationDestination(isPresented: $showsCalculator) {
                 GoalCalculatorView(model: model) { showsCalculator = false }
             }

@@ -111,6 +111,20 @@ enum HealthClock {
         return "\(minutes / 60) h \(minutes % 60) m"
     }
 
+    /// "58 m", or "1 h 12 m" past an hour.
+    static func minutes(_ seconds: TimeInterval) -> String {
+        let minutes = max(Int((seconds / 60).rounded()), 0)
+        return minutes < 60 ? "\(minutes) m" : "\(minutes / 60) h \(minutes % 60) m"
+    }
+
+    /// "24:18", for a clock that's running.
+    static func running(_ seconds: TimeInterval) -> String {
+        let total = max(Int(seconds), 0)
+        return total >= 3600
+            ? String(format: "%d:%02d:%02d", total / 3600, total / 60 % 60, total % 60)
+            : String(format: "%d:%02d", total / 60, total % 60)
+    }
+
     /// "6:40 pm"
     static func time(_ date: Date) -> String {
         let formatter = DateFormatter()

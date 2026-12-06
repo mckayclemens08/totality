@@ -63,20 +63,24 @@ public struct ShareRequest: Identifiable, Equatable, Sendable {
     /// A web link, for public items only. Nil means Copy link is off, and why is `linkReason`.
     public let link: URL?
     public let linkReason: String?
+    /// Sent as the message itself instead of a link, for something private that only the sender can open,
+    /// like a workout summary from Health (issue 304). The person sees it before pressing Send.
+    public let text: String?
 
     public var id: UUID { ref.id }
 
-    public init(ref: ContentRef, author: String, authorName: String, snippet: String, link: URL?, linkReason: String?) {
+    public init(ref: ContentRef, author: String, authorName: String, snippet: String, link: URL?, linkReason: String?, text: String? = nil) {
         self.ref = ref
         self.author = author
         self.authorName = authorName
         self.snippet = snippet
         self.link = link
         self.linkReason = linkReason
+        self.text = text
     }
 
     /// The text that goes in the message.
-    public var messageText: String { SharedContentLink.text(for: ref, author: author) }
+    public var messageText: String { text ?? SharedContentLink.text(for: ref, author: author) }
 }
 
 public enum ShareLimits {

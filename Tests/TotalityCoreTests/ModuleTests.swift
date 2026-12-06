@@ -115,7 +115,7 @@ struct ModuleTests {
         #expect(ContentKind.readerPlaces.rawValue == "reader_places")
         #expect(ContentKind.task.rawValue == "task")
         #expect(ContentKind.taskList.rawValue == "task_list")
-        #expect(ContentKind.allCases.filter { $0 != .newsArticle }.count == 27)
+        #expect(ContentKind.allCases.filter { $0 != .newsArticle }.count == 28)
         #expect(ContentKind.newsArticle.rawValue == "news_article")
         #expect(ContentKind.homeLayout.rawValue == "home_layout")
         #expect(ContentKind.weatherPlaces.rawValue == "weather_places")
