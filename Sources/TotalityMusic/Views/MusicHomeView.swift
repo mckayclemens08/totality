@@ -253,13 +253,15 @@ public struct MusicHomeView: View {
             MusicOverview(
                 model: model,
                 artwork: miniArtwork,
-                spotifyCount: spotifyPlaylists.count,
-                spotifyDetail: spotifyOverviewDetail,
+                service: serviceTile,
                 openPlayer: {
                     if model.nowPlaying?.isSpotify == true { showingSpotifyPlayer = true } else { showingNowPlaying = true }
                 },
                 openPlaylists: { model.selectTab(.playlists) },
-                openSpotify: { model.selectTab(spotifyConnected ? .playlists : .connections) }
+                openService: {
+                    let connected = connectedServices
+                    model.selectTab(connected == [.spotify] ? .playlists : .connections)
+                }
             )
         }
 
@@ -645,6 +647,32 @@ public struct MusicHomeView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(SoftPress())
+    }
+
+    /// The streaming services that are connected, in the order the tile prefers them.
+    private var connectedServices: [MusicSourceKind] {
+        [.spotify, .appleMusic, .youTubeMusic].filter { kind in
+            model.connections.contains { $0.provider == kind && $0.isConnected }
+        }
+    }
+
+    private var serviceTile: MusicServiceTile {
+        let connected = connectedServices
+        switch connected.count {
+        case 0:
+            return MusicServiceTile(title: "Services", value: "0", detail: "Connect a service")
+        case 1 where connected[0] == .spotify:
+            return MusicServiceTile(title: "Spotify", value: spotifyPlaylists.count.formatted(), detail: spotifyOverviewDetail)
+        case 1:
+            let kind = connected[0]
+            let songs = model.catalog.tracks.filter { $0.source == kind }.count
+            return MusicServiceTile(title: kind.displayName, value: songs.formatted(), detail: songs == 1 ? "song" : "songs")
+        default:
+            return MusicServiceTile(
+                title: "Services", value: connected.count.formatted(),
+                detail: connected.map(\.displayName).formatted(.list(type: .and))
+            )
+        }
     }
 
     private var spotifyOverviewDetail: String {

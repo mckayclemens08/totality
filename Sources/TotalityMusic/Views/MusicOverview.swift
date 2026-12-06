@@ -5,11 +5,11 @@ import TotalityUI
 struct MusicOverview: View {
     let model: MusicModel
     let artwork: CGImage?
-    let spotifyCount: Int
-    let spotifyDetail: String
+    /// The music service tile: whichever of Spotify, Apple Music or YouTube Music is connected.
+    let service: MusicServiceTile
     let openPlayer: () -> Void
     let openPlaylists: () -> Void
-    let openSpotify: () -> Void
+    let openService: () -> Void
 
     var body: some View {
         let theme = Theme.current
@@ -31,8 +31,8 @@ struct MusicOverview: View {
                     )
                 }
                 .buttonStyle(SoftPress())
-                Button(action: openSpotify) {
-                    StatTile("Spotify", value: spotifyCount.formatted(), detail: spotifyDetail)
+                Button(action: openService) {
+                    StatTile(service.title, value: service.value, detail: service.detail)
                 }
                 .buttonStyle(SoftPress())
             }
@@ -232,4 +232,12 @@ private func tileLabel(_ label: String, _ theme: Theme) -> some View {
         .font(Typeface.tileLabel)
         .tracking(Typeface.tileLabelTracking)
         .foregroundStyle(theme.textSecondary.color)
+}
+
+/// What the service tile beside Playlists shows. It follows the connected service, so someone on Apple
+/// Music or YouTube Music sees theirs rather than Spotify (owner, 2026-12-05).
+struct MusicServiceTile: Equatable {
+    let title: String
+    let value: String
+    let detail: String
 }

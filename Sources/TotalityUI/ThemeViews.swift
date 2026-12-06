@@ -37,10 +37,6 @@ public struct ThemePickerView: View {
         let theme = Theme.current
         ScrollView {
             VStack(alignment: .leading, spacing: Space.s3) {
-                Text("Light, dark, or following your iPhone. Text stays easy to read in both.")
-                    .font(Typeface.caption)
-                    .foregroundStyle(theme.textSecondary.color)
-                    .padding(.bottom, Space.s1)
                 ForEach(ThemeChoice.allCases) { choice in
                     if choice != ThemeChoice.allCases.first {
                         Rectangle()

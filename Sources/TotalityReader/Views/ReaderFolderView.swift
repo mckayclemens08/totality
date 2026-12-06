@@ -523,7 +523,10 @@ struct ReaderFolderView: View {
             }
             // The canvas's front of the Reader: two counts, then what was worked on last (2026-12-02).
             if isTop, !model.items.isEmpty {
-                ReaderRecent(items: model.items, onOpen: { path.append(.item($0)) }, onSeeMore: { path.append(.library($0)) })
+                ReaderRecent(
+                    items: model.items, onOpen: { path.append(.item($0)) }, onSeeMore: { path.append(.library($0)) },
+                    actions: { AnyView(actions(for: $0)) }
+                )
                     .listRowInsets(EdgeInsets(top: Space.s2, leading: Space.s4, bottom: Space.s2, trailing: Space.s4))
                     .listRowBackground(Color.clear)
                     .listRowSeparator(.hidden)
@@ -717,6 +720,12 @@ struct ReaderFolderView: View {
     }
 
     @ViewBuilder private func actions(for entry: ReaderItem) -> some View {
+        if entry.kind == .note, let article = entry.article {
+            Button(article.publicationID == nil ? "Publish…" : "Publishing…", systemImage: "newspaper") {
+                model.requestedArticleEditor = entry.id
+                model.requestedItem = entry.id
+            }
+        }
         Button("Rename", systemImage: "pencil") {
             name = entry.title
             renaming = entry
@@ -995,8 +1004,9 @@ private struct ShelfCover: View {
     }
 }
 
-/// What was worked on last, under two headers: Notes and Books (owner, 2026-12-03). Each shows its four
-/// newest, with See more opening the whole list.
+/// What was worked on last, under three headers: Notes, Books and Articles (owner, 2026-12-03 and
+/// 2026-12-05). Each shows its four newest, with See more opening the whole list, and each row has a
+/// ••• menu beside its date so it can be shared or deleted from here.
 private struct ReaderRecent: View {
     /// As many as the canvas shows.
     private static let count = 4
@@ -1004,28 +1014,31 @@ private struct ReaderRecent: View {
     let items: [ReaderItem]
     let onOpen: (ReaderItem) -> Void
     let onSeeMore: (ReaderFilter) -> Void
+    let actions: (ReaderItem) -> AnyView
 
     @State private var showing = ReaderFilter.docs
 
     var body: some View {
         let theme = Theme.current
-        let recent = items.filter { showing == .books ? $0.isBook : $0.kind == .note }
+        let recent = items.filter { Self.matches($0, showing) }
             .sorted { $0.updatedAt > $1.updatedAt }.prefix(Self.count)
         VStack(alignment: .leading, spacing: Space.s2) {
             HStack(spacing: Space.s4) {
                 header("Notes", .docs)
                 header("Books", .books)
+                header("Articles", .articles)
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, Space.s2)
             GlassGroup {
                 if recent.isEmpty {
-                    Text(showing == .books ? "No books yet." : "No notes yet.")
+                    Text(Self.emptyText(showing))
                         .font(Typeface.callout)
                         .foregroundStyle(theme.textSecondary.color)
                         .padding(.vertical, Space.s3)
                 }
                 ForEach(Array(recent)) { item in
+                    HStack(spacing: Space.s2) {
                     Button { onOpen(item) } label: {
                         HStack(spacing: Space.s3) {
                             VStack(alignment: .leading, spacing: Space.s1 / 2) {
@@ -1033,7 +1046,7 @@ private struct ReaderRecent: View {
                                     .font(Typeface.tileRow.weight(.medium))
                                     .foregroundStyle(theme.textPrimary.color)
                                     .lineLimit(1)
-                                Text(item.typeName)
+                                Text(Self.detail(item, showing))
                                     .font(Typeface.caption)
                                     .foregroundStyle(theme.textSecondary.color)
                                     .lineLimit(1)
@@ -1047,6 +1060,17 @@ private struct ReaderRecent: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    Menu { actions(item) } label: {
+                        Image(systemName: "ellipsis")
+                            .font(Typeface.caption.weight(.semibold))
+                            .foregroundStyle(theme.textPrimary.color)
+                            .frame(width: 30, height: 30)
+                            .background(theme.textPrimary.color.opacity(0.07), in: Circle())
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("More for \(item.displayTitle)")
+                    }
                 }
                 HStack {
                     Spacer(minLength: 0)
@@ -1059,11 +1083,41 @@ private struct ReaderRecent: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(SoftPress())
-                    .accessibilityHint(showing == .books ? "Opens all your books" : "Opens all your notes")
+                    .accessibilityHint("Opens all your \(Self.noun(showing))")
                 }
                 .padding(.bottom, Space.s2)
             }
         }
+    }
+
+    private static func matches(_ item: ReaderItem, _ filter: ReaderFilter) -> Bool {
+        switch filter {
+        case .books: item.isBook
+        case .articles: item.isArticle || (item.kind == .note && item.article != nil)
+        default: item.kind == .note && item.article == nil
+        }
+    }
+
+    private static func noun(_ filter: ReaderFilter) -> String {
+        switch filter {
+        case .books: "books"
+        case .articles: "articles"
+        default: "notes"
+        }
+    }
+
+    private static func emptyText(_ filter: ReaderFilter) -> String {
+        switch filter {
+        case .articles: "No articles yet. Start one with the + button."
+        default: "No \(noun(filter)) yet."
+        }
+    }
+
+    /// Articles say whether they're a draft or published, and to whom.
+    private static func detail(_ item: ReaderItem, _ filter: ReaderFilter) -> String {
+        guard filter == .articles else { return item.typeName }
+        guard let article = item.article, article.publicationID != nil else { return "Draft" }
+        return "Published · \(article.audience?.name ?? ArticleAudience.everyone.name)"
     }
 
     private func header(_ title: String, _ filter: ReaderFilter) -> some View {

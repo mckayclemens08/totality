@@ -403,6 +403,13 @@ private struct SyncScreen: View {
                 : "Set up your recovery key to sync your notes, files, and events. Signing out leaves them on this device, and event reminders keep showing.")
             if let sync = model.sync, let summary = sync.summary {
                 AccountDetail(text: summary)
+                ForEach(Array(sync.failureDetails.enumerated()), id: \.offset) { _, line in
+                    Text(line)
+                        .font(Typeface.caption)
+                        .foregroundStyle(Theme.current.textSecondary.color)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                }
                 AccountButton(title: "Sync now", isWorking: sync.status == .syncing) { Task { await sync.syncNow() } }
                 if sync.heldRemovals > 0 {
                     Button("Remove those \(sync.heldRemovals) items here too") { Task { await sync.applyHeldRemovals() } }

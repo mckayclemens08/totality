@@ -263,7 +263,9 @@ import TotalityCore
 @Suite struct SyncRemoteFormatTests {
     @Test("Bookmarks, events, mail marks and the Drive record sync with no body, and everything else needs one")
     func metaOnlyKinds() {
-        #expect(SupabaseSyncRemote.metaOnly == [.event, .bookmark, .mailMarks, .mailSettings, .mailKeys, .mailOutside, .readerDrive, .readerPlaces, .task, .taskList, .homeLayout, .weatherPlaces, .clockItems, .contact])
+        #expect(SupabaseSyncRemote.metaOnly == [.event, .bookmark, .mailMarks, .mailSettings, .mailKeys, .mailOutside, .readerDrive, .readerPlaces, .task, .taskList, .homeLayout, .weatherPlaces, .clockItems, .contact, .musicCatalog])
+        // The music library is one sealed record with no body (owner, 2026-12-05: it failed every sync for a week).
+        #expect(SupabaseSyncRemote.metaOnly.contains(.musicCatalog))
         #expect(!SupabaseSyncRemote.metaOnly.contains(.note))
     }
 
