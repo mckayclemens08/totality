@@ -29,6 +29,7 @@ public final class AIModel {
     @ObservationIgnored private var downloadID: UUID?
     @ObservationIgnored private var turnID: UUID?
     @ObservationIgnored private var approving: Set<UUID> = []
+    @ObservationIgnored private var closed = false
 
     public init(
         vault: AIVault,
@@ -75,9 +76,13 @@ public final class AIModel {
     // MARK: Lifecycle
 
     public func load() async {
-        guard phase == .idle || phase == .loading else { return }
+        guard !closed, phase == .idle || phase == .loading else { return }
         phase = .loading
-        if let savedGrants = await vault.grants() {
+        let savedGrants = await vault.grants()
+        let savedActivity = await vault.activity()
+        let savedMessages = await vault.messages()
+        guard !closed else { return }
+        if let savedGrants {
             var merged = AIAccessGrant.emptyGrants
             for item in savedGrants {
                 merged[item.module] = AIAccessGrant(
@@ -93,14 +98,15 @@ public final class AIModel {
         } else {
             grants = AIAccessGrant.emptyGrants
         }
-        activity = (await vault.activity() ?? []).sorted { $0.date > $1.date }
-        messages = await vault.messages() ?? []
+        activity = (savedActivity ?? []).sorted { $0.date > $1.date }
+        messages = savedMessages ?? []
         localModelStatus = modelStore.status()
         phase = .ready
-        if await modelStore.hasActiveDownload() { startDownload() }
+        if await modelStore.hasActiveDownload(), !closed { startDownload() }
     }
 
     public func close() async {
+        closed = true
         stopThinking()
         cancelModelDownload()
         if let localEngine = engine as? LocalOpenModelEngine {
@@ -112,7 +118,7 @@ public final class AIModel {
     // MARK: Grants
 
     public func setGrant(_ module: ModuleID, scope: AIScope, to enabled: Bool) async {
-        guard var current = grants[module] else { return }
+        guard !closed, var current = grants[module] else { return }
         let now = clock()
         switch scope {
         case .read:
@@ -223,8 +229,9 @@ public final class AIModel {
 
     private func ask(_ rawQuestion: String, about: AIContextItem?, summaryOnly: Bool, conversationID: UUID?) async {
         let question = rawQuestion.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !question.isEmpty else { return }
+        guard !closed, !Task.isCancelled, !question.isEmpty else { return }
         if phase == .idle { await load() }
+        guard !closed, !Task.isCancelled else { return }
         stopThinking()
         let id = UUID()
         turnID = id
@@ -266,40 +273,52 @@ public final class AIModel {
         let readSet = scope.map { granted.intersection($0) } ?? granted
         let proposeSet = summaryOnly ? [] : grantedProposeModules
         var context: [ModuleID: [AIContextItem]] = [:]
-        var focused = about
+        let unavailable = "This item is no longer available to Ask Totality."
+        var selectionNotice: String?
+        var resolvedSelection: AIContextItem?
         if let selectedItem, selectedItem.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-           let bridge, readSet.contains(selectedItem.module) {
-            if let fetched = try? await bridge.fetchItem(for: selectedItem.module, id: selectedItem.id),
-               fetched.id == selectedItem.id, fetched.module == selectedItem.module {
-                focused = fetched
+           readSet.contains(selectedItem.module) {
+            do {
+                if let fetched = try await bridge?.fetchItem(for: selectedItem.module, id: selectedItem.id),
+                   fetched.id == selectedItem.id, fetched.module == selectedItem.module {
+                    resolvedSelection = fetched
+                } else {
+                    selectionNotice = unavailable
+                }
+            } catch AISourceBridgeError.notSupported {
+                selectionNotice = AISourceBridgeError.notSupported.errorDescription
+            } catch AISourceBridgeError.unreadable {
+                selectionNotice = AISourceBridgeError.unreadable.errorDescription
+            } catch AISourceBridgeError.unavailable(let message) {
+                selectionNotice = message
+            } catch {
+                selectionNotice = unavailable
             }
         }
         guard !Task.isCancelled, turnID == id else { return }
 
-        if let bridge, selectedItem == nil {
+        var engineReadSet: Set<ModuleID> = selectedItem == nil ? readSet : []
+        if let resolvedSelection {
+            let module = resolvedSelection.module
+            guard grantedReadModules.contains(module) else { return }
+            engineReadSet = [module]
+            await recordRead(for: module, items: [resolvedSelection], at: now)
+        } else if let bridge, selectedItem == nil {
             for module in AIAccessGrant.defaultOrder.map(\.module) where readSet.contains(module) {
                 guard !Task.isCancelled else { return }
                 if let items = try? await bridge.fetchItems(for: module, limit: 25), !items.isEmpty {
                     context[module] = items
-                    grants[module]?.lastUsed = now
-                    let name = grants[module]?.name ?? module.rawValue.capitalized
-                    let previewTitles = items.prefix(2).map(\.title).joined(separator: ", ")
-                    await appendActivity(AIActivityEntry(
-                        date: now,
-                        moduleName: name,
-                        module: module,
-                        kind: .read,
-                        what: items.count == 1 ? previewTitles : "\(items.count) items (\(previewTitles))",
-                        outcome: .info
-                    ))
+                    await recordRead(for: module, items: items, at: now)
                 }
             }
         }
         try? await vault.saveGrants(orderedGrants)
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, turnID == id else { return }
+        if let resolvedSelection, !grantedReadModules.contains(resolvedSelection.module) { return }
 
         do {
             let reply: AIEngineReply
+            let focused = resolvedSelection ?? about
             let selectedTextMissing = selectedItem != nil
                 && (focused?.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
             let summaryContextMissing = summaryOnly && context.isEmpty && selectedItem == nil
@@ -310,20 +329,21 @@ public final class AIModel {
                     missingPermission: module
                 )
             } else if selectedTextMissing {
-                reply = AIEngineReply(answer: "There’s no readable text available for this item.")
+                reply = AIEngineReply(answer: selectionNotice ?? "There’s no readable text available for this item.")
             } else if summaryContextMissing {
                 reply = AIEngineReply(answer: "There’s no readable content available to summarize here.")
             } else {
                 reply = try await engine.answer(
                     question: question,
                     about: focused,
-                    grantedRead: selectedItem == nil ? readSet : [],
+                    grantedRead: engineReadSet,
                     grantedPropose: selectedItem == nil ? proposeSet : [],
                     context: context,
                     now: now
                 )
             }
             guard !Task.isCancelled, turnID == id else { return }
+            if let resolvedSelection, !grantedReadModules.contains(resolvedSelection.module) { return }
             missingGrant = reply.missingPermission
             let allowedProposal = reply.proposal.flatMap { proposeSet.contains($0.module) ? $0 : nil }
             if let proposal = allowedProposal {
@@ -356,7 +376,7 @@ public final class AIModel {
     }
 
     public func approve(messageID: UUID, editedBody: String? = nil) async {
-        guard let index = messages.firstIndex(where: { $0.id == messageID }),
+        guard !closed, let index = messages.firstIndex(where: { $0.id == messageID }),
               var proposal = messages[index].proposal,
               proposal.status == .pending, !approving.contains(proposal.id) else { return }
         guard grantedProposeModules.contains(proposal.module) else {
@@ -406,6 +426,20 @@ public final class AIModel {
         messages = []
         missingGrant = nil
         try? await vault.saveMessages(messages)
+    }
+
+    private func recordRead(for module: ModuleID, items: [AIContextItem], at date: Date) async {
+        grants[module]?.lastUsed = date
+        let name = grants[module]?.name ?? module.rawValue.capitalized
+        let previewTitles = items.prefix(2).map(\.title).joined(separator: ", ")
+        await appendActivity(AIActivityEntry(
+            date: date,
+            moduleName: name,
+            module: module,
+            kind: .read,
+            what: items.count == 1 ? previewTitles : "\(items.count) items (\(previewTitles))",
+            outcome: .info
+        ))
     }
 
     private func appendActivity(_ entry: AIActivityEntry) async {

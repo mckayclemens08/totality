@@ -8,6 +8,7 @@ public struct AIHomeView: View {
     private let initialAbout: AIContextItem?
     private let onClose: (() -> Void)?
     private let autoSummarize: Bool
+    private let canUse: @MainActor () -> Bool
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     @State private var didSummarize = false
@@ -22,11 +23,13 @@ public struct AIHomeView: View {
     @State private var atBottom = true
     @State private var startedAtBottom = false
 
-    public init(model: AIModel, about: AIContextItem? = nil, autoSummarize: Bool = false, onClose: (() -> Void)? = nil) {
+    public init(model: AIModel, about: AIContextItem? = nil, autoSummarize: Bool = false,
+                canUse: @escaping @MainActor () -> Bool = { true }, onClose: (() -> Void)? = nil) {
         self.model = model
         self.initialAbout = about
         self.onClose = onClose
         self.autoSummarize = autoSummarize
+        self.canUse = canUse
     }
 
     private var scopedConversation: UUID? { initialAbout != nil || autoSummarize ? conversation : nil }
@@ -146,8 +149,9 @@ public struct AIHomeView: View {
         }
         .edgeSwipeBack(onClose)
         .task {
+            guard canUse() else { return }
             await model.load()
-            guard autoSummarize, !didSummarize else { return }
+            guard canUse(), !Task.isCancelled, autoSummarize, !didSummarize else { return }
             didSummarize = true
             await model.summarize(initialAbout, conversationID: scopedConversation)
         }
@@ -219,7 +223,10 @@ public struct AIHomeView: View {
             HStack(spacing: Space.s2) {
                 ForEach(Self.quickPrompts(for: item.module), id: \.self) { text in
                     HeaderPill(text, systemImage: "sparkles") {
-                        Task { await model.ask(text, about: item, conversationID: scopedConversation) }
+                        Task {
+                            guard canUse() else { return }
+                            await model.ask(text, about: item, conversationID: scopedConversation)
+                        }
                     }
                 }
             }
@@ -406,7 +413,10 @@ public struct AIHomeView: View {
                     HeaderPill(proposal.kind.requiresExplicitSendWarning ? "Approve and send" : "Approve", isProminent: true, expands: true) {
                         let overrideBody = isEditing ? editedBody : nil
                         editingProposalID = nil
-                        Task { await model.approve(messageID: messageID, editedBody: overrideBody) }
+                        Task {
+                            guard canUse() else { return }
+                            await model.approve(messageID: messageID, editedBody: overrideBody)
+                        }
                     }
                     HeaderPill("Decline", expands: true) {
                         editingProposalID = nil
@@ -460,8 +470,9 @@ public struct AIHomeView: View {
                 grantingRead = true
                 Task {
                     defer { grantingRead = false }
+                    guard canUse() else { return }
                     await model.setGrant(module, scope: .read, to: true)
-                    if retrySummary, model.grantedReadModules.contains(module), model.phase != .thinking,
+                    if canUse(), retrySummary, model.grantedReadModules.contains(module), model.phase != .thinking,
                        visibleMessages.filter({ $0.role == .user }).count == 1 {
                         await model.summarize(initialAbout, conversationID: scopedConversation)
                     }
@@ -565,7 +576,10 @@ public struct AIHomeView: View {
         let text = prompt
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         prompt = ""
-        Task { await model.ask(text, about: initialAbout, conversationID: scopedConversation) }
+        Task {
+            guard canUse() else { return }
+            await model.ask(text, about: initialAbout, conversationID: scopedConversation)
+        }
     }
 }
 

@@ -21,6 +21,7 @@ public final class MessagesModel {
     public private(set) var chats: [ChatSummary] = []
     public private(set) var requests: [ChatSummary] = []
     public private(set) var connection: Connection = .connecting
+    public private(set) var sharedContentRevision = UUID()
     /// People you've blocked, loaded when the list is opened.
     public private(set) var blockedPeople: [String] = []
     /// The last thing that went wrong with an action, shown until the next one.
@@ -103,6 +104,8 @@ public final class MessagesModel {
     /// The live connection, for the app's own adapters such as shared task lists. Nil until connected.
     public var connectedService: (any MessagesService)? { phase == .ready ? service : nil }
 
+    func currentAccountForShare() async -> String? { await account() }
+
     /// Connects for the signed-in account, or reconnects when the account has changed.
     public func connect() async {
         if let unavailableReason {
@@ -152,6 +155,12 @@ public final class MessagesModel {
                 Task { @MainActor in
                     guard let self, mine == self.generation else { return }
                     self.connection = state
+                }
+            }
+            service.observeSharedRoomMembership { [weak self] in
+                Task { @MainActor in
+                    guard let self, mine == self.generation else { return }
+                    self.sharedContentRevision = UUID()
                 }
             }
             try await service.observeChats { [weak self] all in
@@ -229,8 +238,10 @@ public final class MessagesModel {
         acceptedBy = []
         autoJoined = []
         connection = .connecting
+        sharedContentRevision = UUID()
         people.close()
         closeHome()
+        selectedAskChat = nil
         if let service {
             self.service = nil
             await service.stop()
@@ -457,10 +468,48 @@ public final class MessagesModel {
         return small
     }
 
+    @ObservationIgnored private weak var selectedAskChat: ChatModel?
+
+    func selectForAsk(in chat: ChatModel) -> Bool {
+        guard chat.connectionGeneration == generation, service != nil else { return false }
+        selectedAskChat = chat
+        return true
+    }
+
+    /// Only the open chat's locally visible timeline can supply a selected message.
+    public func chatForAsk(_ selection: String) -> ChatModel? {
+        guard let chat = selectedAskChat, chat.connectionGeneration == generation,
+              selection.hasPrefix(chat.chatID + ":") else { return nil }
+        return chat
+    }
+
     public func open(_ chat: String) async throws -> ChatModel {
         guard let service else { throw MessagesError.notSignedIn }
-        let model = ChatModel(channel: try await service.openChat(chat), ownUserID: service.userID)
-        model.sharedContent = sharedContent
+        let generation = self.generation
+        let channel = try await service.openChat(chat)
+        guard self.generation == generation else {
+            channel.close()
+            throw MessagesError.notSignedIn
+        }
+        let model = ChatModel(channel: channel, ownUserID: service.userID)
+        model.connectionGeneration = generation
+        if let hooks = sharedContent {
+            model.sharedContent = SharedContentHooks(
+                resolve: { [weak self] ref, author in
+                    guard self?.generation == generation else { return .unavailable(author: author) }
+                    return await hooks.resolve(ref, author)
+                },
+                revision: hooks.revision,
+                open: { [weak self] ref, author in
+                    guard self?.generation == generation else { return .unavailable(author: author) }
+                    return await hooks.open(ref, author)
+                },
+                openAuthor: { [weak self] author in
+                    guard self?.generation == generation else { return }
+                    hooks.openAuthor(author)
+                }
+            )
+        }
         return model
     }
 
@@ -611,11 +660,22 @@ public final class ChatModel {
             return copy
         }
     }
+    func askID(for message: ChatMessage) -> String { chatID + ":" + message.id }
+
+    public func messageForAsk(_ selection: String) -> ChatMessage? {
+        let prefix = chatID + ":"
+        guard selection.hasPrefix(prefix) else { return nil }
+        let eventID = selection.dropFirst(prefix.count)
+        return DisappearingRule.visible(all, state: disappearingState, now: Date(), viewedUpTo: viewedUpTo)
+            .first { $0.id == eventID && $0.kind != .deleted && !$0.viewOnce && !$0.onceGone }
+    }
+
     private var all: [ChatMessage] = []
     /// Open-once open/replay counts recorded locally on this device before sync echoes back.
     private var openedCountsHere: [String: Int] = [:]
     /// Optimistic Save-in-chat / Unsave overrides before sync echoes back.
     private var savedHere: [String: String?] = [:]
+    var connectionGeneration: Int?
     public let ownUserID: String?
     public private(set) var disappearingState = DisappearingState.off
     public var disappearing: Disappearing { disappearingState.setting }

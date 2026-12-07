@@ -102,6 +102,15 @@ public final class MailModel {
         outside = (store as? any OutsideAccountStore).map { OutsideAccountsModel(store: $0) }
     }
 
+    public static let askMessagePrefix = "message:"
+
+    /// A message selection names one local message, independent of its thread and the inbox filter.
+    public func messageForAsk(_ selection: String) -> MailMessage? {
+        guard selection.hasPrefix(Self.askMessagePrefix),
+              let id = UUID(uuidString: String(selection.dropFirst(Self.askMessagePrefix.count))) else { return nil }
+        return mailbox.messages.first { $0.id == id }
+    }
+
     /// Whose mail the list shows. Only the folders split by account; other places show everyone's.
     public var accountFilter = MailAccountFilter.all
 

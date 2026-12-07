@@ -73,7 +73,6 @@ struct MailActionButtons: View {
                 module: .mail,
                 title: conversation.subject,
                 detail: from.displayName,
-                body: conversation.latest.preview,
                 date: conversation.latest.date,
                 metadata: ["sender": from.address]
             ))

@@ -549,6 +549,41 @@ private func recordedHike(points: Int = 100, step: Double = 10, rise: Double = 0
         #expect(model.notice == "Saved My name")
     }
 
+    @Test func anExternalFileCanOnlyBeTakenByTheSessionThatSelectedIt() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("Wasatch.gpx")
+        let revision = UUID()
+        let maya = ContentSession(owner: "maya", revision: revision)
+        #expect(PendingGPXImport(file: file, session: nil) == nil)
+        let pending = try #require(PendingGPXImport(file: file, session: maya))
+        #expect(pending.file(for: maya) == file)
+        #expect(pending.file(for: nil) == nil)
+        #expect(pending.file(for: ContentSession(owner: "jonah", revision: revision)) == nil)
+        #expect(pending.file(for: ContentSession(owner: "maya", revision: UUID())) == nil)
+    }
+
+    @Test func closingHikingDropsItsPendingFileAndInvalidatesAnExistingPreview() async throws {
+        let (model, log) = try makeModel()
+        let (nextAccount, nextLog) = try makeModel()
+        await model.load()
+        let preview = try GPXImport.trail(from: data(garminGPX), fallbackName: "Wasatch", now: Date())
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("Wasatch.gpx")
+        model.pendingImport = url
+        model.cancelImports()
+        #expect(model.pendingImport == nil)
+        #expect(nextAccount.pendingImport == nil)
+        await #expect(throws: CancellationError.self) { try await model.prepareImport(from: url) }
+        #expect(!(await model.saveImported(preview, name: "Wasatch", groupID: nil)))
+        #expect(await log.savedTrails().isEmpty)
+        #expect(await nextLog.savedTrails().isEmpty)
+    }
+
+    @Test func missingGPXFileDoesNotCreateATrail() async throws {
+        let (model, log) = try makeModel()
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".gpx")
+        await #expect(throws: (any Error).self) { try await model.prepareImport(from: url) }
+        #expect(await log.savedTrails().isEmpty)
+    }
+
     @Test func anImportedTrailNeverLooksUpElevationOnline() async throws {
         let http = FakeHTTP()
         let log = HikeLog(store: MemoryBlobStore(), rootKey: try ContentRootKey.generate())

@@ -9,6 +9,23 @@ private func postRef(_ title: String = "Finally got up to Delicate Arch") -> Con
 }
 
 @Suite struct SharedContentTests {
+    @Test func onlyTheOriginatingScreenAndAccountCanPresentAChatShare() {
+        let revision = UUID()
+        let session = ContentSession(owner: "maya", revision: revision)
+        let request = ShareRequest(ref: postRef(), author: "maya", authorName: "Maya",
+                                   snippet: "Delicate Arch", link: nil, linkReason: nil)
+        let social = PendingChatShare(request: request, session: session, presenter: .social)
+        let home = PendingChatShare(request: request, session: session, presenter: nil)
+        #expect(social.canPresent(session: session, presenter: .social))
+        #expect(!social.canPresent(session: session, presenter: nil))
+        #expect(!home.canPresent(session: session, presenter: .social))
+        #expect(home.canPresent(session: session, presenter: nil))
+        #expect(!home.canPresent(session: nil, presenter: nil))
+        #expect(!social.canPresent(session: ContentSession(owner: "jonah", revision: revision), presenter: .social))
+        #expect(!social.canPresent(session: ContentSession(owner: "maya", revision: UUID()), presenter: .social))
+        #expect(social.id != home.id)
+    }
+
     @Test("A shared post's message carries the id and the author's handle, never its words")
     func textHoldsNoContent() {
         let text = SharedContentLink.text(for: postRef(), author: "Maya")

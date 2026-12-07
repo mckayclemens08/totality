@@ -144,6 +144,7 @@ final class FakeChannel: ChatChannel, @unchecked Sendable {
     private(set) var settings: [Disappearing] = []
     private(set) var onceEvents: [OnceEvent] = []
     var failSending = false
+    var sharedSend: (@Sendable (String) async throws -> Void)?
     var failReactions = false
     var failOnceEvents = false
     var startingSetting = DisappearingState.off
@@ -180,6 +181,10 @@ final class FakeChannel: ChatChannel, @unchecked Sendable {
             sent.append(text)
             replies.append(replyingTo)
         }
+    }
+    func sendSharedText(_ text: String) async throws {
+        try await sharedSend?(text)
+        try await send(text, replyingTo: nil)
     }
     func sendPhoto(_ photo: OutgoingPhoto, replyingTo: String?) async throws {
         if failSending { throw MessagesError.offline }

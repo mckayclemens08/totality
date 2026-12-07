@@ -8,9 +8,11 @@ import UIKit
 /// Send something from another module to chats, as on the approved share-to-chat canvas (2026-11-26): people, groups
 /// and channels you can post to in one grid, pick up to ten, add a note, send. It goes as an end-to-end encrypted
 /// message holding only the item's ID.
+@MainActor
 public struct ShareToChatSheet: View {
     let model: MessagesModel
     let request: ShareRequest
+    let canDeliver: @MainActor () -> Bool
     let onDone: () -> Void
     @State private var query = ""
     @State private var selected: [String] = []
@@ -19,16 +21,26 @@ public struct ShareToChatSheet: View {
     @State private var sending = false
     @State private var failures: [String: String] = [:]
     @State private var copied = false
+    @State private var delivery: ShareDelivery
+    @State private var sendTask: Task<Void, Never>?
+    @State private var blockedRetries: Set<String> = []
 
-    public init(model: MessagesModel, request: ShareRequest, onDone: @escaping () -> Void) {
+    public init(model: MessagesModel, request: ShareRequest, owner: String, canDeliver: @escaping @MainActor () -> Bool,
+                onDone: @escaping () -> Void) {
         self.model = model
         self.request = request
+        self.canDeliver = canDeliver
         self.onDone = onDone
+        _delivery = State(initialValue: ShareDelivery(request: request, owner: owner))
     }
 
     public var body: some View {
+        if canDeliver() { contents }
+    }
+
+    private var contents: some View {
         let theme = Theme.current
-        ScrollView {
+        return ScrollView {
             VStack(alignment: .leading, spacing: Space.s3) {
                 HStack {
                     Text("Send to").font(Typeface.title).foregroundStyle(theme.textPrimary.color)
@@ -56,7 +68,7 @@ public struct ShareToChatSheet: View {
                         .font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
                 }
                 ForEach(failures.sorted(by: { $0.key < $1.key }), id: \.key) { id, reason in
-                    Text("\(name(of: id)) didn't get it. \(reason)")
+                    Text("\(name(of: id)) · \(reason)")
                         .font(Typeface.caption).foregroundStyle(theme.danger.color)
                 }
                 Button(action: send) {
@@ -78,6 +90,7 @@ public struct ShareToChatSheet: View {
         }
         .background(Backdrop().ignoresSafeArea())
         .task { postable = await model.postableChannels() }
+        .onDisappear { sendTask?.cancel() }
     }
 
     // MARK: Parts
@@ -155,7 +168,7 @@ public struct ShareToChatSheet: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(SoftPress())
-        .disabled(sending)
+        .disabled(sending || blockedRetries.contains(chat.id))
         .accessibilityLabel(title)
         .accessibilityAddTraits(isOn ? .isSelected : [])
     }
@@ -206,16 +219,24 @@ public struct ShareToChatSheet: View {
     }
 
     private func send() {
-        guard canSend else { return }
+        guard canSend, canDeliver() else { return }
         sending = true
         let chats = selected
-        Task {
-            let result = await model.share(request, note: note, to: chats)
+        let note = note
+        sendTask = Task {
+            let result = await model.share(delivery, note: note, to: chats, canDeliver: canDeliver)
+            guard !Task.isCancelled, canDeliver() else { return }
+            sendTask = nil
             sending = false
-            failures = result.failed
-            // Chats that got it leave the picker's selection, so Try again only goes to the ones that didn't.
-            selected.removeAll { result.sent.contains($0) }
-            if result.allSent { onDone() }
+            for (id, reason) in result.failed { failures[id] = reason }
+            for id in result.sent { failures[id] = nil }
+            for (id, part) in delivery.progress {
+                if part == .complete || part == .unconfirmedItem || part == .unconfirmedNote {
+                    blockedRetries.insert(id)
+                }
+            }
+            selected.removeAll { blockedRetries.contains($0) }
+            if failures.isEmpty { onDone() }
         }
     }
 

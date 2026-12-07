@@ -26,7 +26,15 @@ import TotalityWeb
 /// Home and whichever module is open. The Reader's model stays alive here, so Listen keeps playing
 /// after the person goes back to the home screen.
 struct RootView: View {
-    @State private var open: ModuleID?
+    @State private var openModule: ModuleID?
+    private var open: ModuleID? {
+        get { openModule }
+        nonmutating set {
+            guard newValue != openModule else { return }
+            clearShareAndAsk()
+            openModule = newValue
+        }
+    }
     /// A module asked for from search, opened once the search sheet is gone.
     @State private var pendingOpen: ModuleID?
     @State private var audioFocus = AudioTransportCoordinator()
@@ -49,14 +57,19 @@ struct RootView: View {
     @State private var ai: AIModel?
     @State private var music: MusicModel?
     @State private var news: NewsModel?
+    /// A file opened during launch, before the restored session can take it.
+    @State private var launchGPXURL: URL?
     /// A .gpx file opened in Totality, waiting for Hiking to be ready to take it.
-    @State private var pendingGPX: URL?
+    @State private var pendingGPX: PendingGPXImport?
+    @State private var gpxNotice: String?
     /// Shared task lists, over Messages' Matrix connection (step 6).
     @State private var sharedLists: SharedListsModel?
     /// Social, made the first time it's opened (issue 149). It needs the sign-in, not the content key.
     @State private var social: SocialModel?
     /// A post Social asked to send to a chat, which Messages' picker takes over (share to chat, 2026-11-26).
-    @State private var shareRequest: ShareRequest?
+    @State private var shareRequest: PendingChatShare?
+    @State private var contentRevision = UUID()
+    @State private var sharedCardRefresh = UUID()
     @State private var profileEditor: ProfileEditorSheet.Mode?
     /// Quick add from the Tasks tile, over the home page.
     @State private var quickAddingTask = false
@@ -91,6 +104,8 @@ struct RootView: View {
     @State private var homeChoices = HomeChoicesModel(defaults: ContentSetup.defaults())
     /// The account whose space is open, and its own settings.
     @State private var followedAccount: String?
+    @State private var followedUsername: String?
+    @State private var closingContent = false
     @State private var accountDefaults = ContentSetup.defaults()
     /// Each module's refresher, which `AppRefresh` reaches through the registry.
     @State private var refreshers = ModuleRefreshers()
@@ -193,12 +208,26 @@ struct RootView: View {
             showingSearch = false
             quickAddingTask = false
             linkedProfile = nil
+            clearContentPresentations()
             open = nil
         }
     }
 
     /// `body` is split in two so the compiler can type-check each half in reasonable time.
     var body: some View {
+        watchedBody
+        .onChange(of: hiking != nil) { deliverGPX() }
+        .onChange(of: isSignedIn) { deliverGPX() }
+        .onChange(of: ObjectIdentifier(mail.current)) { Task { await warmMailForHome() } }
+        .onOpenURL(perform: openURL)
+        .alert("Couldn’t open this file", isPresented: gpxNoticeShown) {
+            Button("OK", role: .cancel) { gpxNotice = nil }
+        } message: {
+            Text(gpxNotice ?? "")
+        }
+    }
+
+    private var watchedBody: some View {
         launchAndSignIn
         #if os(iOS) && canImport(MatrixRustSDK) && canImport(WebRTC)
         .environment(\.startVoiceCall, voiceService == nil ? nil : dialVoiceChat)
@@ -308,16 +337,28 @@ struct RootView: View {
             Task { await NotificationHub.shared.updateBadge() }
         }
         #endif
-        .onChange(of: hiking != nil) { deliverGPX() }
-        .onChange(of: isSignedIn) { deliverGPX() }
-        .onChange(of: ObjectIdentifier(mail.current)) { Task { await warmMailForHome() } }
-        .onOpenURL(perform: openURL)
+    }
+
+    private var gpxNoticeShown: Binding<Bool> {
+        Binding(get: { gpxNotice != nil }, set: { if !$0 { gpxNotice = nil } })
     }
 
     /// A GPX file goes to Hiking; a profile link opens that profile.
     private func openURL(_ url: URL) {
-        if url.isFileURL, url.pathExtension.lowercased() == "gpx" {
-            pendingGPX = url
+        if url.isFileURL {
+            guard url.pathExtension.lowercased() == "gpx" else {
+                gpxNotice = GPXError.notGPX.detail
+                return
+            }
+            if launching {
+                launchGPXURL = url
+                return
+            }
+            guard let pending = PendingGPXImport(file: url, session: contentSession) else {
+                gpxNotice = "Open Hiking after signing in, then choose the GPX file again."
+                return
+            }
+            pendingGPX = pending
             deliverGPX()
             return
         }
@@ -391,6 +432,10 @@ struct RootView: View {
     private func endLaunch() {
         guard launching else { return }
         withMotion(Motion.smooth) { launching = false }
+        if let launchGPXURL {
+            self.launchGPXURL = nil
+            openURL(launchGPXURL)
+        }
     }
 
     /// Opens each module from its cache, then waits up to `LaunchView.limit` for network tiles.
@@ -443,7 +488,7 @@ struct RootView: View {
     @ViewBuilder
     private var screens: some View {
         #if os(iOS)
-        rootSheets(withMiniPlayer(home, inside: nil), isTop: open == nil)
+        rootSheets(withMiniPlayer(home, inside: nil), presenter: nil)
             .fullScreenCover(
                 item: Binding(get: { open.map(OpenModule.init) }, set: { open = $0?.id }),
                 onDismiss: {
@@ -453,7 +498,7 @@ struct RootView: View {
                     }
                 }
             ) { item in
-                rootSheets(withMiniPlayer(module(item.id), inside: item.id), isTop: true)
+                rootSheets(withMiniPlayer(module(item.id), inside: item.id), presenter: item.id)
                     .presentationBackground(Theme.current.bg.color)
             }
         #else
@@ -469,7 +514,7 @@ struct RootView: View {
                 .motion(Motion.smooth, value: open),
                 inside: open
             ),
-            isTop: true
+            presenter: open
         )
         #endif
     }
@@ -559,6 +604,7 @@ struct RootView: View {
             prepareContent()
             showingSearch = true
         } onAsk: {
+            guard open == nil, contentSession != nil else { return }
             if reader == nil { prepareContent() }
             askTarget = AskTotalityTarget(context: nil, summarizes: false)
         } onAccount: {
@@ -664,7 +710,7 @@ struct RootView: View {
             }
         case .ai:
             if let ai {
-                AIHomeView(model: ai) { open = nil }
+                AIHomeView(model: ai, onClose: { open = nil })
             } else {
                 contentMessage { open = nil }
             }
@@ -704,7 +750,7 @@ struct RootView: View {
                 .id(ObjectIdentifier(photos))
         case .social:
             if let social = social ?? makeSocial() {
-                SocialHomeView(model: social) { open = nil }
+                SocialHomeView(model: social, sharedRevision: { contentSession == nil ? nil : sharedAccessRevision }) { open = nil }
                     .onAppear { if self.social == nil { self.social = social } }
             } else {
                 ModuleMessage(
@@ -724,7 +770,11 @@ struct RootView: View {
 
     /// The sheets that can come up anywhere. Only the top screen presents them, since a screen under a
     /// cover can't. Search opens only from Home.
-    private func rootSheets(_ content: some View, isTop: Bool) -> some View {
+    private func rootSheets(_ content: some View, presenter: ModuleID?) -> some View {
+        let isTop = open == presenter
+        let revision = contentRevision
+        let stagedShareID = shareRequest?.id
+        let stagedAskID = askTarget?.id
         func gate(_ value: Binding<Bool>) -> Binding<Bool> {
             Binding(get: { isTop && value.wrappedValue }, set: { value.wrappedValue = $0 })
         }
@@ -762,9 +812,13 @@ struct RootView: View {
                    onDismiss: { social?.profileChanged() }) { mode in
                 if let account { ProfileEditorSheet(model: account, mode: mode) { profileEditor = nil } }
             }
-            .sheet(item: $shareRequest) { request in
-                ShareToChatSheet(model: messages, request: request) { shareRequest = nil }
-                    .presentationDetents([.large])
+            .sheet(item: shareBinding(presenter: presenter, revision: revision, stagedID: stagedShareID)) { staged in
+                ShareToChatSheet(model: messages, request: staged.request, owner: staged.session.owner, canDeliver: {
+                    shareRequest?.id == staged.id && staged.canPresent(session: contentSession, presenter: open)
+                }) {
+                    if shareRequest?.id == staged.id { shareRequest = nil }
+                }
+                .presentationDetents([.large])
             }
             .sheet(isPresented: gate($quickAddingTask)) {
                 if let tasks {
@@ -778,15 +832,21 @@ struct RootView: View {
                     contentMessage { showingSearch = false }
                 }
             }
-            .sheet(item: Binding(get: { isTop ? askTarget : nil }, set: { askTarget = $0 })) { target in
+            .sheet(item: askBinding(presenter: presenter, revision: revision, stagedID: stagedAskID)) { target in
                 if let ai {
-                    AIHomeView(model: ai, about: target.context.map(AIContextItem.init), autoSummarize: target.summarizes) { askTarget = nil }
-                        .presentationBackground { Backdrop() }
+                    AIHomeView(
+                        model: ai, about: target.context.map(AIContextItem.init), autoSummarize: target.summarizes,
+                        canUse: { askTarget?.id == target.id && open == presenter && contentRevision == revision && contentSession != nil }
+                    ) {
+                        if askTarget?.id == target.id { clearAsk() }
+                    }
+                    .presentationBackground { Backdrop() }
                 } else {
-                    contentMessage { askTarget = nil }
+                    contentMessage { if askTarget?.id == target.id { clearAsk() } }
                 }
             }
             .environment(\.askTotality, AskTotalityAction { context in
+                guard open == presenter, contentRevision == revision, contentSession != nil else { return }
                 if reader == nil { prepareContent() }
                 askTarget = AskTotalityTarget(context: context)
             })
@@ -919,14 +979,68 @@ struct RootView: View {
         }
     }
 
+    private var contentSession: ContentSession? {
+        guard case .signedIn(let username) = account?.phase, username == followedUsername,
+              !closingContent, !contentKeys.isMoving, let followedAccount,
+              followedAccount == SignedInAccount.shared.id else { return nil }
+        return ContentSession(owner: followedAccount, revision: contentRevision)
+    }
+
+    /// The share sheet's item, shown only on the screen that staged it, in the same session.
+    private func shareBinding(presenter: ModuleID?, revision: UUID, stagedID: PendingChatShare.ID?) -> Binding<PendingChatShare?> {
+        Binding(get: {
+            guard open == presenter, let shareRequest,
+                  shareRequest.canPresent(session: contentSession, presenter: presenter) else { return nil }
+            return shareRequest
+        }, set: { value in
+            guard open == presenter, contentRevision == revision, shareRequest?.id == stagedID else { return }
+            shareRequest = value
+        })
+    }
+
+    /// Ask Totality's item, shown only on the screen that asked, in the same session.
+    private func askBinding(presenter: ModuleID?, revision: UUID, stagedID: AskTotalityTarget.ID?) -> Binding<AskTotalityTarget?> {
+        Binding(get: {
+            open == presenter && contentRevision == revision ? askTarget : nil
+        }, set: { value in
+            guard open == presenter, contentRevision == revision, askTarget?.id == stagedID else { return }
+            if let value { askTarget = value } else { clearAsk() }
+        })
+    }
+
+    private func clearShareAndAsk() {
+        shareRequest = nil
+        clearAsk()
+    }
+
+    private func clearAsk() {
+        if askTarget != nil { ai?.stopThinking() }
+        askTarget = nil
+    }
+
+    private func clearContentPresentations() {
+        contentRevision = UUID()
+        clearShareAndAsk()
+        pendingGPX = nil
+        hiking?.cancelImports()
+    }
+
+    private func stageShare(_ request: ShareRequest, from presenter: ModuleID) {
+        guard open == presenter, let session = contentSession else { return }
+        shareRequest = PendingChatShare(request: request, session: session, presenter: presenter)
+    }
+
     /// Hands a .gpx file to Hiking, which opens its import preview. Nothing is saved until the person saves.
     private func deliverGPX() {
-        guard let url = pendingGPX else { return }
-        guard isSignedIn else { return }
+        guard let pendingGPX else { return }
+        guard let file = pendingGPX.file(for: contentSession) else {
+            self.pendingGPX = nil
+            return
+        }
         prepareContent()
         guard let hiking else { return }
-        pendingGPX = nil
-        hiking.pendingImport = url
+        self.pendingGPX = nil
+        hiking.pendingImport = file
         bringUp(.hiking)
     }
 
@@ -1004,7 +1118,10 @@ struct RootView: View {
                 if !shareToSocial(draft) { health?.notice = "Sign in to share to Social" }
             }
             // A workout sent to chat opens Messages' send sheet. Nothing goes out until Send is pressed.
-            content.health.onSendToChat = { request in shareRequest = request }
+            content.health.onSendToChat = { [weak model = content.health] request in
+                guard let model, health === model else { return }
+                stageShare(request, from: .health)
+            }
             content.ai.bridge = AppAIToolBridge(
                 calendar: content.calendar, mail: mail, tasks: content.tasks, reader: content.reader,
                 weather: content.weather, messages: messages, contacts: content.contacts, hiking: content.hiking,
@@ -1116,6 +1233,7 @@ struct RootView: View {
 
     /// Each module that keeps itself up to date fetches what's new, quietly.
     private func refreshAhead() async {
+        sharedCardRefresh = UUID()
         await AppRefresh.shared.refresh()
         // A sync may have brought another device's choices.
         await homeChoices.reload()
@@ -1218,7 +1336,10 @@ struct RootView: View {
                 bringUp(.messages)
             }
         }
-        model.onShare = { request in shareRequest = request }
+        model.onShare = { [weak model] request in
+            guard let model, social === model else { return }
+            stageShare(request, from: .social)
+        }
         model.onEditProfile = { profileEditor = .edit }
         model.onShareProfile = { profileEditor = .share }
         #if os(iOS)
@@ -1229,6 +1350,9 @@ struct RootView: View {
 
     /// Closes every module's content, for a key change or an account leaving. Nothing is deleted.
     private func closeContent() async {
+        closingContent = true
+        defer { closingContent = false }
+        clearContentPresentations()
         #if os(iOS)
         NotificationsSetup.disconnect()
         #endif
@@ -1289,6 +1413,11 @@ struct RootView: View {
         }
         ContentSetup.follow(account: now)
         followedAccount = now
+        if now != nil, case .signedIn(let username) = account?.phase {
+            followedUsername = username
+        } else {
+            followedUsername = nil
+        }
         homeChoices = HomeChoicesModel(defaults: ContentSetup.defaults())
         accountDefaults = ContentSetup.defaults()
         guard now != nil else { return }
@@ -1302,6 +1431,8 @@ struct RootView: View {
     /// content key and Messages' stores stay on the device, as the standing rules say.
     private func watchAccountChanges() {
         account?.onAccountLeft = { _ in
+            launchGPXURL = nil
+            clearContentPresentations()
             social = nil
             if sharedLists != nil, let registry { sharedLists = makeSharedLists(directory: registry.profiles) }
             if reader?.shared != nil, let registry { reader?.shared = makeSharedDocs(directory: registry.profiles) }
@@ -1455,18 +1586,38 @@ struct RootView: View {
         }
     }
 
-    /// Messages draws and opens a post shared in a chat without importing Social: the app asks the owning module,
-    /// by the ref's module, what the recipient may see.
+    private var sharedAccessRevision: [UUID] {
+        [contentRevision, messages.sharedContentRevision] + (social.map { [$0.sharedAudienceRevision] } ?? [])
+    }
+
+    private var sharedCardRevision: [UUID] { sharedAccessRevision + [sharedCardRefresh] }
+
+    /// Messages asks Social to resolve and open shared posts using the current account's own access.
     private func connectSharedContent() {
         messages.sharedContent = SharedContentHooks(
             resolve: { ref, author in
-                guard ref.module == .social else { return .unavailable(author: author) }
+                guard ref.module == .social, let session = contentSession else { return .unavailable(author: author) }
                 if social == nil { social = makeSocial() }
-                guard let social else { return .failed }
-                return await social.sharedCard(ref, author: author)
+                guard let model = social else { return .failed }
+                let result = await model.sharedCard(ref, author: author)
+                guard session == contentSession, social === model else { return .unavailable(author: author) }
+                return result
             },
-            open: { ref in show(ref) },
+            revision: { sharedCardRevision },
+            open: { ref, author in
+                guard open == .messages, let session = contentSession, let model = social else {
+                    return .unavailable(author: author)
+                }
+                let revision = sharedAccessRevision
+                let failure = await model.openShared(ref, author: author, revision: revision) {
+                    !Task.isCancelled && open == .messages && session == contentSession && social === model
+                        && revision == sharedAccessRevision
+                }
+                if failure == nil { bringUp(.social) }
+                return failure
+            },
             openAuthor: { name in
+                guard open == .messages, contentSession != nil else { return }
                 if social == nil { social = makeSocial() }
                 social?.requestedProfile = name
                 bringUp(.social)

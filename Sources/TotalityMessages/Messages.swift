@@ -246,6 +246,7 @@ public enum MessagesError: Error, Equatable, Sendable {
     case noSuchPerson
     case notEncrypted
     case offline
+    case deliveryUnknown
     case failed(String)
 
     public var message: String {
@@ -256,6 +257,7 @@ public enum MessagesError: Error, Equatable, Sendable {
         case .noSuchPerson: "There's no one with that username."
         case .notEncrypted: "That chat isn't end-to-end encrypted, so nothing was sent."
         case .offline: "You're offline. Try again when you're connected."
+        case .deliveryUnknown: "Delivery couldn’t be confirmed. Check the chat."
         case .failed(let reason): reason
         }
     }
@@ -328,6 +330,7 @@ public protocol MessagesService: AnyObject, Sendable {
     var userID: String { get }
     func observeChats(_ onChange: @escaping @Sendable ([ChatSummary]) -> Void) async throws
     func observeConnection(_ onChange: @escaping @Sendable (Connection) -> Void)
+    func observeSharedRoomMembership(_ onChange: @escaping @Sendable () -> Void)
     func accept(_ chat: String) async throws
     func decline(_ chat: String) async throws
     /// Declines the request and ignores its sender, so nothing more arrives from them.
@@ -361,6 +364,7 @@ public protocol MessagesService: AnyObject, Sendable {
 }
 
 public extension MessagesService {
+    func observeSharedRoomMembership(_ onChange: @escaping @Sendable () -> Void) {}
     func wakeSync() async {}
     func startNewBackup(recoverySecret: String) async -> MessageKeys {
         .failed("Messages couldn't start a new backup here.")
@@ -377,6 +381,8 @@ public protocol ChatChannel: AnyObject, Sendable {
     func loadEarlier() async
     /// Sends text, as a reply when `replyingTo` names a message.
     func send(_ text: String, replyingTo: String?) async throws
+    /// Queues one part of a share. If submission may have succeeded, throws deliveryUnknown.
+    func sendSharedText(_ text: String) async throws
     /// Sends a photo. The SDK seals it on this device before it's uploaded, and the key travels inside
     /// the encrypted message.
     func sendPhoto(_ photo: OutgoingPhoto, replyingTo: String?) async throws
@@ -431,6 +437,10 @@ public protocol ChatChannel: AnyObject, Sendable {
 }
 
 public extension ChatChannel {
+    func sendSharedText(_ text: String) async throws {
+        try await send(text, replyingTo: nil)
+    }
+
     func members() async throws -> [ChatMember] { [] }
     var channelInvited: Int { 0 }
     func cancelInvite(_ person: String) async throws {

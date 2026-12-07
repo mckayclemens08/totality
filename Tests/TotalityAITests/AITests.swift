@@ -18,11 +18,20 @@ private final class AIMemoryStore: BlobStore, @unchecked Sendable {
 private final class FakeAIBridge: AISourceBridge {
     var itemsByModule: [ModuleID: [AIContextItem]] = [:]
     private(set) var fetchedModules: [ModuleID] = []
+    private(set) var listedModules: [ModuleID] = []
+    var selectionError: AISourceBridgeError?
     private(set) var executedActions: [(AIProposedAction, String?)] = []
 
     func fetchItems(for module: ModuleID, limit: Int) async throws -> [AIContextItem] {
         fetchedModules.append(module)
+        listedModules.append(module)
         return Array((itemsByModule[module] ?? []).prefix(limit))
+    }
+
+    func fetchItem(for module: ModuleID, id: String) async throws -> AIContextItem? {
+        fetchedModules.append(module)
+        if let selectionError { throw selectionError }
+        return itemsByModule[module]?.first { $0.id == id }
     }
 
     func execute(_ action: AIProposedAction, editedBody: String?) async throws -> String {
@@ -237,7 +246,96 @@ struct AITests {
         #expect(reply.conversationID == conversationID)
         #expect(reply.text.contains("train leaves at noon"))
         #expect(!reply.text.contains("Unrelated test invitation"))
-        #expect(reply.sourcesRead.isEmpty)
+        #expect(reply.sourcesRead.map(\.module) == [.mail])
+    }
+
+    @Test func aDismissedAccountModelIgnoresALateSummaryCallback() async throws {
+        let bridge = FakeAIBridge()
+        let (model, _, _, _) = try makeModel(bridge: bridge)
+        await model.load()
+        await model.setGrant(.mail, scope: .read, to: true)
+        await model.close()
+        await model.summarize(AIContextItem(id: "message:late", module: .mail, title: "Old inbox"))
+        #expect(model.messages.isEmpty)
+        #expect(bridge.fetchedModules.isEmpty)
+    }
+
+    @Test func exactSelectionReadsPastTheFirstPageAndIgnoresDuplicateTitles() async throws {
+        let bridge = FakeAIBridge()
+        bridge.itemsByModule[.tasks] = (0..<30).map {
+            AIContextItem(id: "task-\($0)", module: .tasks, title: "Trail supplies", body: "Pick up poles.")
+        } + [AIContextItem(id: "selected", module: .tasks, title: "Trail supplies", body: "Pack the repaired stove.")]
+        let (model, _, _, _) = try makeModel(bridge: bridge)
+        await model.load()
+        await model.setGrant(.tasks, scope: .read, to: true)
+        await model.summarize(AIContextItem(id: "selected", module: .tasks, title: "Old name"))
+
+        #expect(model.messages.last?.text.contains("repaired stove") == true)
+        #expect(model.messages.last?.text.contains("poles") == false)
+        #expect(bridge.listedModules.isEmpty)
+    }
+
+    @Test func exactSelectionRecordsOnlyItsModuleRead() async throws {
+        let now = Date(timeIntervalSince1970: 1_795_000_000)
+        let bridge = FakeAIBridge()
+        bridge.itemsByModule[.tasks] = [
+            AIContextItem(id: "selected", module: .tasks, title: "Pack for the hike", body: "Bring the repaired stove.")
+        ]
+        let (model, store, key, _) = try makeModel(bridge: bridge, clock: { now })
+        await model.load()
+        await model.setGrant(.tasks, scope: .read, to: true)
+        await model.setGrant(.mail, scope: .read, to: true)
+        await model.summarize(AIContextItem(id: "selected", module: .tasks, title: "Trail supplies"))
+
+        #expect(bridge.fetchedModules == [.tasks])
+        #expect(bridge.listedModules.isEmpty)
+        #expect(model.grants[.tasks]?.lastUsed == now)
+        #expect(model.grants[.mail]?.lastUsed == nil)
+        let reads = model.activity.filter { $0.kind == .read }
+        #expect(reads.map(\.module) == [.tasks])
+        #expect(reads.first?.what == "Pack for the hike")
+        let reply = try #require(model.messages.last)
+        #expect(reply.sourcesRead.map(\.module) == [.tasks])
+        #expect(reply.sourcesRead.map(\.count) == [1])
+
+        let vault = AIVault(store: store, rootKey: key)
+        #expect(await vault.grants()?.first { $0.module == .tasks }?.lastUsed == now)
+        #expect(await vault.activity()?.filter { $0.kind == .read } == reads)
+    }
+
+    @Test func unavailableUnreadableAndUnsupportedSelectionsGetDistinctReplies() async throws {
+        let bridge = FakeAIBridge()
+        let (model, _, _, _) = try makeModel(bridge: bridge)
+        await model.load()
+        await model.setGrant(.mail, scope: .read, to: true)
+        let selected = AIContextItem(id: "message:selected", module: .mail, title: "Train tickets")
+        await model.summarize(selected)
+        #expect(model.messages.last?.text.contains("no longer available") == true)
+
+        bridge.selectionError = .unreadable
+        await model.summarize(selected)
+        #expect(model.messages.last?.text.contains("no readable text") == true)
+
+        bridge.selectionError = .notSupported
+        await model.summarize(selected)
+        #expect(model.messages.last?.text.contains("can’t summarize this kind") == true)
+        #expect(bridge.listedModules.isEmpty)
+    }
+
+    @Test func anUnloadedForecastExplainsWhatIsMissing() async throws {
+        let bridge = FakeAIBridge()
+        let message = "The forecast for Provo hasn't loaded yet."
+        bridge.selectionError = .unavailable(message)
+        let (model, _, _, _) = try makeModel(bridge: bridge)
+        await model.load()
+        await model.setGrant(.weather, scope: .read, to: true)
+        await model.summarize(AIContextItem(id: "provo", module: .weather, title: "Provo"))
+
+        #expect(bridge.fetchedModules == [.weather])
+        #expect(model.messages.last?.text == message)
+        #expect(model.messages.last?.sourcesRead.isEmpty == true)
+        #expect(model.grants[.weather]?.lastUsed == nil)
+        #expect(!model.activity.contains { $0.kind == .read })
     }
 
     @Test func askAboutItemContextFocusesTurnWithoutOpeningUngrantedModules() async throws {

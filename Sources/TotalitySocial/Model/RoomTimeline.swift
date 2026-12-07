@@ -285,10 +285,7 @@ public final class PrivatePosts {
     /// Reads every room this person is in, accepting invites from people they follow first. An invite from
     /// anyone else stays unanswered: a stranger can't put posts in your feed.
     public func refresh(following: Set<String>) async throws -> [RoomTimeline] {
-        for invite in try await rooms.invites() {
-            guard let inviter = invite.inviter, following.contains(inviter) else { continue }
-            try? await rooms.accept(invite.room)
-        }
+        try await acceptFollowedInvites(following: Set(following.map { $0.lowercased() }))
         guard let me = await rooms.ownUsername else { throw SocialError.signedOut }
         var found: [String: RoomTimeline] = [:]
         for room in try await rooms.rooms() {
@@ -300,6 +297,61 @@ public final class PrivatePosts {
         }
         timelines = found
         return found.values.sorted { $0.room < $1.room }
+    }
+
+    private func acceptFollowedInvites(following: Set<String>, author: String? = nil) async throws {
+        for invite in try await rooms.invites() {
+            try Task.checkCancellation()
+            guard let inviter = invite.inviter?.lowercased(), following.contains(inviter),
+                  author == nil || author == inviter else { continue }
+            try? await rooms.accept(invite.room)
+        }
+    }
+
+    /// Resolves a shared post from current recipient membership and freshly read history.
+    /// A cached timeline supplies room hints only.
+    func sharedPost(_ id: UUID, author: String?, viewer: String, following: Set<String>,
+                    isFriend: (String) async throws -> Bool) async throws -> SocialPost? {
+        if let author, author != viewer, !following.contains(author) { return nil }
+        guard rooms.unavailableReason == nil, let me = await rooms.ownUsername, me.lowercased() == viewer else {
+            throw SocialError.failed("Friends posts couldn’t be loaded.")
+        }
+        try await acceptFollowedInvites(following: following, author: author)
+        let joined = try await rooms.rooms()
+        let knownRoom = timelines.values.first { timeline in timeline.posts.contains { $0.id == id } }?.room
+        let candidates = joined.filter { room in
+            guard let author, let knownOwner = timelines[room]?.owner else { return true }
+            return knownOwner.lowercased() == author
+        }
+        var failedRead: (any Error)?
+        for room in candidates.sorted(by: { left, right in
+            if left == knownRoom { return right != knownRoom }
+            if right == knownRoom { return false }
+            return left < right
+        }) {
+            try Task.checkCancellation()
+            do {
+                let history = try await rooms.historyForAccessCheck(of: room)
+                guard history.isEncrypted,
+                      history.members.contains(where: { $0.username.lowercased() == viewer && !$0.isInvited }) else { continue }
+                let timeline = RoomTimeline.build(room: room, history: history, me: me)
+                guard let owner = timeline.owner?.lowercased(), owner == viewer || following.contains(owner),
+                      author == nil || author == owner else { continue }
+                guard let post = timeline.posts.first(where: { $0.id == id }) else { continue }
+                if post.audience == .friends, owner != viewer, !(try await isFriend(owner)) { return nil }
+                try Task.checkCancellation()
+                timelines[room] = timeline
+                return post
+            } catch SharedRoomError.notAllowed {
+                continue
+            } catch SharedRoomError.notEncrypted {
+                continue
+            } catch {
+                failedRead = error
+            }
+        }
+        if let failedRead { throw failedRead }
+        return nil
     }
 
     /// The room you own for an audience, made the first time it's needed.

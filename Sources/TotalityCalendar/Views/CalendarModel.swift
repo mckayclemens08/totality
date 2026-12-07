@@ -34,6 +34,14 @@ public struct CalendarEntry: Identifiable, Sendable, Hashable {
         }
     }
 
+    public var notes: String {
+        switch source {
+        case .own(let occurrence): occurrence.event.notes
+        case .device(let event): event.notes
+        case .linked: ""
+        }
+    }
+
     public var location: String {
         switch source {
         case .own(let occurrence): occurrence.event.location
@@ -562,6 +570,27 @@ public final class CalendarModel {
         }
         notice = "This event is no longer here."
         return nil
+    }
+
+    /// Resolves the selected event locally without moving the calendar or loading another range.
+    public func entryForAsk(_ id: String) -> CalendarEntry? {
+        if id.hasPrefix("device-") {
+            let identifier = id.dropFirst("device-".count)
+            return (deviceEvents + googleEvents).first { $0.id == identifier }.map { CalendarEntry(source: .device($0)) }
+        }
+        guard id.hasPrefix("own-") else { return nil }
+        let identifier = id.dropFirst("own-".count)
+        let uuidLength = 36
+        guard let uuid = UUID(uuidString: String(identifier.prefix(uuidLength))),
+              identifier.dropFirst(uuidLength).first == "-",
+              let seconds = Double(identifier.dropFirst(uuidLength + 1)), seconds.isFinite,
+              let event = events.first(where: { $0.id == uuid }) else { return nil }
+        let start = Date(timeIntervalSince1970: seconds)
+        let calendar = event.isAllDay ? event.ownCalendar : display
+        let day = CalendarDay(start, in: calendar)
+        return event.occurrences(from: day, through: day, in: calendar)
+            .map { CalendarEntry(source: .own($0)) }
+            .first { $0.id == id }
     }
 
     /// In Month, the first tap picks a day and the second opens it.

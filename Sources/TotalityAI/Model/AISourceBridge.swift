@@ -12,17 +12,21 @@ public protocol AISourceBridge: AnyObject {
 
 public extension AISourceBridge {
     func fetchItem(for module: ModuleID, id: String) async throws -> AIContextItem? {
-        try await fetchItems(for: module, limit: 25).first { $0.id == id && $0.module == module }
+        throw AISourceBridgeError.notSupported
     }
 }
 
 public enum AISourceBridgeError: Error, LocalizedError, Equatable {
     case unavailable(String)
     case failed(String)
+    case unreadable
+    case notSupported
 
     public var errorDescription: String? {
         switch self {
         case .unavailable(let message), .failed(let message): message
+        case .unreadable: "There’s no readable text available for this item."
+        case .notSupported: "Ask Totality can’t summarize this kind of item."
         }
     }
 }

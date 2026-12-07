@@ -78,6 +78,8 @@ struct GPXImportView: View {
                 let result = try await model.prepareImport(from: url)
                 name = result.trail.name
                 phase = .ready(result)
+            } catch is CancellationError {
+                return
             } catch let error as GPXError {
                 phase = .failed(error)
             } catch {
