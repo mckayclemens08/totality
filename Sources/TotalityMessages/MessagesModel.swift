@@ -684,9 +684,11 @@ public final class ChatModel {
     /// False while the chat only shows on the home tile. Seeing it there isn't reading it, so nothing
     /// is marked read and no receipt goes until the person opens the chat.
     private var marksRead = true
+    private var chatOpenedAt = Date()
 
     public func start(markingRead: Bool = true) async {
         marksRead = markingRead
+        chatOpenedAt = Date()
         viewedUpTo = defaults.object(forKey: viewedKey) as? Date
         await channel.observeDisappearing { [weak self] setting in
             Task { @MainActor in
@@ -731,11 +733,30 @@ public final class ChatModel {
 
     public func loadEarlier() async { await channel.loadEarlier() }
 
-    /// Removes your own messages that a disappearing setting says are due, once each.
+    /// Redacts your own messages when their disappearing or open-once rule is due.
     func removeDue() async {
-        for message in DisappearingRule.due(all, state: disappearingState, now: now) where !removing.contains(message.id) {
+        let due = DisappearingRule.due(
+            all, state: disappearingState, now: now, isGroup: channel.isGroup, ownUserID: ownUserID
+        )
+        for message in due where !removing.contains(message.id) {
+            if message.viewOnce {
+                guard marksRead, let latest = all.first(where: { $0.id == message.id }),
+                      latest.savedBy == nil, !latest.onceGone, latest.kind != .deleted else { continue }
+                if !channel.isGroup, !latest.onceRemovedFromChat,
+                   now.timeIntervalSince(latest.time) < ViewOnce.expiryInterval {
+                    // A replay that starts while this chat is open can still be saved during viewing.
+                    let senderID = ownUserID ?? latest.sender
+                    guard latest.replayedBy.contains(where: { $0.key != senderID && $0.value <= chatOpenedAt }) else {
+                        continue
+                    }
+                }
+            }
             removing.insert(message.id)
-            try? await channel.delete(message.id)
+            do {
+                try await channel.delete(message.id)
+            } catch {
+                if message.viewOnce { removing.remove(message.id) }
+            }
         }
     }
 
@@ -1033,7 +1054,8 @@ public final class ChatModel {
     /// Saves an open-once photo/video in the chat (both sides see who saved it; stays E2EE).
     @discardableResult
     public func saveOnce(_ message: ChatMessage) async -> Bool {
-        guard message.viewOnce, message.state == .sent, message.decrypted else { return false }
+        guard message.viewOnce, message.state == .sent, message.decrypted, !message.onceGone,
+              all.first(where: { $0.id == message.id })?.onceGone != true else { return false }
         let mediaKind: ViewOnce.MediaKind = message.isVideo ? .video : .photo
         let previous = savedHere[message.id]
         let optimistic = ownUserID ?? "you"

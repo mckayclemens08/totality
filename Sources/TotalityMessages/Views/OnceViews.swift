@@ -26,32 +26,21 @@ struct OnceMarkIcon: View {
         Group {
             switch shape {
             case .photo:
-                let rect = RoundedRectangle(cornerRadius: 2.6, style: .continuous)
-                if filled {
-                    rect.fill()
-                        .overlay(rect.strokeBorder(lineWidth: 1.6))
-                } else {
-                    rect.strokeBorder(lineWidth: 1.6)
-                }
+                let rect = RoundedRectangle(cornerRadius: Metric.statusMark / 5, style: .continuous)
+                if filled { rect.fill() } else { rect.strokeBorder(lineWidth: Metric.selectionOutline) }
             case .video:
-                let circle = Circle()
-                if filled {
-                    circle.fill()
-                        .overlay(circle.strokeBorder(lineWidth: 1.6))
-                } else {
-                    circle.strokeBorder(lineWidth: 1.6)
-                }
+                if filled { Circle().fill() } else { Circle().strokeBorder(lineWidth: Metric.selectionOutline) }
             case .sent:
                 let triangle = SentTriangleShape()
+                let stroke = StrokeStyle(lineWidth: Metric.selectionOutline, lineCap: .round, lineJoin: .round)
                 if filled {
-                    triangle.fill()
-                        .overlay(triangle.stroke(style: StrokeStyle(lineWidth: 1.6, lineCap: .round, lineJoin: .round)))
+                    triangle.fill().overlay(triangle.stroke(style: stroke))
                 } else {
-                    triangle.stroke(style: StrokeStyle(lineWidth: 1.6, lineCap: .round, lineJoin: .round))
+                    triangle.stroke(style: stroke)
                 }
             }
         }
-        .frame(width: 13, height: 13)
+        .frame(width: Metric.statusMark, height: Metric.statusMark)
         .accessibilityHidden(true)
     }
 }
@@ -59,8 +48,8 @@ struct OnceMarkIcon: View {
 private struct SentTriangleShape: Shape {
     func path(in rect: CGRect) -> Path {
         var path = Path()
-        let sx = rect.width / 13
-        let sy = rect.height / 13
+        let sx = rect.width / Metric.statusMark
+        let sy = rect.height / Metric.statusMark
         path.move(to: CGPoint(x: 3 * sx, y: 2.2 * sy))
         path.addLine(to: CGPoint(x: 11 * sx, y: 6.5 * sy))
         path.addLine(to: CGPoint(x: 3 * sx, y: 10.8 * sy))
@@ -120,8 +109,8 @@ struct OnceBubbleView: View {
     @ViewBuilder private var pill: some View {
         let theme = Theme.current
         let presentation = self.presentation
-        let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
-        let row = HStack(spacing: Space.s2 + 2) {
+        let shape = RoundedRectangle(cornerRadius: Radius.md, style: .continuous)
+        let row = HStack(spacing: Space.s2) {
             if presentation.failedOffline {
                 Image(systemName: "wifi.slash")
                     .font(Typeface.callout)
@@ -144,8 +133,8 @@ struct OnceBubbleView: View {
                     .tint(presentation.titleColor)
             }
         }
-        .padding(.horizontal, 13)
-        .padding(.vertical, 9)
+        .padding(.horizontal, Space.s3)
+        .padding(.vertical, Space.s2)
         .opacity(opening ? 0.75 : 1)
 
         if let tapAction = presentation.action {
@@ -262,7 +251,8 @@ struct OnceBubbleView: View {
             )
         }
 
-        switch model.receiverStatus(for: message) {
+        let status = model.receiverStatus(for: message)
+        switch status {
         case .unopened:
             return Presentation(
                 mark: mediaMark, filled: true, markColor: theme.accentOn.color,
@@ -279,11 +269,11 @@ struct OnceBubbleView: View {
                 subtitleColor: theme.textSecondary.color,
                 isNewAccent: false, isRaised: true, failedOffline: false, action: onOpen
             )
-        case .replayed:
+        case .gone, .replayed:
             return Presentation(
                 mark: mediaMark, filled: false, markColor: theme.textTertiary.color,
                 title: kindLabel, titleColor: theme.textSecondary.color,
-                subtitle: "Opened · replayed",
+                subtitle: status == .gone ? "Opened" : "Opened · replayed",
                 subtitleColor: theme.textSecondary.color,
                 isNewAccent: false, isRaised: false, failedOffline: false, action: nil
             )
@@ -318,7 +308,7 @@ struct OnceSavedSquareView: View {
 
     var body: some View {
         let theme = Theme.current
-        let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: Radius.md, style: .continuous)
         let label = savedByYou ? "Saved by you" : "Saved by \(saverName)"
 
         ZStack(alignment: .bottomLeading) {
@@ -345,27 +335,28 @@ struct OnceSavedSquareView: View {
             if message.isVideo {
                 Image(systemName: "play.fill")
                     .font(Typeface.title)
-                    .foregroundStyle(.white)
+                    .foregroundStyle(PhotoOverlay.ink.color)
                     .padding(Space.s3)
-                    .background(.black.opacity(0.45), in: Circle())
+                    .background(PhotoOverlay.bottomFade.color, in: Circle())
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
 
-            HStack(spacing: 5) {
+            HStack(spacing: Space.s1) {
                 Image(systemName: "bookmark.fill")
-                    .font(.system(size: 11, weight: .medium))
+                    .font(Typeface.micro.weight(.medium))
                 Text(label)
-                    .font(.system(size: 11, weight: .medium))
+                    .font(Typeface.micro.weight(.medium))
             }
-            .foregroundStyle(.white)
-            .padding(.horizontal, 9)
-            .padding(.vertical, 4)
+            .foregroundStyle(PhotoOverlay.ink.color)
+            .padding(.horizontal, Space.s2)
+            .padding(.vertical, Space.s1)
             .background(.ultraThinMaterial, in: Capsule())
+            .background(PhotoOverlay.chip.color, in: Capsule())
             .environment(\.colorScheme, .dark)
-            .padding(8)
+            .padding(Space.s2)
         }
         .clipShape(shape)
-        .containerRelativeFrame(.horizontal) { width, _ in max(140, width * 0.54) }
+        .containerRelativeFrame(.horizontal) { width, _ in max(Space.s8 * 2 + Space.s3, width * 0.54) }
         .neumorphic(.subtle, in: shape)
         .contentShape(shape)
         .onTapGesture(count: 2, perform: onDoubleTap)
@@ -399,17 +390,17 @@ struct OnceNoticeRow: View {
 
     var body: some View {
         let theme = Theme.current
-        HStack(spacing: 6) {
+        HStack(spacing: Space.s2) {
             switch kind {
             case .screenshot:
                 Image(systemName: "camera.viewfinder")
-                    .font(.system(size: 12))
+                    .font(Typeface.tileDetail)
                 Text(message.isOwn ? "You took a screenshot" : "\(actorName) took a screenshot")
                     .font(Typeface.caption)
             case .saved(let media, _):
                 let what = media == .video ? "video" : "photo"
                 Image(systemName: "bookmark")
-                    .font(.system(size: 12))
+                    .font(Typeface.tileDetail)
                 Text(message.isOwn ? "You saved \(targetName)'s \(what)" : "\(actorName) saved your \(what)")
                     .font(Typeface.caption)
             }
@@ -439,7 +430,6 @@ struct OnceFullscreenViewer: View {
     @State private var startedAt: Date?
     @State private var dragOffset: CGFloat = 0
     @State private var dismissed = false
-    @State private var showingPrivacyInfo = false
 
     private var duration: Double {
         Double(max(message.onceSeconds, 1))
@@ -447,30 +437,25 @@ struct OnceFullscreenViewer: View {
 
     var body: some View {
         ZStack {
-            Color.black.ignoresSafeArea()
+            PhotoOverlay.backdrop.color.ignoresSafeArea()
 
             mediaStage
                 .offset(y: max(0, dragOffset))
-                .opacity(dragOffset > 0 ? max(0.35, 1 - Double(dragOffset / 280)) : 1)
+                .opacity(dragOffset > 0 ? max(0.35, 1 - Double(dragOffset / (Space.s8 * 4 + Space.s5))) : 1)
 
-            if let caption = message.caption, !caption.isEmpty, media != nil {
-                VStack {
-                    Spacer()
-                    Text(caption)
-                        .font(Typeface.callout)
-                        .foregroundStyle(.white)
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 8)
-                        .frame(maxWidth: .infinity)
-                        .background(.black.opacity(0.45))
-                        .padding(.bottom, 96)
-                }
-            }
-
-            VStack {
+            VStack(spacing: Space.s2) {
                 topChrome
                 Spacer()
+                if let caption = message.caption, !caption.isEmpty, media != nil {
+                    Text(caption)
+                        .font(Typeface.callout)
+                        .foregroundStyle(PhotoOverlay.ink.color)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, Space.s4)
+                        .padding(.vertical, Space.s2)
+                        .frame(maxWidth: .infinity)
+                        .background(PhotoOverlay.bottomFade.color)
+                }
                 bottomChrome
             }
             .padding(.horizontal, Space.s4)
@@ -484,7 +469,7 @@ struct OnceFullscreenViewer: View {
                     if value.translation.height > 0 { dragOffset = value.translation.height }
                 }
                 .onEnded { value in
-                    if value.translation.height > 80 || value.predictedEndTranslation.height > 200 {
+                    if value.translation.height > Space.s8 + Space.s4 || value.predictedEndTranslation.height > Space.s8 * 3 + Space.s2 {
                         dismissViewer()
                     } else {
                         withAnimation(.snappy) { dragOffset = 0 }
@@ -496,11 +481,6 @@ struct OnceFullscreenViewer: View {
             Task { await model.markScreenshot(on: message) }
         }
         #endif
-        .alert("How opening once works", isPresented: $showingPrivacyInfo) {
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text(ViewOnce.explanation)
-        }
         .task {
             savedHere = message.isSavedOnce
             guard let loaded = await model.openOnce(message) else {
@@ -550,24 +530,24 @@ struct OnceFullscreenViewer: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .allowsHitTesting(false)
             } else {
-                ProgressView().tint(.white)
+                ProgressView().tint(PhotoOverlay.ink.color)
             }
         case nil:
             if failed {
                 VStack(spacing: Space.s3) {
                     Image(systemName: "eye.slash")
-                        .font(.largeTitle)
-                        .foregroundStyle(.white.opacity(0.75))
+                        .font(Typeface.headline)
+                        .foregroundStyle(PhotoOverlay.secondaryInk.color)
                     Text(model.notice ?? "Couldn't open.")
                         .font(Typeface.body)
-                        .foregroundStyle(.white.opacity(0.85))
+                        .foregroundStyle(PhotoOverlay.secondaryInk.color)
                         .multilineTextAlignment(.center)
                         .padding(.horizontal, Space.s5)
                 }
             } else {
                 ProgressView("Opening…")
-                    .tint(.white)
-                    .foregroundStyle(.white.opacity(0.85))
+                    .tint(PhotoOverlay.ink.color)
+                    .foregroundStyle(PhotoOverlay.secondaryInk.color)
             }
         }
     }
@@ -577,45 +557,41 @@ struct OnceFullscreenViewer: View {
             GeometryReader { geo in
                 ZStack(alignment: .leading) {
                     Capsule()
-                        .fill(Color.white.opacity(0.25))
+                        .fill(PhotoOverlay.secondaryInk.color)
+                        .overlay { Capsule().fill(PhotoOverlay.bottomFade.color) }
                     if let startedAt {
                         TimelineView(.animation) { context in
                             let elapsed = context.date.timeIntervalSince(startedAt)
                             let remaining = max(0, min(1, 1 - elapsed / duration))
                             Capsule()
-                                .fill(Color.white)
+                                .fill(PhotoOverlay.ink.color)
                                 .frame(width: geo.size.width * remaining)
                         }
                     }
                 }
             }
-            .frame(height: 3)
+            .frame(height: Space.s1 - Space.hairline)
 
-            HStack(spacing: Space.s2 + 2) {
-                PersonFace(photo: senderPhoto, name: senderName, diameter: 34)
-                VStack(alignment: .leading, spacing: 1) {
+            HStack(spacing: Space.s2) {
+                PersonFace(photo: senderPhoto, name: senderName, diameter: Space.s6)
+                VStack(alignment: .leading, spacing: Space.hairline) {
                     Text(senderName)
                         .font(Typeface.callout.weight(.semibold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(PhotoOverlay.ink.color)
+                        .lineLimit(1)
                     Text("\(MessagesTime.short(message.time)) · \(message.onceSeconds) s")
                         .font(Typeface.micro)
-                        .foregroundStyle(.white.opacity(0.75))
+                        .foregroundStyle(PhotoOverlay.secondaryInk.color)
                 }
+                .shadow(color: PhotoOverlay.textShadow.color, radius: Space.s1)
                 Spacer()
-                Button { showingPrivacyInfo = true } label: {
-                    Image(systemName: "lock.fill")
-                        .font(.system(size: 13))
-                        .foregroundStyle(.white.opacity(0.85))
-                        .frame(width: 34, height: 34)
-                        .background(.ultraThinMaterial, in: Circle())
-                }
-                .accessibilityLabel("Privacy details")
                 Button { dismissViewer() } label: {
                     Image(systemName: "xmark")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .frame(width: 36, height: 36)
+                        .font(Typeface.tileRow.weight(.semibold))
+                        .foregroundStyle(PhotoOverlay.ink.color)
+                        .frame(width: Metric.headerButton - Space.s1, height: Metric.headerButton - Space.s1)
                         .background(.ultraThinMaterial, in: Circle())
+                        .background(PhotoOverlay.chip.color, in: Circle())
                 }
                 .accessibilityLabel("Close")
             }
@@ -624,7 +600,7 @@ struct OnceFullscreenViewer: View {
 
     @ViewBuilder private var bottomChrome: some View {
         if media != nil {
-            HStack(spacing: Space.s2) {
+            VStack(spacing: Space.s2) {
                 Button {
                     Task {
                         if await model.saveOnce(message) {
@@ -632,46 +608,42 @@ struct OnceFullscreenViewer: View {
                         }
                     }
                 } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: savedHere ? "bookmark.fill" : "bookmark")
-                            .font(.system(size: 14))
-                        Text(savedHere ? "Saved" : "Save in chat")
-                            .font(Typeface.callout.weight(.medium))
-                    }
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 14)
-                    .frame(height: 40)
-                    .background(.ultraThinMaterial, in: Capsule())
+                    Label(savedHere ? "Saved" : "Save in chat", systemImage: savedHere ? "bookmark.fill" : "bookmark")
+                        .font(Typeface.caption.weight(.medium))
+                        .foregroundStyle(PhotoOverlay.ink.color)
+                        .padding(.horizontal, Space.s4)
+                        .frame(minHeight: Metric.headerButton - Space.s1)
+                        .background(.ultraThinMaterial, in: Capsule())
+                        .background(PhotoOverlay.chip.color, in: Capsule())
                 }
                 .disabled(savedHere)
 
-                Button {
-                    dismissViewer { onReplyText(message) }
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "arrowshape.turn.up.left")
-                            .font(.system(size: 14))
+                HStack(spacing: Space.s2) {
+                    Button {
+                        dismissViewer { onReplyText(message) }
+                    } label: {
                         Text("Reply to \(senderName)")
-                            .font(Typeface.callout.weight(.medium))
+                            .font(Typeface.tileRow)
+                            .foregroundStyle(PhotoOverlay.secondaryInk.color)
                             .lineLimit(1)
+                            .padding(.horizontal, Space.s4)
+                            .frame(maxWidth: .infinity, minHeight: Metric.headerButton - Space.s1, alignment: .leading)
+                            .background(.ultraThinMaterial, in: Capsule())
+                            .background(PhotoOverlay.chip.color, in: Capsule())
                     }
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 14)
-                    .frame(height: 40)
-                    .frame(maxWidth: .infinity)
-                    .background(.ultraThinMaterial, in: Capsule())
-                }
 
-                Button {
-                    dismissViewer { onReplyCamera() }
-                } label: {
-                    Image(systemName: "camera.fill")
-                        .font(.system(size: 15))
-                        .foregroundStyle(.white)
-                        .frame(width: 40, height: 40)
-                        .background(.ultraThinMaterial, in: Circle())
+                    Button {
+                        dismissViewer { onReplyCamera() }
+                    } label: {
+                        Image(systemName: "camera.fill")
+                            .font(Typeface.callout)
+                            .foregroundStyle(PhotoOverlay.ink.color)
+                            .frame(width: Metric.headerButton - Space.s1, height: Metric.headerButton - Space.s1)
+                            .background(.ultraThinMaterial, in: Circle())
+                            .background(PhotoOverlay.chip.color, in: Circle())
+                    }
+                    .accessibilityLabel("Reply with camera")
                 }
-                .accessibilityLabel("Reply with camera")
             }
         }
     }
@@ -739,6 +711,7 @@ struct OnceComposeSheet: View {
     @State private var sending = false
     @State private var previewPlayer: AVPlayer?
     @State private var showingEncryptionNote = false
+    @Environment(\.colorScheme) private var colorScheme
 
     private var eligibleChats: [ChatSummary] {
         messages.chats.filter { !$0.isChannel }
@@ -755,7 +728,7 @@ struct OnceComposeSheet: View {
 
     var body: some View {
         ZStack {
-            Color.black.ignoresSafeArea()
+            PhotoOverlay.backdrop.color.ignoresSafeArea()
 
             stagePreview
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -765,6 +738,13 @@ struct OnceComposeSheet: View {
                 Spacer()
                 if editingCaption || !caption.isEmpty {
                     captionBar
+                }
+                if payload.isVideo && viewOnce {
+                    Text("Up to \(Int(VideoPrep.onceLongest)) s")
+                        .font(Typeface.micro)
+                        .foregroundStyle(PhotoOverlay.secondaryInk.color)
+                        .shadow(color: PhotoOverlay.textShadow.color, radius: Space.s1)
+                        .frame(maxWidth: .infinity, alignment: .trailing)
                 }
                 bottomControls
             }
@@ -784,6 +764,7 @@ struct OnceComposeSheet: View {
                 pickingRecipients = false
                 Task { await sendNow() }
             }
+            .environment(\.colorScheme, colorScheme)
         }
         .alert("End-to-end encrypted", isPresented: $showingEncryptionNote) {
             Button("OK", role: .cancel) {}
@@ -829,7 +810,7 @@ struct OnceComposeSheet: View {
                             draw(points: stroke.points, color: stroke.color, in: &context)
                         }
                         if !activeStroke.isEmpty {
-                            draw(points: activeStroke, color: .white, in: &context)
+                            draw(points: activeStroke, color: PhotoOverlay.ink.color, in: &context)
                         }
                     }
                     .allowsHitTesting(drawing)
@@ -843,7 +824,7 @@ struct OnceComposeSheet: View {
                             }
                             .onEnded { _ in
                                 guard drawing, !activeStroke.isEmpty else { return }
-                                strokes.append(DrawingStroke(points: activeStroke, color: .white))
+                                strokes.append(DrawingStroke(points: activeStroke, color: PhotoOverlay.ink.color))
                                 activeStroke = []
                             }
                     )
@@ -854,7 +835,7 @@ struct OnceComposeSheet: View {
                 VideoPlayer(player: previewPlayer)
                     .allowsHitTesting(false)
             } else {
-                ProgressView().tint(.white)
+                ProgressView().tint(PhotoOverlay.ink.color)
             }
         }
     }
@@ -863,7 +844,7 @@ struct OnceComposeSheet: View {
         guard points.count > 1 else { return }
         var path = Path()
         path.addLines(points)
-        context.stroke(path, with: .color(color), style: StrokeStyle(lineWidth: 4, lineCap: .round, lineJoin: .round))
+        context.stroke(path, with: .color(color), style: StrokeStyle(lineWidth: Space.s1, lineCap: .round, lineJoin: .round))
     }
 
     private var topBar: some View {
@@ -873,10 +854,11 @@ struct OnceComposeSheet: View {
                 onCancel()
             } label: {
                 Image(systemName: "xmark")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 40, height: 40)
+                    .font(Typeface.tileRow.weight(.semibold))
+                    .foregroundStyle(PhotoOverlay.ink.color)
+                    .frame(width: Metric.headerButton - Space.s1, height: Metric.headerButton - Space.s1)
                     .background(.ultraThinMaterial, in: Circle())
+                    .background(PhotoOverlay.chip.color, in: Circle())
             }
             .accessibilityLabel("Discard")
 
@@ -891,10 +873,11 @@ struct OnceComposeSheet: View {
                     }
                 } label: {
                     Image(systemName: drawing ? "checkmark" : "pencil.tip")
-                        .font(.system(size: 15, weight: .medium))
-                        .foregroundStyle(.white)
-                        .frame(width: 40, height: 40)
-                        .background(drawing ? AnyShapeStyle(Color.white.opacity(0.28)) : AnyShapeStyle(.ultraThinMaterial), in: Circle())
+                        .font(Typeface.tileRow.weight(.medium))
+                        .foregroundStyle(PhotoOverlay.ink.color)
+                        .frame(width: Metric.headerButton - Space.s1, height: Metric.headerButton - Space.s1)
+                        .background(.ultraThinMaterial, in: Circle())
+                        .background(drawing ? PhotoOverlay.bottomFade.color : PhotoOverlay.chip.color, in: Circle())
                 }
                 .accessibilityLabel(drawing ? "Finish drawing" : "Draw")
             }
@@ -903,10 +886,11 @@ struct OnceComposeSheet: View {
                 editingCaption.toggle()
             } label: {
                 Text("T")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 40, height: 40)
-                    .background(editingCaption ? AnyShapeStyle(Color.white.opacity(0.28)) : AnyShapeStyle(.ultraThinMaterial), in: Circle())
+                    .font(Typeface.callout.weight(.semibold))
+                    .foregroundStyle(PhotoOverlay.ink.color)
+                    .frame(width: Metric.headerButton - Space.s1, height: Metric.headerButton - Space.s1)
+                    .background(.ultraThinMaterial, in: Circle())
+                    .background(editingCaption ? PhotoOverlay.bottomFade.color : PhotoOverlay.chip.color, in: Circle())
             }
             .accessibilityLabel("Add caption")
         }
@@ -915,108 +899,114 @@ struct OnceComposeSheet: View {
     private var captionBar: some View {
         TextField("Add a caption…", text: $caption)
             .font(Typeface.callout)
-            .foregroundStyle(.white)
+            .foregroundStyle(PhotoOverlay.ink.color)
             .multilineTextAlignment(.center)
             .padding(.horizontal, Space.s4)
-            .padding(.vertical, 10)
-            .background(.black.opacity(0.45), in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
+            .padding(.vertical, Space.s2)
+            .background(PhotoOverlay.bottomFade.color, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
             .padding(.bottom, Space.s3)
     }
 
     private var bottomControls: some View {
-        VStack(spacing: Space.s3) {
-            Picker("Mode", selection: $viewOnce) {
-                Text("Opens once").tag(true)
-                Text("Keep in chat").tag(false)
-            }
-            .pickerStyle(.segmented)
-
+        VStack(spacing: Space.s2) {
             HStack(spacing: Space.s2) {
+                HStack(spacing: Space.hairline) {
+                    modeButton("Opens once", once: true)
+                    modeButton("Keep in chat", once: false)
+                }
+                .padding(Space.s1)
+                .background(.ultraThinMaterial, in: Capsule())
+                .background(PhotoOverlay.chip.color, in: Capsule())
+
                 if viewOnce {
                     Menu {
                         ForEach(ViewOnce.durationChoices, id: \.self) { choice in
                             Button("\(choice) s") { duration = choice }
                         }
                     } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: "timer")
-                                .font(.system(size: 13))
-                            Text("\(duration) s")
-                                .font(Typeface.caption.weight(.medium))
-                        }
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 12)
-                        .frame(height: 36)
-                        .background(.ultraThinMaterial, in: Capsule())
-                    }
-                }
-
-                Button { showingEncryptionNote = true } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "lock.fill")
-                            .font(.system(size: 12))
-                        Text("Encrypted")
+                        Label("\(duration) s", systemImage: "timer")
                             .font(Typeface.caption.weight(.medium))
+                            .foregroundStyle(PhotoOverlay.ink.color)
+                            .fixedSize()
+                            .padding(.horizontal, Space.s3)
+                            .frame(minHeight: Metric.headerButton - Space.s2)
+                            .background(.ultraThinMaterial, in: Capsule())
+                            .background(PhotoOverlay.chip.color, in: Capsule())
                     }
-                    .foregroundStyle(.white.opacity(0.9))
-                    .padding(.horizontal, 12)
-                    .frame(height: 36)
-                    .background(.ultraThinMaterial, in: Capsule())
-                }
-
-                Spacer(minLength: 0)
-
-                if payload.isVideo && viewOnce {
-                    Text("Up to \(Int(VideoPrep.onceLongest)) s")
-                        .font(Typeface.micro)
-                        .foregroundStyle(.white.opacity(0.7))
                 }
             }
 
             HStack(spacing: Space.s2) {
-                Button { pickingRecipients = true } label: {
-                    HStack(spacing: 6) {
-                        Text(recipients.isEmpty ? "Send to…" : "Send to \(recipientLabel)")
-                            .font(Typeface.callout.weight(.semibold))
-                            .lineLimit(1)
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 11, weight: .semibold))
-                    }
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 14)
-                    .frame(height: 44)
-                    .background(.ultraThinMaterial, in: Capsule())
+                Button { showingEncryptionNote = true } label: {
+                    Label("Encrypted", systemImage: "lock.fill")
+                        .font(Typeface.caption.weight(.medium))
+                        .foregroundStyle(PhotoOverlay.ink.color)
+                        .fixedSize()
+                        .padding(.horizontal, Space.s3)
+                        .frame(minHeight: Metric.headerButton - Space.s1)
+                        .background(.ultraThinMaterial, in: Capsule())
+                        .background(PhotoOverlay.chip.color, in: Capsule())
                 }
 
-                Spacer(minLength: 0)
-
-                Button {
-                    if recipients.isEmpty {
-                        pickingRecipients = true
-                    } else {
-                        Task { await sendNow() }
-                    }
-                } label: {
-                    HStack(spacing: 6) {
-                        if sending {
-                            ProgressView().tint(.black)
-                        } else {
-                            Text(recipients.isEmpty ? "Next" : "Send")
-                                .font(Typeface.callout.weight(.semibold))
-                            Image(systemName: "arrow.up")
-                                .font(.system(size: 13, weight: .bold))
+                HStack(spacing: Space.s1) {
+                    if sending {
+                        ProgressView()
+                            .tint(PhotoOverlay.backdrop.color)
+                            .frame(maxWidth: .infinity)
+                    } else if recipients.isEmpty {
+                        Button { pickingRecipients = true } label: {
+                            Text("Choose who")
+                                .frame(maxWidth: .infinity, minHeight: Metric.headerButton)
                         }
+                    } else {
+                        Button { Task { await sendNow() } } label: {
+                            Text("Send to")
+                                .fixedSize()
+                                .frame(maxWidth: .infinity, minHeight: Metric.headerButton, alignment: .trailing)
+                                .contentShape(Rectangle())
+                        }
+                        .accessibilityLabel("Send to \(recipientLabel)")
+
+                        Button { pickingRecipients = true } label: {
+                            Text(recipientLabel)
+                                .lineLimit(1)
+                                .frame(minHeight: Metric.headerButton)
+                        }
+                        .accessibilityLabel("Choose recipients, \(recipientLabel) selected")
+
+                        Button { Task { await sendNow() } } label: {
+                            Image(systemName: "arrow.up")
+                                .frame(minWidth: Space.s5, maxWidth: .infinity, minHeight: Metric.headerButton, alignment: .leading)
+                                .contentShape(Rectangle())
+                        }
+                        .accessibilityLabel("Send")
                     }
-                    .foregroundStyle(.black)
-                    .padding(.horizontal, 18)
-                    .frame(height: 44)
-                    .background(.white, in: Capsule())
                 }
-                .disabled(sending)
+                .font(Typeface.caption.weight(.semibold))
+                .foregroundStyle(PhotoOverlay.backdrop.color)
+                .buttonStyle(.plain)
+                .padding(.horizontal, Space.s2)
+                .frame(maxWidth: .infinity, minHeight: Metric.headerButton)
+                .background(PhotoOverlay.ink.color, in: Capsule())
             }
         }
-        .padding(Space.s3)
-        .background(.black.opacity(0.42), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+    }
+
+    private func modeButton(_ title: String, once: Bool) -> some View {
+        let selected = viewOnce == once
+        return Button { viewOnce = once } label: {
+            Text(title)
+                .font(Typeface.caption.weight(.medium))
+                .multilineTextAlignment(.center)
+                .foregroundStyle(selected ? PhotoOverlay.backdrop.color : PhotoOverlay.secondaryInk.color)
+                .padding(.vertical, Space.s1)
+                .frame(maxWidth: .infinity)
+                .background {
+                    if selected { Capsule().fill(PhotoOverlay.ink.color) }
+                }
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     private func sendNow() async {
@@ -1064,10 +1054,10 @@ struct OnceComposeSheet: View {
                 y: (canvasSize.height - drawnSize.height) / 2
             )
             let cg = ctx.cgContext
-            cg.setStrokeColor(UIColor.white.cgColor)
+            cg.setStrokeColor(UIColor(PhotoOverlay.ink.color).cgColor)
             cg.setLineCap(.round)
             cg.setLineJoin(.round)
-            cg.setLineWidth(4 / max(fitScale, 0.01))
+            cg.setLineWidth(Space.s1 / max(fitScale, 0.01))
             for stroke in strokes where stroke.points.count > 1 {
                 let mapped = stroke.points.map {
                     CGPoint(
@@ -1125,41 +1115,25 @@ struct OnceSendToSheet: View {
                         SearchBox("Search people and groups", text: $query)
                             .padding(.bottom, Space.s1)
 
-                        ForEach(filteredChats) { chat in
-                            let chosen = selected.contains(chat.id)
-                            let name = messages.people.title(of: chat)
-                            Button {
-                                if chosen {
-                                    selected.removeAll { $0 == chat.id }
-                                } else {
-                                    selected.append(chat.id)
-                                }
-                            } label: {
-                                HStack(spacing: Space.s3) {
-                                    if let person = chat.otherPerson {
-                                        PersonFace(photo: messages.people.profile(ofMatrixID: person)?.photo, name: name)
-                                    } else {
-                                        GroupAvatar(title: chat.title, location: chat.photo, messages: messages)
+                        let chats = filteredChats
+                        if !chats.isEmpty {
+                            Text("Recent")
+                                .font(Typeface.caption.weight(.medium))
+                                .foregroundStyle(theme.textSecondary.color)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .accessibilityAddTraits(.isHeader)
+
+                            GlassGroup {
+                                ForEach(chats) { chat in
+                                    if chat.id != chats.first?.id {
+                                        Rectangle()
+                                            .fill(theme.surfaceSunken.color)
+                                            .frame(height: Space.hairline)
+                                            .accessibilityHidden(true)
                                     }
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(name)
-                                            .font(Typeface.tileRow)
-                                            .foregroundStyle(theme.textPrimary.color)
-                                            .lineLimit(1)
-                                        Text(chat.isGroup ? "Group" : "@\(MessagesUsername.display(chat.otherPerson ?? chat.title))")
-                                            .font(Typeface.caption)
-                                            .foregroundStyle(theme.textSecondary.color)
-                                    }
-                                    Spacer()
-                                    Image(systemName: chosen ? "checkmark.circle.fill" : "circle")
-                                        .font(.system(size: 22))
-                                        .foregroundStyle(chosen ? theme.accent.color : theme.textTertiary.color)
+                                    recipientRow(chat, theme: theme)
                                 }
-                                .padding(.horizontal, Space.s3)
-                                .padding(.vertical, Space.s2 + 2)
-                                .neumorphic(.subtle, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
                             }
-                            .buttonStyle(.plain)
                         }
                     }
                     .padding(Space.s4)
@@ -1167,7 +1141,7 @@ struct OnceSendToSheet: View {
 
                 if !selected.isEmpty {
                     HStack(spacing: Space.s3) {
-                        VStack(alignment: .leading, spacing: 2) {
+                        VStack(alignment: .leading, spacing: Metric.selectionOutline) {
                             Text(summaryLine)
                                 .font(Typeface.callout.weight(.semibold))
                                 .foregroundStyle(theme.textPrimary.color)
@@ -1178,22 +1152,24 @@ struct OnceSendToSheet: View {
                         }
                         Spacer()
                         Button(action: onSend) {
-                            HStack(spacing: 5) {
+                            HStack(spacing: Space.s1) {
                                 Text("Send")
                                     .font(Typeface.callout.weight(.semibold))
                                 Image(systemName: "arrow.up")
-                                    .font(.system(size: 13, weight: .bold))
+                                    .font(Typeface.caption.weight(.bold))
                             }
                             .foregroundStyle(theme.accentOn.color)
-                            .padding(.horizontal, 16)
-                            .frame(height: 38)
+                            .padding(.horizontal, Space.s4)
+                            .frame(minHeight: Metric.headerButton - Space.s1)
                             .background(theme.accent.color, in: Capsule())
                         }
                         .disabled(sending)
                     }
                     .padding(.horizontal, Space.s4)
                     .padding(.vertical, Space.s3)
-                    .background(Backdrop())
+                    .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
+                    .padding(.horizontal, Space.s4)
+                    .padding(.bottom, Space.s2)
                 }
             }
             .background(Backdrop())
@@ -1208,5 +1184,44 @@ struct OnceSendToSheet: View {
             }
         }
         .tint(theme.accent.color)
+    }
+
+    private func recipientRow(_ chat: ChatSummary, theme: Theme) -> some View {
+        let chosen = selected.contains(chat.id)
+        let name = messages.people.title(of: chat)
+        return Button {
+            if chosen {
+                selected.removeAll { $0 == chat.id }
+            } else {
+                selected.append(chat.id)
+            }
+        } label: {
+            HStack(spacing: Space.s3) {
+                if let person = chat.otherPerson {
+                    PersonFace(photo: messages.people.profile(ofMatrixID: person)?.photo, name: name)
+                } else {
+                    GroupAvatar(title: chat.title, location: chat.photo, messages: messages)
+                }
+                VStack(alignment: .leading, spacing: Space.hairline) {
+                    Text(name)
+                        .font(Typeface.tileRow)
+                        .foregroundStyle(theme.textPrimary.color)
+                        .lineLimit(1)
+                    Text(chat.isGroup ? "Group" : "@\(MessagesUsername.display(chat.otherPerson ?? chat.title))")
+                        .font(Typeface.caption)
+                        .foregroundStyle(theme.textSecondary.color)
+                }
+                Spacer()
+                Image(systemName: chosen ? "checkmark.circle.fill" : "circle")
+                    .font(Typeface.headline)
+                    .foregroundStyle(chosen ? theme.accent.color : theme.textTertiary.color)
+                    .frame(width: Space.s5, height: Space.s5)
+                    .accessibilityHidden(true)
+            }
+            .padding(.vertical, Space.s2)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(chosen ? .isSelected : [])
     }
 }

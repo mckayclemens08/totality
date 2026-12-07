@@ -786,6 +786,8 @@ final class MatrixChat: ChatChannel, @unchecked Sendable {
             var openedByTarget: [String: [String: Date]] = [:]
             var replayedByTarget: [String: [String: Date]] = [:]
             var savedByTarget: [String: String] = [:]
+            var mediaByTarget: [String: ViewOnce.MediaKind] = [:]
+            var unsavedTargets: Set<String> = []
 
             for item in items {
                 guard let event = item.asEvent(),
@@ -795,6 +797,11 @@ final class MatrixChat: ChatChannel, @unchecked Sendable {
                       msgtype == OnceEvent.messageType,
                       let once = try? JSONDecoder().decode(OnceEvent.self, from: Data(body.utf8))
                 else { continue }
+                if let media = once.media {
+                    mediaByTarget[once.targetID] = media
+                } else if mediaByTarget[once.targetID] == nil {
+                    mediaByTarget[once.targetID] = .photo
+                }
                 let when = MatrixMessagesService.date(event.timestamp)
                 switch once.kind {
                 case .opened:
@@ -812,6 +819,7 @@ final class MatrixChat: ChatChannel, @unchecked Sendable {
                     savedByTarget[once.targetID] = event.sender
                 case .unsaved:
                     savedByTarget.removeValue(forKey: once.targetID)
+                    unsavedTargets.insert(once.targetID)
                 case .screenshot:
                     break
                 }
@@ -835,12 +843,16 @@ final class MatrixChat: ChatChannel, @unchecked Sendable {
                     }
                 }
                 let savedBy = lookupKeys.lazy.compactMap { savedByTarget[$0] }.first
+                let onceMedia = lookupKeys.lazy.compactMap { mediaByTarget[$0] }.first
+                let onceRemovedFromChat = savedBy == nil && lookupKeys.contains { unsavedTargets.contains($0) }
                 guard let message = message(
                     item,
                     event,
                     openedEvents: extraOpened,
                     replayedEvents: extraReplayed,
-                    savedBy: savedBy
+                    savedBy: savedBy,
+                    onceMedia: onceMedia,
+                    onceRemovedFromChat: onceRemovedFromChat
                 ) else { continue }
                 result.append(message)
                 sendIDs[message.id] = event.eventOrTransactionId
@@ -857,13 +869,16 @@ final class MatrixChat: ChatChannel, @unchecked Sendable {
         _ event: EventTimelineItem,
         openedEvents: [String: Date] = [:],
         replayedEvents: [String: Date] = [:],
-        savedBy: String? = nil
+        savedBy: String? = nil,
+        onceMedia: ViewOnce.MediaKind? = nil,
+        onceRemovedFromChat: Bool = false
     ) -> ChatMessage? {
         guard case .msgLike(let like) = event.content else { return nil }
         let id = item.uniqueId().id
         var decrypted = true
         var kind = ChatMessage.Kind.text
         var viewOnce = false
+        var onceGone = false
         var onceSeconds = ViewOnce.defaultDurationSeconds
         var caption: String? = nil
         let body: String
@@ -872,8 +887,17 @@ final class MatrixChat: ChatChannel, @unchecked Sendable {
             decrypted = false
             body = LockedMessage.placeholder(isOwn: event.isOwn)
         case .redacted:
-            kind = .deleted
-            body = "Message deleted"
+            photoSources.removeValue(forKey: id)
+            videoSources.removeValue(forKey: id)
+            if let onceMedia {
+                viewOnce = true
+                onceGone = true
+                kind = onceMedia == .video ? .video(seconds: nil) : .photo(width: nil, height: nil)
+                body = onceMedia == .video ? "Video" : "Photo"
+            } else {
+                kind = .deleted
+                body = "Message deleted"
+            }
         case .message(let content):
             if case .image(let image) = content.msgType {
                 kind = .photo(width: image.info?.width.map { Int(clamping: $0) }, height: image.info?.height.map { Int(clamping: $0) })
@@ -943,7 +967,8 @@ final class MatrixChat: ChatChannel, @unchecked Sendable {
             canReply: event.canBeRepliedTo && !isNotice(kind),
             viewOnce: viewOnce, opened: opened,
             onceSeconds: onceSeconds, caption: caption,
-            openedBy: openedBy, replayedBy: replayedEvents, savedBy: savedBy
+            openedBy: openedBy, replayedBy: replayedEvents, savedBy: savedBy,
+            onceGone: onceGone, onceRemovedFromChat: onceRemovedFromChat
         )
     }
 

@@ -356,7 +356,7 @@ private struct ChatRow: View {
                 } else {
                     GroupAvatar(title: chat.title, location: chat.photo, messages: messages)
                 }
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: Space.hairline + Space.hairline) {
                     Text(title)
                         .font(unread || chat.lastOnce?.isNew == true ? Typeface.tileRow.weight(.medium) : Typeface.tileRow)
                         .foregroundStyle(theme.textPrimary.color)
@@ -395,9 +395,9 @@ private struct ChatRow: View {
             if let onCamera {
                 Button(action: onCamera) {
                     Image(systemName: "camera")
-                        .font(.system(size: 16, weight: .medium))
+                        .font(Typeface.callout)
                         .foregroundStyle(theme.textPrimary.color)
-                        .frame(width: 34, height: 34)
+                        .frame(width: Space.s6 + Metric.selectionOutline, height: Space.s6 + Metric.selectionOutline)
                         .background(theme.highlight.color, in: Circle())
                         .contentShape(Circle())
                 }
@@ -414,7 +414,7 @@ private struct ChatRow: View {
     private func statusLine() -> some View {
         let theme = Theme.current
         if let lastOnce = chat.lastOnce {
-            HStack(spacing: 6) {
+            HStack(spacing: Space.s2) {
                 OnceMarkIcon(lastOnce: lastOnce.kind)
                     .foregroundStyle(lastOnce.isNew ? theme.accent.color : theme.textSecondary.color)
                 Text(lastOnce.label)

@@ -370,6 +370,63 @@ private func waitSync() async {
         #expect(!OnceRule.isExpired(openedMsg, now: onceJan1.addingTimeInterval(40 * 86_400)))
     }
 
+    @Test func directChatRedactsAfterRecipientReplay() {
+        var message = ownOpenOncePhoto()
+        message.replayedBy = ["@ana:x": onceJan1]
+        #expect(DisappearingRule.due([message], state: .off, now: onceJan1, ownUserID: "@ana:x").isEmpty)
+
+        message.replayedBy["@bob:x"] = onceJan1
+        #expect(DisappearingRule.due([message], state: .off, now: onceJan1, ownUserID: "@ana:x").map(\.id) == [message.id])
+    }
+
+    @Test func groupWaitsThirtyDaysEvenAfterReplayOrRemovalFromChat() {
+        var message = ownOpenOncePhoto()
+        message.replayedBy = ["@bob:x": onceJan1]
+        message.onceRemovedFromChat = true
+        let expiry = onceJan1.addingTimeInterval(ViewOnce.expiryInterval)
+        #expect(DisappearingRule.due([message], state: .off, now: expiry.addingTimeInterval(-1), isGroup: true).isEmpty)
+        #expect(DisappearingRule.due([message], state: .off, now: expiry, isGroup: true).map(\.id) == [message.id])
+    }
+
+    @Test func savedMediaIsNotDueAfterReplayOrExpiry() {
+        var message = ownOpenOncePhoto()
+        message.replayedBy = ["@bob:x": onceJan1]
+        message.savedBy = "@bob:x"
+        let expiry = onceJan1.addingTimeInterval(ViewOnce.expiryInterval)
+        #expect(DisappearingRule.due([message], state: .off, now: expiry).isEmpty)
+    }
+
+    @Test func directChatRedactsMediaRemovedFromChat() {
+        var message = ownOpenOncePhoto()
+        message.onceRemovedFromChat = true
+        #expect(DisappearingRule.due([message], state: .off, now: onceJan1).map(\.id) == [message.id])
+    }
+
+    @Test func redactedMediaIsNoLongerDue() {
+        var message = ownOpenOncePhoto()
+        message.onceRemovedFromChat = true
+        message.onceGone = true
+        let expiry = onceJan1.addingTimeInterval(ViewOnce.expiryInterval)
+        #expect(DisappearingRule.due([message], state: .off, now: expiry).isEmpty)
+    }
+
+    @Test func receiverWhoOpenedRedactedMediaCannotReplayIt() {
+        let message = ChatMessage(
+            id: "$1", sender: "@ana:x", body: "Photo", isOwn: false,
+            time: onceJan1, kind: .photo(width: nil, height: nil), viewOnce: true,
+            openedBy: ["@bob:x": onceJan1], onceGone: true
+        )
+        #expect(OnceRule.receiverStatus(for: message, ownUserID: "@bob:x", now: onceJan1) == .gone)
+        #expect(!OnceRule.canOpen(message, ownUserID: "@bob:x", now: onceJan1))
+    }
+
+    private func ownOpenOncePhoto() -> ChatMessage {
+        ChatMessage(
+            id: "$1", sender: "@ana:x", body: "Photo", isOwn: true,
+            time: onceJan1, kind: .photo(width: nil, height: nil), viewOnce: true
+        )
+    }
+
     @MainActor
     @Test func broadcastChannelsRefuseOpenOnceInChatAndBatchSend() async throws {
         let defaults = try #require(UserDefaults(suiteName: UUID().uuidString))
