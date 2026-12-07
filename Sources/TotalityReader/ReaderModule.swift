@@ -23,7 +23,7 @@ public struct ReaderModule: ContentProvider {
         guard ref.module == module, kinds.contains(ref.kind), ref.keyRef == .crk(objectID: ref.id) else { return nil }
         guard let vault else { throw ReaderError.closed }
         do {
-            let item = try await vault.storedItem(ref.id)
+            let item = try await vault.attachedItem(ref.id)
             guard item.id == ref.id, let current = Self.attachment(item), current.kind == ref.kind else { return nil }
             return current
         } catch ReaderError.notFound {

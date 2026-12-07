@@ -182,9 +182,14 @@ public actor ReaderVault {
         return try storedItem(id)
     }
 
+    /// The library record another module points at; refused once the vault is closed.
+    func attachedItem(_ id: UUID) throws -> ReaderItem {
+        guard !isClosed else { throw ReaderError.closed }
+        return try storedItem(id)
+    }
+
     /// Reads the active library record without consulting temporary Drive files.
     func storedItem(_ id: UUID) throws -> ReaderItem {
-        guard !isClosed else { throw ReaderError.closed }
         guard let sealed = try store.read(metaName(id)) else { throw ReaderError.notFound }
         let key = rootKey.objectKey(for: id, purpose: .metadata)
         return try JSONDecoder().decode(ReaderItem.self, from: ContentCipher.open(sealed, key: key, objectID: id))

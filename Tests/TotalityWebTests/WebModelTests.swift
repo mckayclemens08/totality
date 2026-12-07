@@ -370,7 +370,7 @@ import TotalityCore
 }
 
 
-extension WebModelTests {
+extension WebBrowsingTests {
     @Test func publisherAddressOpensInItsOwnPrivateTab() async throws {
         let (model, _) = try await loaded()
         let prior = model.current.id
