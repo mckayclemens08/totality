@@ -54,5 +54,7 @@ public struct ModuleEntry: Identifiable, Sendable, Equatable {
               summary: "Trails nearby, and hikes recorded on this iPhone.", keeps: "Your hikes"),
         .init(id: .news, name: "News", systemImage: "newspaper",
               summary: "Headlines, topics, and your reading list.", keeps: "Your feeds and saved articles"),
+        .init(id: .health, name: "Health", systemImage: "heart",
+              summary: "Apple Health's numbers, your goals, food and training.", keeps: "Your goals"),
     ]
 }

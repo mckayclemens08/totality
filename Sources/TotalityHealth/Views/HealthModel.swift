@@ -1,0 +1,255 @@
+import Foundation
+import Observation
+import TotalityCore
+
+/// What was eaten today, from the food diary.
+public struct HealthIntake: Equatable, Sendable {
+    public var kilocalories: Double
+    public var protein: Double
+    public var carbs: Double
+    public var fat: Double
+
+    public init(kilocalories: Double = 0, protein: Double = 0, carbs: Double = 0, fat: Double = 0) {
+        self.kilocalories = kilocalories
+        self.protein = protein
+        self.carbs = carbs
+        self.fat = fat
+    }
+
+    init(_ nutrients: Nutrients) {
+        self.init(kilocalories: nutrients.kilocalories, protein: nutrients.protein, carbs: nutrients.carbs, fat: nutrients.fat)
+    }
+}
+
+/// Health's screens and tiles (issue 304). Its own things (goals, food diary, workouts, routines, the
+/// person's foods and exercises) are sealed in `HealthVault` and synced. Apple Health's numbers are read
+/// live on this iPhone and never kept or uploaded.
+@MainActor
+@Observable
+public final class HealthModel {
+    public enum Phase: Equatable { case loading, ready, failed }
+    public enum Reading: Equatable { case idle, loading, loaded, failed }
+    public enum Tab: String, CaseIterable, Identifiable {
+        case today, food, training, progress
+        public var id: String { rawValue }
+        public var name: String { rawValue.capitalized }
+    }
+
+    public private(set) var phase = Phase.loading
+    public private(set) var settings = HealthSettings()
+    public private(set) var day: HealthDay?
+    public private(set) var reading = Reading.idle
+    /// Everything Health keeps, as opened here.
+    public internal(set) var contents = HealthContents()
+    /// Whether the person has been through iOS's Apple Health sheet here. iOS never says which types were
+    /// allowed, so this is the most Health can know.
+    public private(set) var connected: Bool
+    /// The types the person chose last time, so the sheet opens as they left it.
+    public private(set) var chosen: Set<HealthReadKind>
+    /// Whether finished workouts and logged food are saved to Apple Health (issue 304, answer 3).
+    public internal(set) var savesToHealth: Bool
+    /// A short line about something that went wrong, shown once.
+    public var notice: String?
+    public var tab = Tab.today
+    /// The diary's day.
+    public var foodDate: Date
+    /// Hikes and anything else other modules recorded, over the last year.
+    public internal(set) var activities: [ActivityItem] = []
+    public internal(set) var weighIns: [WeighIn] = []
+    /// When the rest timer runs out; nil when it isn't running.
+    public internal(set) var restEnds: Date?
+    public internal(set) var restLength: TimeInterval = 90
+
+    public var units: HealthUnits {
+        didSet { if units != oldValue { units.store(in: defaults) } }
+    }
+
+    /// Hands a finished workout to Social's composer. Nothing is posted until the person presses Post there.
+    public var onShare: (@MainActor (PostDraft) -> Void)?
+    /// Opens the send-to-chat sheet with a workout summary. Nothing is sent until the person presses Send.
+    public var onSendToChat: (@MainActor (ShareRequest) -> Void)?
+
+    let vault: HealthVault?
+    let book: HealthBook?
+    let source: (any HealthReading)?
+    let foods: (any FoodLookup)?
+    let findActivities: @Sendable (Date, Date) async -> [ActivityItem]
+    let defaults: UserDefaults
+    let now: @Sendable () -> Date
+
+    static let connectedKey = "health.connected"
+    static let chosenKey = "health.read"
+    static let writesKey = "health.writes"
+
+    public init(
+        vault: HealthVault? = nil, book: HealthBook?, source: (any HealthReading)?, foods: (any FoodLookup)? = nil,
+        activities: @escaping @Sendable (Date, Date) async -> [ActivityItem] = { _, _ in [] },
+        defaults: UserDefaults = .standard, now: @escaping @Sendable () -> Date = { Date() }
+    ) {
+        self.vault = vault
+        self.book = book
+        self.source = source
+        self.foods = foods
+        self.findActivities = activities
+        self.defaults = defaults
+        self.now = now
+        foodDate = now()
+        units = HealthUnits.stored(in: defaults)
+        connected = defaults.bool(forKey: Self.connectedKey)
+        savesToHealth = defaults.object(forKey: Self.writesKey) as? Bool ?? true
+        let saved = (defaults.stringArray(forKey: Self.chosenKey) ?? []).compactMap(HealthReadKind.init(rawValue:))
+        chosen = saved.isEmpty ? Set(HealthReadKind.allCases) : Set(saved)
+    }
+
+    /// Whether this device has Apple Health at all.
+    public var isAvailable: Bool { source?.isAvailable ?? false }
+
+    /// Whether workouts and food are kept (and synced) here. Without a vault only goals work.
+    public var keepsItems: Bool { vault != nil }
+
+    public func load() async {
+        guard vault != nil || book != nil else {
+            phase = .failed
+            return
+        }
+        do {
+            try await reloadStored()
+        } catch {
+            phase = .failed
+            return
+        }
+        phase = .ready
+        await refresh()
+    }
+
+    /// Opens what's kept again, as after a sync brought changes.
+    public func reloadStored() async throws {
+        guard let vault else {
+            if let book { settings = await book.load() }
+            return
+        }
+        var opened = try await vault.everything()
+        if opened.settings == nil, let book {
+            // Goals set before sync were sealed on this iPhone only. Move them across once.
+            let old = await book.load()
+            if old.goalsSet {
+                var moved = old
+                moved.updatedAt = now()
+                try? await vault.save(.settings(moved))
+                opened.settings = moved
+            }
+        }
+        contents = opened
+        settings = opened.settings ?? HealthSettings()
+        if let unfinished = activeWorkout, unfinished.entries.isEmpty, now().timeIntervalSince(unfinished.startedAt) > 12 * 3600 {
+            // An empty workout left open half a day ago was never really started.
+            try? await vault.delete(unfinished.id)
+            contents.workouts.removeAll { $0.id == unfinished.id }
+        }
+    }
+
+    /// Reads today again from Apple Health, and other modules' hikes. Quiet: a failure leaves the last
+    /// numbers and says so in place.
+    public func refresh() async {
+        let today = now()
+        let yearAgo = Calendar.current.date(byAdding: .year, value: -1, to: today) ?? today
+        activities = await findActivities(yearAgo, today).sorted { $0.start > $1.start }
+        await saveHikesToHealth()
+        guard connected, let source, source.isAvailable else { return }
+        reading = .loading
+        do {
+            day = try await source.day(today)
+            reading = .loaded
+        } catch {
+            reading = .failed
+        }
+        if chosen.contains(.bodyWeight) {
+            weighIns = (try? await source.weights(since: yearAgo)) ?? weighIns
+        }
+    }
+
+    /// Shows iOS's sheet for the chosen types, then reads today.
+    public func connect(_ kinds: Set<HealthReadKind>, saves: Bool? = nil) async {
+        guard let source, source.isAvailable else {
+            notice = "Apple Health isn't on this device."
+            return
+        }
+        do {
+            try await source.requestAccess(kinds)
+            if let saves {
+                savesToHealth = saves
+                defaults.set(saves, forKey: Self.writesKey)
+                if saves { try await source.requestWriteAccess() }
+            }
+            chosen = kinds
+            defaults.set(kinds.map(\.rawValue).sorted(), forKey: Self.chosenKey)
+            connected = true
+            defaults.set(true, forKey: Self.connectedKey)
+            await refresh()
+        } catch {
+            notice = "Apple Health didn't open. Try again."
+        }
+    }
+
+    // MARK: Goals
+
+    /// Saves goals set by hand or by the calculator, with the details the calculator used, if any.
+    public func setGoals(_ goals: HealthGoals, body: BodyDetails? = nil) async {
+        var next = settings
+        next.goals = goals.clamped
+        next.goalsSet = true
+        next.updatedAt = now()
+        if let body { next.body = body }
+        do {
+            if let vault { try await vault.save(.settings(next)) } else { try await book?.save(next) }
+            settings = next
+            contents.settings = next
+        } catch {
+            notice = "Your goals couldn't be saved. Try again."
+        }
+    }
+
+    public var goals: HealthGoals { settings.goals }
+
+    /// What was eaten today.
+    public var intake: HealthIntake { HealthIntake(foodDay(for: now()).total) }
+
+    /// Energy left today against the goal; below zero when over.
+    public var kilocaloriesLeft: Double { goals.kilocalories - intake.kilocalories }
+
+    // MARK: Home
+
+    public var glance: ModuleGlance? {
+        guard phase == .ready else { return nil }
+        if let steps = day?.steps {
+            var lines = ["\(steps.formatted()) steps"]
+            if let sleep = day?.sleep { lines.append("\(HealthClock.duration(sleep.asleep)) asleep") }
+            return ModuleGlance(lines: lines)
+        }
+        if intake.kilocalories > 0 {
+            return ModuleGlance(lines: ["\(units.energyText(max(kilocaloriesLeft, 0))) left today"])
+        }
+        return ModuleGlance(lines: [connected ? "No steps yet today" : "Connect Apple Health"], isQuiet: true)
+    }
+
+    public func stopForKeyChange() async {
+        await book?.close()
+        await vault?.close()
+    }
+
+    /// Saves one item, saying so if it fails. True when it was kept.
+    @discardableResult
+    func keep(_ item: HealthItem) async -> Bool {
+        guard let vault else {
+            notice = "Health can't keep this on this device."
+            return false
+        }
+        do {
+            try await vault.save(item)
+            return true
+        } catch {
+            notice = "That couldn't be saved. Try again."
+            return false
+        }
+    }
+}

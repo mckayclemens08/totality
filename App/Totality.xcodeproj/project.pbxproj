@@ -28,6 +28,7 @@
 		A1B2C3D400000000000000F2 /* TotalityAI in Frameworks */ = {isa = PBXBuildFile; productRef = A1B2C3D400000000000000F3 /* TotalityAI */; };
 		A1B2C3D400000000000000F4 /* TotalityMusic in Frameworks */ = {isa = PBXBuildFile; productRef = A1B2C3D400000000000000F5 /* TotalityMusic */; };
 		A1B2C3D400000000000000F8 /* TotalityNews in Frameworks */ = {isa = PBXBuildFile; productRef = A1B2C3D400000000000000F9 /* TotalityNews */; };
+		A1B2C3D400000000000000FA /* TotalityHealth in Frameworks */ = {isa = PBXBuildFile; productRef = A1B2C3D400000000000000FB /* TotalityHealth */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXCopyFilesBuildPhase section */
@@ -79,6 +80,7 @@
 				A1B2C3D400000000000000F2 /* TotalityAI in Frameworks */,
 				A1B2C3D400000000000000F4 /* TotalityMusic in Frameworks */,
 				A1B2C3D400000000000000F8 /* TotalityNews in Frameworks */,
+				A1B2C3D400000000000000FA /* TotalityHealth in Frameworks */,
 				A1B2C3D4000000000000001A /* TotalityAccount in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -146,6 +148,7 @@
 				A1B2C3D400000000000000F3 /* TotalityAI */,
 				A1B2C3D400000000000000F5 /* TotalityMusic */,
 				A1B2C3D400000000000000F9 /* TotalityNews */,
+				A1B2C3D400000000000000FB /* TotalityHealth */,
 				A1B2C3D40000000000000019 /* TotalityAccount */,
 			);
 			productName = Totality;
@@ -458,6 +461,10 @@
 		A1B2C3D400000000000000F9 /* TotalityNews */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = TotalityNews;
+		};
+		A1B2C3D400000000000000FB /* TotalityHealth */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = TotalityHealth;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

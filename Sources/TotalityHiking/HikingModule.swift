@@ -31,3 +31,17 @@ public struct HikingModule: ContentHandler, ModuleSearcher {
         return hits
     }
 }
+
+/// Hikes count as workouts in Health (issue 304, answer 10). Health gets times, distance and climb only,
+/// never the route.
+extension HikingModule: ActivityProvider {
+    public func activities(from start: Date, to end: Date) async -> [ActivityItem] {
+        guard let log else { return [] }
+        return await log.hikes().filter { $0.endedAt > start && $0.startedAt < end }.map { hike in
+            ActivityItem(
+                id: hike.id.uuidString, module: .hiking, kind: .hike, title: hike.title,
+                start: hike.startedAt, end: hike.endedAt, seconds: hike.seconds, metres: hike.metres, climb: hike.climb
+            )
+        }
+    }
+}

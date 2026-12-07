@@ -1,6 +1,10 @@
 """The only way in to search. It checks a Totality sign-in, applies a limit per account, and passes the
 search to SearXNG, which is never public. It keeps no record of what was searched: the only thing held
-is a count per account, in memory, and nothing it logs contains a search."""
+is a count per account, in memory, and nothing it logs contains a search.
+
+It also looks up foods for Health (issue 304): names at USDA FoodData Central, whose key lives only here,
+and barcodes at Open Food Facts, so neither database sees the person's device. Same rules: signed in,
+counted, nothing kept."""
 import hashlib
 import hmac
 import json
@@ -25,6 +29,14 @@ SIGN_IN_SECONDS = 60
 CATEGORIES = {"web": "general", "images": "images", "news": "news", "videos": "videos"}
 TOKEN = re.compile(r"^[A-Za-z0-9._-]{1,4096}$")
 JSON_HEADERS = {"Content-Type": "application/json", "Cache-Control": "no-store"}
+MAX_FOOD_QUERY = 200
+MAX_FOODS = 25
+BARCODE = re.compile(r"^[0-9]{6,14}$")
+USER_AGENT = "Totality/1.0 (https://usetotality.com)"
+# USDA's nutrient IDs: energy in kcal (and the Atwater energies some foods use instead), protein, carbs, fat.
+USDA_ENERGY = (1008, 2047, 2048)
+USDA_ENERGY_KJ = 1062
+USDA_PROTEIN, USDA_CARBS, USDA_FAT = 1003, 1005, 1004
 
 
 def signature(secret, url):
@@ -60,6 +72,79 @@ def trimmed(secret, answer):
     return {"results": results, "partial": bool(answer.get("unresponsive_engines"))}
 
 
+def _number(value):
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return 0.0
+    return number if number == number and 0 <= number < 100_000 else 0.0
+
+
+def _name(text):
+    """USDA's branded names are in capitals; those read better as titles."""
+    text = " ".join(str(text or "").split())[:200]
+    return text.title() if text.isupper() else text
+
+
+def _serving(name, grams):
+    grams = _number(grams)
+    name = " ".join(str(name or "").split())[:80]
+    return {"name": name, "grams": round(grams, 2)} if name and 0 < grams <= 5_000 else None
+
+
+def usda_food(found):
+    """One USDA search result as Health's food, per 100 g, or None if it has no usable numbers."""
+    values = {}
+    for nutrient in found.get("foodNutrients") or []:
+        if isinstance(nutrient, dict):
+            values.setdefault(nutrient.get("nutrientId"), _number(nutrient.get("value")))
+    energy = next((values[key] for key in USDA_ENERGY if values.get(key)), 0.0)
+    if not energy and values.get(USDA_ENERGY_KJ):
+        energy = values[USDA_ENERGY_KJ] / 4.184
+    per100g = {
+        "kilocalories": round(energy, 1), "protein": round(values.get(USDA_PROTEIN, 0.0), 2),
+        "carbs": round(values.get(USDA_CARBS, 0.0), 2), "fat": round(values.get(USDA_FAT, 0.0), 2),
+    }
+    if not any(per100g.values()) or not found.get("fdcId") or not found.get("description"):
+        return None
+    servings = []
+    if str(found.get("servingSizeUnit") or "").lower() in ("g", "grm", "ml", "mlt"):
+        size = _number(found.get("servingSize"))
+        label = found.get("householdServingFullText") or f"{size:g} g"
+        servings.append(_serving(label, size))
+    for measure in (found.get("foodMeasures") or [])[:8]:
+        if isinstance(measure, dict) and measure.get("disseminationText") != "Quantity not specified":
+            servings.append(_serving(measure.get("disseminationText"), measure.get("gramWeight")))
+    brand = found.get("brandName") or found.get("brandOwner")
+    return {
+        "id": f"usda.{int(found['fdcId'])}", "name": _name(found["description"]),
+        "brand": _name(brand) if brand else None, "per100g": per100g,
+        "servings": [serving for serving in servings if serving][:6], "source": "usda",
+    }
+
+
+def off_food(product, code=None):
+    """One Open Food Facts product as Health's food, per 100 g, or None if it has no usable numbers."""
+    nutriments = product.get("nutriments") or {}
+    energy = _number(nutriments.get("energy-kcal_100g"))
+    if not energy and nutriments.get("energy_100g"):
+        energy = _number(nutriments.get("energy_100g")) / 4.184
+    per100g = {
+        "kilocalories": round(energy, 1), "protein": round(_number(nutriments.get("proteins_100g")), 2),
+        "carbs": round(_number(nutriments.get("carbohydrates_100g")), 2), "fat": round(_number(nutriments.get("fat_100g")), 2),
+    }
+    code = str(code or product.get("code") or "")
+    name = product.get("product_name")
+    if not any(per100g.values()) or not BARCODE.match(code) or not name:
+        return None
+    serving = _serving(product.get("serving_size"), product.get("serving_quantity"))
+    brand = str(product.get("brands") or "").split(",")[0].strip()
+    return {
+        "id": f"off.{code}", "name": _name(name), "brand": brand[:100] or None, "per100g": per100g,
+        "servings": [serving] if serving else [], "source": "openFoodFacts",
+    }
+
+
 class Limiter:
     """Counts per account, in memory. A restart forgets them, which is harmless."""
 
@@ -86,10 +171,12 @@ class Gateway:
     """No sockets in here, so every rule can be tested. `check_sign_in` returns an account ID or None,
     and raises if Supabase can't be reached. `search` and `fetch_image` talk to SearXNG."""
 
-    def __init__(self, check_sign_in, search, fetch_image, secret, clock=time.time):
+    def __init__(self, check_sign_in, search, fetch_image, secret, clock=time.time, find_food=None):
         self.check_sign_in = check_sign_in
         self.search = search
         self.fetch_image = fetch_image
+        # `find_food(kind, value)` takes "query" or "barcode" and returns Health's foods.
+        self.find_food = find_food
         self.secret = secret
         self.clock = clock
         self.limiter = Limiter(clock)
@@ -121,7 +208,7 @@ class Gateway:
         """Returns status, headers, and body."""
         if method == "GET" and path == "/web/health":
             return 200, JSON_HEADERS, b"{}"
-        if path not in ("/web/search", "/web/image"):
+        if path not in ("/web/search", "/web/image", "/web/food"):
             return 404, JSON_HEADERS, b"{}"
         if method != "POST":
             return 405, JSON_HEADERS, b"{}"
@@ -139,6 +226,8 @@ class Gateway:
                 return 400, JSON_HEADERS, b"{}"
             if path == "/web/image":
                 return self.image(request)
+            if path == "/web/food":
+                return self.food(account, request)
             return self.searched(account, request)
         except (OSError, ValueError):
             return 502, JSON_HEADERS, b"{}"
@@ -160,6 +249,21 @@ class Gateway:
             return 429, JSON_HEADERS, b"{}"
         answer = self.search(query.strip(), CATEGORIES[category], page, safety)
         return 200, JSON_HEADERS, json.dumps(trimmed(self.secret, answer)).encode()
+
+    def food(self, account, request):
+        query, barcode = request.get("query"), request.get("barcode")
+        if self.find_food is None:
+            return 404, JSON_HEADERS, b"{}"
+        if isinstance(query, str) and 0 < len(query.strip()) <= MAX_FOOD_QUERY and barcode is None:
+            kind, value = "query", query.strip()
+        elif isinstance(barcode, str) and BARCODE.match(barcode) and query is None:
+            kind, value = "barcode", barcode
+        else:
+            return 400, JSON_HEADERS, b"{}"
+        if not self.limiter.allow(account):
+            return 429, JSON_HEADERS, b"{}"
+        foods = [food for food in self.find_food(kind, value) if food][:MAX_FOODS]
+        return 200, JSON_HEADERS, json.dumps({"foods": foods}).encode()
 
     def image(self, request):
         url, given = request.get("url"), request.get("signature")
@@ -202,7 +306,49 @@ def live_gateway():
         with urllib.request.urlopen(address, timeout=8) as reply:
             return reply.headers.get_content_type(), reply.read(MAX_IMAGE + 1)
 
-    return Gateway(check_sign_in, search, fetch_image, secret)
+    usda_key = os.environ.get("FDC_API_KEY", "")
+
+    def fetch_json(url, body=None):
+        headers = {"User-Agent": USER_AGENT, "Accept": "application/json"}
+        if body is not None:
+            headers["Content-Type"] = "application/json"
+            body = json.dumps(body).encode()
+        with urllib.request.urlopen(urllib.request.Request(url, body, headers), timeout=10) as reply:
+            return json.load(reply)
+
+    def usda(query, data_types):
+        address = "https://api.nal.usda.gov/fdc/v1/foods/search?" + urllib.parse.urlencode({"api_key": usda_key})
+        answer = fetch_json(address, {"query": query, "pageSize": MAX_FOODS, "dataType": data_types})
+        return answer.get("foods") or []
+
+    fields = "code,product_name,brands,nutriments,serving_size,serving_quantity"
+
+    def find_food(kind, value):
+        if kind == "barcode":
+            address = f"https://world.openfoodfacts.org/api/v2/product/{value}.json?" + urllib.parse.urlencode({"fields": fields})
+            try:
+                answer = fetch_json(address)
+            except urllib.error.HTTPError as error:
+                if error.code != 404:
+                    raise
+                answer = {}
+            found = off_food(answer.get("product") or {}, value) if answer.get("status") == 1 else None
+            if found or not usda_key:
+                return [found]
+            # Open Food Facts doesn't know it: USDA's branded foods carry their UPC.
+            for item in usda(value, ["Branded"]):
+                if str(item.get("gtinUpc") or "").lstrip("0") == value.lstrip("0"):
+                    return [usda_food(item)]
+            return []
+        if usda_key:
+            return [usda_food(item) for item in usda(value, ["Foundation", "SR Legacy", "Survey (FNDDS)", "Branded"])]
+        # No USDA key on this server yet: Open Food Facts' own search.
+        address = "https://world.openfoodfacts.org/cgi/search.pl?" + urllib.parse.urlencode({
+            "search_terms": value, "search_simple": 1, "json": 1, "page_size": MAX_FOODS, "fields": fields,
+        })
+        return [off_food(product) for product in fetch_json(address).get("products") or []]
+
+    return Gateway(check_sign_in, search, fetch_image, secret, find_food=find_food)
 
 
 def serve(gateway, port):

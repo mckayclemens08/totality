@@ -17,6 +17,7 @@ import TotalityReader
 import TotalitySocial
 import TotalityTasks
 import TotalityUI
+import TotalityHealth
 import TotalityHiking
 import TotalityNews
 import TotalityWeather
@@ -44,6 +45,7 @@ struct RootView: View {
     @State private var clock: ClockModel?
     @State private var contacts: ContactsModel?
     @State private var hiking: HikingModel?
+    @State private var health: HealthModel?
     @State private var ai: AIModel?
     @State private var music: MusicModel?
     @State private var news: NewsModel?
@@ -336,6 +338,7 @@ struct RootView: View {
             || clock?.phase == .loading
             || contacts?.phase == .loading
             || hiking?.phase == .loading
+            || health?.phase == .loading
             || (social == nil && !homeChoices.removed.contains(.social))
     }
 
@@ -550,7 +553,7 @@ struct RootView: View {
                 Task { await pushLocalHomeLayout(data) }
             }
         ) { module in
-            if [.reader, .calendar, .web, .mail, .photos, .tasks, .weather, .clock, .contacts, .hiking, .ai, .player, .news].contains(module) { prepareContent() }
+            if [.reader, .calendar, .web, .mail, .photos, .tasks, .weather, .clock, .contacts, .hiking, .ai, .player, .news, .health].contains(module) { prepareContent() }
             bringUp(module)
         } onSearch: {
             prepareContent()
@@ -650,6 +653,12 @@ struct RootView: View {
         case .hiking:
             if let hiking {
                 HikingHomeView(model: hiking) { open = nil }
+            } else {
+                contentMessage { open = nil }
+            }
+        case .health:
+            if let health {
+                HealthHomeView(model: health) { open = nil }
             } else {
                 contentMessage { open = nil }
             }
@@ -802,6 +811,7 @@ struct RootView: View {
         glances[.clock] = clock?.glance
         glances[.contacts] = contacts?.glance
         glances[.hiking] = hiking?.glance
+        glances[.health] = health?.glance
         glances[.ai] = ai?.glance
         glances[.player] = music?.glance
         glances[.social] = social?.glance
@@ -841,6 +851,9 @@ struct RootView: View {
         case .hiking:
             guard let hiking, hiking.phase == .ready else { return nil }
             return AnyView(HikingHomeTile(model: hiking, size: size) { bringUp(.hiking) })
+        case .health:
+            guard let health, health.phase == .ready else { return nil }
+            return AnyView(HealthHomeTile(model: health, size: size))
         case .ai:
             guard let ai, ai.phase == .ready || ai.phase == .thinking else { return nil }
             return AnyView(AIHomeTile(model: ai, size: size) { bringUp(.ai) })
@@ -922,7 +935,7 @@ struct RootView: View {
         guard !launching, account?.showsSignInPage != true,
               let module = NotificationHub.shared.requestedModule else { return }
         NotificationHub.shared.requestedModule = nil
-        if [.reader, .calendar, .web, .mail, .photos, .tasks, .weather, .clock, .contacts, .hiking, .ai, .player, .news].contains(module) {
+        if [.reader, .calendar, .web, .mail, .photos, .tasks, .weather, .clock, .contacts, .hiking, .ai, .player, .news, .health].contains(module) {
             prepareContent()
         }
         if module == .social, social == nil { social = makeSocial() }
@@ -981,9 +994,17 @@ struct RootView: View {
             refreshers[.contacts] = content.contacts.refresher
             connectContacts(content.contacts, registry: content.registry)
             hiking = content.hiking
+            health = content.health
             news = content.news
-            // A hike shared from Hiking opens Social's composer with it. Nothing posts until Post is pressed.
-            content.hiking.onShare = { draft in shareToSocial(draft) }
+            // A hike or workout shared opens Social's composer with it. Nothing posts until Post is pressed.
+            content.hiking.onShare = { draft in
+                if !shareToSocial(draft) { hiking?.notice = "Sign in to share to Social" }
+            }
+            content.health.onShare = { draft in
+                if !shareToSocial(draft) { health?.notice = "Sign in to share to Social" }
+            }
+            // A workout sent to chat opens Messages' send sheet. Nothing goes out until Send is pressed.
+            content.health.onSendToChat = { request in shareRequest = request }
             content.ai.bridge = AppAIToolBridge(
                 calendar: content.calendar, mail: mail, tasks: content.tasks, reader: content.reader,
                 weather: content.weather, messages: messages, contacts: content.contacts, hiking: content.hiking,
@@ -1064,6 +1085,7 @@ struct RootView: View {
         let needsClock = clock?.phase == .loading
         let needsContacts = contacts?.phase == .loading
         let needsHiking = hiking?.phase == .loading
+        let needsHealth = health?.phase == .loading
         let needsAI = ai?.phase == .idle
         let needsMusic = music?.phase == .idle
         async let ownerReady: Void = tellWhoIsHere(loadPhotos: loadPhotos)
@@ -1077,7 +1099,8 @@ struct RootView: View {
         async let aiLoad: Void = { @MainActor in if needsAI { await ai?.load() } }()
         async let musicLoad: Void = { @MainActor in if needsMusic { await music?.load() } }()
         async let newsLoad: Void = self.news?.load() ?? ()
-        _ = await (ownerReady, readerLoad, calendarLoad, tasksLoad, weatherLoad, clockLoad, contactsLoad, hikingLoad, aiLoad, musicLoad, newsLoad)
+        async let healthLoad: Void = { @MainActor in if needsHealth { await health?.load() } }()
+        _ = await (ownerReady, readerLoad, calendarLoad, tasksLoad, weatherLoad, clockLoad, contactsLoad, hikingLoad, aiLoad, musicLoad, newsLoad, healthLoad)
         await warmMailForHome(waitForCheck: false)
     }
 
@@ -1134,15 +1157,14 @@ struct RootView: View {
     /// So the Social tile shows the newest posts without opening Social first. Not while it's off Home.
     /// Opens Social's composer with a post another module started (issue 240). The person checks it, picks
     /// who sees it and presses Post; nothing is sent before that.
-    private func shareToSocial(_ draft: PostDraft) {
+    @discardableResult
+    private func shareToSocial(_ draft: PostDraft) -> Bool {
         if social == nil { social = makeSocial() }
-        guard let social else {
-            hiking?.notice = "Sign in to share to Social"
-            return
-        }
+        guard let social else { return false }
         social.draft = draft
         social.homeRequest = .compose
         bringUp(.social)
+        return true
     }
 
     private func openSocialForHome() async {
@@ -1228,6 +1250,8 @@ struct RootView: View {
         news = nil
         await hiking?.stopForKeyChange()
         hiking = nil
+        await health?.stopForKeyChange()
+        health = nil
         await ai?.close()
         ai = nil
         await music?.close()
@@ -1379,6 +1403,7 @@ struct RootView: View {
             await weather?.reload()
             await clock?.reload()
             await contacts?.load()
+            try? await health?.reloadStored()
             await ai?.load()
             // Marks from another device, so Mail is already up to date when it's opened.
             await mail.current.showStored()

@@ -61,7 +61,11 @@
 	<key>NSAppleMusicUsageDescription</key>
 	<string>Only if you connect Apple Music inside Music: shows your Apple Music library and plays songs through Apple's player.</string>
 	<key>NSCameraUsageDescription</key>
-	<string>Takes a photo or short video to send in Messages, and lets a site you're on use your camera when you agree. Totality keeps nothing you don't send.</string>
+	<string>Takes a photo or short video to send in Messages, scans food barcodes in Health, and lets a site you're on use your camera when you agree. Totality keeps nothing you don't send.</string>
+	<key>NSHealthShareUsageDescription</key>
+	<string>Totality reads the Apple Health types you choose, such as steps and sleep, to show them in Health. It reads them on this iPhone and never uploads them.</string>
+	<key>NSHealthUpdateUsageDescription</key>
+	<string>Totality saves the workouts you finish and the food you log to Apple Health, so your other health apps can see them.</string>
 	<key>NSContactsUsageDescription</key>
 	<string>Totality copies the contacts you choose and encrypts them on this iPhone.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>

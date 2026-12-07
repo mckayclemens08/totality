@@ -215,5 +215,85 @@ class Images(unittest.TestCase):
         self.assertEqual(self.post(Fakes(), url=self.url)[0], 400)
 
 
+class FoodTests(unittest.TestCase):
+    def gateway(self, foods=None, error=None):
+        self.asked = []
+        clock = Clock()
+
+        def find_food(kind, value):
+            self.asked.append((kind, value))
+            if error:
+                raise error
+            return foods or []
+
+        return Gateway(lambda token: {"alice.token": "alice"}.get(token), None, None, SECRET, clock, find_food=find_food)
+
+    def post(self, gateway_, body, auth=ALICE):
+        return gateway_.handle("POST", "/web/food", auth, json.dumps(body).encode())
+
+    def test_a_name_is_searched(self):
+        food = {"id": "usda.1", "name": "Banana"}
+        status, _, body = self.post(self.gateway([food, None]), {"query": " banana "})
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body), {"foods": [food]})
+        self.assertEqual(self.asked, [("query", "banana")])
+
+    def test_a_barcode_is_looked_up(self):
+        status, _, _ = self.post(self.gateway(), {"barcode": "0123456789012"})
+        self.assertEqual(status, 200)
+        self.assertEqual(self.asked, [("barcode", "0123456789012")])
+
+    def test_it_needs_a_sign_in(self):
+        self.assertEqual(self.post(self.gateway(), {"query": "oats"}, auth=None)[0], 401)
+
+    def test_bad_requests_are_refused_unsent(self):
+        gateway_ = self.gateway()
+        for body in ({}, {"query": ""}, {"query": "x" * 201}, {"barcode": "12ab"}, {"barcode": "1" * 15},
+                     {"query": "oats", "barcode": "0123456789"}, {"query": 5}):
+            self.assertEqual(self.post(gateway_, body)[0], 400, body)
+        self.assertEqual(self.asked, [])
+
+    def test_a_database_that_fails_is_a_bad_gateway(self):
+        self.assertEqual(self.post(self.gateway(error=OSError("down")), {"query": "oats"})[0], 502)
+
+    def test_usda_foods_are_per_100_g(self):
+        food = gateway.usda_food({
+            "fdcId": 173944, "description": "BANANAS, RAW", "dataType": "Branded", "brandOwner": "ACME FARMS",
+            "servingSize": 118, "servingSizeUnit": "g", "householdServingFullText": "1 medium",
+            "foodNutrients": [
+                {"nutrientId": 1008, "value": 89}, {"nutrientId": 1003, "value": 1.09},
+                {"nutrientId": 1005, "value": 22.84}, {"nutrientId": 1004, "value": 0.33},
+            ],
+            "foodMeasures": [{"disseminationText": "1 cup, sliced", "gramWeight": 150}, {"disseminationText": "Quantity not specified", "gramWeight": 118}],
+        })
+        self.assertEqual(food["id"], "usda.173944")
+        self.assertEqual(food["name"], "Bananas, Raw")
+        self.assertEqual(food["brand"], "Acme Farms")
+        self.assertEqual(food["per100g"], {"kilocalories": 89, "protein": 1.09, "carbs": 22.84, "fat": 0.33})
+        self.assertEqual(food["servings"], [{"name": "1 medium", "grams": 118}, {"name": "1 cup, sliced", "grams": 150}])
+
+    def test_usda_energy_in_kilojoules_is_converted(self):
+        food = gateway.usda_food({"fdcId": 1, "description": "Oats", "foodNutrients": [{"nutrientId": 1062, "value": 418.4}]})
+        self.assertEqual(food["per100g"]["kilocalories"], 100)
+
+    def test_foods_without_numbers_are_dropped(self):
+        self.assertIsNone(gateway.usda_food({"fdcId": 1, "description": "Water", "foodNutrients": []}))
+        self.assertIsNone(gateway.off_food({"product_name": "Water", "nutriments": {}}, "0123456789"))
+
+    def test_open_food_facts_products(self):
+        food = gateway.off_food({
+            "product_name": "Skyr", "brands": "Siggi's, Other", "serving_size": "150 g", "serving_quantity": "150",
+            "nutriments": {"energy-kcal_100g": 63, "proteins_100g": 11, "carbohydrates_100g": 4, "fat_100g": 0.2},
+        }, "0898248001398")
+        self.assertEqual(food["id"], "off.0898248001398")
+        self.assertEqual(food["brand"], "Siggi's")
+        self.assertEqual(food["servings"], [{"name": "150 g", "grams": 150}])
+        self.assertEqual(food["source"], "openFoodFacts")
+
+    def test_nonsense_numbers_count_as_none(self):
+        food = gateway.off_food({"product_name": "X", "nutriments": {"energy-kcal_100g": "nan", "proteins_100g": -4, "fat_100g": 3}}, "0123456789")
+        self.assertEqual(food["per100g"], {"kilocalories": 0, "protein": 0, "carbs": 0, "fat": 3})
+
+
 if __name__ == "__main__":
     unittest.main()
