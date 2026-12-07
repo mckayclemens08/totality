@@ -46,7 +46,8 @@ public struct AIHomeView: View {
                 GeometryReader { geo in
                     ScrollViewReader { proxy in
                         ScrollView {
-                            VStack(alignment: .leading, spacing: Metric.tileGap) {
+                            // Lazy, so the bottom marker really leaves when the person scrolls up and new text stops pulling them down.
+                            LazyVStack(alignment: .leading, spacing: Metric.tileGap) {
                                 if model.phase == .idle || model.phase == .loading {
                                     loadingCard
                                 } else {
