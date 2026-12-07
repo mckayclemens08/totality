@@ -262,6 +262,43 @@ import TotalityCore
         #expect(listen.queue.isEmpty)
     }
 
+    @Test func playSingleKeepsExistingReaderQueueSeparate() throws {
+        let engine = FakeSpeechEngine()
+        let coordinator = AudioTransportCoordinator()
+        let listen = ListenController(engine: engine)
+        listen.audioFocus = coordinator
+
+        let queued = try #require(ListenTrack(id: UUID(), title: "Chapter 1", text: "Chapter one.", source: nil))
+        let first = try #require(ListenTrack(id: UUID(), title: "First", text: "Opening note.", source: nil))
+        listen.enqueue(first)
+        listen.enqueue(queued)
+        #expect(listen.queue.map(\.id) == [queued.id])
+
+        let newsRef = ContentRef(module: .news, kind: .newsArticle, id: UUID(), keyRef: .plain, preview: .init(title: "Snowpack"))
+        let single = try #require(ListenTrack(id: newsRef.id, title: "AP News — Snowpack", text: "Sensors steady.", source: newsRef))
+        listen.playSingle(single)
+        #expect(listen.current?.id == newsRef.id)
+        #expect(listen.current?.source == newsRef)
+        #expect(listen.queue.map(\.id) == [queued.id])
+        #expect(coordinator.summary?.canSkipForward == false)
+
+        // Finishing or stopping standalone playback does not pull from or wipe the Reader queue.
+        engine.onFinish?()
+        #expect(listen.current == nil)
+        #expect(listen.queue.map(\.id) == [queued.id])
+        #expect(engine.spoken == ["Opening note.", "Sensors steady."])
+
+        listen.playSingle(single)
+        listen.stop()
+        #expect(listen.current == nil)
+        #expect(listen.queue.map(\.id) == [queued.id])
+
+        let next = try track("Field notes.")
+        listen.enqueue(next)
+        #expect(listen.current?.id == queued.id)
+        #expect(listen.queue.map(\.id) == [next.id])
+    }
+
     @Test func skipStaysInsideTheTrack() throws {
         let engine = FakeSpeechEngine()
         let listen = ListenController(engine: engine)

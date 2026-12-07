@@ -48,6 +48,11 @@ struct NoteEditor<ReaderActions: View>: View {
     @State private var showsBacklinks = false
     @State private var showsTags = false
     @State private var showsCommands = false
+    @State private var showsPhotoChooser = false
+    @State private var opensPhotosAfterInsert = false
+    @State private var photos: [NotePhoto] = []
+    @State private var isInsertingPhotos = false
+    @State private var photoNotice: String?
     @State private var showsVersions = false
     @State private var showsExport = false
     @State private var showsArticle = false
@@ -242,8 +247,23 @@ struct NoteEditor<ReaderActions: View>: View {
                 editor.run("wikilink", title)
             }
         }
-        .sheet(isPresented: $showsCommands) {
-            WritingCommandSheet { command in executeCommand(command, fromSlash: false) }
+        .sheet(isPresented: $showsCommands, onDismiss: {
+            guard opensPhotosAfterInsert else { return }
+            opensPhotosAfterInsert = false
+            executeCommand(.photo, fromSlash: false)
+        }) {
+            WritingCommandSheet { command in
+                if command == .photo { opensPhotosAfterInsert = true }
+                else { executeCommand(command, fromSlash: false) }
+            }
+        }
+        .photoChooser(isPresented: $showsPhotoChooser, kinds: .photos, limit: 10) { picked in
+            await insertPickedPhotos(picked)
+        }
+        .alert("Photos", isPresented: Binding(get: { photoNotice != nil }, set: { if !$0 { photoNotice = nil } })) {
+            Button("OK", role: .cancel) { photoNotice = nil }
+        } message: {
+            Text(photoNotice ?? "")
         }
         .sheet(isPresented: $showsTags) {
             TagBrowserSheet(model: model, currentItem: item)
@@ -469,8 +489,9 @@ struct NoteEditor<ReaderActions: View>: View {
     private func reload() async {
         do {
             // The navigation value can be out of date, so only its ID is trusted.
-            let opened = try await model.loadMarkdown(item.id)
-            editor.load(opened.text, settings: settings.wrappedValue, docs: model.docTitles)
+            let opened = try await model.loadWritingNote(item.id)
+            photos = opened.photos
+            editor.load(opened.text, settings: settings.wrappedValue, docs: model.docTitles, photos: photos)
             title = opened.item.title
             articleDraft = opened.item.article
             docTarget = opened.item.wordTarget
@@ -502,27 +523,33 @@ struct NoteEditor<ReaderActions: View>: View {
     /// One at a time, because a second save sent from the same version would look like a conflict.
     /// It loops so that anything typed while a save was running still lands.
     private func save() async {
-        guard !isSaving else { return }
+        guard !isSaving, !isInsertingPhotos else { return }
         isSaving = true
         defer { isSaving = false }
         while let saved, let version, draft != saved {
             let current = draft
             let outgoingText = editor.text
-            switch await model.saveMarkdown(item.id, title: current.title, text: outgoingText, basedOn: version, baseText: savedText) {
+            switch await model.saveNote(item.id, title: current.title, body: outgoingText, mime: MarkdownText.mime,
+                                        basedOn: version, baseBody: savedText, photos: photos) {
             case .saved(let item):
                 self.saved = current
                 self.savedText = outgoingText
                 self.version = item.updatedAt
                 await model.recordIndexedNote(item, markdown: outgoingText)
             case .merged(let item, let mergedText):
+                if let stored = try? await model.loadWritingNote(item.id).photos {
+                    let existing = Set(photos.map(\.id))
+                    photos.append(contentsOf: stored.filter { !existing.contains($0.id) })
+                }
                 self.version = item.updatedAt
                 self.savedText = mergedText
                 if item.title != title { title = item.title }
                 if mergedText != editor.text {
                     let library = await loadReferences(sendToPage: false)
-                    editor.load(mergedText, settings: settings.wrappedValue, library: library, docs: model.docTitles)
+                    editor.load(mergedText, settings: settings.wrappedValue, library: library, docs: model.docTitles, photos: photos)
                     self.saved = Draft(title: item.title, revision: editor.revision)
                 } else {
+                    editor.usePhotos(photos)
                     self.saved = Draft(title: item.title, revision: current.revision)
                 }
                 await model.recordIndexedNote(item, markdown: mergedText)
@@ -541,6 +568,17 @@ struct NoteEditor<ReaderActions: View>: View {
             showsDocLink = true
             return
         }
+        if command == .photo {
+            Task {
+                if await editor.call("preparePhotos", fromSlash) as? Bool == true {
+                    if fromSlash { editor.dismissSlash() }
+                    showsPhotoChooser = true
+                } else {
+                    photoNotice = "The editor couldn’t prepare an insertion point."
+                }
+            }
+            return
+        }
         if fromSlash {
             editor.runSlash(command)
             return
@@ -557,6 +595,29 @@ struct NoteEditor<ReaderActions: View>: View {
         case .codeBlock: editor.run("codeBlock")
         case .divider: editor.run("divider")
         case .wikilink: showsDocLink = true
+        case .photo: break
+        }
+    }
+
+    private func insertPickedPhotos(_ picked: [ChosenMedia]) async {
+        guard !picked.isEmpty, !isInsertingPhotos else { return }
+        isInsertingPhotos = true
+        await editor.flush()
+        let textBytes = (try? JSONEncoder().encode(editor.text).count) ?? editor.text.utf8.count
+        let used = photos.reduce(textBytes) { $0 + NotePhoto.encodedBytes(for: $1.data) }
+        // Leave room for the attachment records and their Markdown references.
+        let budget = ReaderFile.wholeLimit - used - 64 * 1024
+        let result = ReaderModel.prepareNotePhotos(picked, byteBudget: budget)
+        let inserted = if result.photos.isEmpty { false } else { await editor.insertPhotos(result.photos) }
+        if inserted { photos.append(contentsOf: result.photos) }
+        isInsertingPhotos = false
+        if inserted {
+            await save()
+        }
+        if !inserted || result.failed > 0 {
+            photoNotice = !inserted
+                ? "The selected photos couldn’t be added to this doc."
+                : "\(result.failed) \(result.failed == 1 ? "photo" : "photos") couldn’t be added to this doc."
         }
     }
 }

@@ -38,6 +38,22 @@ test("only docs already in the editor's Markdown are edited here", () => {
   assert.equal(R.editable({ kind: "journal", mime: "text/markdown; variant=pandoc" }), false);
 });
 
+test("editing a note from the iPhone preserves its sealed photo attachments", () => {
+  const { id, owner } = v.items[0];
+  const address = "f35b38bd-9079-4123-8cf7-16fb5cd2a0d8";
+  const photos = [{ id: address, data: "AAEC", isPNG: true }];
+  const initial = { text: `![Photo](totality-photo:${address})`, photos };
+  const opened = R.openNoteBody("\0totality-note/1\n" + JSON.stringify(initial));
+  assert.deepEqual(opened, initial);
+  const text = `Light on the ridge.\n\n${opened.text}`;
+  const metaKey = R.objectKeyFromRoot(root, "metadata", id);
+  const bodyKey = R.objectKeyFromRoot(root, "content", id);
+  const sealed = R.sealNote({ id }, text, owner, metaKey, bodyKey, undefined, opened.photos);
+  const saved = new TextDecoder().decode(R.openBlob(sealed.body, bodyKey, id));
+  assert.deepEqual(R.openNoteBody(saved), { text, photos });
+  assert.deepEqual(R.openNoteBody(text), { text });
+});
+
 test("bold and italic go on, and come off again", () => {
   const on = R.wrap("make this bold", 5, 9, "**");
   assert.deepEqual(on, { text: "make **this** bold", start: 7, end: 11 });

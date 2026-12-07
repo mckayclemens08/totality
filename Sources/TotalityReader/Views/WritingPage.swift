@@ -77,8 +77,12 @@ enum WritingPage {
         """
     }
 
-    /// Blocks everything, including what the page's own policy would miss.
-    static let closedRules = #"[{"trigger":{"url-filter":".*"},"action":{"type":"block"}}]"#
+    /// The note's in-memory photo data is the only resource allowed by the rule list.
+    static let closedRules = #"""
+        [{"trigger":{"url-filter":".*"},"action":{"type":"block"}},
+         {"trigger":{"url-filter":"^data:image/png;base64,","resource-type":["image"]},"action":{"type":"ignore-previous-rules"}},
+         {"trigger":{"url-filter":"^data:image/jpeg;base64,","resource-type":["image"]},"action":{"type":"ignore-previous-rules"}}]
+        """#
 
     /// Nothing listens here, so a connection through it fails at once and on this device.
     private static let nowhere = NWEndpoint.hostPort(host: "127.0.0.1", port: 1)

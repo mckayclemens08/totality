@@ -4,12 +4,12 @@
 // link or another doc was asked for. It never fetches, stores, or opens anything itself.
 import { EditorState, Compartment } from "@codemirror/state";
 import { EditorView, keymap, drawSelection, placeholder } from "@codemirror/view";
-import { defaultKeymap, history, historyKeymap, indentWithTab, undo, redo } from "@codemirror/commands";
+import { defaultKeymap, history, historyKeymap, indentWithTab, isolateHistory, undo, redo } from "@codemirror/commands";
 import { markdown, markdownLanguage, markdownKeymap } from "@codemirror/lang-markdown";
 import { syntaxHighlighting, HighlightStyle } from "@codemirror/language";
 import { tags } from "@lezer/highlight";
 import { Strikethrough, Subscript, Superscript, Table, TaskList } from "@lezer/markdown";
-import { livePreview, setCitationText, refreshCitations, setWikiDocs } from "./livePreview.js";
+import { livePreview, setCitationText, refreshCitations, setWikiDocs, setNotePhotos } from "./livePreview.js";
 import { wikiSyntax, wikiInsert, docSet, titleKey } from "./wiki.js";
 import { exportModel } from "./exportModel.js";
 import { scholarlySyntax, scholarlyIndex, bibliography, setBibliography, footnotes, labels } from "./scholarly.js";
@@ -77,6 +77,7 @@ let lastStats = "";
 let sentRevision = null;
 /// The last slash-menu message, so Swift only hears when it changes.
 let lastSlash = "";
+let photoRange = null;
 
 function sendText() {
   clearTimeout(sendTimer);
@@ -212,16 +213,17 @@ function sendSlash(info) {
 }
 
 /// A "/" at the start of a line or after a space, outside code, followed by up to 24 letters.
-function checkSlash(state) {
+function slashAt(state) {
   const selection = state.selection.main;
-  if (!selection.empty || inCode(state, selection.head)) {
-    sendSlash(null);
-    return;
-  }
+  if (!selection.empty || inCode(state, selection.head)) return null;
   const line = state.doc.lineAt(selection.head);
   const before = state.sliceDoc(line.from, selection.head);
   const match = /(?:^|\s)(\/([A-Za-z0-9_-]{0,24}))$/.exec(before);
-  sendSlash(match ? { query: match[2], from: selection.head - match[1].length, to: selection.head } : null);
+  return match ? { query: match[2], from: selection.head - match[1].length, to: selection.head } : null;
+}
+
+function checkSlash(state) {
+  sendSlash(slashAt(state));
 }
 
 function slashOpen() {
@@ -358,6 +360,36 @@ const tools = {
   replace: () => (find.replaceNext(view), matches(view.state)),
   replaceAll: () => (find.replaceAll(view), matches(view.state)),
   closeFind: () => find.closeSearchPanel(view),
+  preparePhotos: (fromSlash) => {
+    const range = fromSlash ? slashAt(view.state) : view.state.selection.main;
+    photoRange = range ? { from: range.from, to: range.to, revision } : null;
+    return photoRange !== null;
+  },
+  insertPhotos: ({ markdown, photos }) => {
+    const range = photoRange;
+    photoRange = null;
+    if (!range || range.revision !== revision || !markdown) return false;
+    const { from, to } = range;
+    const before = view.state.sliceDoc(Math.max(0, from - 2), from);
+    const after = view.state.sliceDoc(to, Math.min(view.state.doc.length, to + 2));
+    const prefix = !before || before.endsWith("\n\n") ? "" : before.endsWith("\n") ? "\n" : "\n\n";
+    const suffix = after.startsWith("\n\n") ? "" : after.startsWith("\n") ? "\n" : "\n\n";
+    const insert = prefix + markdown + suffix;
+    setNotePhotos(photos, true);
+    view.dispatch({
+      changes: { from, to, insert },
+      selection: { anchor: from + prefix.length + markdown.length + 2 },
+      annotations: isolateHistory.of("full"),
+      effects: refreshCitations.of(null),
+      scrollIntoView: true,
+      userEvent: "input.photo",
+    });
+    return { revision, text: view.state.doc.toString() };
+  },
+  photos: (photos) => {
+    setNotePhotos(photos);
+    view.dispatch({ effects: refreshCitations.of(null) });
+  },
   // Puts the keyboard away on iPhone.
   blur: () => view.contentDOM.blur(),
   /// Puts the cursor and the scroll back where the person left them, without bringing up the keyboard.
@@ -580,6 +612,8 @@ window.totality = Object.freeze({
     lastStats = "";
     sentRevision = null;
     lastSlash = "";
+    photoRange = null;
+    setNotePhotos(options && options.photos);
     create(typeof text === "string" ? text : "", options || {});
     tools.settings(options && options.settings);
     useDocs(options && options.docs);

@@ -310,7 +310,12 @@ public final class ReaderModel {
     /// A note's Markdown for the writing editor. Opening an older doc converts it, which the library
     /// shows as its kept original appearing.
     public func loadMarkdown(_ id: UUID) async throws -> (item: ReaderItem, text: String) {
-        let opened = try await vault.markdown(of: id)
+        let opened = try await loadWritingNote(id)
+        return (opened.item, opened.text)
+    }
+
+    func loadWritingNote(_ id: UUID) async throws -> (item: ReaderItem, text: String, photos: [NotePhoto]) {
+        let opened = try await vault.writingNote(id)
         if opened.item.keptOriginalID != nil, !items.contains(where: { $0.id == opened.item.keptOriginalID }) { await load() }
         return opened
     }
@@ -350,6 +355,25 @@ public final class ReaderModel {
         try await vault.backlinks(to: id)
     }
 
+    /// Strips metadata in memory. The next note save seals the photos and their references together.
+    nonisolated static func prepareNotePhotos(_ media: [ChosenMedia], byteBudget: Int) -> (photos: [NotePhoto], failed: Int) {
+        var photos: [NotePhoto] = []
+        var remaining = byteBudget
+        var failed = 0
+        for entry in media {
+            guard case .photo(let data, _) = entry else { continue }
+            guard let clean = ExportImage(data: data) else {
+                failed += 1
+                continue
+            }
+            let encodedBytes = NotePhoto.encodedBytes(for: clean.data)
+            guard encodedBytes <= remaining else { failed += 1; continue }
+            remaining -= encodedBytes
+            photos.append(NotePhoto(data: clean.data, isPNG: clean.isPNG))
+        }
+        return (photos, failed)
+    }
+
     /// A doc's Markdown for export. An older doc is converted in memory only, never saved, since an
     /// export shouldn't change anything.
     public func markdownForExport(_ id: UUID) async -> String? {
@@ -357,9 +381,18 @@ public final class ReaderModel {
         return ReaderVault.markdownForExport(data, mime: item.mime)
     }
 
-    /// Images local to the Reader, or inline in the doc itself.
-    public func exportImages(for document: ExportDocument, near folder: UUID?) async -> [String: ExportImage] {
-        (try? await vault.exportImages(for: document, near: folder)) ?? [:]
+    /// Images local to the Reader, inline in the doc itself, or photos owned by the exported notes.
+    public func exportImages(for document: ExportDocument, near folder: UUID?, noteIDs: [UUID] = []) async -> [String: ExportImage] {
+        var found = (try? await vault.exportImages(for: document, near: folder)) ?? [:]
+        let sources = Set(document.imageSources.prefix(200))
+        if sources.contains(where: { $0.hasPrefix("totality-photo:") }) {
+            for id in noteIDs {
+                for photo in (try? await vault.notePhotos(id)) ?? [] where sources.contains(photo.address) {
+                    found[photo.address] = ExportImage(data: photo.data)
+                }
+            }
+        }
+        return found
     }
 
     // MARK: Versions
@@ -434,8 +467,12 @@ public final class ReaderModel {
     }
 
     public func saveNote(_ id: UUID, title: String, body: String, mime: String? = nil, basedOn: Date, baseBody: String? = nil) async -> NoteSave? {
+        await saveNote(id, title: title, body: body, mime: mime, basedOn: basedOn, baseBody: baseBody, photos: [])
+    }
+
+    func saveNote(_ id: UUID, title: String, body: String, mime: String?, basedOn: Date, baseBody: String?, photos: [NotePhoto]) async -> NoteSave? {
         do {
-            let result = try await vault.saveNote(id, title: title, body: body, mime: mime, basedOn: basedOn, baseBody: baseBody)
+            let result = try await vault.saveNote(id, title: title, body: body, mime: mime, basedOn: basedOn, baseBody: baseBody, photos: photos)
             await load()
             await search()
             if case .keptAsCopy(let copy) = result {

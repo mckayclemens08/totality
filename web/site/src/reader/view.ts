@@ -7,7 +7,7 @@ import { blobIdFromKey, displayTitle, inLibrary, parseItem, typeName, type Reade
 import { isMarkdown, parse, plain, type Block, type Run } from "./markdown";
 import { register } from "../registry";
 import { editNote, newDoc } from "./editor";
-import { editable } from "./edit";
+import { editable, openNoteBody } from "./edit";
 
 export interface Ctx { token: () => Promise<string>; userId: string }
 interface Entry { item: ReaderItem; row: net.ObjectRow; raw: Record<string, unknown> }
@@ -96,12 +96,12 @@ async function showItem(ctx: Ctx, entry: Entry, pane: HTMLElement, mine: number)
     const sealed = await net.getBlob(await ctx.token(), blob);
     if (mine !== run) return;
     if (!sealed) { pane.replaceChildren(head, message("This note's text isn't on the server yet. Let your iPhone finish syncing.")); return; }
-    const text = dec.decode(await open("content", sealed, row.id));
+    const { text, photos } = openNoteBody(dec.decode(await open("content", sealed, row.id)));
     if (mine !== run) return;
     const frame = noteFrame(isMarkdown(item.mime) ? parse(text) : plain(text));
     const hash = entry.row.content_hash?.startsWith("\\x") ? entry.row.content_hash.slice(2) : null;
     const edit = editable(entry.raw)
-      ? h("button", { type: "button", class: "small-btn", onclick: () => editNote(ctx, pane, { raw: entry.raw, hash, storageKey: row.storage_key }, text) }, "Edit")
+      ? h("button", { type: "button", class: "small-btn", onclick: () => editNote(ctx, pane, { raw: entry.raw, hash, storageKey: row.storage_key, photos }, text) }, "Edit")
       : h("p", { class: "sub" }, "To edit this doc here, open it once in the iPhone's editor. That turns it into the editor's format and keeps the original.");
     pane.replaceChildren(head, h("div", { class: "editor-foot" }, edit), frame);
     if (editNext === row.id) { editNext = null; (edit as HTMLElement).click(); }

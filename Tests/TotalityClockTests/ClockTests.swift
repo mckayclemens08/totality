@@ -460,6 +460,40 @@ extension ClockModelTests {
         let alarm = NotificationAlarms.target(kind: "alarm", id: UUID(), owner: "account-a")
         #expect(alarm.module == .clock && alarm.kind == "alarm")
     }
+
+    @Test func alarmSourceReportsAvailabilityOpensAndDeletesIndependently() async throws {
+        let time = TestClock(friday)
+        let (clock, _) = try await model(at: time)
+        let taskSource = TaskSource(module: .tasks, itemID: UUID().uuidString, title: "Pack chalk")
+        let calendarSource = TaskSource(module: .calendar, itemID: "own-\(UUID().uuidString.lowercased())-1795185600", title: "Quarterly budget check")
+        #expect(taskSource.sourceModuleName == "Tasks" && taskSource.sourceNoun == "task")
+        #expect(calendarSource.sourceModuleName == "Calendar" && calendarSource.sourceNoun == "event")
+
+        var missingIDs = Set<String>()
+        var opened: [TaskSource] = []
+        clock.sourceAvailability = { source in
+            missingIDs.contains(source.itemID) ? .missing : .available
+        }
+        clock.onOpenSource = { source in
+            if missingIDs.contains(source.itemID) { return .missing }
+            opened.append(source)
+            return .available
+        }
+
+        _ = try await clock.make(AlarmDraft(label: "Pack chalk", fireDate: friday.addingTimeInterval(3600), source: taskSource))
+        let alarm = try #require(clock.alarms.first)
+        #expect(clock.availability(of: taskSource) == .available)
+        #expect(await clock.openSource(taskSource) == .available)
+        #expect(opened == [taskSource])
+
+        missingIDs.insert(taskSource.itemID)
+        #expect(clock.availability(of: taskSource) == .missing)
+        #expect(await clock.openSource(taskSource) == .missing)
+
+        await clock.deleteAlarm(alarm.id)
+        #expect(clock.alarms.isEmpty)
+        #expect(opened == [taskSource])
+    }
 }
 
 

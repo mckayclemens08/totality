@@ -17,7 +17,6 @@ public struct WebHomeView: View {
     @State private var findText = ""
     @State private var findMissed = false
     @FocusState private var isFinding: Bool
-    @Environment(\.openURL) private var openURL
     @Environment(\.chatSharePresenter) private var chatSharePresenter
     @State private var chatShare: ShareRequest?
     @AppStorage(SafeSearch.key) private var safety = SafeSearch.moderate.rawValue
@@ -438,7 +437,9 @@ public struct WebHomeView: View {
         }
         #endif
         Button("Print", systemImage: "printer") { page.printPage() }
-        Button("Open in Safari", systemImage: "safari") { openURL(url) }
+        Button("Open in Safari", systemImage: "safari") {
+            SafariLauncher.open(url)
+        }
         if let site = WebSite.key(url) {
             let isOn = model.isBlocking(url)
             Button(isOn ? "Turn Off Blocking Here" : "Turn On Blocking Here", systemImage: "shield.lefthalf.filled") {

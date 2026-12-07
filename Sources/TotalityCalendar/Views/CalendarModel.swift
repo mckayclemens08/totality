@@ -617,7 +617,9 @@ public final class CalendarModel {
             if let entry = entryForAsk(hit.itemID), entry.isAllDay,
                let expected = entry.connectionDays(in: display), expected.first == day { return entry }
         }
-        notice = "This event is no longer here."
+        if let date = hit.date { select(CalendarDay(date, in: display)) }
+        notice = hit.itemID.hasPrefix("own-") && phase == .ready && unreadable == 0
+            ? "This event is no longer here." : "This event is currently unavailable."
         return nil
     }
 
@@ -738,6 +740,28 @@ public final class CalendarModel {
         let entries = candidates + uidMatches.map { CalendarEntry(source: .device($0)) } + outside
         return entries.first { CalendarInvite.uid(of: $0) == invite.uid && invite.matches($0, in: display) }
             ?? entries.first { invite.matches($0, in: display) }
+    }
+
+    /// Resolves an event occurrence ID (`own-…` or `device-…`) without moving the displayed day.
+    public func entry(withID id: String, on date: Date? = nil) -> CalendarEntry? {
+        if id.hasPrefix("device-google-") {
+            let accounts = googleAccounts.filter { account in
+                !googleNeedsAllowing.contains(account.address) && googleProblems[account.address]?.isPassing != false
+            }
+            return GoogleCalendars.event(withID: String(id.dropFirst("device-".count)), in: accounts, editable: googleEditable)
+                .map { CalendarEntry(source: .device($0)) }
+        }
+        guard id.hasPrefix("device-") else { return entryForAsk(id) }
+        guard devices.access() == .allowed else { return nil }
+        let timestamp = id.firstMatch(of: /-(-?[0-9]+(?:\.[0-9]+)?)$/).flatMap { Double($0.1) }
+        let dateFromID = timestamp.flatMap { $0.isFinite ? Date(timeIntervalSince1970: $0) : nil }
+        guard let occurrence = dateFromID ?? date else { return entryForAsk(id) }
+        let day = CalendarDay(occurrence, in: display)
+        let events = devices.events(
+            from: day.start(in: display), to: day.adding(days: 1, in: display).start(in: display),
+            calendarIDs: Set(devices.calendars().map(\.id))
+        )
+        return events.first { "device-\($0.id)" == id }.map { CalendarEntry(source: .device($0)) }
     }
 
     /// Resolves the selected event locally without moving the calendar or loading another range.

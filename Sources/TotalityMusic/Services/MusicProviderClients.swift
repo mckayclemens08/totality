@@ -551,6 +551,30 @@ public struct MusicProviderManager: Sendable {
         }
     }
 
+    func publicYouTubeShareItem(for track: MusicTrack) async -> MusicShareItem? {
+        guard track.source == .youTubeMusic, track.sourceID.wholeMatch(of: /[A-Za-z0-9_-]{11}/) != nil,
+              let token = loadToken(from: ytMusicStore, name: "ytmusic.oauth"),
+              let url = URL(string: "https://www.googleapis.com/youtube/v3/videos?part=snippet,status&id=\(track.sourceID)")
+        else { return nil }
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
+        request.setValue("Bearer \(token.accessToken)", forHTTPHeaderField: "Authorization")
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { return nil }
+        return Self.publicYouTubeShareItem(for: track, from: data)
+    }
+
+    static func publicYouTubeShareItem(for track: MusicTrack, from data: Data) -> MusicShareItem? {
+        guard track.source == .youTubeMusic, track.sourceID.wholeMatch(of: /[A-Za-z0-9_-]{11}/) != nil,
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let videos = json["items"] as? [[String: Any]],
+              let video = videos.first(where: { $0["id"] as? String == track.sourceID }),
+              let status = video["status"] as? [String: Any], status["privacyStatus"] as? String == "public",
+              let snippet = video["snippet"] as? [String: Any], let title = snippet["title"] as? String,
+              !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              let url = URL(string: "https://music.youtube.com/watch?v=\(track.sourceID)") else { return nil }
+        return MusicShareItem(id: track.id, title: title, artist: snippet["channelTitle"] as? String ?? "", source: .youTubeMusic, url: url)
+    }
+
     public func disconnectYouTubeMusic() {
         try? ytMusicStore?.delete("ytmusic.oauth")
     }
@@ -565,13 +589,82 @@ public struct MusicProviderManager: Sendable {
         #endif
     }
 
-    var appleMusicListeningPosition: TimeInterval? {
+    var appleMusicPosition: TimeInterval? {
         #if canImport(MusicKit)
-        guard isAppleMusicPlaying else { return nil }
         let time = ApplicationMusicPlayer.shared.playbackTime
         return time.isFinite && time >= 0 ? time : nil
         #else
         return nil
+        #endif
+    }
+
+    #if canImport(MusicKit)
+    private var currentAppleMusicSong: Song? {
+        guard let entry = ApplicationMusicPlayer.shared.queue.currentEntry else { return nil }
+        if case .song(let song)? = entry.item { return song }
+        return entry.transientItem as? Song
+    }
+    #endif
+
+    func isCurrentAppleMusicSong(_ track: MusicTrack) -> Bool {
+        #if canImport(MusicKit)
+        let status = ApplicationMusicPlayer.shared.state.playbackStatus
+        return track.source == .appleMusic && (status == .playing || status == .paused)
+            && currentAppleMusicSong?.id.rawValue == track.sourceID
+        #else
+        return false
+        #endif
+    }
+
+    func publicAppleMusicShareItem(for track: MusicTrack) async -> MusicShareItem? {
+        #if canImport(MusicKit)
+        guard isCurrentAppleMusicSong(track), let playing = currentAppleMusicSong,
+              let catalogID = Self.appleCatalogSongID(playingID: playing.id.rawValue, providerURL: playing.url) else { return nil }
+        let request = MusicCatalogResourceRequest<Song>(matching: \.id, equalTo: MusicItemID(catalogID))
+        guard let response = try? await request.response(), let song = response.items.first,
+              isCurrentAppleMusicSong(track), song.id.rawValue == catalogID,
+              let url = URL(string: "https://music.apple.com/song/\(catalogID)") else { return nil }
+        return MusicShareItem(id: track.id, title: song.title, artist: song.artistName, source: .appleMusic, url: url)
+        #else
+        return nil
+        #endif
+    }
+
+    /// A library ID needs the playing song's own Apple link to identify its catalog counterpart.
+    static func appleCatalogSongID(playingID: String, providerURL: URL?) -> String? {
+        if playingID.wholeMatch(of: /[0-9]+/) != nil { return playingID }
+        guard let providerURL, let parts = URLComponents(url: providerURL, resolvingAgainstBaseURL: false),
+              parts.scheme == "https", parts.host == "music.apple.com", parts.user == nil, parts.password == nil else { return nil }
+        let path = parts.path.split(separator: "/")
+        let kind = path.first?.count == 2 ? path.dropFirst().first : path.first
+        let id: String?
+        if kind == "song" {
+            id = path.last.map(String.init)
+        } else if kind == "album" {
+            let songs = parts.queryItems?.filter { $0.name == "i" } ?? []
+            id = songs.count == 1 ? songs.first?.value : nil
+        } else {
+            return nil
+        }
+        guard let id, id.wholeMatch(of: /[0-9]+/) != nil else { return nil }
+        return id
+    }
+
+    func pauseAppleMusic() {
+        #if canImport(MusicKit)
+        ApplicationMusicPlayer.shared.pause()
+        #endif
+    }
+
+    func resumeAppleMusic() async throws {
+        #if canImport(MusicKit)
+        try await ApplicationMusicPlayer.shared.play()
+        #endif
+    }
+
+    func seekAppleMusic(to time: TimeInterval) {
+        #if canImport(MusicKit)
+        ApplicationMusicPlayer.shared.playbackTime = time
         #endif
     }
 

@@ -8,6 +8,7 @@ public struct NewsHomeView: View {
     private let model: NewsModel
     private let onClose: () -> Void
     private let onOpen: (ContentRef) -> Void
+    private let listenBar: (@MainActor () -> AnyView?)?
     @State private var section = Section.today
     @State private var topic = ""
     @State private var publisherQuery = ""
@@ -15,40 +16,53 @@ public struct NewsHomeView: View {
     @Environment(\.chatSharePresenter) private var chatSharePresenter
     @State private var chatShare: ShareRequest?
 
-    public init(model: NewsModel, onClose: @escaping () -> Void, onOpen: @escaping (ContentRef) -> Void) {
+    public init(
+        model: NewsModel,
+        onClose: @escaping () -> Void,
+        onOpen: @escaping (ContentRef) -> Void,
+        listenBar: (@MainActor () -> AnyView?)? = nil
+    ) {
         self.model = model
         self.onClose = onClose
         self.onOpen = onOpen
+        self.listenBar = listenBar
     }
 
     public var body: some View {
         let theme = Theme.current
-        VStack(spacing: Space.s4) {
-            header.padding(.horizontal, Space.s4).padding(.top, Space.s4)
-            ScrollView {
-                VStack(alignment: .leading, spacing: Space.s4) {
-                    if section != .search, let notice = model.notice {
-                        Text(notice).font(Typeface.caption).foregroundStyle(theme.danger.color)
-                    }
-                    switch section {
-                    case .today:
-                        today
-                    case .search:
-                        discover
-                    case .saved:
-                        if model.record.saved.isEmpty {
-                            Text("Articles you save will appear here.").foregroundStyle(theme.textSecondary.color)
+        return VStack(spacing: 0) {
+            VStack(spacing: Space.s4) {
+                header.padding(.horizontal, Space.s4).padding(.top, Space.s4)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: Space.s4) {
+                        if section != .search, let notice = model.notice {
+                            Text(notice).font(Typeface.caption).foregroundStyle(theme.danger.color)
                         }
-                        rows(model.record.saved)
-                    case .following:
-                        sources
+                        switch section {
+                        case .today:
+                            today
+                        case .search:
+                            discover
+                        case .saved:
+                            if model.record.saved.isEmpty {
+                                Text("Articles you save will appear here.").foregroundStyle(theme.textSecondary.color)
+                            }
+                            rows(model.record.saved)
+                        case .following:
+                            sources
+                        }
                     }
+                    .padding(.horizontal, Space.s4)
+                    .padding(.bottom, Space.s4)
                 }
-                .padding(.horizontal, Space.s4)
-                .padding(.bottom, Space.s4)
+                .id(section)
+                .refreshable { await reload() }
             }
-            .id(section)
-            .refreshable { await reload() }
+            if let bar = listenBar?() {
+                bar
+                    .padding(.horizontal, Space.s4)
+                    .padding(.bottom, Space.s3)
+            }
         }
         .background(Backdrop().ignoresSafeArea())
         .foregroundStyle(theme.textPrimary.color)
@@ -268,6 +282,12 @@ public struct NewsHomeView: View {
             if chatSharePresenter != nil, let request = article.messageShare {
                 Button("Share to Messages…", systemImage: "bubble.left") { chatShare = request }
             }
+            if model.onListen != nil {
+                Button("Listen to summary", systemImage: "headphones") {
+                    model.listenToSummary(of: article)
+                }
+                .disabled(!model.canListen(to: article))
+            }
             AskTotalityMenuButton(context: AIAskContext(
                 id: model.reference(article).id.uuidString, module: .news
             ))
@@ -289,7 +309,7 @@ public struct NewsHomeView: View {
             Image(systemName: saved ? "bookmark.fill" : "bookmark")
                 .font(Typeface.callout)
                 .foregroundStyle(saved ? Theme.current.accent.color : Theme.current.textSecondary.color)
-                .frame(width: 44, height: 44)
+                .frame(width: Metric.headerButton, height: Metric.headerButton)
                 .contentShape(Rectangle())
         }
         .buttonStyle(SoftPress())
@@ -311,11 +331,16 @@ public struct NewsHomeView: View {
                 .font(.system(featured ? .title : .headline, design: .serif, weight: .semibold))
                 .foregroundStyle(theme.textPrimary.color)
                 .accessibilityAddTraits(.isHeader)
-            if featured && !article.summary.isEmpty {
-                Text(article.summary)
+            let summary = article.trimmedSummary
+            if featured && !summary.isEmpty {
+                Text(summary)
                     .font(Typeface.callout)
                     .foregroundStyle(theme.textSecondary.color)
                     .lineLimit(4)
+            } else if summary.isEmpty {
+                Text("No summary text from publisher — Listen unavailable.")
+                    .font(Typeface.caption)
+                    .foregroundStyle(theme.textSecondary.color)
             }
         }
         .multilineTextAlignment(.leading)

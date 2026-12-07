@@ -6,9 +6,18 @@ import TotalityUI
 struct NowPlayingSheet: View {
     let model: MusicModel
     let onClose: () -> Void
+    let onShareHandoff: (@escaping () -> Void) -> Void
     let onPlayQueuedTrack: (MusicTrack) -> Void
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var showingQueue = false
+    @State private var sharingItem: MusicShareItem?
+    @State private var appleMusicShare: MusicShareItem?
+
+    private var track: MusicTrack? { model.appleMusicTrack ?? model.player.currentTrack }
+    private var appleMusicShareCandidate: MusicTrack? {
+        guard let track = model.appleMusicTrack, model.providers.isCurrentAppleMusicSong(track) else { return nil }
+        return track
+    }
 
     var body: some View {
         let theme = Theme.current
@@ -22,7 +31,7 @@ struct NowPlayingSheet: View {
                     }
                 } else {
                     playerHeader
-                    if let track = model.player.currentTrack {
+                    if let track {
                         artwork(theme)
                         trackDetails(track, theme)
                         if let error = model.player.errorMessage {
@@ -64,6 +73,14 @@ struct NowPlayingSheet: View {
         .frame(minWidth: Metric.formWidth, minHeight: Metric.formWidth)
         #endif
         .background(Backdrop())
+        .trackSharePreview($sharingItem, model: model, onHandoff: onShareHandoff)
+        .task(id: appleMusicShareCandidate?.id) {
+            appleMusicShare = nil
+            guard let candidate = appleMusicShareCandidate else { return }
+            let share = await model.providers.publicAppleMusicShareItem(for: candidate)
+            guard !Task.isCancelled, appleMusicShareCandidate?.id == candidate.id else { return }
+            appleMusicShare = share
+        }
         .alert("Music", isPresented: Binding(
             get: { model.notice != nil },
             set: { if !$0 { model.notice = nil } }
@@ -78,7 +95,7 @@ struct NowPlayingSheet: View {
         HStack(spacing: Space.s2) {
             HeaderButton("Back to Music", systemImage: "chevron.left", action: onClose)
             Group {
-                if let track = model.player.currentTrack {
+                if let track {
                     GlassChip(track.source.displayName)
                         .accessibilityLabel("Now playing from \(track.source.displayName)")
                 } else {
@@ -150,11 +167,16 @@ struct NowPlayingSheet: View {
     }
 
     private func timeline(_ theme: Theme) -> some View {
-        VStack(spacing: Space.s1) {
+        let playing = model.nowPlaying
+        let currentTime = playing?.currentTime ?? 0
+        let duration = playing?.duration ?? 0
+        return VStack(spacing: Space.s1) {
             Slider(
                 value: Binding(
-                    get: { model.player.progress },
-                    set: { model.player.seek(to: $0) }
+                    get: { model.nowPlaying?.progress ?? 0 },
+                    set: { value in
+                        if model.appleMusicTrack != nil { model.seekAppleMusic(to: value) } else { model.player.seek(to: value) }
+                    }
                 ),
                 in: 0...1
             ) {
@@ -163,9 +185,9 @@ struct NowPlayingSheet: View {
             .tint(theme.accent.color)
 
             HStack {
-                Text(MusicTrack.playbackTimeText(model.player.currentTime))
+                Text(MusicTrack.playbackTimeText(currentTime))
                 Spacer()
-                let remaining = MusicTrack.playbackTimeText(max(0, model.player.duration - model.player.currentTime))
+                let remaining = MusicTrack.playbackTimeText(max(0, duration - currentTime))
                 Text("−\(remaining)")
                     .accessibilityLabel("\(remaining) remaining")
             }
@@ -176,7 +198,8 @@ struct NowPlayingSheet: View {
     }
 
     private func transport(_ theme: Theme) -> some View {
-        HStack(spacing: Space.s1) {
+        let isPlaying = model.nowPlaying?.isPlaying == true
+        return HStack(spacing: Space.s1) {
             transportButton(
                 "Shuffle", systemImage: "shuffle", font: Typeface.body,
                 color: model.isShuffled ? theme.accent.color : theme.textSecondary.color
@@ -189,8 +212,8 @@ struct NowPlayingSheet: View {
                 Task { await model.skipPrevious() }
             }
 
-            Button(action: model.player.togglePause) {
-                Image(systemName: model.player.isPlaying ? "pause.fill" : "play.fill")
+            Button(action: model.togglePlayback) {
+                Image(systemName: isPlaying ? "pause.fill" : "play.fill")
                     .font(Typeface.title)
                     .foregroundStyle(theme.accentOn.color)
                     .frame(width: Space.s8 + Space.s2, height: Space.s8 + Space.s2)
@@ -198,7 +221,7 @@ struct NowPlayingSheet: View {
                     .contentShape(Circle())
             }
             .buttonStyle(SoftPress())
-            .accessibilityLabel(model.player.isPlaying ? "Pause" : "Play")
+            .accessibilityLabel(isPlaying ? "Pause" : "Play")
 
             transportButton("Next track", systemImage: "forward.end.fill", font: Typeface.title, color: theme.textPrimary.color) {
                 Task { await model.skipNext() }
@@ -257,6 +280,12 @@ struct NowPlayingSheet: View {
             .menuIndicator(.hidden)
             .buttonStyle(.plain)
             .neumorphic(.raised, in: Capsule())
+            .disabled(track.source == .appleMusic)
+            if let share = appleMusicShare, appleMusicShareCandidate?.id == share.id {
+                HeaderPill("Share", systemImage: "square.and.arrow.up") {
+                    if appleMusicShareCandidate?.id == share.id { sharingItem = share }
+                }
+            }
             AskTotalityButton(context: AIAskContext(
                 id: track.id.uuidString, module: .player
             ))

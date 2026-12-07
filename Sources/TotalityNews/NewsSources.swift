@@ -40,6 +40,7 @@ public struct NewsArticle: Codable, Hashable, Identifiable, Sendable {
     public let url: URL
     public let date: Date?
     public var id: URL { url }
+    var trimmedSummary: String { summary.trimmingCharacters(in: .whitespacesAndNewlines) }
     var feedURL: URL? = nil
     var throughGDELT: Bool? = nil
     var imageURL: URL? = nil

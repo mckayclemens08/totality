@@ -367,6 +367,29 @@ import TotalityCore
         #expect(model.takeRequestedEntry()?.title == "Budget review")
     }
 
+    @Test func deviceBacklinkReadsItsOccurrenceOutsideTheVisibleWindow() async throws {
+        allowDevices()
+        let eventDate = Dates.date(2027, 6, 3, 13)
+        let event = DeviceEvent(
+            id: "review-\(eventDate.timeIntervalSince1970)", title: "Budget review", location: "", notes: "",
+            start: eventDate, end: eventDate.addingTimeInterval(3600), isAllDay: false, calendarTitle: "Work"
+        )
+        devices.stored = []
+        let model = model(try vault())
+        await model.load()
+        devices.stored = [event]
+        let id = "device-\(event.id)"
+        #expect(model.entryForAsk(id) == nil)
+        let resolved = try #require(model.entry(withID: id))
+        #expect(resolved.start == eventDate)
+        #expect(devices.askedBetween?.start == Dates.date(2027, 6, 3))
+        #expect(devices.askedBetween?.end == Dates.date(2027, 6, 4))
+        model.request(.entry(resolved))
+        devices.state = .denied
+        #expect(model.takeRequestedEntry() == nil)
+        #expect(model.notice == "This event is currently unavailable.")
+    }
+
     @Test("A result that's gone by the time it's opened says so")
     func gone() async throws {
         let vault = try vault()

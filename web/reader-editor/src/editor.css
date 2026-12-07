@@ -136,6 +136,12 @@ body {
   padding: 0 var(--tl-s2);
   font-size: 0.9em;
 }
+.cm-tl-note-photo {
+  max-width: 100%;
+  height: auto;
+  border-radius: var(--tl-radius-sm);
+  vertical-align: middle;
+}
 
 /* Focus mode: everything but the paragraph being written fades back. */
 .cm-tl-dim {
