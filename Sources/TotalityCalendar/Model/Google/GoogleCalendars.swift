@@ -157,6 +157,10 @@ public actor GoogleCalendars {
         return found
     }
 
+    static func event(withID id: String, in accounts: [GoogleCalendarAccount], editable: Set<String>) -> DeviceEvent? {
+        connectionEvent(id, in: accounts, editable: editable).event
+    }
+
     static func connectionEvent(_ id: String, in accounts: [GoogleCalendarAccount], editable: Set<String>)
         -> (event: DeviceEvent?, cancelled: Bool) {
         var cancelled = false

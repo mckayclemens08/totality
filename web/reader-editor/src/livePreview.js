@@ -79,16 +79,32 @@ class RuleWidget extends WidgetType {
   }
 }
 
-/// An image is never loaded, because the editor has no network. It shows as its description.
+let notePhotos = new Map();
+
+export function setNotePhotos(photos, append = false) {
+  if (!append) notePhotos = new Map();
+  for (const [address, data] of Object.entries(photos || {})) notePhotos.set(address, data);
+}
+
+/// Only the note's own photos can render here. Other Markdown images keep their description.
 class ImageWidget extends WidgetType {
-  constructor(alt) {
+  constructor(alt, data) {
     super();
     this.alt = alt;
+    this.data = data;
   }
   eq(other) {
-    return other.alt === this.alt;
+    return other.alt === this.alt && other.data === this.data;
   }
-  toDOM() {
+  toDOM(view) {
+    if (this.data) {
+      const image = document.createElement("img");
+      image.className = "cm-tl-note-photo";
+      image.alt = this.alt;
+      image.addEventListener("load", () => view.requestMeasure(), { once: true });
+      image.src = this.data;
+      return image;
+    }
     const chip = document.createElement("span");
     chip.className = "cm-tl-image";
     chip.textContent = this.alt ? `Image: ${this.alt}` : "Image";
@@ -184,7 +200,9 @@ function decorate(view, focused) {
           if (!isActive(node.from)) {
             const text = state.sliceDoc(node.from, node.to);
             const alt = text.slice(2, Math.max(2, text.indexOf("](")));
-            found.push(Decoration.replace({ widget: new ImageWidget(alt) }).range(node.from, node.to));
+            const url = node.node.getChild("URL");
+            const data = url && notePhotos.get(state.sliceDoc(url.from, url.to));
+            found.push(Decoration.replace({ widget: new ImageWidget(alt, data) }).range(node.from, node.to));
           }
           return false;
         }

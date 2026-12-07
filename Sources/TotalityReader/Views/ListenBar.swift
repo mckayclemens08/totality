@@ -2,10 +2,15 @@ import SwiftUI
 import TotalityUI
 
 /// The Listen transport. Speech is generated on this device, so text never leaves it to be read.
-struct ListenBar: View {
+public struct ListenBar: View {
     let listen: ListenController
     /// Called when Read headings changes, so what's playing can be read again the new way.
-    var onReadHeadings: () -> Void = {}
+    var onReadHeadings: () -> Void
+
+    public init(listen: ListenController, onReadHeadings: @escaping () -> Void = {}) {
+        self.listen = listen
+        self.onReadHeadings = onReadHeadings
+    }
 
     @AppStorage(ReaderItemView.readAlongKey) private var readAlong = false
     @AppStorage(ListenSkips.readHeadingsKey) private var readHeadings = false
@@ -16,7 +21,7 @@ struct ListenBar: View {
 
     private let voiceStore = ListenVoiceStore.shared
 
-    var body: some View {
+    public var body: some View {
         let theme = Theme.current
         // The canvas's player (2026-12-03): a thin progress line, then speed, back, a solid play button,
         // forward, and where it's up to. Everything else waits in More.

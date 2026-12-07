@@ -329,4 +329,44 @@ extension NewsTests {
             #expect(await model.articleURL(for: model.reference(article)) == article.url)
         }
     }
+
+    @MainActor
+    @Test func listenSummaryRequiresNonEmptySummaryAndUsesReferenceAndAttribution() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let library = NewsLibrary(store: try FileBlobStore(directory: directory), rootKey: try .generate())
+        let model = NewsModel(library: library, network: TestNewsNetwork())
+        var received: [(NewsArticle, ContentRef)] = []
+        model.onListen = { received.append(($0, $1)) }
+
+        let withSummary = NewsArticle(
+            title: "Early snowpack holds steady",
+            summary: "Mountain sensors report 108% of seasonal median.",
+            source: "AP News",
+            url: URL(string: "https://example.org/snowpack")!,
+            date: nil
+        )
+        let withoutSummary = NewsArticle(
+            title: "Wind advisory along canyon mouths",
+            summary: "   \n ",
+            source: "NWS Salt Lake City",
+            url: URL(string: "https://example.org/wind")!,
+            date: nil
+        )
+
+        #expect(!model.canListen(to: withoutSummary))
+        #expect(NewsModel.listenStory(for: withoutSummary, reference: model.reference(withoutSummary)) == nil)
+        model.listenToSummary(of: withoutSummary)
+        #expect(received.isEmpty)
+
+        #expect(model.canListen(to: withSummary))
+        model.listenToSummary(of: withSummary)
+        #expect(received.count == 1)
+        let ref = try #require(received.first?.1)
+        #expect(ref == model.reference(withSummary))
+        let story = try #require(NewsModel.listenStory(for: withSummary, reference: ref))
+        #expect(story.attribution == "AP News — Early snowpack holds steady")
+        #expect(story.spokenText == "AP News. Early snowpack holds steady. Mountain sensors report 108% of seasonal median.")
+        #expect(!story.spokenText.contains("example.org"))
+    }
 }

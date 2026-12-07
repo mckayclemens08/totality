@@ -114,7 +114,7 @@ final class WritingEditorController: NSObject {
     /// Puts a doc in the page, replacing what's there.
     func load(
         _ text: String, placeholder: String = "Start writing", settings: WritingSettings = WritingSettings(),
-        library: Data = Data("[]".utf8), docs: [String] = []
+        library: Data = Data("[]".utf8), docs: [String] = [], photos: [NotePhoto] = []
     ) {
         latestText = text
         hasText = true
@@ -124,7 +124,8 @@ final class WritingEditorController: NSObject {
         slash = WritingSlashState()
         lastLibraryData = library
         self.settings = settings
-        options = ["placeholder": placeholder, "settings": settings.dictionary, "library": Self.items(library), "docs": docs]
+        options = ["placeholder": placeholder, "settings": settings.dictionary, "library": Self.items(library),
+                   "docs": docs, "photos": Self.photoURLs(photos)]
         revision += 1
         sendLoad()
     }
@@ -216,6 +217,28 @@ final class WritingEditorController: NSObject {
         guard options["docs"] as? [String] != titles else { return }
         options["docs"] = titles
         run("docs", titles)
+    }
+
+    private static func photoURLs(_ photos: [NotePhoto]) -> [String: String] {
+        Dictionary(photos.map { ($0.address, $0.imageURL) }, uniquingKeysWith: { first, _ in first })
+    }
+
+    /// Replaces the selection captured in the page when the chooser opened, as one undoable edit.
+    func insertPhotos(_ photos: [NotePhoto]) async -> Bool {
+        let urls = Self.photoURLs(photos)
+        let arguments: [String: Any] = ["markdown": photos.map(\.markdown).joined(separator: "\n\n"), "photos": urls]
+        guard let reply = await call("insertPhotos", arguments) as? [String: Any],
+              let revision = reply["revision"] as? Int, let text = reply["text"] as? String
+        else { return false }
+        options["photos"] = (options["photos"] as? [String: String] ?? [:]).merging(urls) { _, new in new }
+        accept(text, revision: revision)
+        return true
+    }
+
+    func usePhotos(_ photos: [NotePhoto]) {
+        let urls = Self.photoURLs(photos)
+        options["photos"] = urls
+        run("photos", urls)
     }
 
     func apply(_ settings: WritingSettings) {

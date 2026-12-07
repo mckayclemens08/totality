@@ -1,4 +1,5 @@
 import SwiftUI
+import TotalityCore
 import UniformTypeIdentifiers
 import TotalityUI
 
@@ -48,7 +49,7 @@ struct AlarmEditor: View {
                         }
                         settings
                         if let source = alarm.source {
-                            ClockNote(systemImage: "link", text: "Set from \(source.title).")
+                            AlarmSourceRow(model: model, source: source, onOpened: onDone)
                         }
                         if !isNew {
                             HeaderPill("Delete alarm…", expands: true) { confirmingDelete = true }
@@ -361,5 +362,130 @@ struct BedtimeSheet: View {
         value.wakeHour = wakeParts.hour ?? value.wakeHour
         value.wakeMinute = wakeParts.minute ?? value.wakeMinute
         return value
+    }
+}
+
+private struct AlarmSourceRow: View {
+    let model: ClockModel
+    let source: TaskSource
+    let onOpened: () -> Void
+
+    @State private var opening = false
+    @State private var problem: String?
+    @State private var confirmedMissing = false
+
+    private var availability: TaskSourceAvailability {
+        if confirmedMissing { return .missing }
+        return model.availability(of: source)
+    }
+
+    var body: some View {
+        let theme = Theme.current
+        return GlassGroup {
+            if availability == .missing {
+                VStack(alignment: .leading, spacing: Space.s1) {
+                    Label("Original \(source.sourceNoun) is no longer here.", systemImage: "link")
+                        .font(Typeface.callout.weight(.semibold))
+                        .foregroundStyle(theme.textSecondary.color)
+                    Text("Deleting the \(source.sourceNoun) or alarm never deletes the other.")
+                        .font(Typeface.caption)
+                        .foregroundStyle(theme.textSecondary.color)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.vertical, Space.s2)
+            } else {
+                VStack(alignment: .leading, spacing: Space.s1) {
+                    Button(action: open) {
+                        HStack(spacing: Space.s3) {
+                            Image(systemName: "link")
+                                .font(Typeface.callout)
+                                .foregroundStyle(theme.accent.color)
+                            VStack(alignment: .leading, spacing: Space.s1 / 2) {
+                                Text("Set from \(source.title).")
+                                    .font(Typeface.callout.weight(.semibold))
+                                    .foregroundStyle(theme.textPrimary.color)
+                                    .lineLimit(2)
+                                Text("\(source.sourceModuleName) · tap to open")
+                                    .font(Typeface.caption)
+                                    .foregroundStyle(theme.textSecondary.color)
+                                    .lineLimit(1)
+                            }
+                            Spacer(minLength: 0)
+                            if opening {
+                                ProgressView().controlSize(.mini)
+                            } else {
+                                Image(systemName: "chevron.right")
+                                    .font(Typeface.caption.weight(.semibold))
+                                    .foregroundStyle(theme.textSecondary.color)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(SoftPress())
+                    .disabled(opening)
+
+                    if let problem {
+                        Text(problem)
+                            .font(Typeface.caption)
+                            .foregroundStyle(theme.textSecondary.color)
+                    }
+                }
+                .padding(.vertical, Space.s2)
+            }
+        }
+    }
+
+    private func open() {
+        guard !opening else { return }
+        opening = true
+        problem = nil
+        Task {
+            let result = await model.openSource(source)
+            opening = false
+            switch result {
+            case .available:
+                onOpened()
+            case .missing:
+                withMotion(Motion.snappy) { confirmedMissing = true }
+            case .unavailable, nil:
+                problem = "Original \(source.sourceNoun) is currently unavailable."
+            }
+        }
+    }
+}
+
+extension TaskSource {
+    var sourceModuleName: String {
+        switch module {
+        case .tasks: "Tasks"
+        case .calendar: "Calendar"
+        case .mail: "Mail"
+        case .messages: "Messages"
+        case .photos: "Photos"
+        case .reader: "Reader"
+        case .web: "Web"
+        case .contacts: "Contacts"
+        case .social: "Social"
+        case .hiking: "Hiking"
+        case .health: "Health"
+        case .news: "News"
+        case .weather: "Weather"
+        case .clock: "Clock"
+        case .player: "Music"
+        case .ai: "Ask Totality"
+        case .calls: "Calls"
+        case .money: "Money"
+        }
+    }
+
+    var sourceNoun: String {
+        switch module {
+        case .tasks: "task"
+        case .calendar: "event"
+        case .mail: "conversation"
+        case .messages: "chat"
+        default: "item"
+        }
     }
 }

@@ -801,3 +801,15 @@ enum Picture {
         #expect(ProfileBackgroundPhoto.decode(Data("Wasatch trail guide".utf8)) == nil)
     }
 }
+
+@Suite @MainActor struct AccountLinkPreferencesTests {
+    @Test func defaultsToTotalityAndPersistsChoice() throws {
+        let defaults = try #require(UserDefaults(suiteName: "account-link-pref-\(UUID().uuidString)"))
+        let store = LinkPreferences(defaults: defaults)
+        #expect(store.destination == .totality)
+        store.destination = .safari
+        #expect(LinkPreferences(defaults: defaults).destination == .safari)
+        store.destination = .totality
+        #expect(LinkPreferences(defaults: defaults).destination == .totality)
+    }
+}

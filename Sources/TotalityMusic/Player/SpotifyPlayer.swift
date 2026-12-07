@@ -36,6 +36,13 @@ public struct SpotifyPlaybackRequest: Identifiable, Sendable {
               components[2].wholeMatch(of: /[A-Za-z0-9]+/) != nil else { return nil }
         return URL(string: "https://open.spotify.com/\(components[1])/\(components[2])")
     }
+
+    public func shareItem(currentTrack: SpotifyCurrentTrack?) -> MusicShareItem? {
+        guard let currentTrack, !currentTrack.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              let match = currentTrack.uri.wholeMatch(of: /spotify:track:([A-Za-z0-9]+)/),
+              let url = URL(string: "https://open.spotify.com/track/\(match.1)") else { return nil }
+        return MusicShareItem(id: id, title: currentTrack.title, artist: currentTrack.artists, source: .spotify, url: url)
+    }
 }
 
 /// The track Spotify reports as playing right now.
@@ -70,6 +77,11 @@ public final class SpotifyPlayer {
     public private(set) var canNext = false
     public private(set) var canSeek = false
     public private(set) var problem: String?
+
+    var shareItem: MusicShareItem? {
+        guard status == .active, problem == nil else { return nil }
+        return request?.shareItem(currentTrack: track)
+    }
 
     public var progress: Double {
         guard duration > 0 else { return 0 }
@@ -186,6 +198,7 @@ public final class SpotifyPlayer {
     fileprivate func stateChanged(_ state: [String: Any]?) {
         guard request != nil else { return }
         guard let state else {
+            track = nil
             isPlaying = false
             onPlayback?(false, nil)
             onChange?()

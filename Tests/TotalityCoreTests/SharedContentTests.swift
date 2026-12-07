@@ -105,4 +105,28 @@ private func postRef(_ title: String = "Finally got up to Delicate Arch") -> Con
         #expect(request.messageText.contains("maya") && !request.messageText.contains("Finally"))
         #expect(request.id == postID)
     }
+
+    @Test @MainActor func openLinksPreferenceRoutesWebVersusSafariAndKeepsSystemAndRejections() throws {
+        let suiteName = "link-pref-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        let store = LinkPreferences(defaults: defaults)
+        #expect(store.destination == .totality)
+
+        store.destination = .safari
+        let reloaded = LinkPreferences(defaults: defaults)
+        #expect(reloaded.destination == .safari)
+
+        let page = URL(string: "https://example.org/story")!
+        let mail = URL(string: "mailto:hello@example.org")!
+        let tel = URL(string: "tel:5551234")!
+        let js = URL(string: "javascript:alert(1)")!
+        let creds = URL(string: "https://user:pass@example.org/")!
+
+        #expect(ContentLink.resolvedDestination(for: page, preference: .totality) == .web)
+        #expect(ContentLink.resolvedDestination(for: page, preference: .safari) == .system)
+        #expect(ContentLink.resolvedDestination(for: mail, preference: .totality) == .system)
+        #expect(ContentLink.resolvedDestination(for: tel, preference: .safari) == .system)
+        #expect(ContentLink.resolvedDestination(for: js, preference: .totality) == nil)
+        #expect(ContentLink.resolvedDestination(for: creds, preference: .safari) == nil)
+    }
 }

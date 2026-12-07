@@ -2,15 +2,54 @@ import SwiftUI
 import TotalityCore
 #if canImport(SafariServices) && canImport(UIKit)
 import SafariServices
+import UIKit
+#elseif os(macOS)
+import AppKit
 #endif
 
+/// Opens `http`/`https` links in Safari specifically rather than handing off to whichever third-party
+/// browser happens to be set as the system default.
+public enum SafariLauncher {
+    private static let safariBundleID = "com.apple.Safari"
+
+    @MainActor
+    @discardableResult
+    public static func open(_ url: URL) -> Bool {
+        guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
+            return false
+        }
+        #if canImport(SafariServices) && canImport(UIKit)
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        guard var top = scenes
+            .first(where: { $0.activationState == .foregroundActive })?
+            .windows.first(where: \.isKeyWindow)?
+            .rootViewController
+            ?? scenes.flatMap(\.windows).first(where: \.isKeyWindow)?.rootViewController
+            ?? scenes.first?.windows.first?.rootViewController
+        else { return false }
+        while let next = top.presentedViewController, !next.isBeingDismissed { top = next }
+        let configuration = SFSafariViewController.Configuration()
+        configuration.entersReaderIfAvailable = false
+        top.present(SFSafariViewController(url: url, configuration: configuration), animated: true)
+        return true
+        #elseif os(macOS)
+        if let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: safariBundleID) {
+            NSWorkspace.shared.open([url], withApplicationAt: appURL, configuration: NSWorkspace.OpenConfiguration())
+            return true
+        }
+        return false
+        #else
+        return false
+        #endif
+    }
+}
+
 /// A profile's links as tappable chips under the bio. Each shows only the site's name, never the whole
-/// address, and opens in Safari inside the app (a sheet), so the person never leaves Totality's screen
-/// and Totality never loads the page itself. Links are checked again here, so nothing unsafe from the
-/// server can show.
+/// address, and routes through the active outbound `openURL` handler so Totality/Safari and post link
+/// rules match Social posts. Links are checked again here, so nothing unsafe from the server can show.
 public struct ProfileLinkChips: View {
     let links: [URL]
-    @State private var opened: OpenedLink?
+    @Environment(\.openURL) private var openURL
 
     public init(stored: [String]?) {
         self.links = ProfileLinks.safe(stored)
@@ -18,55 +57,31 @@ public struct ProfileLinkChips: View {
 
     public var body: some View {
         let theme = Theme.current
-        if !links.isEmpty {
-            ProfileChipFlow(spacing: Space.s2) {
-                ForEach(links, id: \.absoluteString) { link in
-                    Button { opened = OpenedLink(url: link) } label: {
-                        HStack(spacing: Space.s1) {
-                            Image(systemName: "link").font(Typeface.micro)
-                            Text(ProfileLinks.domain(of: link)).font(Typeface.callout).lineLimit(1)
+        return Group {
+            if !links.isEmpty {
+                ProfileChipFlow(spacing: Space.s2) {
+                    ForEach(links, id: \.absoluteString) { link in
+                        Button {
+                            openURL(link)
+                        } label: {
+                            HStack(spacing: Space.s1) {
+                                Image(systemName: "link").font(Typeface.micro)
+                                Text(ProfileLinks.domain(of: link)).font(Typeface.callout).lineLimit(1)
+                            }
+                            .foregroundStyle(theme.accent.color)
+                            .padding(.horizontal, Space.s3)
+                            .padding(.vertical, Space.s2)
+                            .frame(minHeight: Space.s6)
+                            .neumorphic(.raised, in: Capsule())
                         }
-                        .foregroundStyle(theme.accent.color)
-                        .padding(.horizontal, Space.s3)
-                        .padding(.vertical, Space.s2)
-                        .frame(minHeight: Space.s6)
-                        .neumorphic(.raised, in: Capsule())
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Link to \(ProfileLinks.domain(of: link))")
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Link to \(ProfileLinks.domain(of: link))")
-                    .accessibilityHint("Opens in Safari")
                 }
-            }
-            .sheet(item: $opened) { link in
-                SafariPage(url: link.url).ignoresSafeArea()
             }
         }
     }
 }
-
-private struct OpenedLink: Identifiable {
-    let url: URL
-    var id: String { url.absoluteString }
-}
-
-#if canImport(SafariServices) && canImport(UIKit)
-private struct SafariPage: UIViewControllerRepresentable {
-    let url: URL
-
-    func makeUIViewController(context: Context) -> SFSafariViewController {
-        let configuration = SFSafariViewController.Configuration()
-        configuration.entersReaderIfAvailable = false
-        return SFSafariViewController(url: url, configuration: configuration)
-    }
-
-    func updateUIViewController(_ controller: SFSafariViewController, context: Context) {}
-}
-#else
-private struct SafariPage: View {
-    let url: URL
-    var body: some View { Text(url.absoluteString) }
-}
-#endif
 
 /// Chips that wrap onto the next line, centred or leading as the container asks.
 struct ProfileChipFlow: Layout {

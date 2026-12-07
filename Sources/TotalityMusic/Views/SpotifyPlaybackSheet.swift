@@ -7,6 +7,8 @@ import TotalityUI
 struct SpotifyPlayerSheet: View {
     let model: MusicModel
     let onClose: () -> Void
+    let onShareHandoff: (@escaping () -> Void) -> Void
+    @State private var sharingItem: MusicShareItem?
 
     private var spotify: SpotifyPlayer { model.spotify }
 
@@ -46,6 +48,13 @@ struct SpotifyPlayerSheet: View {
                         .buttonStyle(SoftPress())
                         .neumorphic(.raised, in: Capsule())
                     }
+                    if spotify.shareItem != nil {
+                        HStack(spacing: Space.s2) {
+                            HeaderPill("Share", systemImage: "square.and.arrow.up") {
+                                sharingItem = spotify.shareItem
+                            }
+                        }
+                    }
                 } else {
                     EmptyCard(
                         "Nothing is playing",
@@ -61,6 +70,7 @@ struct SpotifyPlayerSheet: View {
             .frame(maxWidth: .infinity)
         }
         .background(Backdrop())
+        .trackSharePreview($sharingItem, model: model, onHandoff: onShareHandoff)
     }
 
     private var statusMessage: String? {

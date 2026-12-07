@@ -98,6 +98,8 @@ private func setUp(_ fake: FakeGoogleCalendar, keys: MemoryKeys = MemoryKeys(), 
         #expect(visit.calendarTitle == "Personal")
         #expect(visit.google?.event.inviteUID == "dentist@example.com")
         #expect(visit.google?.event.timeZoneID == "America/Denver")
+        #expect(GoogleCalendars.event(withID: visit.id, in: result.accounts, editable: []) == visit)
+        #expect(GoogleCalendars.event(withID: visit.id, in: [], editable: []) == nil)
         #expect(visit.origin == .google(account: me, link: URL(string: "https://www.google.com/calendar/event?eid=NGtxMnY4ZGVudGlzdA")))
         // All day: midnight GMT on the first and last days. Google's end is the day after.
         let away = try #require(shown.first { $0.title == "Moab trip" })

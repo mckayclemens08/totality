@@ -130,6 +130,51 @@ public struct MusicTrack: Identifiable, Codable, Hashable, Sendable {
     }
 }
 
+/// Shareable public provider metadata for a currently playing track. Holds only public catalog
+/// details and never includes playback timestamps or listening history.
+public struct MusicShareItem: Identifiable, Equatable, Sendable {
+    public let id: UUID
+    public let title: String
+    public let artist: String
+    public let source: MusicSourceKind
+    public let url: URL
+
+    init(id: UUID, title: String, artist: String, source: MusicSourceKind, url: URL) {
+        self.id = id
+        self.title = title
+        self.artist = artist
+        self.source = source
+        self.url = url
+    }
+
+    public var headline: String {
+        let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanArtist = artist.trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleanTitle.isEmpty { return cleanArtist.isEmpty ? source.displayName : cleanArtist }
+        return cleanArtist.isEmpty ? cleanTitle : "\(cleanTitle) — \(cleanArtist)"
+    }
+
+    public func chatRequest() -> ShareRequest {
+        ShareRequest(
+            ref: ContentRef(module: .player, kind: .audio, id: id, keyRef: .plain, preview: .init(title: headline)),
+            author: "",
+            authorName: headline,
+            snippet: url.absoluteString,
+            link: url,
+            linkReason: nil,
+            text: "\(headline)\n\(url.absoluteString)"
+        )
+    }
+
+    public func socialDraft() -> PostDraft {
+        PostDraft(
+            title: headline,
+            body: url.absoluteString,
+            source: ContentRef(module: .player, kind: .audio, id: id, keyRef: .plain, preview: .init(title: headline))
+        )
+    }
+}
+
 /// Unified playlist that can combine tracks from uploads, OpenSubsonic, Apple Music, Spotify, and YouTube Music.
 public struct MusicPlaylist: Identifiable, Codable, Hashable, Sendable {
     public let id: UUID

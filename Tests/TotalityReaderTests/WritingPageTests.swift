@@ -62,12 +62,20 @@ import WebKit
         #expect(variables.contains("--tl-h1-space:16px"))
     }
 
-    @Test("Every load is blocked by the rule list")
+    @Test("The rule list allows only inline PNG and JPEG images")
     func rules() throws {
-        let rules = try JSONSerialization.jsonObject(with: Data(WritingPage.closedRules.utf8)) as? [[String: [String: String]]]
-        #expect(rules?.count == 1)
-        #expect(rules?.first?["trigger"]?["url-filter"] == ".*")
-        #expect(rules?.first?["action"]?["type"] == "block")
+        let raw = try JSONSerialization.jsonObject(with: Data(WritingPage.closedRules.utf8))
+        let rules = try #require(raw as? [[String: [String: Any]]])
+        #expect(rules.count == 3)
+        #expect(rules.first?["trigger"]?["url-filter"] as? String == ".*")
+        #expect(rules.first?["action"]?["type"] as? String == "block")
+        let exceptions = rules.dropFirst()
+        #expect(exceptions.compactMap { $0["trigger"]?["url-filter"] as? String }
+                == ["^data:image/png;base64,", "^data:image/jpeg;base64,"])
+        for rule in exceptions {
+            #expect(rule["trigger"]?["resource-type"] as? [String] == ["image"])
+            #expect(rule["action"]?["type"] as? String == "ignore-previous-rules")
+        }
     }
 
     @Test("The page's own first load is the only navigation it gets")
@@ -147,6 +155,38 @@ import WebKit
         }
         #expect(editor.text == "# The Burial of the Dead\n\nApril is the cruellest month.")
         #expect(editor.format.heading == 1)
+    }
+
+    @Test("A photo replaces the live selection, renders, and supports undo and redo")
+    func photoInsertion() async throws {
+        let text = "Light on the ridge.\n/photo\nThe trailhead was quiet."
+        let editor = try await readyEditor(text)
+        let photo = NotePhoto(data: try pngImage(), isPNG: true)
+        let webView = try #require(editor.webView)
+        _ = await editor.call("restore", ["cursor": "Light on the ridge.\n/photo".utf16.count])
+        #expect(await editor.call("preparePhotos", true) as? Bool == true)
+        #expect(await editor.insertPhotos([photo]))
+        #expect(editor.text == "Light on the ridge.\n\n\(photo.markdown)\n\nThe trailhead was quiet.")
+        let width = try await webView.callAsyncJavaScript(
+            """
+            const image = document.querySelector('.cm-tl-note-photo');
+            if (!image) return 0;
+            try { await image.decode(); } catch { return 0; }
+            return image.naturalWidth;
+            """, arguments: [:], in: nil, contentWorld: .page
+        )
+        #expect(width as? Int == 400)
+        #expect(await editor.call("undo") as? Bool == true)
+        #expect(try await pageText(editor) == text)
+        #expect(await editor.call("redo") as? Bool == true)
+        #expect(try await pageText(editor).contains(photo.markdown))
+
+        let toolbarEditor = try await readyEditor("Light on the ridge.\n\nThe trailhead was quiet.")
+        let cursor = "Light on the ridge.\n\n".utf16.count
+        _ = await toolbarEditor.call("restore", ["cursor": cursor])
+        #expect(await toolbarEditor.call("preparePhotos", false) as? Bool == true)
+        #expect(await toolbarEditor.insertPhotos([photo]))
+        #expect(toolbarEditor.text == "Light on the ridge.\n\n\(photo.markdown)\n\nThe trailhead was quiet.")
     }
 
     @Test("The page can't reach the network")

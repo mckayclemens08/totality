@@ -71,6 +71,7 @@ struct AccountPage: View {
                 NavigationLink { NotificationsSettingsView() } label: {
                     SettingsRow("Notifications", value: NotificationHub.shared.preferences.quietHoursOn ? "Quiet hours on" : nil)
                 }
+                OpenLinksRow()
             }
 
             if let storage = model.storage {
@@ -228,6 +229,28 @@ private struct SettingsRow: View {
         .frame(minHeight: Metric.headerButton)
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
+    }
+}
+
+private struct OpenLinksRow: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        let theme = Theme.current
+        let preferences = Bindable(LinkPreferences.shared)
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: Space.s2))
+            : AnyLayout(HStackLayout(spacing: Space.s3))
+        return layout {
+            Text("Open links in")
+                .font(Typeface.tileRow)
+                .foregroundStyle(theme.textPrimary.color)
+            if !typeSize.isAccessibilitySize { Spacer(minLength: Space.s2) }
+            FilterPills(LinkOpenPreference.allCases, selection: preferences.destination) { $0.title }
+                .accessibilityLabel("Open links in")
+        }
+        .padding(.vertical, Space.s2)
+        .frame(minHeight: Metric.headerButton)
     }
 }
 

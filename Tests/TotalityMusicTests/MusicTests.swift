@@ -403,4 +403,60 @@ extension MusicTests {
         await music.playRequestedTrack()
         #expect(music.requestedItemID == nil && music.notice?.contains("removed") == true)
     }
+
+    @Test func spotifyShareUsesOnlyTheConfirmedCatalogTrack() throws {
+        let pendingTrack = SpotifyPlaybackRequest(title: "First song", subtitle: "Starting", source: .tracks(["spotify:track:111AAA"]))
+        let playlist = SpotifyPlaylist(id: "111AAA", name: "My private playlist")
+        let request = SpotifyPlaybackRequest(title: playlist.name, subtitle: "Spotify playlist", source: .playlist(playlist))
+        #expect(pendingTrack.shareItem(currentTrack: nil) == nil)
+        #expect(request.shareItem(currentTrack: nil) == nil)
+        for uri in ["111AAA", "spotify:playlist:111AAA", "spotify:album:111AAA", "spotify:local:Track", "spotify::track:111AAA"] {
+            let reported = SpotifyCurrentTrack(uri: uri, title: playlist.name, artists: "", album: "", artwork: nil)
+            #expect(request.shareItem(currentTrack: reported) == nil)
+        }
+
+        let current = SpotifyCurrentTrack(uri: "spotify:track:6L89mwZXSOwYl76YXfX13s", title: "Motion Sickness",
+                                          artists: "Phoebe Bridgers", album: "Stranger in the Alps", artwork: nil)
+        let share = try #require(request.shareItem(currentTrack: current))
+        let chat = share.chatRequest()
+        #expect(chat.link?.absoluteString == "https://open.spotify.com/track/6L89mwZXSOwYl76YXfX13s")
+        #expect(chat.messageText == "Motion Sickness — Phoebe Bridgers\nhttps://open.spotify.com/track/6L89mwZXSOwYl76YXfX13s")
+        #expect(chat.ref.module == .player && chat.ref.kind == .audio)
+
+        let post = share.socialDraft()
+        #expect(post.title == "Motion Sickness — Phoebe Bridgers")
+        #expect(post.body == "https://open.spotify.com/track/6L89mwZXSOwYl76YXfX13s")
+        #expect(post.source.module == .player)
+    }
+
+    @Test func youtubeShareRequiresPublicMetadataForThatVideo() throws {
+        let track = MusicTrack(title: "Saved title", source: .youTubeMusic, sourceID: "dQw4w9WgXcQ")
+        func metadata(_ privacy: String, videoID: String = "dQw4w9WgXcQ") -> Data {
+            Data("""
+                {"items":[{"id":"\(videoID)","status":{"privacyStatus":"\(privacy)"},
+                "snippet":{"title":"Never Gonna Give You Up","channelTitle":"Rick Astley"}}]}
+                """.utf8)
+        }
+        let share = try #require(MusicProviderManager.publicYouTubeShareItem(for: track, from: metadata("public")))
+        #expect(share.url.absoluteString == "https://music.youtube.com/watch?v=dQw4w9WgXcQ")
+        #expect(share.headline == "Never Gonna Give You Up — Rick Astley")
+        for privacy in ["private", "unlisted", ""] {
+            #expect(MusicProviderManager.publicYouTubeShareItem(for: track, from: metadata(privacy)) == nil)
+        }
+        #expect(MusicProviderManager.publicYouTubeShareItem(for: track, from: metadata("public", videoID: "abcdefghijk")) == nil)
+        #expect(MusicProviderManager.publicYouTubeShareItem(for: track, from: Data(#"{"items":[]}"#.utf8)) == nil)
+        let upload = MusicTrack(title: track.title, source: .upload, sourceID: track.sourceID)
+        #expect(MusicProviderManager.publicYouTubeShareItem(for: upload, from: metadata("public")) == nil)
+    }
+
+    @Test func appleMusicLibraryIDsNeedAProviderLinkToASpecificSong() {
+        #expect(MusicProviderManager.appleCatalogSongID(playingID: "1523890123", providerURL: nil) == "1523890123")
+        #expect(MusicProviderManager.appleCatalogSongID(playingID: "i.local", providerURL: nil) == nil)
+        let album = "https://music.apple.com/us/album/stranger-in-the-alps/1523890110"
+        #expect(MusicProviderManager.appleCatalogSongID(playingID: "i.local", providerURL: URL(string: album)) == nil)
+        #expect(MusicProviderManager.appleCatalogSongID(playingID: "i.local", providerURL: URL(string: "https://music.apple.com/us/album/song/1523890110")) == nil)
+        #expect(MusicProviderManager.appleCatalogSongID(playingID: "i.library", providerURL: URL(string: album + "?i=1523890123")) == "1523890123")
+        let playlist = URL(string: "https://music.apple.com/us/playlist/my-library/pl.example?i=1523890123")
+        #expect(MusicProviderManager.appleCatalogSongID(playingID: "i.local", providerURL: playlist) == nil)
+    }
 }

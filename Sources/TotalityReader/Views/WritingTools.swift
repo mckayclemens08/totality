@@ -312,6 +312,7 @@ enum WritingSlashCommand: String, CaseIterable, Identifiable, Sendable {
     case quote
     case callout
     case wikilink
+    case photo
     case codeBlock
     case divider
 
@@ -330,6 +331,7 @@ enum WritingSlashCommand: String, CaseIterable, Identifiable, Sendable {
         case .quote: "Blockquote"
         case .callout: "Callout"
         case .wikilink: "Wikilink"
+        case .photo: "Photo"
         case .codeBlock: "Code block"
         case .divider: "Divider"
         }
@@ -346,6 +348,7 @@ enum WritingSlashCommand: String, CaseIterable, Identifiable, Sendable {
         case .quote: "Quoted passage (> )"
         case .callout: "Note callout (> [!NOTE])"
         case .wikilink: "Link to another doc [[Title]]"
+        case .photo: "Choose from Totality Photos"
         case .codeBlock: "Fenced code block (```)"
         case .divider: "Horizontal rule (---)"
         }
@@ -362,6 +365,7 @@ enum WritingSlashCommand: String, CaseIterable, Identifiable, Sendable {
         case .quote: "/quote"
         case .callout: "/callout"
         case .wikilink: "/wikilink"
+        case .photo: "/photo"
         case .codeBlock: "/code"
         case .divider: "/divider"
         }
@@ -376,6 +380,7 @@ enum WritingSlashCommand: String, CaseIterable, Identifiable, Sendable {
         case .quote: "text.quote"
         case .callout: "info.circle"
         case .wikilink: "link.badge.plus"
+        case .photo: "photo"
         case .codeBlock: "chevron.left.forwardslash.chevron.right"
         case .divider: "minus"
         }
@@ -392,6 +397,7 @@ enum WritingSlashCommand: String, CaseIterable, Identifiable, Sendable {
         case .quote: ["quote", "blockquote"]
         case .callout: ["callout", "note", "admonition", "tip"]
         case .wikilink: ["wikilink", "link", "doc", "page", "[["]
+        case .photo: ["photo", "photos", "image", "picture"]
         case .codeBlock: ["code", "codeblock", "fence", "pre"]
         case .divider: ["divider", "hr", "rule", "line", "---"]
         }
@@ -487,7 +493,7 @@ struct WritingCommandSheet: View {
                 SearchBox("Filter commands", text: $query)
                     .padding(.horizontal, Space.s4)
                 if commands.isEmpty {
-                    ReaderMessage(systemImage: "magnifyingglass", title: "No matching commands", detail: "Try heading, list, callout, code, wikilink, or divider.")
+                    ReaderMessage(systemImage: "magnifyingglass", title: "No matching commands", detail: "Try heading, list, photo, callout, code, wikilink, or divider.")
                 } else {
                     List(commands) { command in
                         Button {

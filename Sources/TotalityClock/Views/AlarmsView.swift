@@ -147,6 +147,12 @@ private struct AlarmRow: View {
                         .font(Typeface.caption)
                         .foregroundStyle(theme.textSecondary.color)
                         .lineLimit(2)
+                    if let source = alarm.source {
+                        Label("From \(source.sourceModuleName)", systemImage: "link")
+                            .font(Typeface.caption)
+                            .foregroundStyle(theme.textSecondary.color)
+                            .lineLimit(1)
+                    }
                     if failed {
                         Label("Not set. iOS didn't take this alarm.", systemImage: "exclamationmark.triangle.fill")
                             .font(Typeface.caption.weight(.semibold))

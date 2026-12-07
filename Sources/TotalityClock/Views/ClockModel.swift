@@ -30,6 +30,18 @@ public final class ClockModel {
     public var notice: String?
     /// A tab another screen asked for, like the Home tile's timers.
     public var requestedTab: Tab?
+    /// Checks whether an alarm's originating task or event is still present, and opens it through the app.
+    @ObservationIgnored public var sourceAvailability: ((TaskSource) -> TaskSourceAvailability)?
+    @ObservationIgnored public var onOpenSource: ((TaskSource) async -> TaskSourceAvailability?)?
+
+    public func availability(of source: TaskSource) -> TaskSourceAvailability {
+        sourceAvailability?(source) ?? .unavailable
+    }
+
+    @discardableResult
+    public func openSource(_ source: TaskSource) async -> TaskSourceAvailability? {
+        await onOpenSource?(source)
+    }
 
     struct RowRequest: Equatable {
         let tab: Tab

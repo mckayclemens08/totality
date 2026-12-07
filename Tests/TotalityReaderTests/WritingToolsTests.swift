@@ -82,6 +82,62 @@ import WebKit
         let file = try await vault.importFile(Data("Notes".utf8), filename: "notes.txt")
         await #expect(throws: ReaderError.notANote) { try await vault.setWordTarget(500, of: file.id) }
     }
+
+    @Test("Photo slash command matches /photo")
+    func photoSlashCommand() {
+        #expect(WritingSlashCommand.matching("photo").first == .photo)
+        #expect(WritingSlashCommand.matching("/pho").contains(.photo))
+        #expect(WritingSlashCommand.photo.slashToken == "/photo")
+    }
+
+    @Test("Chosen photos stay with the sealed note through edits, export, trash, and restore")
+    @MainActor func noteOwnsItsPhotos() async throws {
+        let store = MemoryBlobStore()
+        let key = try ContentRootKey.generate()
+        let vault = ReaderVault(store: store, rootKey: key)
+        let note = try await vault.createNote(title: "Moab field notes")
+        let model = ReaderModel(vault: vault, listen: ListenController(engine: FakeSpeechEngine()))
+        let png = try pngImage()
+        let result = ReaderModel.prepareNotePhotos(
+            [.photo(png, type: "public.png"), .photo(png, type: "public.png"), .photo(Data(), type: "public.jpeg")],
+            byteBudget: ReaderFile.wholeLimit
+        )
+        #expect(result.failed == 1)
+        let addresses = result.photos.map(\.address)
+        #expect(Set(addresses).count == 2)
+        let text = result.photos.map(\.markdown).joined(separator: "\n\n")
+        _ = try #require(await model.saveNote(note.id, title: note.title, body: text, mime: MarkdownText.mime,
+                                             basedOn: note.updatedAt, baseBody: "", photos: result.photos))
+        _ = try await vault.saveNote(note.id, title: note.title, body: "Trailhead parking is still clear.\n\n" + text)
+        #expect(try await vault.list().items.map(\.id) == [note.id])
+        #expect(try await vault.writingNote(note.id).photos.map(\.address) == addresses)
+
+        var document = ExportDocument()
+        document.blocks = addresses.map { .figure(alt: "Photo", number: 0, source: $0) }
+        #expect(Set(await model.exportImages(for: document, near: nil, noteIDs: [note.id]).keys) == Set(addresses))
+        #expect(await model.exportImages(for: document, near: nil).isEmpty)
+        let bodyName = "\(note.id.uuidString.lowercased()).body"
+        let sealed = try #require(try store.read(bodyName))
+        #expect(sealed.range(of: Data("totality-photo:".utf8)) == nil)
+        for photo in result.photos { #expect(sealed.range(of: photo.data) == nil) }
+
+        let incoming = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: incoming) }
+        try sealed.write(to: incoming)
+        let object = try #require(try await vault.sealedObject(note.id))
+        let download = SealedObject(id: note.id, kind: .note, meta: object.meta, bodyFile: try SealedFile(reading: incoming))
+        let otherDevice = ReaderVault(store: MemoryBlobStore(), rootKey: key)
+        try await otherDevice.store(download, ifLocalHash: nil)
+        #expect(try await otherDevice.notePhotos(note.id).map(\.address) == addresses)
+
+        _ = try await vault.delete(note.id)
+        #expect(try store.read(bodyName) == nil)
+        try await vault.restore(note.id)
+        #expect(try await vault.notePhotos(note.id).map(\.address) == addresses)
+        _ = try await vault.delete(note.id)
+        try await vault.deleteForever(note.id)
+        #expect(try store.read(bodyName + ".trash") == nil)
+    }
 }
 
 /// User 2 can't read user 1's targets, and a share carries none of them.

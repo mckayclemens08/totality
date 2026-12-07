@@ -735,6 +735,10 @@ struct RootView: View {
             }
             return
         }
+        if let source = summary.source, source.module == .news {
+            openFromMiniPlayer(.news)
+            return
+        }
         if summary.module == .reader, let id = summary.itemID { reader?.requestedItem = id }
         openFromMiniPlayer(summary.module)
     }
@@ -917,7 +921,7 @@ struct RootView: View {
                 contentMessage { open = nil }
             }
         case .news:
-            if let news { NewsHomeView(model: news, onClose: { open = nil }, onOpen: show) }
+            if let news { NewsHomeView(model: news, onClose: { open = nil }, onOpen: show, listenBar: newsListenBar) }
             else { contentMessage { open = nil } }
         case .hiking:
             if let hiking {
@@ -1013,6 +1017,7 @@ struct RootView: View {
                         moduleAfterAccount = module
                         showingAccount = false
                     }) { showingAccount = false }
+                    .environment(\.openURL, socialLinkAction)
                 } else {
                     ModuleMessage(
                         systemImage: "person.crop.circle.badge.exclamationmark",
@@ -1024,6 +1029,7 @@ struct RootView: View {
             .sheet(item: Binding(get: { isTop ? linkedProfile : nil }, set: { linkedProfile = $0 })) { linked in
                 if let account {
                     OtherProfileView(model: account, username: linked.username) { linkedProfile = nil }
+                        .environment(\.openURL, socialLinkAction)
                 } else {
                     ModuleMessage(
                         systemImage: "person.crop.circle.badge.exclamationmark",
@@ -1383,6 +1389,13 @@ struct RootView: View {
                 Task { await model.reloadActivities() }
             }
             news = content.news
+            content.news.onListen = { [weak newsModel = content.news, weak readerModel = content.reader] article, ref in
+                guard let newsModel, news === newsModel, let readerModel, reader === readerModel,
+                      let story = NewsModel.listenStory(for: article, reference: ref),
+                      let track = ListenTrack(id: ref.id, title: story.attribution, text: story.spokenText, source: ref)
+                else { return }
+                readerModel.listen.playSingle(track)
+            }
             // A hike or workout shared opens Social's composer with it. Nothing posts until Post is pressed.
             content.hiking.onShare = { draft in
                 if !shareToSocial(draft) { hiking?.notice = "Sign in to share to Social" }
@@ -1403,6 +1416,14 @@ struct RootView: View {
             )
             ai = content.ai
             music = content.music
+            content.music.onSendToChat = { [weak model = content.music] request in
+                guard let model, music === model else { return }
+                stageShare(request, from: .player)
+            }
+            content.music.onShareToSocial = { [weak model = content.music] draft in
+                guard let model, music === model, open == .player else { return }
+                if !shareToSocial(draft) { model.notice = "Sign in to share to Social." }
+            }
             sharedLists = makeSharedLists(directory: content.registry.profiles)
             content.reader.shared = makeSharedDocs(directory: content.registry.profiles)
             // Shared docs answer asks for a copy on the refresh beat, at launch, on coming back and in
@@ -1900,26 +1921,74 @@ struct RootView: View {
         return true
     }
 
-    private func routeContentLink(_ url: URL) -> OpenURLAction.Result {
-        switch ContentLink.destination(for: url) {
+    private func newsListenBar() -> AnyView? {
+        guard let listen = reader?.listen, listen.isActive,
+              let track = listen.current, track.source?.module == .news else { return nil }
+        return AnyView(
+            VStack(alignment: .leading, spacing: Space.s2) {
+                Text("Playing: \(track.title)")
+                    .font(Typeface.caption)
+                    .foregroundStyle(Theme.current.textSecondary.color)
+                    .lineLimit(1)
+                    .padding(.horizontal, Space.s1)
+                ListenBar(listen: listen)
+            }
+        )
+    }
+
+    private enum ContentLinkOutcome {
+        case handled
+        case safari(URL)
+        case system
+        case discarded
+    }
+
+    private func resolveContentLink(_ url: URL) -> ContentLinkOutcome {
+        switch ContentLink.resolvedDestination(for: url, preference: LinkPreferences.shared.destination) {
         case .web:
             if SharePolicy.publicPostID(in: url) != nil {
-                return openPublicPostLink(url) ? .handled : .systemAction
+                return openPublicPostLink(url) ? .handled : .system
             }
             prepareContent()
             web?.open(url)
             bringUp(.web)
             return .handled
         case .system:
-            return .systemAction
+            if SharePolicy.publicPostID(in: url) != nil, openPublicPostLink(url) {
+                return .handled
+            }
+            if ContentLink.destination(for: url) == .web {
+                return .safari(url)
+            }
+            return .system
         case nil:
+            return .discarded
+        }
+    }
+
+    private func routeContentLink(_ url: URL) -> OpenURLAction.Result {
+        switch resolveContentLink(url) {
+        case .handled:
+            return .handled
+        case .safari(let safariURL):
+            return SafariLauncher.open(safariURL) ? .handled : .discarded
+        case .system:
+            return .systemAction
+        case .discarded:
             return .discarded
         }
     }
 
     private func openMailLink(_ url: URL) {
         // Mail's isolated WKWebView and its text view both use this callback on a tap.
-        contentLinkAction(url)
+        switch resolveContentLink(url) {
+        case .handled, .discarded:
+            break
+        case .safari(let safariURL):
+            SafariLauncher.open(safariURL)
+        case .system:
+            systemOpenURL(url)
+        }
     }
 
     /// Step 4 of issue 123: every module can hand Tasks a task through the registry, Mail tells it about
@@ -1937,8 +2006,10 @@ struct RootView: View {
         tasks?.replyWatchers = [MailReplyWatcher(model: mail)]
         // Tasks and the Calendar set alarms through the registry, never by importing the Clock (issue 204).
         tasks?.alarmMaker = registry.alarmMaker
-        tasks?.onOpenSource = { await openTaskSource($0) }
+        tasks?.onOpenSource = { await openSource($0, from: .tasks) }
         tasks?.sourceAvailability = { taskSourceAvailability($0) }
+        clock?.sourceAvailability = { taskSourceAvailability($0) }
+        clock?.onOpenSource = { await openSource($0, from: .clock) }
         calendar?.onOpenLinked = { item in
             guard item.module == .tasks || item.module == .contacts, let module = item.module else { return }
             show(SearchHit(module: module, itemID: item.id, title: item.title))
@@ -1957,6 +2028,10 @@ struct RootView: View {
             if DriveSearcher.parse(source.itemID) != nil { return reader == nil ? .unavailable : .available }
             present = reader?.hasItem(source.itemID)
         case .messages: present = messages.hasConversation(source.itemID)
+        case .tasks:
+            guard let id = UUID(uuidString: source.itemID) else { return .missing }
+            guard let tasks, tasks.phase == .ready else { return .unavailable }
+            present = tasks.tasks.contains { $0.id == id }
         case .calendar:
             let result = calendar?.taskSourceAvailability(source) ?? .unavailable
             return result == .missing && account?.sync?.status == .syncing ? .unavailable : result
@@ -1977,14 +2052,14 @@ struct RootView: View {
         return TaskSourceAvailability(localPresence: present)
     }
 
-    private func openTaskSource(_ source: TaskSource) async -> TaskSourceAvailability? {
-        guard let session = contentSession, open == .tasks else { return nil }
+    private func openSource(_ source: TaskSource, from presenter: ModuleID) async -> TaskSourceAvailability? {
+        guard let session = contentSession, open == presenter else { return nil }
         let request = UUID()
         taskSourceRequest = request
         if source.module == .social, let id = UUID(uuidString: source.itemID) {
             let ref = ContentRef(module: .social, kind: .post, id: id, keyRef: .plain, preview: .init(title: ""))
-            let result = await openSocialSource(ref, from: .tasks, session: session) { taskSourceRequest == request }
-            guard taskSourceRequest == request, contentSession == session, open == .tasks else { return nil }
+            let result = await openSocialSource(ref, from: presenter, session: session) { taskSourceRequest == request }
+            guard taskSourceRequest == request, contentSession == session, open == presenter else { return nil }
             if result == .available { bringUp(.social) }
             return result
         }

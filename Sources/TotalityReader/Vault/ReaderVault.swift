@@ -56,6 +56,53 @@ public enum NoteSave: Sendable, Equatable {
     case keptAsCopy(ReaderItem)
 }
 
+struct NotePhoto: Codable, Sendable {
+    let id: UUID
+    let data: Data
+    let isPNG: Bool
+
+    init(data: Data, isPNG: Bool) {
+        id = UUID()
+        self.data = data
+        self.isPNG = isPNG
+    }
+
+    var address: String { "totality-photo:\(id.uuidString.lowercased())" }
+    var markdown: String { "![Photo](\(address))" }
+    var imageURL: String { "data:image/\(isPNG ? "png" : "jpeg");base64,\(data.base64EncodedString())" }
+
+    static func encodedBytes(for data: Data) -> Int { ((data.count + 2) / 3) * 4 }
+}
+
+/// A note keeps its photos with its Markdown in the same sealed body. Older notes are plain UTF-8.
+private struct NoteBody: Codable {
+    // The web Reader recognizes the same envelope when it opens and saves a synced note.
+    private static let marker = Data("\u{0}totality-note/1\n".utf8)
+    var text: String
+    var photos: [NotePhoto] = []
+
+    static func open(_ data: Data) throws -> Self {
+        guard data.starts(with: marker) else { return Self(text: String(decoding: data, as: UTF8.self)) }
+        return try JSONDecoder().decode(Self.self, from: data.dropFirst(marker.count))
+    }
+
+    mutating func addPhotos(_ added: [NotePhoto]) {
+        var known = Set(photos.map(\.id))
+        photos.append(contentsOf: added.filter { known.insert($0.id).inserted })
+    }
+
+    func encoded() throws -> Data {
+        guard !photos.isEmpty else { return Data(text.utf8) }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.withoutEscapingSlashes]
+        let data = try Self.marker + encoder.encode(self)
+        guard data.count <= ReaderFile.wholeLimit else { throw ReaderError.tooLargeToShow }
+        return data
+    }
+
+    static func containsPhotos(_ data: Data) -> Bool { data.starts(with: marker) }
+}
+
 /// A user's Reader content. Each item is two blobs: metadata and body, under separate per-object
 /// keys. Blob names hold only the object ID. A file imported since issue 124 has its body sealed in
 /// 4 MB pieces, `<id>.pieces`, so it opens a piece at a time and is never held whole. An older one has a
@@ -413,12 +460,19 @@ public actor ReaderVault {
     /// Reads the latest metadata first, so saving a note never undoes a newer Listen position.
     @discardableResult
     public func saveNote(_ id: UUID, title: String, body: String, mime: String? = nil) throws -> ReaderItem {
+        try saveNote(id, title: title, body: body, mime: mime, photos: [])
+    }
+
+    private func saveNote(_ id: UUID, title: String, body: String, mime: String?, photos: [NotePhoto]) throws -> ReaderItem {
         var updated = try item(id)
         guard updated.kind == .note else { throw ReaderError.notANote }
-        let data = Data(body.utf8)
+        var content = try noteBody(id)
+        content.text = body
+        content.addPhotos(photos)
+        let data = try content.encoded()
         updated.title = title
         if let mime { updated.mime = mime }
-        updated.byteCount = data.count
+        updated.byteCount = body.utf8.count
         updated.updatedAt = Date()
         try writeBody(data, id: id)
         try writeMeta(updated)
@@ -436,12 +490,18 @@ public actor ReaderVault {
         basedOn: Date,
         baseBody: String? = nil
     ) throws -> NoteSave {
+        try saveNote(id, title: title, body: body, mime: mime, basedOn: basedOn, baseBody: baseBody, photos: [])
+    }
+
+    func saveNote(
+        _ id: UUID, title: String, body: String, mime: String?, basedOn: Date, baseBody: String?, photos: [NotePhoto]
+    ) throws -> NoteSave {
         guard let current = try? item(id) else {
             let copy = try createNote(title: title.isEmpty ? "Untitled" : title, folder: nil)
-            return .keptAsCopy(try saveNote(copy.id, title: copy.title, body: body, mime: mime))
+            return .keptAsCopy(try saveNote(copy.id, title: copy.title, body: body, mime: mime, photos: photos))
         }
         if current.updatedAt == basedOn {
-            return .saved(try saveNote(id, title: title, body: body, mime: mime))
+            return .saved(try saveNote(id, title: title, body: body, mime: mime, photos: photos))
         }
         if (mime ?? current.mime) == MarkdownText.mime || current.kind == .note {
             let remoteText = String(decoding: (try? self.body(of: id)) ?? Data(), as: UTF8.self)
@@ -458,21 +518,29 @@ public actor ReaderVault {
             }
             let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
             let mergedTitle = !trimmed.isEmpty && trimmed != "Untitled" ? title : current.title
-            let saved = try saveNote(id, title: mergedTitle, body: mergedBody, mime: mime)
+            let saved = try saveNote(id, title: mergedTitle, body: mergedBody, mime: mime, photos: photos)
             return .merged(saved, mergedBody)
         }
         let copy = try createNote(title: title.isEmpty ? "Untitled" : title, folder: current.folderID)
-        return .keptAsCopy(try saveNote(copy.id, title: copy.title, body: body, mime: mime))
+        return .keptAsCopy(try saveNote(copy.id, title: copy.title, body: body, mime: mime, photos: photos))
     }
 
     /// A note's text for the writing editor. A doc from before the editor is converted to Markdown first,
     /// once, and its old self is kept beside it as a read-only file until the person confirms.
     public func markdown(of id: UUID) throws -> (item: ReaderItem, text: String) {
+        let note = try writingNote(id)
+        return (note.item, note.text)
+    }
+
+    func writingNote(_ id: UUID) throws -> (item: ReaderItem, text: String, photos: [NotePhoto]) {
         var current = try item(id)
         guard current.kind == .note else { throw ReaderError.notANote }
+        if current.mime == MarkdownText.mime {
+            let content = try noteBody(id)
+            return (current, content.text, content.photos)
+        }
         let data = try body(of: id)
         let old = String(decoding: data, as: UTF8.self)
-        if current.mime == MarkdownText.mime { return (current, old) }
         let doc = current.mime == ReadableText.markdownMime ? DocText(markdown: old) : DocText(plain: old)
         let converted = MarkdownText.markdown(from: doc)
         if !old.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -484,7 +552,7 @@ public actor ReaderVault {
         current.byteCount = converted.utf8.count
         try writeBody(Data(converted.utf8), id: id)
         try writeMeta(current)
-        return (current, converted)
+        return (current, converted, [])
     }
 
     /// The ID comes from the doc's, so a second conversion on another device lands on the same copy.
@@ -659,8 +727,25 @@ public actor ReaderVault {
     public func file(of id: UUID) throws -> ReaderFile {
         if let outside = held[id] { return outside.file }
         if let files, try hasPieces(id) { return ReaderFile(pieces: try piecesReader(try files.location(of: piecesName(id)), id: id)) }
+        let data = try openedBody(id)
+        if NoteBody.containsPhotos(data), try storedItem(id).kind == .note {
+            return ReaderFile(data: Data(try NoteBody.open(data).text.utf8))
+        }
+        return ReaderFile(data: data)
+    }
+
+    func notePhotos(_ id: UUID) throws -> [NotePhoto] {
+        guard try storedItem(id).kind == .note else { throw ReaderError.notANote }
+        return try noteBody(id).photos
+    }
+
+    private func noteBody(_ id: UUID) throws -> NoteBody {
+        try NoteBody.open(openedBody(id))
+    }
+
+    private func openedBody(_ id: UUID) throws -> Data {
         guard let sealed = try store.read(bodyName(id)) else { throw ReaderError.notFound }
-        return ReaderFile(data: try ContentCipher.open(sealed, key: rootKey.objectKey(for: id, purpose: .content), objectID: id))
+        return try ContentCipher.open(sealed, key: rootKey.objectKey(for: id, purpose: .content), objectID: id)
     }
 
     /// Plaintext stays in memory. It is never written outside the sealed blobs. A PDF or a book is read
@@ -802,14 +887,14 @@ public actor ReaderVault {
                 let trashedData = try trashedPieces.map { try ReaderFile(pieces: try piecesReader($0, id: id, keep: 0)).whole() }
                     ?? (try body.map { try ContentCipher.open($0, key: rootKey.objectKey(for: id, purpose: .content), objectID: id) } ?? Data())
                 let liveText = String(decoding: (try? self.body(of: id)) ?? Data(), as: UTF8.self)
-                let trashedText = String(decoding: trashedData, as: UTF8.self)
+                let trashedBody = try NoteBody.open(trashedData)
                 let merged = MarkdownMerge.twoWay(
                     olderTitle: trashedItem.title,
-                    olderBody: trashedText,
+                    olderBody: trashedBody.text,
                     newerTitle: liveItem.title,
                     newerBody: liveText
                 )
-                _ = try saveNote(id, title: merged.title, body: merged.body, mime: MarkdownText.mime)
+                _ = try saveNote(id, title: merged.title, body: merged.body, mime: MarkdownText.mime, photos: trashedBody.photos)
             } else if trashedItem.kind != .folder {
                 let file = try trashedPieces.map { ReaderFile(pieces: try piecesReader($0, id: id, keep: 0)) }
                     ?? ReaderFile(data: try body.map { try ContentCipher.open($0, key: rootKey.objectKey(for: id, purpose: .content), objectID: id) } ?? Data())
@@ -985,6 +1070,16 @@ extension ReaderVault: SyncArea {
     /// A body small enough to arrive in memory that was sealed in pieces is put in a file, since pieces
     /// are only ever read from one. Returns the file made, for the caller to clear if it isn't kept.
     private func asFile(_ object: SealedObject) throws -> (SealedObject, URL?) {
+        // Sync downloads large bodies into files. Notes still use one seal, even when their photos
+        // make them larger than the normal in-memory download threshold.
+        if object.kind == .note, let file = object.bodyFile {
+            let sealOverhead = 1 + 24 + 16 // Version, nonce, and authentication tag.
+            guard file.count <= ReaderFile.wholeLimit + sealOverhead else { throw ReaderError.tooLargeToShow }
+            let body = try Data(contentsOf: file.url, options: .mappedIfSafe)
+            if body.first != ChunkedCipher.version {
+                return (SealedObject(id: object.id, kind: object.kind, meta: object.meta, body: body), nil)
+            }
+        }
         guard let body = object.body, body.first == ChunkedCipher.version else { return (object, nil) }
         guard let files else { throw CryptoError.malformedCiphertext }
         let url = try files.location(of: incomingName(object.id))
@@ -1070,16 +1165,18 @@ extension ReaderVault: SyncArea {
            mine.mime == MarkdownText.mime, theirs.mime == MarkdownText.mime {
             let olderItem = keepMine ? theirs : mine
             let newerItem = keepMine ? mine : theirs
-            let olderText = String(decoding: try (keepMine ? theirsFile : mineFile).whole(), as: UTF8.self)
-            let newerText = String(decoding: try (keepMine ? mineFile : theirsFile).whole(), as: UTF8.self)
+            let olderBody = try NoteBody.open((keepMine ? theirsFile : mineFile).whole())
+            var newerBody = try NoteBody.open((keepMine ? mineFile : theirsFile).whole())
             let merged = MarkdownMerge.twoWay(
-                olderTitle: olderItem.title, olderBody: olderText,
-                newerTitle: newerItem.title, newerBody: newerText
+                olderTitle: olderItem.title, olderBody: olderBody.text,
+                newerTitle: newerItem.title, newerBody: newerBody.text
             )
-            let mergedData = Data(merged.body.utf8)
+            newerBody.text = merged.body
+            newerBody.addPhotos(olderBody.photos)
+            let mergedData = try newerBody.encoded()
             var updated = newerItem
             updated.title = merged.title
-            updated.byteCount = mergedData.count
+            updated.byteCount = merged.body.utf8.count
             updated.updatedAt = max(mine.updatedAt, theirs.updatedAt).addingTimeInterval(0.001)
             updated.listenPosition = max(mine.listenPosition, theirs.listenPosition)
             let id = local.id

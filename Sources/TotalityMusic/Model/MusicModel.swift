@@ -30,6 +30,8 @@ public final class MusicModel {
     public private(set) var isSyncing = false
     public var notice: String?
     public var requestedItemID: String?
+    @ObservationIgnored public var onSendToChat: ((ShareRequest) -> Void)?
+    @ObservationIgnored public var onShareToSocial: ((PostDraft) -> Void)?
     /// Active YouTube video ID when playing a track through the TOS-compliant embedded WebKit player.
     public var activeYouTubeTrack: MusicTrack? {
         didSet {
@@ -44,6 +46,9 @@ public final class MusicModel {
     @ObservationIgnored private var spotifySample: ListeningSample?
     @ObservationIgnored private var youTubeSample: ListeningSample?
     @ObservationIgnored private var appleMusicListeningTask: Task<Void, Never>?
+    private(set) var appleMusicTrack: MusicTrack?
+    private(set) var appleMusicTime: TimeInterval = 0
+    private(set) var appleMusicIsPlaying = false
 
     public var isListening: Bool {
         player.isPlaying || spotifyIsPlaying || providers.isAppleMusicPlaying
@@ -79,9 +84,13 @@ public final class MusicModel {
         appleMusicListeningTask = Task { @MainActor [weak self] in
             var previous: ListeningSample?
             while !Task.isCancelled, let self {
-                if !self.player.isPlaying, !self.spotifyIsPlaying, self.youTubeSample == nil,
-                   let position = self.providers.appleMusicListeningPosition {
-                    let current = ListeningSample(position: position)
+                self.appleMusicTime = self.providers.appleMusicPosition ?? 0
+                self.appleMusicIsPlaying = self.providers.isAppleMusicPlaying
+                if self.appleMusicIsPlaying || self.player.audioFocus?.activeModule == .player {
+                    self.publishAppleMusic()
+                }
+                if self.appleMusicIsPlaying {
+                    let current = ListeningSample(position: self.appleMusicTime)
                     if let previous {
                         self.player.listeningHistory.record(from: previous, to: current, rate: 1)
                     }
@@ -117,7 +126,10 @@ public final class MusicModel {
         }
         spotify.onChange = { [weak self] in self?.publishSpotify() }
         player.routeAction = { [weak self] action in self?.route(action) ?? false }
-        player.onFocusLost = { [weak self] in self?.spotify.pause() }
+        player.onFocusLost = { [weak self] in
+            self?.spotify.pause()
+            if self?.appleMusicTrack != nil { self?.providers.pauseAppleMusic() }
+        }
         self.player.onTrackFinished = { [weak self] in
             Task { @MainActor in
                 await self?.advanceAfterFinish()
@@ -222,8 +234,7 @@ public final class MusicModel {
         catalogRead = UUID()
         requestedItemID = nil
         player.stop()
-        appleMusicListeningTask?.cancel()
-        appleMusicListeningTask = nil
+        stopAppleMusic()
         activeYouTubeTrack = nil
         stopSpotify()
         queue = []
@@ -343,6 +354,7 @@ public final class MusicModel {
 
     func playSpotifyPlaylist(_ playlist: SpotifyPlaylist) {
         player.pause()
+        stopAppleMusic()
         activeYouTubeTrack = nil
         startSpotify(SpotifyPlaybackRequest(title: playlist.name, subtitle: "Spotify playlist", source: .playlist(playlist)))
     }
@@ -377,7 +389,7 @@ public final class MusicModel {
             } else if repeatMode == .all {
                 queueIndex = 0
             } else {
-                player.stop()
+                if appleMusicTrack != nil { stopAppleMusic() } else { player.stop() }
                 return
             }
         }
@@ -386,8 +398,8 @@ public final class MusicModel {
 
     public func skipPrevious() async {
         guard !queue.isEmpty else { return }
-        if player.currentTime > 3.0 {
-            player.seek(to: 0)
+        if (appleMusicTrack != nil ? appleMusicTime : player.currentTime) > 3.0 {
+            if appleMusicTrack != nil { seekAppleMusic(to: 0) } else { player.seek(to: 0) }
             return
         }
         let prev = queueIndex - 1
@@ -395,7 +407,7 @@ public final class MusicModel {
             queueIndex = prev
             await startPlayback(of: queue[queueIndex])
         } else {
-            player.seek(to: 0)
+            if appleMusicTrack != nil { seekAppleMusic(to: 0) } else { player.seek(to: 0) }
         }
     }
 
@@ -409,6 +421,7 @@ public final class MusicModel {
 
     private func startPlayback(of track: MusicTrack) async {
         activeYouTubeTrack = nil
+        stopAppleMusic()
         if track.source != .spotify { stopSpotify() }
         switch track.source {
         case .upload:
@@ -436,8 +449,14 @@ public final class MusicModel {
                 notice = error.localizedDescription
             }
         case .appleMusic:
+            player.stop()
             do {
                 try await providers.playAppleMusicTrack(id: track.sourceID)
+                guard !closed, !Task.isCancelled, queue.indices.contains(queueIndex), queue[queueIndex].id == track.id else { return }
+                appleMusicTrack = track
+                appleMusicTime = 0
+                appleMusicIsPlaying = true
+                publishAppleMusic()
                 trackAppleMusicListening()
             } catch {
                 notice = error.localizedDescription
@@ -584,6 +603,30 @@ public final class MusicModel {
 
     // MARK: Spotify & now playing
 
+    private func publishAppleMusic() {
+        guard let track = appleMusicTrack, let playing = nowPlaying else { return }
+        player.publishExternal(NowPlayingSummary(
+            module: .player, title: track.title, subtitle: track.subtitle, badge: .appleMusic,
+            isPlaying: playing.isPlaying, progress: playing.progress, handlesSystemControls: false
+        ))
+    }
+
+    private func stopAppleMusic() {
+        guard appleMusicTrack != nil else { return }
+        providers.pauseAppleMusic()
+        appleMusicListeningTask?.cancel()
+        appleMusicListeningTask = nil
+        appleMusicTrack = nil
+        appleMusicIsPlaying = false
+        player.publishExternal(nil)
+    }
+
+    func seekAppleMusic(to progress: Double) {
+        guard let track = appleMusicTrack, track.duration > 0 else { return }
+        appleMusicTime = progress * track.duration
+        providers.seekAppleMusic(to: appleMusicTime)
+    }
+
     private func startSpotify(_ request: SpotifyPlaybackRequest) {
         // Spotify takes over from Music's own player, so its Now Playing card and lock-screen entry go.
         if player.currentTrack != nil { player.stop() }
@@ -627,6 +670,15 @@ public final class MusicModel {
             }
             return true
         }
+        if appleMusicTrack != nil {
+            switch action {
+            case .togglePlayPause: togglePlayback()
+            case .skipForward: Task { await skipNext() }
+            case .skipBackward: Task { await skipPrevious() }
+            case .stop: stopAppleMusic()
+            }
+            return true
+        }
         switch action {
         case .skipForward: Task { await skipNext() }
         case .skipBackward: Task { await skipPrevious() }
@@ -651,23 +703,37 @@ public final class MusicModel {
                 isSpotify: true
             )
         }
-        guard let track = player.currentTrack else { return nil }
+        guard let track = appleMusicTrack ?? player.currentTrack else { return nil }
+        let apple = track.source == .appleMusic
         return MusicNowPlaying(
             title: track.title,
             subtitle: track.subtitle,
             sourceName: track.source.displayName,
             systemImage: track.source.systemImage,
-            isPlaying: player.isPlaying,
-            progress: player.progress,
-            currentTime: player.currentTime,
-            duration: player.duration,
+            isPlaying: apple ? appleMusicIsPlaying : player.isPlaying,
+            progress: apple && track.duration > 0 ? min(1, appleMusicTime / track.duration) : player.progress,
+            currentTime: apple ? appleMusicTime : player.currentTime,
+            duration: apple ? track.duration : player.duration,
             artworkURL: nil,
             isSpotify: false
         )
     }
 
     public func togglePlayback() {
-        if spotify.request != nil { spotify.togglePlay() } else { player.togglePause() }
+        if spotify.request != nil {
+            spotify.togglePlay()
+        } else if appleMusicTrack != nil {
+            if appleMusicIsPlaying {
+                providers.pauseAppleMusic()
+            } else {
+                Task {
+                    do { try await providers.resumeAppleMusic() }
+                    catch { notice = error.localizedDescription }
+                }
+            }
+        } else {
+            player.togglePause()
+        }
     }
 
     public func skipForward() async {

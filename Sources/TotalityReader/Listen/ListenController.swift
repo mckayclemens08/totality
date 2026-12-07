@@ -74,6 +74,7 @@ public final class ListenController {
 
     private let engine: any SpeechEngine
     private var restartOnResume = false
+    private var playsStandalone = false
     /// The silence where a heading or running head was skipped, before the next sentence starts.
     private var gap: Task<Void, Never>?
     static let skippedPause = Duration.milliseconds(450)
@@ -101,18 +102,7 @@ public final class ListenController {
     /// Shows the bar for something that's still being got ready, and starts the voice loading meanwhile.
     /// Whatever was playing stops, its place saved, and the queue stays, as when one track replaces another.
     public func open(_ id: UUID, title: String) -> Opening {
-        if current != nil {
-            gap?.cancel()
-            gap = nil
-            engine.stop()
-            engine.prepare(nil)
-            reportPosition()
-            current = nil
-            sentence = 0
-            isPaused = false
-            restartOnResume = false
-            audioFocus?.releaseFocus(for: .reader)
-        }
+        if current != nil { stopCurrent() }
         let opening = Opening(id: id, title: title)
         self.opening = opening
         engine.warmUp(speakingSoon: true)
@@ -140,6 +130,7 @@ public final class ListenController {
     }
 
     public func play(_ track: ListenTrack) {
+        playsStandalone = false
         opening = nil
         current = track
         sentence = track.script.index(at: track.startOffset)
@@ -147,11 +138,21 @@ public final class ListenController {
         speakCurrent()
     }
 
+    /// Plays one standalone track without clearing or advancing into an existing Reader queue.
+    public func playSingle(_ track: ListenTrack) {
+        stopCurrent()
+        playsStandalone = true
+        current = track
+        sentence = track.script.index(at: track.startOffset)
+        audioFocus?.claimFocus(for: .reader)
+        speakCurrent()
+    }
+
     public func enqueue(_ track: ListenTrack) {
+        queue.append(track)
         if current == nil, opening == nil {
-            play(track)
+            advanceQueue()
         } else {
-            queue.append(track)
             publishSummary()
         }
     }
@@ -189,7 +190,7 @@ public final class ListenController {
         guard let current else { return }
         if sentence + 1 < current.script.sentences.count {
             skip(by: 1)
-        } else if !queue.isEmpty {
+        } else if !playsStandalone, !queue.isEmpty {
             reportPosition()
             play(queue.removeFirst())
         }
@@ -214,17 +215,25 @@ public final class ListenController {
     }
 
     public func stop() {
+        let wasStandalone = playsStandalone
+        stopCurrent()
+        if !wasStandalone {
+            queue = []
+        }
+    }
+
+    private func stopCurrent(report: Bool = true) {
         gap?.cancel()
         gap = nil
         engine.stop()
         engine.prepare(nil)
-        reportPosition()
+        if report { reportPosition() }
         current = nil
         opening = nil
-        queue = []
         sentence = 0
         isPaused = false
         restartOnResume = false
+        playsStandalone = false
         audioFocus?.releaseFocus(for: .reader)
     }
 
@@ -236,15 +245,9 @@ public final class ListenController {
             publishSummary()
             return
         }
-        gap?.cancel()
-        gap = nil
-        engine.stop()
-        engine.prepare(nil)
-        current = nil
-        sentence = 0
-        isPaused = false
-        restartOnResume = false
-        advanceQueue()
+        let wasStandalone = playsStandalone
+        stopCurrent(report: false)
+        if !wasStandalone { advanceQueue() }
     }
 
     // A setting only reaches the engine with a new utterance, so the sentence restarts.
@@ -299,9 +302,16 @@ public final class ListenController {
         }
         // Finished, so the next listen starts from the top.
         if track.source == nil { onPosition?(track.id, 0) }
+        let wasStandalone = playsStandalone
         current = nil
         sentence = 0
-        advanceQueue()
+        playsStandalone = false
+        if wasStandalone {
+            engine.prepare(nil)
+            audioFocus?.releaseFocus(for: .reader)
+        } else {
+            advanceQueue()
+        }
     }
 
     private func advanceQueue() {
@@ -319,7 +329,7 @@ public final class ListenController {
         audioFocus.updateSummary(NowPlayingSummary(
             module: .reader, title: track.title, subtitle: subtitle, badge: .readerListen,
             isPlaying: !isPaused, progress: progress, itemID: track.id, source: track.source,
-            canSkipForward: sentence + 1 < track.script.sentences.count || !queue.isEmpty,
+            canSkipForward: sentence + 1 < track.script.sentences.count || (!playsStandalone && !queue.isEmpty),
             canSkipBackward: sentence > 0
         ))
         #if os(iOS) && canImport(MediaPlayer)

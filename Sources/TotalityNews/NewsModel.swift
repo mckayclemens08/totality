@@ -15,6 +15,7 @@ public final class NewsModel: ModuleSearcher, ModuleRefresher, ArticleLinkProvid
     private(set) var loading = false
     private(set) var discovering = false
     private(set) var discoveryLoaded = false
+    @ObservationIgnored public var onListen: ((NewsArticle, ContentRef) -> Void)?
     private(set) var publisherResults: [NewsSource] = []
     private(set) var searchingPublishers = false
     private(set) var publisherNotice: String?
@@ -263,6 +264,39 @@ public final class NewsModel: ModuleSearcher, ModuleRefresher, ArticleLinkProvid
         var seen = Set<URL>()
         let ordered = articles.sorted { ($0.date ?? .distantPast) > ($1.date ?? .distantPast) }
         return Array(ordered.filter { seen.insert($0.url).inserted }.prefix(500))
+    }
+
+    public struct ListenStory: Equatable, Sendable {
+        public let ref: ContentRef
+        public let attribution: String
+        public let spokenText: String
+    }
+
+    private nonisolated static let maxSpokenSummaryCharacters = 8_000
+
+    /// Attribution and publisher summary formatted for on-device Listen playback. Nil when the
+    /// publisher didn't supply any summary text.
+    public nonisolated static func listenStory(for article: NewsArticle, reference ref: ContentRef) -> ListenStory? {
+        let source = article.source.trimmingCharacters(in: .whitespacesAndNewlines)
+        let title = article.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let summary = article.trimmedSummary
+        guard !summary.isEmpty else { return nil }
+        let cleanTitle = title.isEmpty ? "News story" : title
+        let attribution = source.isEmpty ? cleanTitle : "\(source) — \(cleanTitle)"
+        let boundedSummary = summary.count > maxSpokenSummaryCharacters
+            ? String(summary.prefix(maxSpokenSummaryCharacters))
+            : summary
+        let parts = [source, cleanTitle, boundedSummary].filter { !$0.isEmpty }
+        return ListenStory(ref: ref, attribution: attribution, spokenText: parts.joined(separator: ". "))
+    }
+
+    public func canListen(to article: NewsArticle) -> Bool {
+        active && !article.trimmedSummary.isEmpty
+    }
+
+    public func listenToSummary(of article: NewsArticle) {
+        guard canListen(to: article) else { return }
+        onListen?(article, reference(article))
     }
 
     public func reference(_ article: NewsArticle) -> ContentRef {

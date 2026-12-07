@@ -180,10 +180,11 @@ struct ExportSheet: View {
 
     private func export() async {
         phase = .working
+        let chapterDocs = chapters ? siblings : []
         let text = if !journalDays.isEmpty, someDays {
             await model.journalManuscript(from: Self.day(min(firstDay, lastDay)), to: Self.day(max(firstDay, lastDay)))
         } else if chapters {
-            await chapterText()
+            await chapterText(chapterDocs)
         } else {
             await currentText()
         }
@@ -195,7 +196,8 @@ struct ExportSheet: View {
                 phase = .failed("The doc couldn't be read for export.")
                 return
             }
-            let images = await model.exportImages(for: document, near: item.folderID)
+            let noteIDs = chapters ? chapterDocs.map(\.id) : [item.id]
+            let images = await model.exportImages(for: document, near: item.folderID, noteIDs: noteIDs)
             data = switch format {
             case .word: WordExporter.docx(document, template: template, paper: paper, images: images)
             case .pdf: PDFExporter.pdf(document, template: template, paper: paper, images: images, serif: serif)
@@ -219,9 +221,9 @@ struct ExportSheet: View {
         }
     }
 
-    private func chapterText() async -> String {
+    private func chapterText(_ docs: [ReaderItem]) async -> String {
         var texts: [String] = []
-        for doc in siblings {
+        for doc in docs {
             texts.append(doc.id == item.id ? await currentText() : await model.markdownForExport(doc.id) ?? "")
         }
         return ExportDocument.manuscript(texts)

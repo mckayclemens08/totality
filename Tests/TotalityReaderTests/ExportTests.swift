@@ -46,7 +46,7 @@ private func pdf(_ document: ExportDocument, _ template: ExportTemplate, images:
 }
 
 /// A small real image: a grey square with a darker band, encoded as PNG.
-private func pngImage() throws -> Data {
+func pngImage() throws -> Data {
     let context = try #require(CGContext(
         data: nil, width: 400, height: 300, bitsPerComponent: 8, bytesPerRow: 0,
         space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
