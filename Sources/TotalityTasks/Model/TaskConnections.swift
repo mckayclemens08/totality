@@ -15,6 +15,7 @@ public enum TaskConnections {
         var source = draft.source
         source.quote = source.quote?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfBlank
         task.source = source
+        if source.module == .calendar { task.cameFromCalendar = true }
         return task
     }
 

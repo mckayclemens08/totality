@@ -1,0 +1,271 @@
+import Foundation
+
+/// The supported part of an iCalendar attachment. Imports only a private copy of a single event.
+struct CalendarInvite: Sendable {
+    let uid: String
+    let title: String
+    let location: String
+    let notes: String
+    let start: Date
+    let end: Date
+    let isAllDay: Bool
+    let zone: TimeZone
+    let frequency: RepeatRule.Frequency?
+    let lastDay: CalendarDay?
+    let recurrenceID: Date?
+
+    enum Problem: Error {
+        case invalid, unsupportedRepeat
+    }
+
+    init(_ data: Data, in display: Calendar) throws {
+        try Task.checkCancellation()
+        guard var text = String(data: data, encoding: .utf8) else { throw Problem.invalid }
+        if text.first == "\u{FEFF}" { text.removeFirst() }
+        let normalized = text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+        var lines: [String] = []
+        for line in normalized.components(separatedBy: "\n") {
+            if let first = line.first, first == " " || first == "\t", !lines.isEmpty {
+                lines[lines.count - 1].append(contentsOf: line.dropFirst())
+            } else {
+                lines.append(line)
+            }
+        }
+        var stack: [String] = []
+        var fields: [String: Property] = [:]
+        var eventCount = 0
+        var hasCalendar = false
+        for line in lines {
+            guard let property = Property(line) else { continue }
+            switch property.name {
+            case "BEGIN":
+                if stack.isEmpty, property.value.uppercased() == "VCALENDAR" { hasCalendar = true }
+                if stack == ["VCALENDAR"], property.value.uppercased() == "VEVENT" { eventCount += 1 }
+                stack.append(property.value.uppercased())
+            case "END":
+                guard stack.popLast() == property.value.uppercased() else { throw Problem.invalid }
+            default:
+                if stack == ["VCALENDAR"], property.name == "METHOD", property.value.uppercased() == "CANCEL" {
+                    throw Problem.invalid
+                }
+                if stack == ["VCALENDAR", "VEVENT"] {
+                    if fields[property.name] != nil, ["RRULE", "DTSTART", "DTEND", "UID", "RECURRENCE-ID"].contains(property.name) {
+                        throw Problem.invalid
+                    }
+                    fields[property.name] = property
+                }
+            }
+        }
+        guard hasCalendar, stack.isEmpty, eventCount == 1, let uid = fields["UID"]?.value, !uid.isEmpty,
+              fields["STATUS"]?.value.uppercased() != "CANCELLED",
+              let first = fields["DTSTART"], let start = first.date(floating: display.timeZone) else { throw Problem.invalid }
+        let original = fields["RECURRENCE-ID"]
+        guard ["EXDATE", "RDATE", "EXRULE"].allSatisfy({ fields[$0] == nil }),
+              original?.parameters["RANGE"] == nil, original == nil || fields["RRULE"] == nil else {
+            throw Problem.unsupportedRepeat
+        }
+        let zone = first.zone(floating: display.timeZone) ?? display.timeZone
+        var wall = Calendar(identifier: .gregorian)
+        wall.timeZone = zone
+        let end: Date
+        if let last = fields["DTEND"] {
+            guard last.isAllDay == first.isAllDay, let date = last.date(floating: zone), date >= start,
+                  !first.isAllDay || date > start else { throw Problem.invalid }
+            end = first.isAllDay ? (wall.date(byAdding: .day, value: -1, to: date) ?? start) : date
+        } else if let duration = fields["DURATION"] {
+            guard let date = duration.end(after: start, allDay: first.isAllDay, in: wall) else { throw Problem.invalid }
+            end = date
+        } else {
+            end = start
+        }
+        let repeatRule = try fields["RRULE"].map { try $0.recurrence(in: wall, from: start) }
+        recurrenceID = try original.map {
+            guard let date = $0.date(floating: zone) else { throw Problem.invalid }
+            return date
+        }
+        self.uid = uid
+        title = fields["SUMMARY"]?.text ?? ""
+        location = fields["LOCATION"]?.text ?? ""
+        notes = [fields["DESCRIPTION"]?.text, fields["URL"]?.text].compactMap { $0 }.joined(separator: "\n")
+        self.start = start
+        self.end = end
+        isAllDay = first.isAllDay
+        self.zone = zone
+        frequency = repeatRule?.0
+        lastDay = repeatRule?.1
+    }
+
+    func draft(in display: Calendar, alerts: [Int]) -> EventDraft {
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = .gmt
+        let first = isAllDay ? CalendarDay(start, in: utc).start(in: display) : start
+        let last = isAllDay ? CalendarDay(end, in: utc).start(in: display) : end
+        var draft = EventDraft(start: first, end: last)
+        draft.title = title
+        draft.location = location
+        draft.notes = notes
+        draft.isAllDay = isAllDay
+        draft.frequency = frequency
+        draft.until = lastDay?.start(in: display)
+        draft.alerts = alerts
+        draft.inviteUID = uid
+        draft.inviteRecurrenceID = recurrenceID
+        draft.importedTimeZoneID = zone.identifier
+        return draft
+    }
+
+    var originalStart: Date? { recurrenceID ?? (frequency == nil ? nil : start) }
+
+    /// An invite UID identifies a single event. A series uses that UID for every occurrence.
+    func matches(_ entry: CalendarEntry, in display: Calendar) -> Bool {
+        guard entry.sourceCalendarName != nil else { return false }
+        let candidateUID = Self.uid(of: entry)
+        if candidateUID == uid {
+            switch entry.source {
+            case .own(let occurrence):
+                let event = occurrence.event
+                let exceptionStart = occurrence.start == event.start ? event.inviteRecurrenceID ?? event.occurrenceOrigin?.start : nil
+                let candidate = exceptionStart ?? (event.repeatRule == nil ? nil : occurrence.start)
+                return candidate == originalStart
+            case .device(let event):
+                if let google = event.google, google.repeats {
+                    guard let original = google.event.originalStart else { return false }
+                    return original == originalStart
+                }
+                return (event.google?.event.originalStart ?? event.originalStart) == originalStart
+            case .linked: return false
+            }
+        }
+        // Older local events and EventKit's provider-specific identifiers can only propose a match.
+        if candidateUID != nil, case .own = entry.source { return false }
+        if case .device(let event) = entry.source, event.google?.event.inviteUID != nil { return false }
+        guard entry.isAllDay == isAllDay else { return false }
+        let sameStart: Bool
+        let sameEnd: Bool
+        if isAllDay {
+            var utc = Calendar(identifier: .gregorian)
+            utc.timeZone = .gmt
+            let days = entry.connectionDays(in: display)
+            sameStart = days?.first == CalendarDay(start, in: utc)
+            sameEnd = days?.last == CalendarDay(end, in: utc)
+        } else {
+            sameStart = entry.start == start
+            sameEnd = entry.end == end
+        }
+        guard sameStart else { return false }
+        let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        return sameEnd && !name.isEmpty && entry.title.compare(name, options: [.caseInsensitive, .diacriticInsensitive]) == .orderedSame
+    }
+
+    static func uid(of entry: CalendarEntry) -> String? {
+        switch entry.source {
+        case .own(let occurrence): occurrence.event.inviteUID
+        case .device(let event): event.google?.event.inviteUID ?? event.externalID
+        case .linked: nil
+        }
+    }
+
+    private struct Property {
+        let name: String
+        let value: String
+        var parameters: [String: String] = [:]
+
+        init?(_ line: String) {
+            var quoted = false
+            guard let split = line.firstIndex(where: { character in
+                if character == "\"" { quoted.toggle() }
+                return character == ":" && !quoted
+            }) else { return nil }
+            let keys = line[..<split].split(separator: ";")
+            guard let first = keys.first else { return nil }
+            name = first.uppercased()
+            value = String(line[line.index(after: split)...])
+            for key in keys.dropFirst() {
+                let pair = key.split(separator: "=", maxSplits: 1)
+                if pair.count == 2 { parameters[pair[0].uppercased()] = pair[1].trimmingCharacters(in: CharacterSet(charactersIn: "\"")) }
+            }
+        }
+
+        var isAllDay: Bool { parameters["VALUE"]?.uppercased() == "DATE" || value.count == 8 }
+
+        func zone(floating: TimeZone) -> TimeZone? {
+            if isAllDay || value.hasSuffix("Z") { return .gmt }
+            if let id = parameters["TZID"] { return TimeZone(identifier: id) }
+            return floating
+        }
+
+        func date(floating: TimeZone) -> Date? {
+            guard let zone = zone(floating: floating) else { return nil }
+            let format = DateFormatter()
+            format.locale = Locale(identifier: "en_US_POSIX")
+            format.calendar = Calendar(identifier: .gregorian)
+            format.timeZone = zone
+            format.dateFormat = isAllDay ? "yyyyMMdd" : (value.hasSuffix("Z") ? "yyyyMMdd'T'HHmmss'Z'" : "yyyyMMdd'T'HHmmss")
+            guard let parsed = format.date(from: value), format.string(from: parsed) == value else { return nil }
+            return parsed
+        }
+
+        var text: String {
+            var output = ""
+            var escaped = false
+            for character in value {
+                if escaped {
+                    output.append(character == "n" || character == "N" ? "\n" : character)
+                    escaped = false
+                } else if character == "\\" {
+                    escaped = true
+                } else {
+                    output.append(character)
+                }
+            }
+            return output
+        }
+
+        func end(after start: Date, allDay: Bool, in calendar: Calendar) -> Date? {
+            guard let groups = value.wholeMatch(of: /\AP(?:(\d+)W|(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?)\z/) else { return nil }
+            let weeks = groups.1.flatMap { Int($0) } ?? 0
+            let days = groups.2.flatMap { Int($0) } ?? 0
+            let hours = groups.3.flatMap { Int($0) } ?? 0
+            let minutes = groups.4.flatMap { Int($0) } ?? 0
+            let seconds = groups.5.flatMap { Int($0) } ?? 0
+            guard [weeks, days, hours, minutes, seconds].allSatisfy({ $0 <= 1_000_000 }) else { return nil }
+            let totalDays = weeks * 7 + days
+            if allDay {
+                guard totalDays > 0, hours == 0, minutes == 0, seconds == 0 else { return nil }
+                return calendar.date(byAdding: .day, value: totalDays - 1, to: start)
+            }
+            guard totalDays > 0 || hours > 0 || minutes > 0 || seconds > 0 else { return nil }
+            return calendar.date(byAdding: DateComponents(day: totalDays, hour: hours, minute: minutes, second: seconds), to: start)
+        }
+
+        func recurrence(in calendar: Calendar, from start: Date) throws -> (RepeatRule.Frequency, CalendarDay?) {
+            var parts: [String: String] = [:]
+            for item in value.uppercased().split(separator: ";") {
+                let pair = item.split(separator: "=", maxSplits: 1).map(String.init)
+                guard pair.count == 2, parts.updateValue(pair[1], forKey: pair[0]) == nil else { throw Problem.unsupportedRepeat }
+            }
+            guard Set(parts.keys).isSubset(of: ["FREQ", "UNTIL", "INTERVAL"]),
+                  parts["INTERVAL"] == nil || parts["INTERVAL"] == "1",
+                  let frequency = parts["FREQ"].flatMap({ RepeatRule.Frequency(rawValue: $0.lowercased()) }) else {
+                throw Problem.unsupportedRepeat
+            }
+            guard let until = parts["UNTIL"] else { return (frequency, nil) }
+            guard let property = Property("UNTIL:\(until)"),
+                  let parsed = property.date(floating: calendar.timeZone) else { throw Problem.invalid }
+            var dateCalendar = calendar
+            if property.isAllDay { dateCalendar.timeZone = .gmt }
+            let day = CalendarDay(parsed, in: dateCalendar)
+            let first = CalendarDay(start, in: calendar)
+            guard day >= first else { throw Problem.invalid }
+            // An UNTIL before the wall time on its final day excludes that day.
+            if !property.isAllDay, let wallTime = calendar.date(bySettingHour: calendar.component(.hour, from: start),
+                minute: calendar.component(.minute, from: start), second: calendar.component(.second, from: start),
+                of: day.start(in: calendar)), wallTime > parsed {
+                let previous = day.adding(days: -1, in: calendar)
+                guard previous >= first else { throw Problem.invalid }
+                return (frequency, previous)
+            }
+            return (frequency, day)
+        }
+    }
+}

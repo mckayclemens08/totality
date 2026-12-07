@@ -57,9 +57,9 @@ private final class FakeGoogleCalendar: GoogleHTTP, @unchecked Sendable {
 }
 
 nonisolated(unsafe) private let dentist: [String: Any] = [
-    "id": "4kq2v8dentist", "status": "confirmed", "summary": "Dentist, Dr. Okafor", "location": "418 Elm Street",
+    "id": "4kq2v8dentist", "iCalUID": "dentist@example.com", "status": "confirmed", "summary": "Dentist, Dr. Okafor", "location": "418 Elm Street",
     "description": "Bring the insurance card.<br>Floss beforehand &amp; <b>relax</b>.",
-    "start": ["dateTime": "2026-11-10T09:30:00-07:00"], "end": ["dateTime": "2026-11-10T10:15:00-07:00"],
+    "start": ["dateTime": "2026-11-10T09:30:00-07:00", "timeZone": "America/Denver"], "end": ["dateTime": "2026-11-10T10:15:00-07:00"],
     "htmlLink": "https://www.google.com/calendar/event?eid=NGtxMnY4ZGVudGlzdA",
 ]
 nonisolated(unsafe) private let trip: [String: Any] = [
@@ -96,6 +96,8 @@ private func setUp(_ fake: FakeGoogleCalendar, keys: MemoryKeys = MemoryKeys(), 
         #expect(visit.notes == "Bring the insurance card.\nFloss beforehand & relax.")
         #expect(visit.end.timeIntervalSince(visit.start) == 45 * 60)
         #expect(visit.calendarTitle == "Personal")
+        #expect(visit.google?.event.inviteUID == "dentist@example.com")
+        #expect(visit.google?.event.timeZoneID == "America/Denver")
         #expect(visit.origin == .google(account: me, link: URL(string: "https://www.google.com/calendar/event?eid=NGtxMnY4ZGVudGlzdA")))
         // All day: midnight GMT on the first and last days. Google's end is the day after.
         let away = try #require(shown.first { $0.title == "Moab trip" })
@@ -122,6 +124,75 @@ private func setUp(_ fake: FakeGoogleCalendar, keys: MemoryKeys = MemoryKeys(), 
         #expect(fake.eventRequests.count == before + 1)
         let shown = await calendars.events(from: Dates.date(2026, 11, 1), to: Dates.date(2026, 12, 1))
         #expect(shown.map(\.title) == ["Dentist, moved to Thursday"])
+    }
+
+    @MainActor @Test func allDayGridAndTaskLinksUseWallDatesAndOnlyReportConfirmedCancellation() async throws {
+        let fake = FakeGoogleCalendar()
+        var visit = trip
+        visit["end"] = ["date": "2026-11-21"]
+        visit["location"] = "Moab, UT"
+        fake.events[me] = [visit]
+        let (google, _) = try setUp(fake)
+        let model = CalendarModel(vault: CalendarVault(store: MemoryBlobs(), rootKey: try .generate()),
+                                  devices: FakeDevices(), reminders: FakeReminders(), google: google,
+                                  startingMode: .day, display: Dates.calendar(),
+                                  defaults: UserDefaults(suiteName: "totality.tests.\(UUID())")!,
+                                  now: { Dates.date(2026, 11, 20, 12) })
+        await model.load()
+        await model.refreshGoogle()
+        let friday = CalendarDay(year: 2026, month: 11, day: 20)
+        let thursday = CalendarDay(year: 2026, month: 11, day: 19)
+        #expect(model.entries(on: thursday).isEmpty)
+        let entry = try #require(model.entries(on: friday).first)
+        #expect(entry.location == "Moab, UT")
+        let source = try #require(entry.taskDraft(in: model.display)?.source)
+        #expect(await model.resolveTaskSource(source) == .available)
+
+        let calendars = try #require(model.googleAccounts.first?.calendars.first)
+        await model.setVisible(false, googleCalendar: calendars, account: me)
+        #expect(await model.resolveTaskSource(source) == .unavailable)
+        await model.setVisible(true, googleCalendar: calendars, account: me)
+        fake.changes[me] = [["id": "7rr0tripmoab", "status": "cancelled"]]
+        await model.refreshGoogle()
+        #expect(await model.resolveTaskSource(source) == .missing)
+    }
+
+    @MainActor @Test func googleTaskLinkFollowsAnOccurrenceMovedToADifferentDay() async throws {
+        let fake = FakeGoogleCalendar()
+        var occurrence = dentist
+        occurrence["recurringEventId"] = "dentist-series"
+        occurrence["originalStartTime"] = dentist["start"]
+        fake.events[me] = [occurrence]
+        let (google, _) = try setUp(fake)
+        let model = CalendarModel(vault: CalendarVault(store: MemoryBlobs(), rootKey: try .generate()),
+                                  devices: FakeDevices(), reminders: FakeReminders(), google: google,
+                                  display: Dates.calendar(), defaults: UserDefaults(suiteName: "totality.tests.\(UUID())")!,
+                                  now: { Dates.date(2026, 11, 10, 12) })
+        await model.load()
+        await model.refreshGoogle()
+        let original = try #require(model.entries(on: model.today).first)
+        let source = try #require(original.taskDraft(in: model.display)?.source)
+        occurrence["start"] = ["dateTime": "2026-12-22T09:30:00-07:00"]
+        occurrence["end"] = ["dateTime": "2026-12-22T10:15:00-07:00"]
+        fake.changes[me] = [occurrence]
+        await model.refreshGoogle()
+        #expect(await model.resolveTaskSource(source) == .available)
+        model.requestedHit = source.hit
+        let moved = try #require(model.takeRequestedEntry())
+        #expect(moved.id == original.id && moved.start == Dates.date(2026, 12, 22, 9, 30))
+    }
+
+    @Test func retainsTheOriginalStartOfAMovedGoogleRepeat() async throws {
+        let fake = FakeGoogleCalendar()
+        var moved = dentist
+        moved["recurringEventId"] = "dentist-series"
+        moved["originalStartTime"] = ["dateTime": "2026-11-09T09:30:00-07:00"]
+        fake.events[me] = [moved]
+        let (google, _) = try setUp(fake)
+        _ = await google.sync()
+        let event = try #require(await google.events(inviteUID: "dentist@example.com").first?.google?.event)
+        #expect(event.originalStart == Dates.date(2026, 11, 9, 9, 30))
+        #expect(event.originalStart != event.start)
     }
 
     @Test func startsAgainWhenGoogleSaysTheSyncTokenIsTooOld() async throws {

@@ -3,8 +3,7 @@ import TotalityCore
 import UserNotifications
 
 /// An alert the device will show. It holds the title and time and nothing else, because the
-/// operating system keeps it outside Totality's encryption until it fires. Locations and notes stay
-/// out on purpose.
+/// operating system keeps it outside Totality's encryption, including after delivery.
 public struct PlannedReminder: Identifiable, Sendable, Equatable {
     public let id: String
     public let fireDate: Date
@@ -26,6 +25,8 @@ struct ReminderPlan: Equatable {
 }
 
 enum ReminderPlanner {
+    static let alertPrivacy = "iOS keeps the event’s title and time outside Totality’s encryption. The alert can appear on your Lock Screen and remain in Notification Center after it rings."
+
     /// iOS keeps 64 pending notifications per app, shared with Tasks, which takes up to 40. The rest are
     /// picked up as these fire and the Calendar is opened again.
     static let limit = 24

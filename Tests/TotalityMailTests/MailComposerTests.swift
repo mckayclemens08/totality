@@ -86,6 +86,39 @@ private actor CountingStore: MailStore {
         return model
     }
 
+    @Test func eventDetailsOpenAnEditableDraftWithNoRecipientOrSend() async {
+        let store = CountingStore(mailbox())
+        let model = await ready(store)
+        let details = EventEmailDraft(subject: "Moab permits pickup", body: "Moab permits pickup\nMar 14, 2027 · 9:00 AM MDT")
+        let composer = MailComposer.eventDetails(details, in: model)
+        #expect(composer.draft.subject == details.subject && composer.draft.body == details.body)
+        #expect(composer.draft.recipients.isEmpty && composer.draft.attachments.isEmpty && !composer.canSend)
+        await composer.close()
+        #expect(await store.saves.isEmpty)
+        #expect(await store.sends.isEmpty)
+        composer.draft.body += "\nMeet at the field station."
+        composer.draft.to = [sam]
+        #expect(composer.canSend && composer.routeNote?.isSealed == false)
+        await composer.autosave()
+        #expect(await store.saves.last?.body == composer.draft.body)
+        #expect(await store.sends.isEmpty)
+    }
+
+    @Test func inviteReadsOnlyFromTheCurrentMailboxAndLeavesReaderAndSendAlone() async {
+        let store = CountingStore(mailbox())
+        let model = await ready(store)
+        let invite = MailAttachment(name: "design-review.ICS", mimeType: "application/octet-stream", size: 9)
+        let mimeInvite = MailAttachment(name: "invite", mimeType: "text/calendar; method=REQUEST", size: 9)
+        let pdf = MailAttachment(name: "trail.pdf", mimeType: "application/pdf", size: 9)
+        #expect(invite.isCalendarInvite && mimeInvite.isCalendarInvite && !pdf.isCalendarInvite)
+        #expect(invite.preview == nil && mimeInvite.preview == nil && pdf.preview != nil)
+        #expect(await model.calendarInviteData(invite) == Data("trail map".utf8))
+        #expect(await model.calendarInviteData(pdf) == nil)
+        model.retire()
+        #expect(await model.calendarInviteData(invite) == nil)
+        #expect(await store.sends.isEmpty)
+    }
+
     // MARK: Undo
 
     @Test("Undo inside the window stops the send, and nothing reaches the store")

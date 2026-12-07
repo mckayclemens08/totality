@@ -67,3 +67,47 @@ extension ModuleRegistry {
         return nil
     }
 }
+
+public enum PlaceForecastLocation: Hashable, Sendable {
+    /// Only the event location fields, used on this device to match a saved place.
+    case events([String])
+    /// The start of the trail: its map point, independent of the device's current location.
+    case trail(name: String, latitude: Double, longitude: Double)
+}
+
+public struct PlaceForecast: Hashable, Sendable {
+    public let day: DayForecast
+    public let temperature: Int
+    public let currentConditions: String
+    public let updatedAt: Date
+    public let isCached: Bool
+
+    public init(day: DayForecast, temperature: Int, currentConditions: String, updatedAt: Date, isCached: Bool) {
+        self.day = day
+        self.temperature = temperature
+        self.currentConditions = currentConditions
+        self.updatedAt = updatedAt
+        self.isCached = isCached
+    }
+}
+
+public enum PlaceForecastState: Hashable, Sendable {
+    case ready(PlaceForecast)
+    case stale(PlaceForecast)
+    case missing(String)
+    case outsideForecast(String)
+    case noMatch
+    case failed(String)
+}
+
+public protocol PlaceForecastProvider: ForecastProvider {
+    func cachedPlaceForecast(for location: PlaceForecastLocation, on date: Date, in display: Calendar) async -> PlaceForecastState
+    /// This method is only for a press on Check weather or a refresh of that same place.
+    func checkPlaceForecast(for location: PlaceForecastLocation, on date: Date, in display: Calendar) async -> PlaceForecastState
+}
+
+extension ModuleRegistry {
+    public var placeForecaster: (any PlaceForecastProvider)? {
+        forecasters.lazy.compactMap { $0 as? any PlaceForecastProvider }.first
+    }
+}

@@ -30,6 +30,20 @@ public struct AddToTasksSheet: View {
                         .focused($isFocused)
                         .lineLimit(1...4)
                         .raisedField()
+                    if draft.source.module == .calendar {
+                        GlassGroup {
+                            VStack(alignment: .leading, spacing: Space.s1) {
+                                Text("LINKED EVENT OCCURRENCE").font(Typeface.tileLabel)
+                                    .foregroundStyle(theme.textSecondary.color)
+                                Text(draft.source.title).font(Typeface.headline)
+                                if let detail = draft.source.detail { Text(detail).font(Typeface.caption) }
+                                Text("If deleted or locked later, Tasks shows ‘This event isn’t available.’")
+                                    .font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
+                            }
+                            .padding(.vertical, Space.s2)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
                     if let quote = draft.source.quote {
                         Text("“\(quote)”")
                             .font(Typeface.callout.weight(.regular))
@@ -40,6 +54,10 @@ public struct AddToTasksSheet: View {
                     Text(note)
                         .font(Typeface.caption)
                         .foregroundStyle(theme.textSecondary.color)
+                    if draft.source.module == .calendar {
+                        if isSaving { ProgressView("Adding task…") }
+                        if maker == nil { Text("Tasks isn’t available right now.").font(Typeface.caption) }
+                    }
                     if failed {
                         Text("The task couldn't be added. Try again.")
                             .font(Typeface.caption)
@@ -54,7 +72,10 @@ public struct AddToTasksSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             #endif
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { onDone(nil) } }
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { onDone(nil) }
+                        .disabled(draft.source.module == .calendar && isSaving)
+                }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Add") { Task { await add() } }
                         .disabled(isSaving || maker == nil || title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -63,6 +84,7 @@ public struct AddToTasksSheet: View {
         }
         .tint(theme.accent.color)
         .presentationDetents([.medium, .large])
+        .interactiveDismissDisabled(draft.source.module == .calendar && isSaving)
         .onAppear { isFocused = true }
     }
 
@@ -70,6 +92,7 @@ public struct AddToTasksSheet: View {
     private var note: String {
         switch draft.source.module {
         case .messages: "The task keeps a link to this message. The message's words stay in Messages; the task holds only its title."
+        case .calendar: "Saved to the Inbox with a link back. Deleting the event later won’t delete the task."
         case .photos: "The photo stays in Photos and the task links to it."
         case .reader: "Saved with a link back to this item in the Reader."
         default: "Saved to the Inbox with a link back."
@@ -77,8 +100,9 @@ public struct AddToTasksSheet: View {
     }
 
     private func add() async {
-        guard let maker else { return }
+        guard !isSaving, let maker else { return }
         isSaving = true
+        failed = false
         defer { isSaving = false }
         var draft = draft
         draft.title = title

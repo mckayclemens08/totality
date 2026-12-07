@@ -16,6 +16,12 @@ public struct CalendarHomeView: View {
     @State private var showingSources = false
     @State private var movingForward = true
     @State private var hasLoaded = false
+    @Environment(\.calendarHandoffs) private var calendarHandoffs
+
+    private struct ForecastRequest: Equatable {
+        let day: CalendarDay
+        let locations: [String]
+    }
 
     public init(model: CalendarModel, onClose: (() -> Void)? = nil, onOpen: @escaping (ContentRef) -> Void = { _ in }) {
         self.model = model
@@ -55,7 +61,7 @@ public struct CalendarHomeView: View {
         .sheet(isPresented: isCreating) {
             if let creating {
                 NavigationStack {
-                    EventEditorView(model: model, draft: creating, occurrence: nil) { self.creating = nil }
+                    EventEditorView(model: model, draft: creating, occurrence: nil, onDone: { self.creating = nil })
                 }
                 .tint(theme.accent.color)
             }
@@ -83,7 +89,7 @@ public struct CalendarHomeView: View {
             guard hasLoaded, let entry = model.takeRequestedEntry() else { return }
             path = [entry]
         }
-        .task(id: model.selectedDay) { await model.reloadDayForecast() }
+        .task(id: ForecastRequest(day: model.selectedDay, locations: model.forecastLocations)) { await model.reloadDayForecast() }
         // The app keeps every source fresh before the Calendar opens. Pulling down asks straight away.
         .pullsToRefresh(with: model.refresher)
     }
@@ -150,9 +156,7 @@ public struct CalendarHomeView: View {
                 // On the phone the month's card names it, as on the canvas.
                 if !Self.monthNamesItself || model.mode != .month { header }
                 if model.mode == .day { WeekStrip(model: model) }
-                if model.mode == .day || model.mode == .week, let forecast = model.dayForecast {
-                    DayForecastChip(forecast: forecast)
-                }
+                if model.mode == .day || model.mode == .week { forecastRow }
                 UnreadableNote(model: model)
                 RefreshStatusLine(model.refresher)
                 GoogleSyncNote(model: model)
@@ -166,6 +170,45 @@ public struct CalendarHomeView: View {
             .simultaneousGesture(swipe)
             #endif
         }
+    }
+
+    @ViewBuilder private var forecastRow: some View {
+        if model.mode == .day, !model.forecastLocations.isEmpty {
+            if model.isCheckingPlaceForecast || model.placeForecast == nil {
+                forecastStatus("Checking event weather…", checking: true)
+            } else {
+                switch model.placeForecast {
+                case .ready(let result): DayForecastChip(forecast: result.day, matchedToEvent: true)
+                case .stale(let result):
+                    forecastStatus("\(result.day.place) forecast is out of date.", action: checkEventWeather)
+                case .missing(let place):
+                    forecastStatus("No cached forecast for \(place).", action: checkEventWeather)
+                case .outsideForecast(let place):
+                    forecastStatus("No forecast for \(place) on this date.")
+                case .noMatch:
+                    forecastStatus("No saved Weather place matches this day’s event locations.", action: calendarHandoffs.chooseWeatherPlace)
+                case .failed(let place):
+                    forecastStatus("Couldn’t check weather for \(place).", action: checkEventWeather)
+                case nil: EmptyView()
+                }
+            }
+        } else if let forecast = model.dayForecast {
+            DayForecastChip(forecast: forecast)
+        }
+    }
+
+    private func forecastStatus(_ status: String, checking: Bool = false, action: (() -> Void)? = nil) -> some View {
+        HStack(spacing: Space.s2) {
+            if checking { ProgressView().accessibilityHidden(true) }
+            Text(status).font(Typeface.caption).foregroundStyle(Theme.current.textSecondary.color)
+            if let action { HeaderPill("Check weather", action: action) }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, Space.s4)
+    }
+
+    private func checkEventWeather() {
+        Task { await model.checkEventWeather() }
     }
 
     @ViewBuilder private var page: some View {

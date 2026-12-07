@@ -15,6 +15,9 @@ struct EventDetailView: View {
     @State private var googleProblem: String?
     @State private var alarmDraft: AlarmDraft?
     @State private var alarmSet: String?
+    @State private var taskDraft: TaskDraft?
+    @State private var connectionNotice: String?
+    @Environment(\.calendarHandoffs) private var calendarHandoffs
     @Environment(\.dismiss) private var dismiss
     @Environment(\.askTotality) private var askTotality
     @Environment(\.webAuthenticationSession) private var webAuthenticationSession
@@ -49,10 +52,8 @@ struct EventDetailView: View {
 
     private var dateLine: String {
         let timing = Date.FormatStyle(date: .complete, time: .omitted)
-        if let occurrence, occurrence.event.isAllDay {
-            let own = occurrence.event.ownCalendar
-            let first = CalendarDay(occurrence.start, in: own)
-            let last = CalendarDay(occurrence.end, in: own)
+        if entry.isAllDay, occurrence != nil || google != nil {
+            let (first, last) = entry.dayBounds(in: model.display)
             let start = model.written(first, timing)
             return first == last ? start : "\(start) to \(model.written(last, timing))"
         }
@@ -104,7 +105,19 @@ struct EventDetailView: View {
                                 .padding(.vertical, Space.s2)
                         }
                     }
+                    if let roomID = occurrence?.event.callRoomID { EventCallCard(occurrenceID: entry.id, roomID: roomID) }
                     details
+                    if let source = occurrence?.event.appointmentSource {
+                        GlassGroup {
+                            Button("From Messages · \(source.title)", systemImage: "bubble.left") {
+                                if calendarHandoffs.openAppointmentSource?(source) != true {
+                                    connectionNotice = "This chat isn’t available."
+                                }
+                            }
+                            .buttonStyle(.plain)
+                            .padding(.vertical, Space.s2)
+                        }
+                    }
                     notesCard
                     if let occurrence, !occurrence.event.attachments.isEmpty {
                         textCard("Attachments") {
@@ -127,16 +140,20 @@ struct EventDetailView: View {
         #if os(iOS)
         .toolbar(.hidden, for: .navigationBar)
         #endif
+        .addToTasksSheet($taskDraft, maker: model.taskMaker) { made in connectionNotice = made.line }
+        .alert("Calendar", isPresented: Binding(get: { connectionNotice != nil }, set: { if !$0 { connectionNotice = nil } })) {
+            Button("OK", role: .cancel) { connectionNotice = nil }
+        } message: {
+            Text(connectionNotice ?? "")
+        }
         .setAlarmSheet($alarmDraft, maker: model.alarmMaker) { made in alarmSet = made.line }
         .sheet(isPresented: $editingGoogle) {
             if let google {
                 NavigationStack {
-                    EventEditorView(model: model, draft: model.draft(for: google), occurrence: nil, google: google) {
+                    EventEditorView(model: model, draft: model.draft(for: google), occurrence: nil, google: google, onDone: {
                         editingGoogle = false
                         onChanged()
-                    } onCancel: {
-                        editingGoogle = false
-                    }
+                    }, onCancel: { editingGoogle = false })
                 }
                 .tint(Theme.current.accent.color)
             }
@@ -163,12 +180,10 @@ struct EventDetailView: View {
         .sheet(isPresented: $editing) {
             if let occurrence {
                 NavigationStack {
-                    EventEditorView(model: model, draft: model.draft(for: occurrence), occurrence: occurrence) {
+                    EventEditorView(model: model, draft: model.draft(for: occurrence), occurrence: occurrence, onDone: {
                         editing = false
                         onChanged()
-                    } onCancel: {
-                        editing = false
-                    }
+                    }, onCancel: { editing = false })
                 }
                 .tint(Theme.current.accent.color)
             }
@@ -190,13 +205,30 @@ struct EventDetailView: View {
         return HStack(spacing: Space.s2) {
             HeaderButton("Back", systemImage: "chevron.left") { dismiss() }
             Spacer(minLength: 0)
-            if askTotality != nil || canSetAlarm {
+            if (askTotality != nil && entry.isAvailableToAsk) || canSetAlarm || (calendarName != nil && (model.taskMaker != nil || calendarHandoffs.composeEventEmail != nil)) {
                 HeaderMenu("More", systemImage: "ellipsis") {
-                    AskTotalityMenuButton(context: AIAskContext(
-                        id: entry.id, module: .calendar
-                    ))
+                    if entry.isAvailableToAsk {
+                        AskTotalityMenuButton(context: AIAskContext(id: entry.id, module: .calendar))
+                    }
                     if canSetAlarm {
                         Button("Set an alarm", systemImage: "alarm") { alarmDraft = alarmOffer }
+                    }
+                    if calendarName != nil, model.taskMaker != nil {
+                        Button("Add to Tasks", systemImage: "checkmark.circle") {
+                            taskDraft = entry.taskDraft(in: model.display)
+                        }
+                    }
+                    if calendarName != nil, let compose = calendarHandoffs.composeEventEmail {
+                        Button("Email details…", systemImage: "envelope") {
+                            Task {
+                                guard let current = await model.currentConnectionEntry(entry),
+                                      let draft = current.emailDraft(in: model.display) else {
+                                    connectionNotice = "This event isn’t available."
+                                    return
+                                }
+                                if !compose(draft) { connectionNotice = "Mail isn’t available right now." }
+                            }
+                        }
                     }
                 }
             }
@@ -442,6 +474,7 @@ struct EventEditorView: View {
     let occurrence: EventOccurrence?
     /// The Google event being edited, or nil.
     let google: GoogleEventKey?
+    let appointment: AppointmentDraft?
     let onDone: () -> Void
     let onCancel: () -> Void
     @State private var draft: EventDraft
@@ -452,15 +485,21 @@ struct EventEditorView: View {
     @State private var choosingScope = false
     @State private var attaching = false
     @State private var showingNotes = false
+    @State private var choosingCallChat = false
+    @State private var confirmedTime = false
+    @State private var savingAppointment = false
+    @Environment(\.timeZone) private var editorTimeZone
+    @Environment(\.calendarCalls) private var calendarCalls
     @FocusState private var typingTitle: Bool
 
     init(
         model: CalendarModel, draft: EventDraft, occurrence: EventOccurrence?, google: GoogleEventKey? = nil,
-        onDone: @escaping () -> Void, onCancel: (() -> Void)? = nil
+        appointment: AppointmentDraft? = nil, onDone: @escaping () -> Void, onCancel: (() -> Void)? = nil
     ) {
         self.model = model
         self.occurrence = occurrence
         self.google = google
+        self.appointment = appointment
         self.onDone = onDone
         self.onCancel = onCancel ?? onDone
         _draft = State(initialValue: draft)
@@ -472,8 +511,14 @@ struct EventEditorView: View {
 
     var body: some View {
         let theme = Theme.current
-        Form {
-            if occurrence == nil, google == nil, !model.googleTargets.isEmpty {
+        return Form {
+            if appointment != nil {
+                Section {
+                    LabeledContent("Calendar", value: "Totality")
+                } footer: {
+                    Text("Kept in Totality, encrypted with your key.")
+                }
+            } else if occurrence == nil, google == nil, !model.googleTargets.isEmpty {
                 Section {
                     Picker("Calendar", selection: $target) {
                         Text("Totality").tag(GoogleTarget?.none)
@@ -504,7 +549,13 @@ struct EventEditorView: View {
                 Toggle("All day", isOn: $draft.isAllDay)
                 DatePicker("Starts", selection: $draft.start, displayedComponents: dateParts)
                 DatePicker("Ends", selection: $draft.end, displayedComponents: dateParts)
+                if appointment?.needsTimeConfirmation == true, !confirmedTime {
+                    Button("Use these times") { confirmedTime = true }
+                }
+            } footer: {
+                if let appointment { Text(appointment.timeNote) }
             }
+            .environment(\.timeZone, appointment == nil ? editorTimeZone : model.display.timeZone)
             if google != nil {
                 if google?.repeats == true {
                     Section {
@@ -527,13 +578,14 @@ struct EventEditorView: View {
                 }
             }
             }
+            if let source = draft.appointmentSource { appointmentBacklink(source) }
             if target == nil {
                 AlertsSection(
                     alerts: $draft.alerts, isAllDay: draft.isAllDay, start: draft.start, display: model.display,
                     allDayMinute: model.alertDefaults().allDayMinute,
                     footer: google != nil
                         ? "Google keeps its own alerts. Ones you set here ring on this iPhone and aren't sent to Google."
-                        : "Alerts show the event's title and time, including on your lock screen. Your device keeps those outside Totality's encryption until the alert rings."
+                        : ReminderPlanner.alertPrivacy
                 )
             }
             Section {
@@ -555,6 +607,11 @@ struct EventEditorView: View {
                 }
                 if !isGoogle {
                     Button("Attach from Reader", systemImage: "paperclip") { attaching = true }
+                    if occurrence != nil, calendarCalls != nil || draft.callRoomID != nil {
+                        Button(draft.callRoomID == nil ? "Link a 1:1 chat" : "Change linked 1:1 chat", systemImage: "phone") {
+                            choosingCallChat = true
+                        }
+                    }
                 }
             }
         }
@@ -562,20 +619,32 @@ struct EventEditorView: View {
         .scrollContentBackground(.hidden)
         .background(Backdrop())
         .navigationTitle(occurrence == nil && google == nil ? "New event" : "Edit event")
-        .task { typingTitle = occurrence == nil }
+        .task { typingTitle = occurrence == nil && appointment == nil }
         .onChange(of: draft.isAllDay) { _, allDay in
             // A new event's alerts follow the kind of event, as long as they're still the starting ones.
             if occurrence == nil, google == nil { draft.alerts = model.alertsAfterSwitching(draft.alerts, toAllDay: allDay) }
         }
         .onChange(of: draft.start) { old, new in
             draft.end = draft.end.addingTimeInterval(new.timeIntervalSince(old))
+            if appointment != nil { confirmedTime = true }
         }
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
-                Button("Cancel", action: onCancel)
+                Button("Cancel", action: onCancel).disabled(savingAppointment)
             }
             ToolbarItem(placement: .confirmationAction) {
-                Button("Save", action: save)
+                if savingAppointment { ProgressView("Saving event…").labelsHidden() }
+                else {
+                    Button("Save", action: save)
+                        .disabled(appointment?.needsTimeConfirmation == true && !confirmedTime)
+                }
+            }
+        }
+        .interactiveDismissDisabled(savingAppointment)
+        .sheet(isPresented: $choosingCallChat) {
+            CalendarCallPicker(selection: draft.callRoomID) { room in
+                draft.callRoomID = room
+                choosingCallChat = false
             }
         }
         .sheet(isPresented: $attaching) {
@@ -616,6 +685,19 @@ struct EventEditorView: View {
         }
     }
 
+    private func appointmentBacklink(_ source: AppointmentSource) -> some View {
+        Section {
+            Label {
+                VStack(alignment: .leading, spacing: Space.s1) {
+                    Text("From Messages · \(source.title)")
+                    Text("Chat text isn’t copied.").font(Typeface.caption).foregroundStyle(Theme.current.textSecondary.color)
+                }
+            } icon: {
+                Image(systemName: "bubble.left")
+            }
+        }
+    }
+
     private var noticeShown: Binding<Bool> {
         Binding(get: { model.notice != nil }, set: { if !$0 { model.notice = nil } })
     }
@@ -653,7 +735,12 @@ struct EventEditorView: View {
     }
 
     private func finish(_ scope: EditScope) {
+        if appointment != nil {
+            guard !savingAppointment, !model.connectionsClosed else { return }
+            savingAppointment = true
+        }
         Task {
+            defer { savingAppointment = false }
             let saved = if let occurrence {
                 await model.update(occurrence, with: draft, scope: scope)
             } else {

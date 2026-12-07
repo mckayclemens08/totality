@@ -91,6 +91,8 @@ public struct TaskItem: Identifiable, Codable, Sendable, Hashable {
     public var snoozedUntil: Date?
     /// Where it came from, with any quote, so it can open the source again (step 4). Sealed with the rest.
     public var source: TaskSource?
+    /// Calendar text can survive removal of the link, so its Ask exclusion travels with the task.
+    var cameFromCalendar: Bool?
     /// How long it's blocked on the calendar from its time, once dragged onto one (step 4). Part of the schedule.
     public var blockMinutes: Int?
 
@@ -125,7 +127,7 @@ public struct TaskItem: Identifiable, Codable, Sendable, Hashable {
         case id, title, notes, place, when, isEvening, time, deadline, checklist, tags, priority, listID, headingID, order
         case createdAt, completedAt, updatedAt, edits
         case deadlineTime, repeatRule, reminders, nagging, snoozedUntil
-        case source, blockMinutes
+        case source, cameFromCalendar, blockMinutes
     }
 
     /// Missing parts take their defaults, so a task saved by an older version still opens.
@@ -155,10 +157,13 @@ public struct TaskItem: Identifiable, Codable, Sendable, Hashable {
         nagging = try? c.decodeIfPresent(Nagging.self, forKey: .nagging)
         snoozedUntil = try? c.decodeIfPresent(Date.self, forKey: .snoozedUntil)
         source = try? c.decodeIfPresent(TaskSource.self, forKey: .source)
+        cameFromCalendar = try c.decodeIfPresent(Bool.self, forKey: .cameFromCalendar)
+        if source?.module == .calendar { cameFromCalendar = true }
         blockMinutes = try? c.decodeIfPresent(Int.self, forKey: .blockMinutes)
     }
 
     public var isCompleted: Bool { completedAt != nil }
+    public var isAvailableToAsk: Bool { cameFromCalendar != true && source?.module != .calendar }
 
     /// What a list shows for a task with no title yet.
     public var displayTitle: String {
@@ -188,6 +193,7 @@ public struct TaskItem: Identifiable, Codable, Sendable, Hashable {
         for field in Field.allCases where !edited.sameValue(field, as: base) {
             result.take(field, from: edited)
         }
+        if !base.isAvailableToAsk || !edited.isAvailableToAsk { result.cameFromCalendar = true }
         result.noteChanges(from: self, at: date)
         return result
     }
@@ -273,6 +279,7 @@ public struct TaskItem: Identifiable, Codable, Sendable, Hashable {
         for (name, date) in other.edits where Field(rawValue: name) == nil {
             result.edits[name] = max(date, edits[name] ?? .distantPast)
         }
+        if !isAvailableToAsk || !other.isAvailableToAsk { result.cameFromCalendar = true }
         result.updatedAt = max(updatedAt, other.updatedAt)
         return result
     }

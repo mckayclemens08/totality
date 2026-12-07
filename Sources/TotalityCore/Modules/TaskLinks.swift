@@ -13,6 +13,7 @@ public struct TaskSource: Codable, Hashable, Sendable {
     public var title: String
     /// The quiet line under it, like the sender or the site.
     public var detail: String?
+    public var date: Date?
     /// Words chosen in the Reader, kept with the task.
     public var quote: String?
     /// Set when the task waits for someone to reply in a Mail conversation. It ticks itself off once
@@ -30,18 +31,19 @@ public struct TaskSource: Codable, Hashable, Sendable {
         }
     }
 
-    public init(module: ModuleID, itemID: String, title: String, detail: String? = nil, quote: String? = nil, waiting: Waiting? = nil) {
+    public init(module: ModuleID, itemID: String, title: String, detail: String? = nil, quote: String? = nil, waiting: Waiting? = nil, date: Date? = nil) {
         self.module = module
         self.itemID = itemID
         self.title = title
         self.detail = detail
+        self.date = date
         self.quote = quote
         self.waiting = waiting
     }
 
     /// The same thing as a search result, so the app opens it the way it opens one.
     public var hit: SearchHit {
-        SearchHit(module: module, itemID: itemID, title: title, detail: detail)
+        SearchHit(module: module, itemID: itemID, title: title, detail: detail, date: date)
     }
 
     /// A Web task keeps the address itself, even after its bookmark is removed.

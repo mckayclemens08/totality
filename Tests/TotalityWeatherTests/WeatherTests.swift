@@ -264,6 +264,82 @@ import TotalityCore
         #expect(try await module.search("pro").map(\.title) == ["Provo"])
     }
 
+    @Test func placeForecastUsesOnlyTheMatchedEventPlaceAndTheDisplayedDate() async throws {
+        let key = try ContentRootKey.generate()
+        let book = WeatherPlaceBook(store: MemoryBlobStore(), rootKey: key)
+        let cache = ForecastCache(store: MemoryBlobStore(), rootKey: key)
+        let moab = WeatherPlace(name: "Moab", region: "Utah", coordinate: Coordinate(latitude: 38.5733, longitude: -109.5498))
+        var saved = WeatherPlaces()
+        saved.add(provo, at: friday)
+        saved.add(moab, at: friday)
+        try await book.add(saved)
+        let base = sampleForecast()
+        let source = FakeSource(forecast: base)
+        try await cache.write(CachedForecast(name: moab.name, forecast: base, coordinate: moab.coordinate.rough), for: moab.id.uuidString)
+        try await cache.write(CachedForecast(name: provo.name, forecast: base, coordinate: provo.coordinate.rough), for: ForecastCache.here)
+        let module = WeatherModule(book: book, cache: cache, checkSource: source,
+                                   here: { (false, provo.coordinate) }, now: { friday })
+        var display = Calendar(identifier: .gregorian)
+        display.timeZone = try #require(TimeZone(identifier: "Asia/Tokyo"))
+        let date = try #require(display.date(from: DateComponents(year: 2026, month: 11, day: 28)))
+        let event = PlaceForecastLocation.events(["Moab Field Station, 82 E Dogwood", "Moab, UT"])
+        guard case .ready(let forecast) = await module.cachedPlaceForecast(for: event, on: date, in: display) else {
+            Issue.record("Expected a Moab forecast"); return
+        }
+        #expect(forecast.day.place == "Moab" && forecast.day.day == base.days[0].date)
+        #expect(await module.cachedPlaceForecast(for: .events(["Moab", "Provo"]), on: date, in: display) == .noMatch)
+        #expect(await module.cachedPlaceForecast(for: .events(["Video conference"]), on: date, in: display) == .noMatch)
+        #expect(source.asked.isEmpty)
+        try await cache.write(CachedForecast(name: moab.name, forecast: base, coordinate: provo.coordinate.rough), for: moab.id.uuidString)
+        #expect(await module.cachedPlaceForecast(for: event, on: date, in: display) == .missing("Moab"))
+        guard case .ready = await module.checkPlaceForecast(for: event, on: date, in: display) else {
+            Issue.record("Expected a weather result after Check weather"); return
+        }
+        #expect(source.asked == [moab.coordinate.rough])
+    }
+
+    @Test func eventWeatherRequiresTheSuppliedRegionEvenForAUniqueCityName() {
+        let oregon = WeatherPlace(name: "Portland", region: "Oregon, United States",
+                                  coordinate: Coordinate(latitude: 45.52, longitude: -122.68))
+        let maine = WeatherPlace(name: "Portland", region: "Maine, United States",
+                                 coordinate: Coordinate(latitude: 43.66, longitude: -70.26))
+        #expect(WeatherModule.target(for: .events(["Portland, ME"]), among: [oregon]) == nil)
+        #expect(WeatherModule.target(for: .events(["Portland, ME, United States"]), among: [oregon]) == nil)
+        #expect(WeatherModule.target(for: .events(["Portland OR"]), among: [maine]) == nil)
+        #expect(WeatherModule.target(for: .events(["Portland, OR"]), among: [oregon, maine])?.id == oregon.id)
+        #expect(WeatherModule.target(for: .events(["Portland, Maine"]), among: [oregon, maine])?.id == maine.id)
+        #expect(WeatherModule.target(for: .events(["Portland"]), among: [oregon, maine]) == nil)
+    }
+
+    @Test func trailForecastShowsStaleNearbyCacheAndChecksAnUncachedTrailAtItsRoughPoint() async throws {
+        let key = try ContentRootKey.generate()
+        let book = WeatherPlaceBook(store: MemoryBlobStore(), rootKey: key)
+        let cache = ForecastCache(store: MemoryBlobStore(), rootKey: key)
+        let aspen = WeatherPlace(name: "Aspen Grove", region: "Utah", coordinate: Coordinate(latitude: 40.4082, longitude: -111.6069))
+        var saved = WeatherPlaces()
+        saved.add(provo, at: friday)
+        saved.add(aspen, at: friday)
+        try await book.add(saved)
+        var stale = sampleForecast()
+        stale.fetchedAt = friday.addingTimeInterval(-6 * 3_600)
+        try await cache.write(CachedForecast(name: aspen.name, forecast: stale, coordinate: aspen.coordinate.rough), for: aspen.id.uuidString)
+        let source = FakeSource(forecast: sampleForecast())
+        let module = WeatherModule(book: book, cache: cache, checkSource: source, now: { friday })
+        let nearby = PlaceForecastLocation.trail(name: "Timpanogos trailhead", latitude: 40.4101, longitude: -111.6042)
+        guard case .stale(let old) = await module.cachedPlaceForecast(for: nearby, on: friday, in: .current) else {
+            Issue.record("Expected stale Aspen Grove weather"); return
+        }
+        #expect(old.day.place == "Aspen Grove")
+        let corona = PlaceForecastLocation.trail(name: "Corona Arch trailhead", latitude: 38.5743, longitude: -109.6318)
+        #expect(await module.cachedPlaceForecast(for: corona, on: friday, in: .current) == .missing("Corona Arch trailhead"))
+        #expect(source.asked.isEmpty)
+        guard case .ready(let checked) = await module.checkPlaceForecast(for: corona, on: friday, in: .current) else {
+            Issue.record("Expected weather for the trailhead"); return
+        }
+        #expect(checked.day.place == "Corona Arch trailhead" && !checked.isCached)
+        #expect(source.asked == [Coordinate(latitude: 38.57, longitude: -109.63)])
+    }
+
     @Test func calendarForecastUsesTheDisplayDateAndOnlyFreshEligiblePlaces() async throws {
         let key = try ContentRootKey.generate()
         let book = WeatherPlaceBook(store: MemoryBlobStore(), rootKey: key)
@@ -330,6 +406,20 @@ import TotalityCore
         #expect(source.asked == [provo.coordinate.rough])
         model.units = WeatherUnits(temperature: .fahrenheit, speed: .mph)
         #expect(model.glance?.lines == ["Provo · 41° Partly cloudy", "H 46°  L 28°", "Snow likely after 7 pm"])
+    }
+
+    @Test func manuallyChosenPlaceFromCalendarChecksOnlyThatSavedCity() async throws {
+        let source = FakeSource(forecast: sampleForecast())
+        let location = FakeLocation(access: .allowed, spot: provo.coordinate)
+        let model = try model(location: location, source: source)
+        await model.load()
+        #expect(await model.add(provo, refresh: false))
+        #expect(await model.add(lisbon, refresh: false))
+        #expect(source.asked.isEmpty)
+        await model.checkSavedPlace(lisbon.id)
+        #expect(location.askedToRead == 0)
+        #expect(source.asked == [lisbon.coordinate.rough])
+        #expect(model.forecasts[lisbon.id.uuidString]?.name == lisbon.name)
     }
 
     @Test func aFreshForecastIsntFetchedAgain() async throws {

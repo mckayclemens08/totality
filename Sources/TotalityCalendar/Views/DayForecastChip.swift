@@ -6,24 +6,36 @@ import TotalityUI
 /// Calendar never imports Weather; it only reads `DayForecast`.
 struct DayForecastChip: View {
     let forecast: DayForecast
+    var matchedToEvent = false
 
     var body: some View {
-        let theme = Theme.current
         HStack(spacing: Space.s2) {
+            chip
+            if matchedToEvent {
+                Text("Matched to event")
+                    .font(Typeface.micro)
+                    .foregroundStyle(Theme.current.textSecondary.color)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, Space.s4)
+    }
+
+    private var chip: some View {
+        let theme = Theme.current
+        return HStack(spacing: Space.s2) {
             Image(systemName: forecast.systemImage)
                 .foregroundStyle(theme.accent.color)
             Text(forecast.place)
                 .foregroundStyle(theme.textSecondary.color)
-            Text(forecast.short)
+            Text(matchedToEvent ? "\(forecast.high)° / \(forecast.low)° · \(forecast.conditions)" : forecast.short)
                 .monospacedDigit()
                 .foregroundStyle(theme.textPrimary.color)
         }
         .font(Typeface.caption)
         .padding(.horizontal, Space.s3)
-        .padding(.vertical, Space.s1 + 2)
+        .padding(.vertical, Space.s1 + Space.s1 / 2)
         .neumorphic(.subtle, in: Capsule())
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, Space.s4)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(forecast.spoken)
     }

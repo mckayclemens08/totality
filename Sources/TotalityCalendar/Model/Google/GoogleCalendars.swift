@@ -8,6 +8,7 @@ public struct GoogleCalendarState: Codable, Equatable, Sendable, Identifiable {
     public var isOn: Bool
     var syncToken: String?
     var events: [String: GoogleCalendarEvent]
+    var cancelledEventIDs: Set<String>?
 
     public var id: String { info.id }
 }
@@ -114,8 +115,16 @@ public actor GoogleCalendars {
     }
 
     /// The events to show between two moments, from the calendars that are on.
-    public func events(from start: Date, to end: Date) -> [DeviceEvent] {
-        Self.events(in: kept(), from: start, to: end, editable: editableAccounts())
+    public func events(from start: Date, to end: Date, display: Calendar? = nil) -> [DeviceEvent] {
+        Self.events(in: kept(), from: start, to: end, editable: editableAccounts(), display: display)
+    }
+
+    func events(inviteUID: String) -> [DeviceEvent] {
+        Self.events(in: kept(), from: .distantPast, to: .distantFuture, editable: editableAccounts(), inviteUID: inviteUID)
+    }
+
+    func connectionEvent(_ id: String) -> (event: DeviceEvent?, cancelled: Bool) {
+        Self.connectionEvent(id, in: kept(), editable: editableAccounts())
     }
 
     /// How an event is known in the schedule, and to this device's own alerts for it.
@@ -123,26 +132,61 @@ public actor GoogleCalendars {
         "google-\(UUID(derivedFrom: "\(account)\n\(calendar)\n\(event)").uuidString.lowercased())"
     }
 
-    static func events(in accounts: [GoogleCalendarAccount], from start: Date, to end: Date, editable: Set<String> = []) -> [DeviceEvent] {
+    static func events(
+        in accounts: [GoogleCalendarAccount], from start: Date, to end: Date,
+        editable: Set<String> = [], display: Calendar? = nil, inviteUID: String? = nil
+    ) -> [DeviceEvent] {
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = .gmt
+        let allDayStart = display.map { CalendarDay(start, in: $0).start(in: utc) } ?? start
+        let allDayEnd = display.map { CalendarDay(end, in: $0).start(in: utc) } ?? end
         var found: [DeviceEvent] = []
         for account in accounts {
             for calendar in account.calendars where calendar.isOn {
-                for event in calendar.events.values where event.start < end && (event.isAllDay ? event.end.addingTimeInterval(86_400) : event.end) > start {
-                    let canEdit = calendar.info.isOwned && editable.contains(account.address)
-                    found.append(DeviceEvent(
-                        id: deviceID(account: account.address, calendar: calendar.id, event: event.id),
-                        title: event.title, location: event.location, notes: event.notes,
-                        start: event.start, end: event.end, isAllDay: event.isAllDay,
-                        calendarTitle: calendar.info.title, origin: .google(account: account.address, link: event.link),
-                        google: GoogleEventKey(
-                            account: account.address, calendar: calendar.id, calendarTitle: calendar.info.title, event: event,
-                            canEdit: canEdit, canAllowEditing: calendar.info.isOwned && !canEdit
-                        )
-                    ))
+                for event in calendar.events.values {
+                    if let inviteUID, event.inviteUID != inviteUID { continue }
+                    let first = event.isAllDay ? allDayStart : start
+                    let last = event.isAllDay ? allDayEnd : end
+                    guard event.start < last,
+                          event.isAllDay ? event.end.addingTimeInterval(86_400) > first
+                            : (event.end > first || (event.start == event.end && event.start >= first)) else { continue }
+                    found.append(deviceEvent(event, calendar: calendar, account: account.address, editable: editable))
                 }
             }
         }
         return found
+    }
+
+    static func connectionEvent(_ id: String, in accounts: [GoogleCalendarAccount], editable: Set<String>)
+        -> (event: DeviceEvent?, cancelled: Bool) {
+        var cancelled = false
+        for account in accounts {
+            for calendar in account.calendars where calendar.isOn {
+                func matches(_ eventID: String) -> Bool {
+                    deviceID(account: account.address, calendar: calendar.id, event: eventID) == id
+                }
+                if let eventID = calendar.events.keys.first(where: matches), let event = calendar.events[eventID] {
+                    return (deviceEvent(event, calendar: calendar, account: account.address, editable: editable), false)
+                }
+                if calendar.cancelledEventIDs?.contains(where: matches) == true { cancelled = true }
+            }
+        }
+        return (nil, cancelled)
+    }
+
+    private static func deviceEvent(_ event: GoogleCalendarEvent, calendar: GoogleCalendarState, account: String,
+                                    editable: Set<String>) -> DeviceEvent {
+        let canEdit = calendar.info.isOwned && editable.contains(account)
+        return DeviceEvent(
+            id: deviceID(account: account, calendar: calendar.id, event: event.id),
+            title: event.title, location: event.location, notes: event.notes,
+            start: event.start, end: event.end, isAllDay: event.isAllDay,
+            calendarTitle: calendar.info.title, origin: .google(account: account, link: event.link),
+            google: GoogleEventKey(
+                account: account, calendar: calendar.id, calendarTitle: calendar.info.title, event: event,
+                canEdit: canEdit, canAllowEditing: calendar.info.isOwned && !canEdit
+            )
+        )
     }
 
     // MARK: Changing events (issue 88)
@@ -245,6 +289,7 @@ public actor GoogleCalendars {
         if !isOn {
             // Nothing is kept from a calendar that's off. Turning it on again reads it fresh.
             account.calendars[index].events = [:]
+            account.calendars[index].cancelledEventIDs = nil
             account.calendars[index].syncToken = nil
         }
         try save(account)
@@ -323,7 +368,11 @@ public actor GoogleCalendars {
                 calendar: state.id, syncToken: state.syncToken, page: page,
                 from: current.addingTimeInterval(-Self.reachBack), to: current.addingTimeInterval(Self.reachAhead), accessToken: accessToken
             )
-            for id in answer.cancelled { state.events[id] = nil }
+            if !answer.cancelled.isEmpty {
+                state.cancelledEventIDs = (state.cancelledEventIDs ?? []).union(answer.cancelled)
+                for id in answer.cancelled { state.events[id] = nil }
+            }
+            state.cancelledEventIDs?.subtract(answer.changed.map(\.id))
             for event in answer.changed where state.events[event.id] != nil || state.events.count < Self.mostEvents {
                 state.events[event.id] = event
             }

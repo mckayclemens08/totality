@@ -74,16 +74,21 @@ public struct CalendarEntry: Identifiable, Sendable, Hashable {
         }
     }
 
-    /// The days it appears on. An all-day event of the person's own is the same dates in any zone.
-    func days(in display: Calendar) -> [CalendarDay] {
-        let first, last: CalendarDay
+    /// Totality and Google store inclusive all-day wall dates.
+    func dayBounds(in display: Calendar) -> (first: CalendarDay, last: CalendarDay) {
         if case .own(let occurrence) = source, occurrence.event.isAllDay {
-            first = CalendarDay(occurrence.start, in: occurrence.event.ownCalendar)
-            last = CalendarDay(occurrence.end, in: occurrence.event.ownCalendar)
-        } else {
-            first = CalendarDay(start, in: display)
-            last = CalendarDay(end > start ? end.addingTimeInterval(-1) : start, in: display)
+            return (CalendarDay(start, in: occurrence.event.ownCalendar), CalendarDay(end, in: occurrence.event.ownCalendar))
         }
+        if case .device(let event) = source, event.google != nil, isAllDay {
+            var utc = Calendar(identifier: .gregorian)
+            utc.timeZone = .gmt
+            return (CalendarDay(start, in: utc), CalendarDay(end, in: utc))
+        }
+        return (CalendarDay(start, in: display), CalendarDay(end > start ? end.addingTimeInterval(-1) : start, in: display))
+    }
+
+    func days(in display: Calendar) -> [CalendarDay] {
+        let (first, last) = dayBounds(in: display)
         var days = [first]
         while let latest = days.last, latest < last, days.count < 366 {
             days.append(latest.adding(days: 1, in: display))
@@ -106,6 +111,11 @@ public struct EventDraft: Equatable, Sendable {
     /// all-day hour on the Notifications page.
     public var alerts: [Int] = []
     public var attachments: [ContentRef] = []
+    var inviteUID: String?
+    var inviteRecurrenceID: Date?
+    var importedTimeZoneID: String?
+    var appointmentSource: AppointmentSource?
+    var callRoomID: String?
 
     /// The first alert alone, for callers that only know one.
     public var reminderMinutes: Int? {
@@ -135,6 +145,10 @@ public struct EventDraft: Equatable, Sendable {
         until = event.repeatRule?.until?.start(in: display)
         alerts = event.alerts
         attachments = event.attachments
+        inviteUID = event.inviteUID
+        inviteRecurrenceID = event.inviteRecurrenceID
+        appointmentSource = event.appointmentSource
+        callRoomID = event.callRoomID
     }
 }
 
@@ -204,6 +218,7 @@ public final class CalendarModel {
     public private(set) var phase = Phase.loading
     public private(set) var events: [CalendarEvent] = []
     public private(set) var unreadable = 0
+    private var deletedEventIDs: Set<UUID> = []
     public private(set) var deviceAccess = DeviceCalendarAccess.notAsked
     public private(set) var deviceCalendars: [DeviceCalendar] = []
     public private(set) var hiddenCalendars: Set<String>
@@ -231,6 +246,7 @@ public final class CalendarModel {
     private let reminders: any ReminderScheduler
     private let registry: ModuleRegistry?
     /// The Clock, reached only through the registry, for "Set an alarm" on an event (issue 204).
+    var taskMaker: (any TaskMaker)? { registry?.taskMaker }
     public var alarmMaker: (any AlarmMaker)? { registry?.alarmMaker }
     private let defaults: UserDefaults
     private let now: @Sendable () -> Date
@@ -261,6 +277,15 @@ public final class CalendarModel {
     /// memory only; asking never fetches.
     public private(set) var dayForecast: DayForecast?
     private var forecastRead = UUID()
+    private(set) var placeForecast: PlaceForecastState?
+    private(set) var isCheckingPlaceForecast = false
+
+    var forecastLocations: [String] {
+        guard mode == .day, registry?.placeForecaster != nil else { return [] }
+        let locations = entries(on: selectedDay).map { $0.location.trimmingCharacters(in: .whitespacesAndNewlines) }
+        return Set(locations.filter { !$0.isEmpty }).sorted()
+    }
+    private(set) var connectionsClosed = false
     /// Opens another module's item, like a task, in its own module. Set by the app.
     @ObservationIgnored public var onOpenLinked: ((AgendaItem) -> Void)?
     private var built: (first: CalendarDay, last: CalendarDay)?
@@ -492,8 +517,11 @@ public final class CalendarModel {
 
     /// Stops anything that could write, for when every blob is about to be rewritten under a new key.
     public func stopForKeyChange() async {
+        connectionsClosed = true
         forecastRead = UUID()
         dayForecast = nil
+        placeForecast = nil
+        isCheckingPlaceForecast = false
         await vault.close()
         await google?.close()
     }
@@ -503,6 +531,8 @@ public final class CalendarModel {
             let listing = try await vault.list()
             events = listing.events
             unreadable = listing.unreadable
+            deletedEventIDs.formUnion(listing.deleted)
+            deletedEventIDs.subtract(listing.present)
             phase = .ready
         } catch {
             phase = .failed
@@ -536,6 +566,8 @@ public final class CalendarModel {
         if selectedDay != day {
             forecastRead = UUID()
             dayForecast = nil
+            placeForecast = nil
+            isCheckingPlaceForecast = false
         }
         selectedDay = day
         month = day.firstOfMonth
@@ -552,7 +584,7 @@ public final class CalendarModel {
     public func request(_ target: Target) {
         switch target {
         case .entry(let entry):
-            requestedHit = SearchHit(module: .calendar, itemID: entry.id, title: entry.title, date: entry.start)
+            requestedHit = linkedHit(for: entry)
         case .day(let day):
             requestedDay = day
         }
@@ -570,13 +602,142 @@ public final class CalendarModel {
     public func takeRequestedEntry() -> CalendarEntry? {
         guard let hit = requestedHit else { return nil }
         requestedHit = nil
+        if hit.itemID.hasPrefix("own-"), let entry = entryForAsk(hit.itemID), let date = entry.linkedDate(in: display) {
+            select(CalendarDay(date, in: display))
+            return entry
+        }
+        if let entry = cachedGoogleConnection(hit.itemID).entry, let date = entry.linkedDate(in: display) {
+            select(CalendarDay(date, in: display))
+            return entry
+        }
         if let date = hit.date {
             let day = CalendarDay(date, in: display)
             select(day)
             if let entry = entries(on: day).first(where: { $0.id == hit.itemID }) { return entry }
+            if let entry = entryForAsk(hit.itemID), entry.isAllDay,
+               let expected = entry.connectionDays(in: display), expected.first == day { return entry }
         }
         notice = "This event is no longer here."
         return nil
+    }
+
+    /// Reads the occurrence's day without changing the visible day or requesting provider permissions.
+    func connectionEntries(on day: CalendarDay) async -> [CalendarEntry] {
+        let from = day.start(in: display)
+        let to = day.adding(days: 1, in: display).start(in: display)
+        let chosen = Set(devices.calendars().map(\.id)).subtracting(hiddenCalendars)
+        let outside = devices.events(from: from, to: to, calendarIDs: chosen)
+        let connected = await google?.events(from: from, to: to, display: display) ?? []
+        return (outside + connected).map { CalendarEntry(source: .device($0)) }
+    }
+
+    func cachedGoogleConnection(_ id: String) -> (entry: CalendarEntry?, availability: TaskSourceAvailability) {
+        guard id.hasPrefix("device-google-") else { return (nil, .unavailable) }
+        let result = GoogleCalendars.connectionEvent(String(id.dropFirst("device-".count)), in: googleAccounts, editable: googleEditable)
+        if let event = result.event { return (CalendarEntry(source: .device(event)), .available) }
+        return (nil, result.cancelled ? .missing : .unavailable)
+    }
+
+    func currentGoogleConnection(_ id: String) async -> (entry: CalendarEntry?, availability: TaskSourceAvailability) {
+        guard id.hasPrefix("device-google-"),
+              let result = await google?.connectionEvent(String(id.dropFirst("device-".count))),
+              !Task.isCancelled, !connectionsClosed else { return (nil, .unavailable) }
+        if let event = result.event { return (CalendarEntry(source: .device(event)), .available) }
+        return (nil, result.cancelled ? .missing : .unavailable)
+    }
+
+    func currentConnectionEntry(_ entry: CalendarEntry) async -> CalendarEntry? {
+        guard phase == .ready, !connectionsClosed, let date = entry.linkedDate(in: display) else { return nil }
+        let day = CalendarDay(date, in: display)
+        let candidates: [CalendarEntry]
+        switch entry.source {
+        case .own:
+            return await currentOwnConnection(entry.id).entry
+        case .device(let event):
+            if event.google != nil { return await currentGoogleConnection(entry.id).entry }
+            candidates = await connectionEntries(on: day)
+        case .linked: return nil
+        }
+        guard !Task.isCancelled, !connectionsClosed else { return nil }
+        return candidates.first { $0.id == entry.id }
+    }
+
+    func ownConnection(_ id: String) -> (entry: CalendarEntry?, availability: TaskSourceAvailability) {
+        ownConnection(id, in: events, deleted: deletedEventIDs)
+    }
+
+    func currentOwnConnection(_ id: String) async -> (entry: CalendarEntry?, availability: TaskSourceAvailability) {
+        guard phase == .ready, !connectionsClosed, let listing = try? await vault.list(),
+              !Task.isCancelled, !connectionsClosed else { return (nil, .unavailable) }
+        let deleted = listing.deleted.union(deletedEventIDs).subtracting(listing.present)
+        return ownConnection(id, in: listing.events, deleted: deleted)
+    }
+
+    public func currentlyLinksCall(occurrenceID: String, roomID: String) async -> Bool {
+        guard let entry = await currentOwnConnection(occurrenceID).entry,
+              case .own(let occurrence) = entry.source else { return false }
+        return occurrence.event.callRoomID == roomID
+    }
+
+    private func ownConnection(_ id: String, in events: [CalendarEvent], deleted: Set<UUID>)
+        -> (entry: CalendarEntry?, availability: TaskSourceAvailability) {
+        guard let origin = OccurrenceOrigin(entryID: id) else { return (nil, .unavailable) }
+        let original = events.first { $0.id == origin.eventID }
+        let exceptions = events.filter { $0.occurrenceOrigin == origin }
+            .sorted { ($0.updatedAt, $0.id.uuidString) > ($1.updatedAt, $1.id.uuidString) }
+        var confirmedDeletion = false
+        for event in exceptions + [original].compactMap({ $0 }) {
+            let start = event.occurrenceOrigin == origin ? event.start : origin.start
+            let calendar = event.isAllDay ? event.ownCalendar : display
+            let day = CalendarDay(start, in: calendar)
+            if let occurrence = event.occurrences(from: day, through: day, in: calendar).first(where: { $0.id == origin.id }) {
+                return (CalendarEntry(source: .own(occurrence)), .available)
+            }
+            if event.deletedOccurrences?.contains(start) == true { confirmedDeletion = true }
+        }
+        let detachedID = original?.detachedOccurrences?[origin.start]
+        let detachedDeleted = detachedID.map { deleted.contains($0) } ?? false
+        if confirmedDeletion || detachedDeleted || (original == nil && deleted.contains(origin.eventID)) {
+            return (nil, .missing)
+        }
+        return (nil, .unavailable)
+    }
+
+    func inviteDuplicate(_ invite: CalendarInvite) async throws -> CalendarEntry? {
+        guard !connectionsClosed else { throw CalendarInvite.Problem.invalid }
+        let own = try await vault.list()
+        let day = CalendarDay(invite.draft(in: display, alerts: []).start, in: display)
+        let candidates = own.events.flatMap { event in
+            let calendar = event.isAllDay ? event.ownCalendar : display
+            let lookupDay: CalendarDay
+            if event.inviteUID == invite.uid {
+                if event.repeatRule != nil, let original = invite.originalStart {
+                    lookupDay = CalendarDay(original, in: calendar)
+                } else {
+                    lookupDay = CalendarDay(event.start, in: calendar)
+                }
+            } else {
+                lookupDay = day
+            }
+            return event.occurrences(from: lookupDay, through: lookupDay, in: calendar)
+        }.map { CalendarEntry(source: .own($0)) }
+        let outside = await connectionEntries(on: day)
+        let chosen = Set(devices.calendars().map(\.id)).subtracting(hiddenCalendars)
+        var uidMatches = devices.events(externalID: invite.uid, calendarIDs: chosen)
+        if let original = invite.originalStart, original != invite.start {
+            var utc = Calendar(identifier: .gregorian)
+            utc.timeZone = .gmt
+            let originalDay = CalendarDay(original, in: invite.isAllDay ? utc : display)
+            uidMatches += devices.events(from: originalDay.start(in: display),
+                to: originalDay.adding(days: 1, in: display).start(in: display), calendarIDs: chosen)
+                .filter { $0.externalID == invite.uid }
+        }
+        uidMatches += await google?.events(inviteUID: invite.uid) ?? []
+        try Task.checkCancellation()
+        guard !connectionsClosed else { throw CalendarInvite.Problem.invalid }
+        let entries = candidates + uidMatches.map { CalendarEntry(source: .device($0)) } + outside
+        return entries.first { CalendarInvite.uid(of: $0) == invite.uid && invite.matches($0, in: display) }
+            ?? entries.first { invite.matches($0, in: display) }
     }
 
     /// Resolves the selected event locally without moving the calendar or loading another range.
@@ -585,19 +746,7 @@ public final class CalendarModel {
             let identifier = id.dropFirst("device-".count)
             return (deviceEvents + googleEvents).first { $0.id == identifier }.map { CalendarEntry(source: .device($0)) }
         }
-        guard id.hasPrefix("own-") else { return nil }
-        let identifier = id.dropFirst("own-".count)
-        let uuidLength = 36
-        guard let uuid = UUID(uuidString: String(identifier.prefix(uuidLength))),
-              identifier.dropFirst(uuidLength).first == "-",
-              let seconds = Double(identifier.dropFirst(uuidLength + 1)), seconds.isFinite,
-              let event = events.first(where: { $0.id == uuid }) else { return nil }
-        let start = Date(timeIntervalSince1970: seconds)
-        let calendar = event.isAllDay ? event.ownCalendar : display
-        let day = CalendarDay(start, in: calendar)
-        return event.occurrences(from: day, through: day, in: calendar)
-            .map { CalendarEntry(source: .own($0)) }
-            .first { $0.id == id }
+        return ownConnection(id).entry
     }
 
     /// In Month, the first tap picks a day and the second opens it.
@@ -689,12 +838,16 @@ public final class CalendarModel {
     /// Returns false when nothing was saved, so the editor stays open with what was typed.
     public func create(_ draft: EventDraft) async -> Bool {
         guard let times = times(from: draft, keeping: nil) else { return false }
-        let event = CalendarEvent(
+        var event = CalendarEvent(
             title: Self.cleaned(draft.title), location: Self.cleaned(draft.location), notes: draft.notes,
             start: times.start, end: times.end, isAllDay: draft.isAllDay, timeZoneID: times.zone,
             repeatRule: rule(from: draft), alertMinutes: draft.alerts, attachments: draft.attachments,
             createdAt: now(), updatedAt: now()
         )
+        event.inviteUID = draft.inviteUID
+        event.inviteRecurrenceID = draft.inviteRecurrenceID
+        event.appointmentSource = draft.appointmentSource
+        event.callRoomID = draft.callRoomID
         return await commit(saving: [event], needsReminders: !draft.alerts.isEmpty)
     }
 
@@ -705,17 +858,27 @@ public final class CalendarModel {
     }
 
     public func update(_ occurrence: EventOccurrence, with draft: EventDraft, scope: EditScope) async -> Bool {
+        let detaching = scope == .thisOccurrence && occurrence.event.repeatRule != nil
+        var draft = draft
+        if detaching { draft.frequency = nil }
         guard let times = times(from: draft, keeping: occurrence.event) else { return false }
         var series = occurrence.event
-        if scope == .thisOccurrence, series.repeatRule != nil {
+        if detaching {
             // One occurrence leaves the series and becomes its own event. The copy is written first,
             // so a failure can leave a duplicate but can't lose the event.
-            let single = CalendarEvent(
+            var single = CalendarEvent(
                 title: Self.cleaned(draft.title), location: Self.cleaned(draft.location), notes: draft.notes,
                 start: times.start, end: times.end, isAllDay: draft.isAllDay, timeZoneID: times.zone,
                 alertMinutes: draft.alerts, attachments: draft.attachments,
                 createdAt: now(), updatedAt: now()
             )
+            single.inviteUID = draft.inviteUID
+            single.inviteRecurrenceID = draft.inviteRecurrenceID
+            single.occurrenceOrigin = occurrence.origin
+            single.appointmentSource = draft.appointmentSource
+            single.callRoomID = draft.callRoomID
+            if series.detachedOccurrences == nil { series.detachedOccurrences = [:] }
+            series.detachedOccurrences?[occurrence.start] = single.id
             series.skipped.insert(occurrence.start)
             series.updatedAt = now()
             return await commit(saving: [single, series], basedOn: occurrence.event, needsReminders: !draft.alerts.isEmpty)
@@ -727,11 +890,13 @@ public final class CalendarModel {
             series.start = series.start.addingTimeInterval(shift)
             series.end = series.start.addingTimeInterval(times.end.timeIntervalSince(times.start))
             series.skipped = Set(series.skipped.map { $0.addingTimeInterval(shift) })
+            series.deletedOccurrences = series.deletedOccurrences.map { Set($0.map { $0.addingTimeInterval(shift) }) }
         } else {
             // Switching a series between timed and all-day starts it again from here.
             series.start = times.start
             series.end = times.end
             series.skipped = []
+            series.deletedOccurrences = nil
         }
         series.title = Self.cleaned(draft.title)
         series.location = Self.cleaned(draft.location)
@@ -741,6 +906,8 @@ public final class CalendarModel {
         series.repeatRule = rule(from: draft)
         series.alerts = draft.alerts
         series.attachments = draft.attachments
+        series.appointmentSource = draft.appointmentSource
+        series.callRoomID = draft.callRoomID
         series.updatedAt = now()
         return await commit(saving: [series], basedOn: occurrence.event, needsReminders: !draft.alerts.isEmpty)
     }
@@ -750,10 +917,12 @@ public final class CalendarModel {
         do {
             if scope == .thisOccurrence, event.repeatRule != nil {
                 event.skipped.insert(occurrence.start)
+                event.deletedOccurrences = (event.deletedOccurrences ?? []).union([occurrence.start])
                 event.updatedAt = now()
                 try await vault.save([event], ifStillAt: occurrence.event)
             } else {
                 try await vault.delete(event.id, ifStillAt: occurrence.event)
+                deletedEventIDs.insert(event.id)
             }
         } catch CalendarError.changed, CalendarError.notFound {
             await showLatest()
@@ -787,7 +956,12 @@ public final class CalendarModel {
 
     private func times(from draft: EventDraft, keeping original: CalendarEvent?) -> (start: Date, end: Date, zone: String)? {
         let first = CalendarDay(draft.start, in: display)
-        if let until = draft.until, draft.frequency != nil, CalendarDay(until, in: display) < first {
+        let zone = original.flatMap { $0.isAllDay ? nil : $0.timeZoneID } ?? draft.importedTimeZoneID ?? display.timeZone.identifier
+        var eventCalendar = Calendar(identifier: .gregorian)
+        eventCalendar.timeZone = TimeZone(identifier: zone) ?? display.timeZone
+        // The date picker supplies a wall day. Timed repeats start on their own calendar's day.
+        let repeatStart = draft.isAllDay ? first : CalendarDay(draft.start, in: eventCalendar)
+        if let until = draft.until, draft.frequency != nil, CalendarDay(until, in: display) < repeatStart {
             notice = "A repeat can't end before the event starts."
             return nil
         }
@@ -805,7 +979,6 @@ public final class CalendarModel {
             notice = "An event can't end before it starts."
             return nil
         }
-        let zone = original.flatMap { $0.isAllDay ? nil : $0.timeZoneID } ?? display.timeZone.identifier
         return (draft.start, draft.end, zone)
     }
 
@@ -852,7 +1025,7 @@ public final class CalendarModel {
         )
         googleEvents = GoogleCalendars.events(
             in: googleAccounts, from: window.first.start(in: display), to: window.last.adding(days: 1, in: display).start(in: display),
-            editable: googleEditable
+            editable: googleEditable, display: display
         )
     }
 
@@ -1126,8 +1299,17 @@ public final class CalendarModel {
         let window = visibleWindow
         built = window
         var own: [CalendarEntry] = []
+        // A split writes the exception first. Prefer it if the series update hasn't arrived yet.
+        let replacements = Dictionary(events.compactMap { event -> (OccurrenceOrigin, CalendarEvent)? in
+            guard let origin = event.occurrenceOrigin, !event.skipped.contains(event.start) else { return nil }
+            return (origin, event)
+        }, uniquingKeysWith: { first, second in
+            (first.updatedAt, first.id.uuidString) > (second.updatedAt, second.id.uuidString) ? first : second
+        })
         for event in events {
-            own += event.occurrences(from: window.first, through: window.last, in: display).map { CalendarEntry(source: .own($0)) }
+            own += event.occurrences(from: window.first, through: window.last, in: display)
+                .filter { replacements[$0.origin].map { $0.id == event.id } ?? true }
+                .map { CalendarEntry(source: .own($0)) }
         }
         var days: [CalendarDay: [CalendarEntry]] = [:]
         for entry in own + (deviceEvents + googleEvents).map({ CalendarEntry(source: .device($0)) }) {
@@ -1184,13 +1366,41 @@ extension CalendarModel {
 
     /// A Calendar day is a wall date, so pass its display calendar rather than the phone's time zone.
     public func reloadDayForecast() async {
-        guard let registry else { return }
+        guard let registry, !connectionsClosed, !isCheckingPlaceForecast else { return }
         let read = UUID()
         forecastRead = read
         let day = selectedDay
-        let forecast = await registry.forecast(on: day.start(in: display), in: display)
-        guard forecastRead == read, selectedDay == day, !Task.isCancelled else { return }
-        dayForecast = forecast
+        let locations = forecastLocations
+        let date = day.start(in: display)
+        if !locations.isEmpty, let provider = registry.placeForecaster {
+            dayForecast = nil
+            placeForecast = nil
+            let result = await provider.cachedPlaceForecast(for: .events(locations), on: date, in: display)
+            guard forecastRead == read, selectedDay == day, forecastLocations == locations, !Task.isCancelled else { return }
+            placeForecast = result
+        } else {
+            placeForecast = nil
+            let forecast = await registry.forecast(on: date, in: display)
+            guard forecastRead == read, selectedDay == day, forecastLocations == locations, !Task.isCancelled else { return }
+            dayForecast = forecast
+        }
+    }
+
+    func checkEventWeather() async {
+        let locations = forecastLocations
+        guard !locations.isEmpty, let provider = registry?.placeForecaster, !connectionsClosed, !isCheckingPlaceForecast else { return }
+        isCheckingPlaceForecast = true
+        let day = selectedDay
+        let read = UUID()
+        forecastRead = read
+        let result = await provider.checkPlaceForecast(for: .events(locations), on: day.start(in: display), in: display)
+        guard forecastRead == read else { return }
+        isCheckingPlaceForecast = false
+        guard !Task.isCancelled, selectedDay == day, forecastLocations == locations else {
+            await reloadDayForecast()
+            return
+        }
+        placeForecast = result
     }
 
     /// Gives an untimed item a time on the selected day, dropped at `minute` past midnight. It's blocked

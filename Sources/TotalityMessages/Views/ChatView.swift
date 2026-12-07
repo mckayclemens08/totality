@@ -10,12 +10,14 @@ struct ChatScreen: View {
     var onOpenAccount: (() -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
     @State private var chat: ChatModel?
+    @State private var appointmentMessageID: String?
     @State private var problem: String?
 
     var body: some View {
         Group {
             if let chat {
-                ChatView(model: chat, messages: messages, onOpenAccount: onOpenAccount) { dismiss() }
+                ChatView(model: chat, messages: messages, onOpenAccount: onOpenAccount,
+                         appointmentMessageID: appointmentMessageID, onGone: { dismiss() })
             } else {
                 VStack(spacing: Space.s2) {
                     HeaderButton("Back to Messages", systemImage: "chevron.left") { dismiss() }
@@ -37,6 +39,7 @@ struct ChatScreen: View {
         .toolbar(.hidden, for: .navigationBar)
         #endif
         .task(id: chatID) {
+            appointmentMessageID = messages.takeAppointmentMessage(in: chatID)
             do {
                 chat = try await messages.open(chatID)
             } catch {
@@ -52,10 +55,12 @@ struct ChatView: View {
     @Bindable var model: ChatModel
     let messages: MessagesModel
     var onOpenAccount: (() -> Void)? = nil
+    var appointmentMessageID: String? = nil
     /// Goes back to the list from the header, or after leaving or blocking.
     let onGone: () -> Void
     @Environment(\.askTotality) private var askTotality
     @Environment(\.startVoiceCall) private var startVoiceCall
+    @Environment(\.calendarHandoffs) private var calendarHandoffs
     @FocusState private var writing: Bool
     @State private var playing: ChatMessage?
     /// A message being added to Tasks (step 4).
@@ -79,6 +84,9 @@ struct ChatView: View {
     @State private var atBottom = true
     /// The chat has been shown at its newest message once, after it first loaded.
     @State private var startedAtBottom = false
+    @State private var openedAppointmentMessage = false
+    @State private var appointmentLookup: AppointmentMessageLookup?
+    @State private var appointmentAttempt = 0
     /// Whose profile is open, by Matrix ID.
     @State private var showingPerson: ShownPerson?
 
@@ -151,6 +159,7 @@ struct ChatView: View {
             }
             .defaultScrollAnchor(.bottom)
             .onChange(of: history.last?.id) {
+                guard appointmentMessageID == nil || openedAppointmentMessage else { return }
                 guard let last = history.last else { return }
                 if !startedAtBottom {
                     // The first messages arrive a few at a time: land on the newest without animating,
@@ -168,6 +177,24 @@ struct ChatView: View {
             .onChange(of: model.typing.isEmpty) {
                 if atBottom { withMotion(Motion.snappy) { proxy.scrollTo(ChatScroll.bottom, anchor: .bottom) } }
             }
+            .task(id: model.loaded ? appointmentAttempt : nil) {
+                guard model.loaded, let appointmentMessageID else { return }
+                appointmentLookup = nil
+                openedAppointmentMessage = false
+                let result = await model.appointmentMessage(appointmentMessageID)
+                guard !Task.isCancelled else { return }
+                if case .available(let source) = result,
+                   let live = model.messages.first(where: {
+                       $0.matrixEventID == source.matrixEventID && $0.appointmentText == source.appointmentText
+                   }) {
+                    withMotion(Motion.snappy) { proxy.scrollTo(live.id, anchor: .center) }
+                    appointmentLookup = nil
+                } else {
+                    appointmentLookup = result
+                }
+                startedAtBottom = true
+                openedAppointmentMessage = true
+            }
             .refreshable { await model.loadEarlier() }
         }
     }
@@ -177,6 +204,10 @@ struct ChatView: View {
             chatHeader
                 .padding(.horizontal, Space.s4)
                 .padding(.top, Space.s2)
+            if appointmentMessageID != nil {
+                appointmentSourceCard
+                    .padding(.horizontal, Space.s4)
+            }
             GeometryReader { viewport in
                 transcript(minHeight: viewport.size.height)
             }
@@ -306,6 +337,35 @@ struct ChatView: View {
         }
     }
 
+    @ViewBuilder private var appointmentSourceCard: some View {
+        switch appointmentLookup {
+        case .available(let message) where model.canShowAppointmentMessage(message):
+            GlassGroup {
+                VStack(alignment: .leading, spacing: Space.s2) {
+                    Text("Appointment message").font(Typeface.caption)
+                    ScrollView {
+                        Text(message.body).font(Typeface.body)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .frame(maxHeight: Space.s8 * 3)
+                    Text(message.time.formatted(date: .abbreviated, time: .shortened))
+                        .font(Typeface.caption)
+                        .foregroundStyle(Theme.current.textSecondary.color)
+                    HeaderPill("Close") { appointmentLookup = nil }
+                }
+            }
+        case .deleted:
+            Banner(text: "The appointment message was deleted.")
+        case .unavailable, .available:
+            HStack(spacing: Space.s2) {
+                Banner(text: "The appointment message couldn’t open.")
+                HeaderPill("Try again") { appointmentAttempt += 1 }
+            }
+        case nil:
+            if !openedAppointmentMessage { ProgressView("Opening appointment message…").font(Typeface.caption) }
+        }
+    }
+
     var body: some View {
         conversation
         .confirmationDialog(
@@ -425,6 +485,9 @@ struct ChatView: View {
             },
             onDelete: { deleting = message },
             onAddToTasks: messages.taskMaker == nil || message.kind == .deleted || message.isOnceNotice ? nil : { taskDraft = draft(for: message) },
+            onAddToCalendar: calendarHandoffs.draftAppointment == nil || message.appointmentText == nil || message.matrixEventID == nil ? nil : {
+                addToCalendar(message)
+            },
             onAskTotality: askTotality == nil || message.kind == .deleted || message.isOnceNotice
                 || message.viewOnce || message.onceGone ? nil : {
                 guard messages.selectForAsk(in: model) else { return }
@@ -439,6 +502,18 @@ struct ChatView: View {
                 return people.name(ofMatrixID: id)
             }
         )
+    }
+
+    private func addToCalendar(_ message: ChatMessage) {
+        guard let current = model.messages.first(where: { $0.id == message.id }),
+              let text = current.appointmentText, let eventID = current.matrixEventID else {
+            model.notice = "This message isn’t available."
+            return
+        }
+        let source = AppointmentSource(chatID: model.chatID, title: model.title, messageID: eventID)
+        if calendarHandoffs.draftAppointment?(text, source) != true {
+            model.notice = "Calendar isn’t available right now."
+        }
     }
 
     /// Only the title the person writes and a link to this chat go to Tasks. The message's words aren't
@@ -861,6 +936,7 @@ struct Bubble: View {
     let onReply: () -> Void
     let onDelete: () -> Void
     var onAddToTasks: (() -> Void)? = nil
+    var onAddToCalendar: (() -> Void)? = nil
     var onAskTotality: (() -> Void)? = nil
     /// Whether this account's message keys are backed up here, which decides what a locked message offers.
     var keys: MessageKeys = .checking
@@ -1016,6 +1092,9 @@ struct Bubble: View {
         }
         if let onAddToTasks {
             Button("Add to Tasks", systemImage: "checkmark.circle", action: onAddToTasks)
+        }
+        if let onAddToCalendar {
+            Button("Add to Calendar", systemImage: "calendar.badge.plus", action: onAddToCalendar)
         }
         if message.canReply && message.kind != .deleted {
             Button("Reply", systemImage: "arrowshape.turn.up.left", action: onReply)

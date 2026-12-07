@@ -86,6 +86,14 @@ let overpassAnswer = """
 """
 
 @Suite struct GeoTests {
+    @Test func forecastUsesTheFirstMappedPointAndNeverNeedsAPhoneLocation() {
+        let start = GeoPoint(latitude: 40.407, longitude: -111.605)
+        let summit = GeoPoint(latitude: 40.390, longitude: -111.646)
+        let trail = Trail(id: "way/42", name: "Timpanogos via Aspen Grove", lines: [[], [start, summit]])
+        #expect(trail.forecastLocation == .trail(name: "Timpanogos via Aspen Grove trailhead", latitude: 40.407, longitude: -111.605))
+        #expect(Trail(id: "way/43", name: "Aspen Grove", lines: [[]]).forecastLocation == nil)
+    }
+
     @Test func distanceIsAboutRight() {
         let a = GeoPoint(latitude: 40.0, longitude: -111.0), b = GeoPoint(latitude: 41.0, longitude: -111.0)
         #expect(abs(a.distance(to: b) - 111_195) < 200)

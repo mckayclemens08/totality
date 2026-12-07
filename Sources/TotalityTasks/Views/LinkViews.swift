@@ -92,7 +92,10 @@ struct SourceCard: View {
     }
 
     private var sourceLabel: String {
-        switch availability {
+        if source.module == .calendar, availability != .available {
+            return isGone ? "This event was deleted." : "Event availability hasn’t been confirmed."
+        }
+        return switch availability {
         case .available: label
         case .unavailable: "\(source.module.sourceName) link availability hasn’t been confirmed"
         case .missing: "\(source.module.sourceName) item no longer available"

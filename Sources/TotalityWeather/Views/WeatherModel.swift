@@ -359,12 +359,31 @@ public final class WeatherModel {
     }
 
     @discardableResult
-    public func add(_ place: WeatherPlace) async -> Bool {
+    public func add(_ place: WeatherPlace, refresh: Bool = true) async -> Bool {
         let added = placesRecord.add(place, at: now())
         guard await keep() else { return false }
         selected = added.id.uuidString
-        await pull()
+        if refresh { await pull() }
         return true
+    }
+
+    /// A user chose one city from Calendar's Weather place picker. Only that city's coordinates are used.
+    public func checkSavedPlace(_ id: UUID) async {
+        guard let place = places.first(where: { $0.id == id }), let cache, !Task.isCancelled else { return }
+        do {
+            var forecast = try await service.forecast(at: place.coordinate)
+            guard !Task.isCancelled, self.cache === cache, places.contains(place) else { return }
+            if let zone = place.timeZone, TimeZone(identifier: zone) != nil, forecast.source != OpenMeteoSource.sourceName {
+                forecast.timeZone = zone
+            }
+            let value = CachedForecast(name: place.name, forecast: forecast, coordinate: place.coordinate.rough)
+            try await cache.write(value, for: id.uuidString)
+            guard self.cache === cache, places.contains(place) else { return }
+            forecasts[id.uuidString] = value
+            calendarForecastRevision = UUID()
+        } catch {
+            if !Task.isCancelled, self.cache === cache { notice = "Couldn’t check weather for \(place.name). Try again." }
+        }
     }
 
     public func remove(_ id: UUID) async {

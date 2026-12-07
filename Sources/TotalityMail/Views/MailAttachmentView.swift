@@ -9,6 +9,10 @@ struct MailAttachmentView: View {
     let attachment: MailAttachment
     let model: MailModel
 
+    @Environment(\.calendarHandoffs) private var calendarHandoffs
+    @State private var checkingInvite = false
+    @State private var inviteProblem: String?
+    @State private var inviteRead: Task<Void, Never>?
     @State private var data: Data?
     @State private var isOpen = false
     @State private var readerReceipt: ContentRef?
@@ -68,15 +72,39 @@ struct MailAttachmentView: View {
                     .font(Typeface.tileDetail)
                     .foregroundStyle(theme.textSecondary.color)
             }
+            if attachment.isCalendarInvite, let review = calendarHandoffs.reviewInvite {
+                if checkingInvite { ProgressView("Opening calendar invite…").font(Typeface.caption) }
+                else { HeaderPill("Review & add to Calendar", systemImage: "plus", isProminent: true) { reviewInvite(review) } }
+                if let inviteProblem {
+                    Text(inviteProblem).font(Typeface.caption).foregroundStyle(theme.danger.color)
+                }
+            }
             if isOpen, let data {
                 MailAttachmentPreview(kind: attachment.preview, data: data)
             }
         }
+        .onDisappear { inviteRead?.cancel() }
         .padding(Space.s3)
         .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.md))
         .alert("Saved to Reader", isPresented: $confirmingReaderSave, presenting: readerReceipt) { receipt in
             Button("Open in Reader") { Task { await model.openInReader(receipt) } }
             Button("Done", role: .cancel) {}
+        }
+    }
+
+    private func reviewInvite(_ review: @escaping @MainActor (Data) -> Bool) {
+        guard !checkingInvite else { return }
+        checkingInvite = true
+        inviteProblem = nil
+        inviteRead = Task {
+            defer { checkingInvite = false }
+            let bytes = await model.calendarInviteData(attachment)
+            guard !Task.isCancelled else { return }
+            if let bytes {
+                if !review(bytes) { inviteProblem = "Calendar isn’t available right now." }
+            } else {
+                inviteProblem = "This invite couldn’t be read. Try again."
+            }
         }
     }
 

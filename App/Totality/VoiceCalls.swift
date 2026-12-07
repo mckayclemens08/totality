@@ -66,7 +66,7 @@ final class VoiceCalls {
             notice = nil
             service = next
         }
-        let direct = chats.filter { !$0.isRequest && !$0.isGroup && $0.otherPerson != nil }
+        let direct = chats.filter(\.canLinkCalendarCall)
         desiredRooms = Set(direct.map(\.id))
         for id in Array(watchers.keys) where !desiredRooms.contains(id) {
             watchers.removeValue(forKey: id)?.subscription.cancel()
@@ -98,8 +98,38 @@ final class VoiceCalls {
         }
     }
 
+    func calendarEligibility(_ chat: ChatSummary, service: MatrixMessagesService) async -> CalendarCallAvailability {
+        guard chat.canLinkCalendarCall, let person = chat.otherPerson else { return .unavailable }
+        guard self.service === service else { return .failed }
+        do {
+            _ = try await eligibleRoom(chat, service: service)
+            return .eligible(CalendarCallChat(id: chat.id, name: chat.title, handle: MessagesUsername.display(person)))
+        } catch CallFailure.unavailable {
+            return .unavailable
+        } catch {
+            return .failed
+        }
+    }
+
+    func dialFromCalendar(
+        _ chat: ChatSummary, service: MatrixMessagesService, whileCurrent: @MainActor () async -> Bool
+    ) async -> CalendarCallAvailability {
+        let state = await calendarEligibility(chat, service: service)
+        guard case .eligible = state else { return state }
+        guard await whileCurrent(), self.service === service else { return .unavailable }
+        guard call == nil else { return .busy }
+        if await startDial(chat, fromCalendar: true, whileCurrent: whileCurrent) { return state }
+        return await whileCurrent() ? .failed : .unavailable
+    }
+
     func dial(_ chat: ChatSummary) async {
-        guard call == nil, let service else { return }
+        _ = await startDial(chat)
+    }
+
+    private func startDial(
+        _ chat: ChatSummary, fromCalendar: Bool = false, whileCurrent: @MainActor () async -> Bool = { true }
+    ) async -> Bool {
+        guard call == nil, let service else { return false }
         let id = UUID()
         call = Call(id: id, chat: chat, offer: nil, phase: .dialing, outgoing: true)
         notice = nil
@@ -109,8 +139,15 @@ final class VoiceCalls {
             try requireCurrent(id)
             let peer = try await makePeer(id, service: service)
             let offer = try await localDescription(peer, offer: true, id: id)
-            try await send(.init(id: id, kind: .invite, sdp: offer), to: room)
-        } catch { failed(id) }
+            if fromCalendar { _ = try await eligibleRoom(chat, service: service) }
+            guard !Task.isCancelled else { throw CallFailure.unavailable }
+            try await send(.init(id: id, kind: .invite, sdp: offer), to: room, whileCurrent: whileCurrent)
+            return true
+        } catch {
+            if fromCalendar, call?.id == id { reset() }
+            else { failed(id) }
+            return false
+        }
     }
 
     func answer() async {
@@ -197,11 +234,13 @@ final class VoiceCalls {
     }
 
     private func eligibleRoom(_ chat: ChatSummary, service: MatrixMessagesService) async throws -> Room {
-        guard self.service === service, let person = chat.otherPerson,
-              let room = try service.client.getRoom(roomId: chat.id), room.membership() == .joined,
-              let info = try? await room.roomInfo(), info.isDirect, await room.isEncrypted(),
-              let blocked = try? await service.blocked(), !blocked.contains(person),
-              let members = try? await room.members() else { throw CallFailure.unavailable }
+        guard self.service === service, chat.canLinkCalendarCall, let person = chat.otherPerson,
+              let room = try service.client.getRoom(roomId: chat.id), room.membership() == .joined else { throw CallFailure.unavailable }
+        let info = try await room.roomInfo()
+        guard info.isDirect, await room.isEncrypted() else { throw CallFailure.unavailable }
+        let blocked = try await service.blocked()
+        guard !blocked.contains(person) else { throw CallFailure.unavailable }
+        let members = try await room.members()
         var joined: Set<String> = []
         while let chunk = members.nextChunk(chunkSize: 100) {
             guard !chunk.contains(where: { $0.membership == .invite }) else { throw CallFailure.unavailable }
@@ -211,8 +250,8 @@ final class VoiceCalls {
         return room
     }
 
-    private func send(_ signal: VoiceSignal, to room: Room) async throws {
-        guard await room.isEncrypted() else { throw CallFailure.unavailable }
+    private func send(_ signal: VoiceSignal, to room: Room, whileCurrent: @MainActor () async -> Bool = { true }) async throws {
+        guard await room.isEncrypted(), await whileCurrent() else { throw CallFailure.unavailable }
         if signal.kind == .invite || signal.kind == .answer { try requireCurrent(signal.id) }
         let payload = String(decoding: try JSONEncoder().encode(signal), as: UTF8.self)
         let content = ["msgtype": VoiceSignal.messageType, "body": payload]
