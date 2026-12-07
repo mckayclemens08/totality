@@ -750,6 +750,9 @@ extension PhotosModel {
     public func hasItem(_ id: String) -> Bool? {
         guard phase == .ready else { return nil }
         guard let uuid = UUID(uuidString: id) else { return false }
-        return items(in: .library).contains { $0.id == uuid } || items(in: .videos).contains { $0.id == uuid }
+        if items(in: .library).contains(where: { $0.id == uuid }) || items(in: .videos).contains(where: { $0.id == uuid }) {
+            return true
+        }
+        return unreadable == 0 ? false : nil
     }
 }

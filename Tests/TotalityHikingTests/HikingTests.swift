@@ -391,6 +391,28 @@ let overpassAnswer = """
         #expect(!store.all.keys.contains { $0.hasSuffix(HikeLog.hikeSuffix) })
     }
 
+    @Test func healthReadsTheVisibleLogImmediatelyAfterFinishDeleteAndUndo() async throws {
+        let log = HikeLog(store: MemoryBlobStore(), rootKey: try .generate())
+        let model = HikingModel(log: log, location: FakeLocation())
+        await model.load()
+        let module = HikingModule(log: log, loadedHikes: { @MainActor in model.hikes })
+        var revisions = 0
+        model.onHikesChanged = { revisions += 1 }
+        model.startRecording()
+        let date = Date()
+        for (index, point) in walk(points: 5).enumerated() {
+            model.take(point, accuracy: 5, at: date.addingTimeInterval(Double(index)))
+        }
+        let hike = try #require(await model.finish())
+        #expect(await module.activities(from: .distantPast, to: .distantFuture).map(\.id) == [hike.id.uuidString])
+        model.delete(hike)
+        #expect(await module.activities(from: .distantPast, to: .distantFuture).isEmpty)
+        #expect(await log.hikes().count == 1)
+        model.undoDelete()
+        #expect(await module.activities(from: .distantPast, to: .distantFuture).map(\.id) == [hike.id.uuidString])
+        #expect(revisions == 3)
+    }
+
     @Test("A saved trail keeps its profile for offline use")
     func saveForOffline() async throws {
         let http = FakeHTTP()

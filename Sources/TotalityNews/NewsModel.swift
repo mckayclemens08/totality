@@ -23,6 +23,8 @@ public final class NewsModel: ModuleSearcher, ModuleRefresher, ArticleLinkProvid
     private(set) var discoveryNotice: String?
     private let library: NewsLibrary
     private let network: any NewsFetching
+    private let now: @Sendable () -> Date
+    private static let refreshInterval: TimeInterval = 15 * 60
     private var lastRefresh: Date?
     private var lastTopStoriesRequest: Date?
     private var active = true
@@ -33,9 +35,10 @@ public final class NewsModel: ModuleSearcher, ModuleRefresher, ArticleLinkProvid
         self.init(library: library, network: NewsNetwork())
     }
 
-    init(library: NewsLibrary, network: any NewsFetching) {
+    init(library: NewsLibrary, network: any NewsFetching, now: @escaping @Sendable () -> Date = Date.init) {
         self.library = library
         self.network = network
+        self.now = now
     }
 
     public func load() async {
@@ -61,8 +64,17 @@ public final class NewsModel: ModuleSearcher, ModuleRefresher, ArticleLinkProvid
 
     public func refreshAhead() async { await refresh(force: false) }
 
+    /// Home asks on its foreground beat. Background refresh continues to read only publisher feeds.
+    public func refreshHomeTopStories() async { await refreshTopStories() }
+
+    func refreshHeadlines() async {
+        async let feeds: Void = refresh()
+        async let lead: Void = refreshTopStories(force: true)
+        _ = await (feeds, lead)
+    }
+
     func refresh(force: Bool = true) async {
-        guard active, !loading, force || lastRefresh.map({ Date().timeIntervalSince($0) > 900 }) != false else { return }
+        guard active, !loading, force || lastRefresh.map({ now().timeIntervalSince($0) >= Self.refreshInterval }) != false else { return }
         loading = true
         defer { loading = false }
         await load()
@@ -79,7 +91,7 @@ public final class NewsModel: ModuleSearcher, ModuleRefresher, ArticleLinkProvid
             }
             guard active else { return }
             record = result
-            lastRefresh = Date()
+            lastRefresh = now()
             notice = failed == 0 ? nil : "\(failed) news source\(failed == 1 ? "" : "s") couldn’t refresh."
         } catch {
             if active { notice = "News couldn’t update the local library." }
@@ -107,8 +119,8 @@ public final class NewsModel: ModuleSearcher, ModuleRefresher, ArticleLinkProvid
 
     func refreshTopStories(force: Bool = false) async {
         guard active, !loadingTopStories, !discovering,
-              force || lastTopStoriesRequest.map({ Date().timeIntervalSince($0) >= 900 }) != false else { return }
-        lastTopStoriesRequest = Date()
+              force || lastTopStoriesRequest.map({ now().timeIntervalSince($0) >= Self.refreshInterval }) != false else { return }
+        lastTopStoriesRequest = now()
         loadingTopStories = true
         defer { loadingTopStories = false }
         do {

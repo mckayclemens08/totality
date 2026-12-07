@@ -24,6 +24,7 @@ private final class FakeService: MessagesService, @unchecked Sendable {
     private var onChats: (@Sendable ([ChatSummary]) -> Void)?
     private(set) var stopped = false
     private(set) var actions: [String] = []
+    var initialConnection = Connection.online
     var known: Set<String> = ["mckay_test", "ana_ruiz"]
 
     init(account: String, user: String, chats: [ChatSummary]) {
@@ -37,7 +38,7 @@ private final class FakeService: MessagesService, @unchecked Sendable {
         onChange(now)
     }
 
-    func observeConnection(_ onChange: @escaping @Sendable (Connection) -> Void) { onChange(.online) }
+    func observeConnection(_ onChange: @escaping @Sendable (Connection) -> Void) { onChange(initialConnection) }
 
     func accept(_ chat: String) async throws {
         record("accept \(chat)")
@@ -1423,6 +1424,52 @@ private func privacyModel(_ privacy: FakePrivacy, chats: [ChatSummary] = []) asy
     #expect(await model.startChat(with: "ghost_name") == nil)
     #expect(model.notice == MessagesError.noSuchPerson.message)
     #expect(service.actions.isEmpty)
+}
+
+@MainActor
+@Test func aLinkedChatConnectsIdleMessagesBeforeResolving() async throws {
+    let service = FakeService(account: mckay, user: "mckay_clemens", chats: [])
+    let model = MessagesModel(account: { mckay }, connector: { _ in service })
+    let privacy = FakePrivacy()
+    model.privacy = privacy
+    #expect(model.phase == .idle && model.connectedService == nil)
+
+    await model.connectForLinkedChatIfNeeded()
+    let chat = try await model.startChatFromLink(with: "@ana_ruiz").get()
+
+    #expect(model.phase == .ready)
+    #expect(chat == "!dm-ana_ruiz")
+    #expect(service.actions == ["start ana_ruiz"] && privacy.actions.isEmpty)
+}
+
+@MainActor
+@Test func aLinkedChatReportsRefusalAndCanBeRetriedWithoutSendingAnything() async throws {
+    let privacy = FakePrivacy()
+    privacy.answers["ana_ruiz"] = .ask
+    let (model, service) = await privacyModel(privacy)
+    let refused = await model.startChatFromLink(with: "@ana_ruiz")
+    #expect(refused == .failure(.failed("Open Messages to send this person a request.")))
+    #expect(model.requestedChat == nil && model.needsRequest == nil)
+    #expect(service.actions.isEmpty && privacy.actions.isEmpty)
+
+    privacy.answers["ana_ruiz"] = .allowed
+    let opened = try await model.startChatFromLink(with: "@ana_ruiz").get()
+    #expect(opened == "!dm-ana_ruiz")
+    #expect(service.actions == ["start ana_ruiz"] && privacy.actions.isEmpty)
+    await model.disconnect()
+    #expect(await model.startChatFromLink(with: "@ana_ruiz") == .failure(.failed(MessagesError.notSignedIn.message)))
+}
+
+@MainActor
+@Test func anOfflineLinkedChatReturnsTheExistingRetryMessage() async {
+    let service = FakeService(account: mckay, user: "mckay_clemens", chats: [])
+    service.initialConnection = .offline
+    let model = MessagesModel(account: { mckay }, connector: { _ in service })
+    await model.connect()
+    await settle()
+    #expect(await model.startChatFromLink(with: "ana_ruiz") == .failure(.offline))
+    #expect(model.hasConversation("!dm-ana_ruiz") == nil)
+    #expect(model.requestedChat == nil && service.actions.isEmpty)
 }
 
 @MainActor

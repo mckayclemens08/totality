@@ -39,7 +39,9 @@ struct RootView: View {
     @State private var pendingOpen: ModuleID?
     @State private var pendingNewsRef: ContentRef?
     @State private var newsOpenRequest = UUID()
+    @State private var taskSourceRequest = UUID()
     @State private var showsUnavailableArticle = false
+    @State private var homeChatNotice: String?
     @State private var audioFocus = AudioTransportCoordinator()
     #if os(iOS)
     @State private var audioModuleAfterDismiss: ModuleID?
@@ -199,8 +201,11 @@ struct RootView: View {
             Task { await openAfterSignIn() }
         }
         .onChange(of: account?.syncedHomeLayout) { _, remote in
-            guard let remote else { return }
-            Task { await applySyncedHomeLayout(remote) }
+            guard let remote, let session = contentSession else { return }
+            Task {
+                guard contentSession == session else { return }
+                await applySyncedHomeLayout(remote)
+            }
         }
         // Signing out brings the sign-in page back, with nothing of the account left open over it.
         .onChange(of: account?.showsSignInPage) {
@@ -221,9 +226,6 @@ struct RootView: View {
         .onChange(of: isSignedIn) { deliverGPX() }
         .onChange(of: ObjectIdentifier(mail.current)) { Task { await warmMailForHome() } }
         .onOpenURL(perform: openURL)
-        .alert("This article is no longer available.", isPresented: $showsUnavailableArticle) {
-            Button("OK", role: .cancel) {}
-        }
         .alert("Couldn’t open this file", isPresented: gpxNoticeShown) {
             Button("OK", role: .cancel) { gpxNotice = nil }
         } message: {
@@ -538,25 +540,50 @@ struct RootView: View {
 
     private func withMiniPlayer(_ content: some View, inside module: ModuleID?) -> some View {
         content.safeAreaInset(edge: .bottom, spacing: 0) {
-            if showsMiniPlayer, let summary = audioFocus.summary, summary.module != module {
+            if showsMiniPlayer, let summary = audioFocus.summary, (summary.source?.module ?? summary.module) != module {
                 ReaderMiniPlayer(transport: audioFocus) { summary in
-                    if summary.module == .reader, let id = summary.itemID {
-                        reader?.requestedItem = id
-                    }
-                    #if os(iOS)
-                    if open != nil {
-                        audioModuleAfterDismiss = summary.module
-                        open = nil
-                        return
-                    }
-                    #endif
-                    bringUp(summary.module)
+                    openPlayingItem(summary)
                 }
                 .padding(.horizontal, Space.s4)
                 .padding(.vertical, Space.s2)
                 .background(Backdrop())
             }
         }
+        .alert("This article is no longer available.", isPresented: Binding(
+            get: { open == module && showsUnavailableArticle },
+            set: { if !$0 { showsUnavailableArticle = false } }
+        )) {
+            Button("OK", role: .cancel) {}
+        }
+    }
+
+    private func openPlayingItem(_ summary: NowPlayingSummary) {
+        guard let session = contentSession else { return }
+        if let source = summary.source, source.module == .social {
+            let presenter = open
+            Task {
+                let result = await openSocialSource(source, from: presenter, session: session) {
+                    audioFocus.summary?.source == source
+                }
+                guard contentSession == session, open == presenter, audioFocus.summary?.source == source else { return }
+                if result == .available { openFromMiniPlayer(.social) }
+                else { showsUnavailableArticle = true }
+            }
+            return
+        }
+        if summary.module == .reader, let id = summary.itemID { reader?.requestedItem = id }
+        openFromMiniPlayer(summary.module)
+    }
+
+    private func openFromMiniPlayer(_ module: ModuleID) {
+        #if os(iOS)
+        if open != nil, open != module {
+            audioModuleAfterDismiss = module
+            open = nil
+            return
+        }
+        #endif
+        bringUp(module)
     }
 
     private var showsMiniPlayer: Bool {
@@ -585,19 +612,29 @@ struct RootView: View {
             glances: glances, bigTile: bigTile, lineLink: lineLink,
             removed: homeChoices.removed,
             onRemove: { module in
+                let session = contentSession
                 Task {
+                    guard contentSession == session else { return }
                     await homeChoices.remove(module)
+                    guard contentSession == session else { return }
                     await pushLocalHomeLayout()
                 }
             },
             onRestore: { module in
+                let session = contentSession
                 Task {
+                    guard contentSession == session else { return }
                     await homeChoices.restore(module)
+                    guard contentSession == session else { return }
                     await pushLocalHomeLayout()
                 }
             },
             onLayoutChanged: { data in
-                Task { await pushLocalHomeLayout(data) }
+                let session = contentSession
+                Task {
+                    guard contentSession == session else { return }
+                    await pushLocalHomeLayout(data)
+                }
             }
         ) { module in
             if [.reader, .calendar, .web, .mail, .photos, .tasks, .weather, .clock, .contacts, .hiking, .ai, .player, .news, .health].contains(module) { prepareContent() }
@@ -615,13 +652,22 @@ struct RootView: View {
         // Home's layout is the signed-in account's own, and a new account's Home starts fresh.
         .defaultAppStorage(accountDefaults)
         .id("\(followedAccount ?? "")-\(homeLayoutRevision)")
+        .alert("Messages", isPresented: Binding(
+            get: { homeChatNotice != nil },
+            set: { if !$0 { homeChatNotice = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(homeChatNotice ?? "")
+        }
     }
 
     private static let homeLayoutStampKey = "home.layoutUpdatedAt"
 
     private func syncHomeLayoutFromAccount() async {
-        guard isSignedIn else { return }
+        guard let session = contentSession else { return }
         await account?.loadHomeLayout()
+        guard contentSession == session else { return }
         if let remote = account?.syncedHomeLayout {
             await applySyncedHomeLayout(remote)
         } else if accountDefaults.data(forKey: "home.layout") != nil || !homeChoices.removed.isEmpty {
@@ -630,23 +676,29 @@ struct RootView: View {
     }
 
     private func applySyncedHomeLayout(_ remote: SyncedHomeLayout) async {
+        guard contentSession != nil else { return }
         let localData = accountDefaults.data(forKey: "home.layout")
         let localStamp = accountDefaults.object(forKey: Self.homeLayoutStampKey) as? Date
-        let shouldApplyTiles = localData == nil || (localStamp.map { remote.updatedAt > $0 } ?? true)
-        if shouldApplyTiles, let data = HomeLayout.savedData(from: remote.tiles), data != localData {
-            accountDefaults.set(data, forKey: "home.layout")
+        let localTiles = localData.map(HomeLayout.syncedTiles(from:)) ?? []
+        if remote.prefersTiles(over: localTiles, updatedAt: localStamp), let data = HomeLayout.savedData(from: remote.tiles) {
             accountDefaults.set(remote.updatedAt, forKey: Self.homeLayoutStampKey)
-            homeLayoutRevision += 1
+            if data != localData {
+                accountDefaults.set(data, forKey: "home.layout")
+                homeLayoutRevision += 1
+            }
         }
         await homeChoices.applySynced(remote.choices)
     }
 
     private func pushLocalHomeLayout(_ layoutData: Data? = nil) async {
-        guard isSignedIn else { return }
+        guard contentSession != nil else { return }
+        let saved = accountDefaults.data(forKey: "home.layout")
+        if let layoutData, layoutData != saved { return }
+        let data = saved ?? Data()
+        let tiles = HomeLayout.syncedTiles(from: data)
+        if let remote = account?.syncedHomeLayout, remote.tiles == tiles, remote.choices == homeChoices.choices { return }
         let now = Date()
         accountDefaults.set(now, forKey: Self.homeLayoutStampKey)
-        let data = layoutData ?? accountDefaults.data(forKey: "home.layout") ?? Data()
-        let tiles = HomeLayout.syncedTiles(from: data)
         await account?.saveHomeLayout(SyncedHomeLayout(tiles: tiles, choices: homeChoices.choices, updatedAt: now))
     }
 
@@ -661,10 +713,11 @@ struct RootView: View {
             }
         case .calendar:
             if let calendar {
-                CalendarHomeView(model: calendar, onClose: { open = nil }) { ref in
+                CalendarHomeView(model: calendar, onClose: { open = nil }, onOpen: { ref in
                     guard self.calendar === calendar, open == .calendar else { return }
                     show(ref)
-                }
+                })
+                .onChange(of: weather?.calendarForecastRevision) { Task { await calendar.reloadDayForecast() } }
             } else {
                 contentMessage { open = nil }
             }
@@ -743,7 +796,6 @@ struct RootView: View {
                 }
             )
                 .id(ObjectIdentifier(mail.current))
-                .task(id: ObjectIdentifier(mail.current)) { mail.current.people = registry?.people }
         #if os(iOS) && canImport(MatrixRustSDK) && canImport(WebRTC)
         case .calls:
             VoiceCallsHome(calls: voiceCalls, people: messages.people, chats: voiceChats, ready: voiceService != nil) { open = nil }
@@ -1040,7 +1092,12 @@ struct RootView: View {
         pendingOpen = nil
         pendingNewsRef = nil
         newsOpenRequest = UUID()
+        taskSourceRequest = UUID()
         showsUnavailableArticle = false
+        homeChatNotice = nil
+        #if os(iOS)
+        audioModuleAfterDismiss = nil
+        #endif
         hiking?.cancelImports()
     }
 
@@ -1137,6 +1194,10 @@ struct RootView: View {
             connectContacts(content.contacts, registry: content.registry)
             hiking = content.hiking
             health = content.health
+            content.hiking.onHikesChanged = { [weak model = content.health] in
+                guard let model, health === model, contentSession != nil else { return }
+                Task { await model.reloadActivities() }
+            }
             news = content.news
             // A hike or workout shared opens Social's composer with it. Nothing posts until Post is pressed.
             content.hiking.onShare = { draft in
@@ -1200,6 +1261,9 @@ struct RootView: View {
             photosWiring.connect(content.photos)
             mail.receiver = content.registry.receiver(for: .mail)
             mail.onSentToReader = { Task { await reader?.load() } }
+            mail.onOpenInReader = { ref in
+                if open == .mail { show(ref) }
+            }
             registry = content.registry
             messages.people.directory = content.registry.profiles
             messages.people.followers = makeFollowerDirectory()
@@ -1264,8 +1328,27 @@ struct RootView: View {
     private func refreshAhead() async {
         sharedCardRefresh = UUID()
         await AppRefresh.shared.refresh()
+        await refreshVisibleHomeFeeds()
         // A sync may have brought another device's choices.
         await homeChoices.reload()
+    }
+
+    private func refreshVisibleHomeFeeds() async {
+        guard scenePhase == .active, open == nil, !launching, !showingAccount, !showingSearch,
+              !quickAddingTask, linkedProfile == nil, profileEditor == nil, askTarget == nil,
+              contentSession != nil else { return }
+        #if os(iOS)
+        guard UIApplication.shared.applicationState == .active else { return }
+        #endif
+        async let topStories: Void = {
+            @MainActor in
+            if !homeChoices.removed.contains(.news) { await news?.refreshHomeTopStories() }
+        }()
+        async let socialFeed: Void = {
+            @MainActor in
+            if !homeChoices.removed.contains(.social) { await social?.refreshForHome() }
+        }()
+        _ = await (topStories, socialFeed)
     }
 
     /// Web keeps things only for the key's owner, and Mail shows only the owner's mailbox.
@@ -1281,6 +1364,7 @@ struct RootView: View {
         guard turn == photosTurn else { return }
         let vault = mailWiring.vault
         mail.use(account: owner, restart: vault !== installedMailVault)
+        mail.people = isSignedIn && owner != nil ? registry?.people : nil
         installedMailVault = vault
         #if os(iOS)
         if let owner, vault?.account == owner {
@@ -1317,6 +1401,7 @@ struct RootView: View {
     /// who sees it and presses Post; nothing is sent before that.
     @discardableResult
     private func shareToSocial(_ draft: PostDraft) -> Bool {
+        guard contentSession != nil else { return false }
         if social == nil { social = makeSocial() }
         guard let social else { return false }
         social.draft = draft
@@ -1356,11 +1441,16 @@ struct RootView: View {
         let model = SocialModel(server: server, privateRooms: rooms, profiles: AccountSetup.profiles, remembered: .standard)
         model.taskMaker = registry?.taskMaker
         model.receiver = registry?.receiver(for: .social)
-        model.onOpenInReader = { show($0) }
+        model.onOpenInReader = { [weak model] ref in
+            guard let model, social === model, open == .social else { return }
+            show(ref)
+        }
         model.contactMaker = registry?.contactMaker
         model.backgroundStore = account?.backgroundStore
-        model.onListenToArticle = { post in
-            guard let reader, let track = ListenTrack(id: post.id, title: post.headline, text: post.body) else { return }
+        model.onListenToArticle = { [weak model] post in
+            guard let model, social === model, contentSession != nil, let reader,
+                  let track = ListenTrack(id: post.id, title: post.headline, text: post.body, source: SocialModel.ref(for: post))
+            else { return }
             reader.listen.play(track)
         }
         model.onWriteArticle = {
@@ -1369,11 +1459,10 @@ struct RootView: View {
                 bringUp(.reader)
             }
         }
-        model.onMessage = { name in
-            Task {
-                guard let chat = await messages.startChat(with: name) else { return }
-                messages.requestedChat = chat
-                bringUp(.messages)
+        model.onMessage = { [weak model] name in
+            startLinkedChat(name) { [weak model] message in
+                guard let model, social === model else { return }
+                model.notice = message
             }
         }
         model.onShare = { [weak model] request in
@@ -1397,6 +1486,7 @@ struct RootView: View {
         NotificationsSetup.disconnect(clearDeliveredAlerts: clearDeliveredAlerts)
         #endif
         messages.requestedChat = nil
+        mail.people = nil
         // Photos first, before any wait, so the home tile can't show the old key's photos meanwhile.
         photosTurn += 1
         photos = PhotosModel(library: nil)
@@ -1487,6 +1577,7 @@ struct RootView: View {
             NotificationsSetup.disconnect()
             #endif
             launchGPXURL = nil
+            mail.people = nil
             messages.requestedChat = nil
             clearContentPresentations()
             social = nil
@@ -1591,6 +1682,7 @@ struct RootView: View {
             await clock?.reload()
             await contacts?.load()
             try? await health?.reloadStored()
+            await music?.reload()
             await ai?.load()
             // Marks from another device, so Mail is already up to date when it's opened.
             await mail.current.showStored()
@@ -1626,19 +1718,76 @@ struct RootView: View {
         tasks?.replyWatchers = [MailReplyWatcher(model: mail)]
         // Tasks and the Calendar set alarms through the registry, never by importing the Clock (issue 204).
         tasks?.alarmMaker = registry.alarmMaker
-        tasks?.onOpenSource = { source in show(source.hit) }
-        tasks?.sourceGone = { source in
-            switch source.module {
-            case .mail: mail.current.hasConversation(source.itemID) == false
-            case .photos: photos.hasItem(source.itemID) == false
-            case .reader: reader?.hasItem(source.itemID) == false
-            case .messages: !messages.chats.isEmpty && !messages.chats.contains { $0.id == source.itemID }
-            default: false
-            }
-        }
+        tasks?.onOpenSource = { await openTaskSource($0) }
+        tasks?.sourceAvailability = { taskSourceAvailability($0) }
         calendar?.onOpenLinked = { item in
             guard item.module == .tasks || item.module == .contacts, let module = item.module else { return }
             show(SearchHit(module: module, itemID: item.id, title: item.title))
+        }
+    }
+
+    private func taskSourceAvailability(_ source: TaskSource) -> TaskSourceAvailability {
+        guard contentSession != nil else { return .unavailable }
+        let present: Bool?
+        switch source.module {
+        case .mail:
+            let current = mail.current
+            present = current.hasConversation(source.itemID)
+        case .photos: present = photos.hasItem(source.itemID)
+        case .reader:
+            if DriveSearcher.parse(source.itemID) != nil { return reader == nil ? .unavailable : .available }
+            present = reader?.hasItem(source.itemID)
+        case .messages: present = messages.hasConversation(source.itemID)
+        case .contacts:
+            guard let id = UUID(uuidString: source.itemID) else { return .missing }
+            guard let contacts, contacts.phase == .ready else { return .unavailable }
+            if let card = contacts.card(id) { return TaskSourceAvailability(localPresence: !card.isDeleted) }
+            present = contacts.unreadable == 0 ? false : nil
+        case .web:
+            guard source.webURL != nil else { return .missing }
+            return web == nil ? .unavailable : .available
+        case .social:
+            guard let id = UUID(uuidString: source.itemID) else { return .missing }
+            return social?.taskSourceAvailability(id) ?? .unavailable
+        default: return .unavailable
+        }
+        if present == false, account?.sync?.status == .syncing { return .unavailable }
+        return TaskSourceAvailability(localPresence: present)
+    }
+
+    private func openTaskSource(_ source: TaskSource) async -> TaskSourceAvailability? {
+        guard let session = contentSession, open == .tasks else { return nil }
+        let request = UUID()
+        taskSourceRequest = request
+        if source.module == .social, let id = UUID(uuidString: source.itemID) {
+            let ref = ContentRef(module: .social, kind: .post, id: id, keyRef: .plain, preview: .init(title: ""))
+            let result = await openSocialSource(ref, from: .tasks, session: session) { taskSourceRequest == request }
+            guard taskSourceRequest == request, contentSession == session, open == .tasks else { return nil }
+            if result == .available { bringUp(.social) }
+            return result
+        }
+        let result = taskSourceAvailability(source)
+        if result == .available {
+            if let url = source.webURL {
+                web?.open(url)
+                bringUp(.web)
+            } else {
+                show(source.hit)
+            }
+        }
+        return result
+    }
+
+    private func openSocialSource(
+        _ ref: ContentRef, from presenter: ModuleID?, session: ContentSession,
+        whileCurrent: @MainActor () -> Bool
+    ) async -> TaskSourceAvailability {
+        if social == nil { social = makeSocial() }
+        guard let model = social else { return .unavailable }
+        let revision = sharedAccessRevision
+        return await model.openLinkedPost(ref, revision: revision) {
+            !Task.isCancelled && open == presenter && contentSession == session && social === model
+                && revision == sharedAccessRevision && whileCurrent()
         }
     }
 
@@ -1739,16 +1888,14 @@ struct RootView: View {
     /// through the registry or the app. Nothing is sent without the person's press in that module.
     private func connectContacts(_ model: ContactsModel, registry: ModuleRegistry) {
         messages.people.lookup = registry.people
-        mail.current.people = registry.people
-        model.onMessage = { name in
-            Task {
-                guard let chat = await messages.startChat(with: name) else { return }
-                messages.requestedChat = chat
-                bringUp(.messages)
+        model.onMessage = { [weak model] name in
+            startLinkedChat(name) { [weak model] message in
+                guard let model, contacts === model else { return }
+                if open == nil { homeChatNotice = message }
+                else { model.notice = message }
             }
         }
         model.onMail = { addresses in
-            mail.current.people = registry.people
             mail.current.requestedRecipients = addresses
             bringUp(.mail)
         }
@@ -1756,6 +1903,29 @@ struct RootView: View {
             if social == nil { social = makeSocial() }
             social?.requestedProfile = name
             bringUp(.social)
+        }
+    }
+
+    private func startLinkedChat(_ name: String, feedback: @escaping @MainActor (String?) -> Void) {
+        let presenter = open
+        let session = contentSession
+        guard let session else {
+            feedback("Sign in to Totality to use Messages.")
+            return
+        }
+        feedback(nil)
+        Task {
+            await messages.connectForLinkedChatIfNeeded()
+            guard contentSession == session, open == presenter else { return }
+            let result = await messages.startChatFromLink(with: name)
+            guard contentSession == session, open == presenter else { return }
+            switch result {
+            case .success(let chat):
+                messages.requestedChat = chat
+                bringUp(.messages)
+            case .failure(let error):
+                feedback(error.message)
+            }
         }
     }
 

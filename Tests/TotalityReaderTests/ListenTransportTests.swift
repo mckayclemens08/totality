@@ -83,4 +83,27 @@ struct ListenTransportTests {
         listen.remove(book.id)
         #expect(transport.activeModule == nil)
     }
+
+    @Test func aSocialArticleKeepsItsRouteOnlyWhileThatTrackOwnsReaderPlayback() throws {
+        let id = UUID()
+        let source = ContentRef(module: .social, kind: .post, id: id, keyRef: .plain, preview: .init(title: "Tide pools"))
+        let article = try #require(ListenTrack(id: id, title: "Tide pools", text: "The tide is out. Look for sea stars.", source: source))
+        let file = try #require(ListenTrack(id: UUID(), title: "Drive field guide", text: "The rocky shore supports sea stars."))
+        var checkpoints: [UUID] = []
+        listen.onPosition = { item, _ in checkpoints.append(item) }
+        listen.play(article)
+        listen.jump(to: 1)
+        #expect(transport.summary?.source == source && transport.activeModule == .reader)
+        #expect(checkpoints.isEmpty)
+
+        transport.claimFocus(for: .player)
+        #expect(transport.summary?.source == nil)
+        listen.togglePause()
+        #expect(transport.summary?.source == source)
+        listen.enqueue(file)
+        transport.perform(.skipForward)
+        #expect(transport.summary?.itemID == file.id && transport.summary?.source == nil)
+        listen.stop()
+        #expect(transport.summary == nil)
+    }
 }

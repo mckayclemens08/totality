@@ -96,6 +96,15 @@ struct HomeLayoutTests {
         #expect(layout.placements.map(\.column) == [0, 0, 1, 0])
     }
 
+    @Test func syncingAnOlderLayoutKeepsItsLargeFeaturedTile() throws {
+        let data = Data(#"{"tiles":[{"module":"mail","size":"small"},{"module":"reader","size":"small"}],"hero":"reader"}"#.utf8)
+        let original = HomeLayout(saved: data, modules: [.reader, .mail])
+        let remote = try #require(HomeLayout.savedData(from: HomeLayout.syncedTiles(from: data)))
+        let restored = HomeLayout(saved: remote, modules: [.reader, .mail])
+        #expect(restored.tiles == original.tiles)
+        #expect(restored.tiles.first == HomeTile(id: .reader, size: .large))
+    }
+
     @Test("Moving takes the target's place, in both directions")
     func moves() {
         var layout = layout([(.reader, .small), (.calendar, .small), (.mail, .small), (.player, .small)])

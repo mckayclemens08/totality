@@ -10,6 +10,8 @@ final class FakeSocialWorld: @unchecked Sendable {
     var follows: Set<[String]> = []
     var people: Set<String> = []
     var seen: [String: Set<UUID>] = [:]
+    var offline = false
+    var feedRequests = 0
     var settings: [String: SocialSettings] = [:]
     var saves: [String: Set<UUID>] = [:]
     /// Who reposted what, and when.
@@ -91,11 +93,17 @@ struct FakeSocial: SocialServer {
         }
     }
 
-    func me() async throws -> String { me }
+    func me() async throws -> String {
+        try world.lock.withLock {
+            if world.offline { throw SocialError.offline }
+            return me
+        }
+    }
 
     func forYou(tag: String?) async throws -> [SocialPost] {
         world.lock.withLock {
-            world.posts.values.filter { $0.post.author != me && !(world.seen[me]?.contains($0.post.id) ?? false) && (tag == nil || $0.post.tags.contains(tag!)) }
+            world.feedRequests += 1
+            return world.posts.values.filter { $0.post.author != me && !(world.seen[me]?.contains($0.post.id) ?? false) && (tag == nil || $0.post.tags.contains(tag!)) }
                 .map { var p = view($0); p.reason = "New on Totality."; return p }.sorted { $0.date > $1.date }
         }
     }

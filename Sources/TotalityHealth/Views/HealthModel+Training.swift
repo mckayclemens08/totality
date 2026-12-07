@@ -220,17 +220,22 @@ extension HealthModel {
 
     /// Saves hikes Hiking recorded to Apple Health as hiking workouts, once each.
     func saveHikesToHealth() async {
-        guard savesToHealth, connected, let source, vault != nil else { return }
+        guard savesToHealth, connected, let source, vault != nil, !savingHikesToHealth else { return }
         let waiting = activities.filter { $0.kind == .hike && !contents.library.savedHikes.contains($0.id) }
         guard !waiting.isEmpty else { return }
-        var library = contents.library
+        savingHikesToHealth = true
+        defer { savingHikesToHealth = false }
+        var saved = Set<String>()
         for hike in waiting {
+            guard phase != .failed, activities.contains(where: { $0.id == hike.id }) else { continue }
             let record = HealthWorkoutRecord(
                 syncID: "totality.hike.\(hike.id.lowercased())", kind: .hiking, start: hike.start, end: hike.end, metres: hike.metres
             )
             guard (try? await source.save(record)) != nil else { continue }
-            library.savedHikes.insert(hike.id)
+            saved.insert(hike.id)
         }
+        var library = contents.library
+        library.savedHikes.formUnion(saved)
         if library != contents.library, await keep(.library(library)) { contents.library = library }
     }
 

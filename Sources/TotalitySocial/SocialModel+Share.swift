@@ -103,13 +103,37 @@ extension SocialModel {
             guard let post = try await resolveSharedPost(ref, author: author), canOpen() else {
                 return .unavailable(author: author)
             }
-            stagedSharedPost = (post, revision)
-            requestedSharedPost = SharedContentLink.Shared(ref: ref, author: author)
+            stageSharedPost(post, ref: ref, author: author, revision: revision)
             return nil
         } catch SocialError.signedOut {
             return .unavailable(author: author)
         } catch {
             return .failed
         }
+    }
+
+    /// A task or Listen control supplies a local ref. Use the same access check as a shared card.
+    public func openLinkedPost(_ ref: ContentRef, revision: [UUID], canOpen: @MainActor () -> Bool) async -> TaskSourceAvailability {
+        let cached = post(ref.id)
+        if taskSourceAvailability(ref.id) == .missing { return .missing }
+        let author = cached?.author
+        do {
+            let found = try await resolveSharedPost(ref, author: author)
+            guard canOpen() else { return .unavailable }
+            guard let found else {
+                guard cached?.audience == .everyone else { return .unavailable }
+                deletedPostIDs.insert(ref.id)
+                return .missing
+            }
+            stageSharedPost(found, ref: ref, author: author, revision: revision)
+            return .available
+        } catch {
+            return .unavailable
+        }
+    }
+
+    private func stageSharedPost(_ post: SocialPost, ref: ContentRef, author: String?, revision: [UUID]) {
+        stagedSharedPost = (post, revision)
+        requestedSharedPost = SharedContentLink.Shared(ref: ref, author: author)
     }
 }

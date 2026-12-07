@@ -43,6 +43,25 @@ public struct TaskSource: Codable, Hashable, Sendable {
     public var hit: SearchHit {
         SearchHit(module: module, itemID: itemID, title: title, detail: detail)
     }
+
+    /// A Web task keeps the address itself, even after its bookmark is removed.
+    public var webURL: URL? {
+        guard module == .web, let parts = URLComponents(string: itemID),
+              let scheme = parts.scheme?.lowercased(), ["http", "https"].contains(scheme),
+              let host = parts.host, !host.isEmpty, parts.user == nil, parts.password == nil else { return nil }
+        return parts.url
+    }
+}
+
+public enum TaskSourceAvailability: Equatable, Sendable {
+    case available
+    case unavailable
+    case missing
+
+    public init(localPresence: Bool?) {
+        guard let localPresence else { self = .unavailable; return }
+        self = localPresence ? .available : .missing
+    }
 }
 
 /// A task another module asks Tasks to make. Nothing is made until the person says so: Add in a sheet, or

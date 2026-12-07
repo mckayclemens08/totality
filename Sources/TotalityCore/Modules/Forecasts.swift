@@ -49,9 +49,8 @@ public struct DayForecast: Sendable, Hashable {
 /// A module that can say what the weather will be on a day, from what it already has on the device. It never
 /// fetches for the asker, so asking never sends anything anywhere (issue 203).
 public protocol ForecastProvider: ContentHandler {
-    /// The forecast for the day holding `date` at the person's first place, or nil when it isn't known,
-    /// such as a day more than ten days off.
-    func forecast(on date: Date) async -> DayForecast?
+    /// Match the displayed calendar date to that same date in the forecast place's time zone.
+    func forecast(on date: Date, in display: Calendar) async -> DayForecast?
 }
 
 extension ModuleRegistry {
@@ -61,9 +60,9 @@ extension ModuleRegistry {
     }
 
     /// The first answer for the day holding `date`, or nil when no module knows.
-    public func forecast(on date: Date) async -> DayForecast? {
+    public func forecast(on date: Date, in display: Calendar = .autoupdatingCurrent) async -> DayForecast? {
         for provider in forecasters {
-            if let found = await provider.forecast(on: date) { return found }
+            if let found = await provider.forecast(on: date, in: display) { return found }
         }
         return nil
     }

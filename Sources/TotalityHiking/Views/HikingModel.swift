@@ -41,6 +41,8 @@ public final class HikingModel {
         importsClosed = true
     }
     public private(set) var hikes: [Hike] = []
+    /// Lets the app ask Health to reread the local activity list.
+    @ObservationIgnored public var onHikesChanged: (() -> Void)?
     public private(set) var here: GeoPoint?
     public private(set) var recording: Recording?
     /// A hike deleted in the last few seconds, which Undo brings back.
@@ -101,7 +103,8 @@ public final class HikingModel {
             phase = .failed
             return
         }
-        hikes = await log.hikes()
+        let loaded = await log.hikes()
+        hikes = loaded.filter { $0.id != recentlyDeleted?.id }
         saved = await log.savedTrails()
         groups = await log.groups()
         unreadableHikes = await log.unreadableHikeCount()
@@ -215,7 +218,7 @@ public final class HikingModel {
     /// Seals the hike on the iPhone. A recording with no line to it is thrown away instead.
     @discardableResult
     public func finish() async -> Hike? {
-        guard let current = recording else { return nil }
+        guard let current = recording, let log else { return nil }
         location?.stop()
         recording = nil
         let segments = current.track.kept.map { GeoLine.thinned($0, spacing: TrackBuilder.spacing) }
@@ -228,8 +231,10 @@ public final class HikingModel {
             segments: segments, trailID: current.trail?.id
         )
         do {
-            try await log?.save(hike)
+            try await log.save(hike)
+            guard self.log === log else { return nil }
             hikes.insert(hike, at: 0)
+            onHikesChanged?()
             return hike
         } catch {
             notice = "The hike couldn't be saved on this iPhone"
@@ -253,6 +258,7 @@ public final class HikingModel {
 
     /// Takes the hike off the list at once and deletes it for good after five seconds, unless Undo is pressed.
     public func delete(_ hike: Hike) {
+        guard hikes.contains(where: { $0.id == hike.id }) else { return }
         // A delete already waiting goes through now, so only the newest can be undone.
         deleting?.cancel()
         if let earlier = recentlyDeleted, let log {
@@ -260,6 +266,7 @@ public final class HikingModel {
         }
         hikes.removeAll { $0.id == hike.id }
         recentlyDeleted = hike
+        onHikesChanged?()
         deleting = Task { [weak self] in
             try? await Task.sleep(for: .seconds(Self.undoSeconds))
             guard !Task.isCancelled else { return }
@@ -274,6 +281,7 @@ public final class HikingModel {
         recentlyDeleted = nil
         hikes.append(hike)
         hikes.sort { $0.startedAt > $1.startedAt }
+        onHikesChanged?()
     }
 
     func finishPendingDelete() async {
@@ -330,6 +338,7 @@ public final class HikingModel {
     /// Stops recording and closes the log, so nothing more is written under the old key.
     public func stopForKeyChange() async {
         requestedHike = nil
+        onHikesChanged = nil
         cancelImports()
         location?.stop()
         recording = nil

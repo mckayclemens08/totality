@@ -100,6 +100,43 @@ import TotalityCore
         await model.load()
         #expect(model.glance?.lines == ["@maya: Sunrise on Timpanogos"])
     }
+
+    @Test func homeRefreshUsesTheFeedBeatAndKeepsItsSnapshotOffline() async throws {
+        let world = FakeSocialWorld()
+        let maya = world.person("maya")
+        let server = world.person("jonah")
+        var now = ContinuousClock.now
+        let model = SocialModel(server: server, feedNow: { now })
+        _ = try await maya.publish(title: "Trail conditions", body: "Snow at the pass.", tags: [])
+        await model.load()
+        let first = try #require(model.forYou.first)
+        model.didShow(first)
+        _ = try await maya.publish(title: "Trail reopened", body: "The pass is clear.", tags: [])
+        await model.refreshForHome()
+        #expect(world.feedRequests == 1)
+        now = now.advanced(by: AppRefresh.every)
+        model.publishingCount = 1
+        await model.refreshForHome()
+        #expect(world.feedRequests == 1)
+        model.publishingCount = 0
+        async let one: Void = model.refreshForHome()
+        async let two: Void = model.refreshForHome()
+        _ = await (one, two)
+        #expect(world.feedRequests == 2)
+        #expect(model.forYou.map(\.headline) == ["Trail reopened"])
+        #expect(world.seen.isEmpty)
+
+        now = now.advanced(by: AppRefresh.every)
+        world.offline = true
+        let glance = model.glance
+        await model.refreshForHome()
+        #expect(model.phase == .offline && model.glance == glance)
+        world.offline = false
+        server.signedIn.name = "riley"
+        now = now.advanced(by: AppRefresh.every)
+        await model.refreshForHome()
+        #expect(model.me == "riley" && model.forYou.contains { $0.id == first.id })
+    }
 }
 
 @MainActor
@@ -108,11 +145,20 @@ import TotalityCore
         let module = ModuleID.reader
         let kinds: Set<ContentKind> = [.note]
         var notes: [(String, String)] = []
+        var copies: [UUID: ContentRef] = [:]
+        var fails = false
         func attachable() async throws -> [ContentRef] { [] }
-        func current(_ ref: ContentRef) async throws -> ContentRef? { ref }
+        func current(_ ref: ContentRef) async throws -> ContentRef? {
+            if fails { throw CancellationError() }
+            return copies[ref.id]
+        }
         func receive(noteTitled title: String, body: String) async throws -> ContentRef {
+            if fails { throw CancellationError() }
             notes.append((title, body))
-            return ContentRef(module: .reader, kind: .note, id: UUID(), keyRef: .plain, preview: .init(title: title))
+            let id = UUID()
+            let ref = ContentRef(module: .reader, kind: .note, id: id, keyRef: .crk(objectID: id), preview: .init(title: title))
+            copies[id] = ref
+            return ref
         }
         func receive(file data: Data, named filename: String) async throws -> ContentRef { throw CancellationError() }
     }
@@ -199,6 +245,80 @@ import TotalityCore
         #expect(reader.notes.count == 1)
     }
 
+    @Test func readerReceiptsSurviveRenameAndRestoreAndAllowASaveAfterTrash() async throws {
+        let world = FakeSocialWorld()
+        let author = world.person("maya")
+        let server = world.person("jonah")
+        let id = try await author.publish(title: "Kyoto ramen list", body: "Ichiran.", tags: [])
+        let model = SocialModel(server: server)
+        let reader = Reader()
+        model.receiver = reader
+        await model.load()
+        let post = try #require(model.forYou.first)
+        reader.fails = true
+        #expect(await model.saveToReader(post) == nil && !model.isSavedToReader(post))
+        reader.fails = false
+        let original = try #require(await model.saveToReader(post))
+        let renamed = ContentRef(module: .reader, kind: .note, id: original.id, keyRef: original.keyRef,
+                                 preview: .init(title: "Japan food notes"))
+        reader.copies[original.id] = renamed
+        #expect(await model.saveToReader(post) == renamed)
+        var opened: ContentRef?
+        model.onOpenInReader = { opened = $0 }
+        await model.openInReader(original)
+        #expect(opened == renamed)
+        reader.copies[original.id] = nil
+        opened = nil
+        await model.openInReader(original)
+        #expect(opened == nil)
+        reader.copies[original.id] = renamed
+        #expect(await model.saveToReader(post) == renamed)
+        reader.copies[original.id] = nil
+        let replacement = try #require(await model.saveToReader(post))
+        #expect(replacement.id != original.id && reader.notes.count == 2)
+        try await author.delete(id)
+        await model.openInReader(replacement)
+        #expect(opened == replacement)
+        server.signedIn.name = "riley"
+        await model.load()
+        #expect(!model.isSavedToReader(post))
+    }
+
+    @Test func oldReaderFlagsWithoutAReceiptCanBeSavedAgain() async throws {
+        let world = FakeSocialWorld()
+        let id = try await world.person("maya").publish(title: "Kyoto ramen list", body: "Ichiran.", tags: [])
+        let defaults = try #require(UserDefaults(suiteName: "social.test." + UUID().uuidString))
+        defaults.set([id.uuidString], forKey: "social.readerSaves.jonah")
+        let model = SocialModel(server: world.person("jonah"), remembered: defaults)
+        model.receiver = Reader()
+        await model.load()
+        let post = try #require(model.forYou.first)
+        #expect(!model.isSavedToReader(post))
+        #expect(await model.saveToReader(post) != nil)
+    }
+
+    @Test func theComposerKeepsItsSourceLocallyUntilDismissed() async throws {
+        let world = FakeSocialWorld()
+        let model = SocialModel(server: world.person("maya"))
+        await model.load()
+        let id = UUID()
+        let source = ContentRef(module: .hiking, kind: .hike, id: id, keyRef: .crk(objectID: id), preview: .init(title: "North Ridge"))
+        let draft = PostDraft(title: "North Ridge", body: "A six kilometre hike.", source: source)
+        model.draft = draft
+        #expect(model.takeComposerDraft() == draft)
+        #expect(model.draft == nil && model.composerSource == source)
+        #expect(world.posts.isEmpty)
+        model.clearComposerDraft()
+        #expect(model.composerSource == nil && world.posts.isEmpty)
+
+        // The original could be gone. Only the snapshot the person reviewed goes to Social.
+        model.draft = draft
+        let reviewed = try #require(model.takeComposerDraft())
+        let published = try #require(await model.submitPost(.everyone, title: reviewed.title, body: reviewed.body, attachments: []))
+        #expect(published.title == draft.title && published.body == draft.body)
+        #expect(!published.body.contains(id.uuidString) && published.media.isEmpty)
+    }
+
     @Test func aDoubleTapLikesButNeverUnlikes() async throws {
         let world = FakeSocialWorld()
         _ = try await world.person("maya").publish(title: nil, body: "Sourdough attempt #4.", tags: [])
@@ -220,5 +340,28 @@ import TotalityCore
         #expect(model.post(id) == nil)
         await model.fetchPost(id)
         #expect(model.post(id)?.body == "Old post.")
+    }
+
+    @Test func aTaskOrListenLinkCannotReopenAnUnavailableCachedPost() async throws {
+        let world = FakeSocialWorld()
+        let author = world.person("maya")
+        let id = try await author.publish(title: "Tide pools", body: "The tide is out.", tags: [])
+        let model = SocialModel(server: world.person("jonah"))
+        await model.load()
+        let post = try #require(model.forYou.first)
+        let ref = SocialModel.ref(for: post)
+        #expect(model.taskSourceAvailability(id) == .available)
+        #expect(await model.openLinkedPost(ref, revision: [], canOpen: { false }) == .unavailable)
+        #expect(model.requestedSharedPost == nil)
+        world.offline = true
+        #expect(await model.openLinkedPost(ref, revision: [], canOpen: { true }) == .unavailable)
+        #expect(model.taskSourceAvailability(id) == .available)
+        world.offline = false
+        try await author.delete(id)
+        #expect(await model.openLinkedPost(ref, revision: [], canOpen: { true }) == .missing)
+        #expect(model.taskSourceAvailability(id) == .missing)
+        #expect(model.requestedSharedPost == nil)
+        world.offline = true
+        #expect(await model.openLinkedPost(ref, revision: [], canOpen: { true }) == .missing)
     }
 }

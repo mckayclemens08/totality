@@ -78,6 +78,42 @@ private struct FakeMail: ReplyWatcher {
         #expect(TaskConnections.task(from: draft, order: 1, now: agreed).title == "Original Position")
     }
 
+    @Test func aSourceCanBeRetriedOrRemovedWithoutChangingTheTask() async throws {
+        let (_, vault) = module(MemoryBlobs(), key: try .generate())
+        let model = TasksModel(vault: vault, calendar: denver)
+        let saved = try await vault.save(TaskConnections.task(from: waitingDraft(), order: 1, now: agreed), over: nil)
+        await model.load()
+        var present: Bool?
+        var opened: [TaskSource] = []
+        model.onOpenSource = { source in
+            let status = TaskSourceAvailability(localPresence: present)
+            if status == .available { opened.append(source) }
+            return status
+        }
+        await model.openSource(of: saved)
+        #expect(opened.isEmpty && model.notice?.contains("try again") == true)
+        present = false
+        await model.openSource(of: saved)
+        #expect(opened.isEmpty && model.notice?.contains("task is still here") == true)
+        #expect(try await vault.task(saved.id).source == saved.source)
+        present = true
+        model.notice = nil
+        await model.openSource(of: saved)
+        let source = try #require(saved.source)
+        #expect(opened == [source] && model.notice == nil)
+        await model.removeSource(of: saved.id)
+        let kept = try await vault.task(saved.id)
+        #expect(kept.title == saved.title && kept.source == nil)
+    }
+
+    @Test func webTaskKeepsItsSafeAddressIndependentOfBookmarks() {
+        let source = TaskSource(module: .web, itemID: "https://plato.stanford.edu/entries/rawls/", title: "John Rawls")
+        #expect(source.webURL?.absoluteString == source.itemID)
+        for unsafe in ["javascript:history.back()", "file:///tmp/notes", "https://name:pass@example.org"] {
+            #expect(TaskSource(module: .web, itemID: unsafe, title: source.title).webURL == nil)
+        }
+    }
+
     @Test("A reply ticks a waiting task off quietly, with Undo, and Undo keeps it waiting")
     func autoComplete() async throws {
         let blobs = MemoryBlobs()

@@ -71,6 +71,8 @@ public final class HealthModel {
     public var foodDate: Date
     /// Hikes and anything else other modules recorded, over the last year.
     public internal(set) var activities: [ActivityItem] = []
+    private var activityRead = UUID()
+    var savingHikesToHealth = false
     public internal(set) var weighIns: [WeighIn] = []
     /// When the rest timer runs out; nil when it isn't running.
     public internal(set) var restEnds: Date?
@@ -167,9 +169,10 @@ public final class HealthModel {
     /// Reads today again from Apple Health, and other modules' hikes. Quiet: a failure leaves the last
     /// numbers and says so in place.
     public func refresh() async {
+        await reloadActivities()
+        guard phase != .failed, !Task.isCancelled else { return }
         let today = now()
         let yearAgo = Calendar.current.date(byAdding: .year, value: -1, to: today) ?? today
-        activities = await findActivities(yearAgo, today).sorted { $0.start > $1.start }
         await saveHikesToHealth()
         guard connected, let source, source.isAvailable else { return }
         reading = .loading
@@ -182,6 +185,18 @@ public final class HealthModel {
         if chosen.contains(.bodyWeight) {
             weighIns = (try? await source.weights(since: yearAgo)) ?? weighIns
         }
+    }
+
+    /// Refreshes only the app's activity list. It has no Apple Health side effects.
+    public func reloadActivities() async {
+        guard phase != .failed else { return }
+        let read = UUID()
+        activityRead = read
+        let today = now()
+        let yearAgo = Calendar.current.date(byAdding: .year, value: -1, to: today) ?? today
+        let found = await findActivities(yearAgo, today)
+        guard activityRead == read, !Task.isCancelled else { return }
+        activities = found.sorted { $0.start > $1.start }
     }
 
     /// Shows iOS's sheet for the chosen types, then reads today.
@@ -251,6 +266,8 @@ public final class HealthModel {
     public func stopForKeyChange() async {
         requestedWorkout = nil
         phase = .failed
+        activityRead = UUID()
+        activities = []
         await book?.close()
         await vault?.close()
     }

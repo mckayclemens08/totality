@@ -52,9 +52,13 @@ extension TasksModel {
     }
 
     /// Opens where a task came from.
-    public func openSource(of task: TaskItem) {
-        guard let source = task.source else { return }
-        onOpenSource?(source)
+    public func openSource(of task: TaskItem) async {
+        guard let source = task.source, let availability = await onOpenSource?(source) else { return }
+        switch availability {
+        case .available: break
+        case .unavailable: notice = "This source couldn’t open. Check your access or connection and try again."
+        case .missing: notice = "This source is no longer available. The task is still here."
+        }
     }
 
     /// Takes away a link whose source is gone. The task keeps its title (decision 6).

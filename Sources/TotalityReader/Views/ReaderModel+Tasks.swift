@@ -29,6 +29,10 @@ extension ReaderModel {
     public func hasItem(_ id: String) -> Bool? {
         guard phase == .ready else { return nil }
         guard let uuid = UUID(uuidString: id) else { return false }
-        return items.contains { $0.id == uuid }
+        if items.contains(where: { $0.id == uuid }) { return true }
+        if let drive, let recent = drive.recent.first(where: { DriveModel.shelfID($0) == uuid }) {
+            return drive.needsConnecting(recent.account) ? nil : true
+        }
+        return unreadable == 0 ? false : nil
     }
 }

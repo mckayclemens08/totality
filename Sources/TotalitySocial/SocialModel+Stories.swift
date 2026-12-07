@@ -39,6 +39,8 @@ extension SocialModel {
     /// or nothing for text.
     public func postStory(_ audience: Audience, kind: SocialStory.Kind, text: String, background: StoryBackground?,
                           attachments: [Attachment]) async -> Bool {
+        publishingCount += 1
+        defer { publishingCount -= 1 }
         let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
         var uploaded: [PostMedia] = []
         do {

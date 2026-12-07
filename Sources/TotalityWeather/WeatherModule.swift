@@ -9,17 +9,23 @@ public struct WeatherModule: ContentHandler {
     private let book: WeatherPlaceBook?
     private let cache: ForecastCache?
     private let units: @Sendable () -> WeatherUnits
+    private let here: @MainActor @Sendable () -> (allowed: Bool, coordinate: Coordinate?)
+    private let now: @Sendable () -> Date
     private let refresh: @Sendable () async -> Void
 
     /// `refresh` brings Weather up to date, quietly. `units` is the person's choice of °F or °C.
     public init(
         book: WeatherPlaceBook?, cache: ForecastCache?,
         units: @escaping @Sendable () -> WeatherUnits = { WeatherUnits(locale: .autoupdatingCurrent) },
+        here: @escaping @MainActor @Sendable () -> (allowed: Bool, coordinate: Coordinate?) = { (false, nil) },
+        now: @escaping @Sendable () -> Date = Date.init,
         refresh: @escaping @Sendable () async -> Void = {}
     ) {
         self.book = book
         self.cache = cache
         self.units = units
+        self.here = here
+        self.now = now
         self.refresh = refresh
     }
 }
@@ -56,20 +62,31 @@ extension WeatherModule: ModuleSearcher {
 /// A day's forecast for the Calendar, from the last forecast on the device: where the person is if it's
 /// shown, else their first saved place. Asking never fetches, so nothing is sent.
 extension WeatherModule: ForecastProvider {
-    public func forecast(on date: Date) async -> DayForecast? {
+    public func forecast(on date: Date, in display: Calendar = .autoupdatingCurrent) async -> DayForecast? {
         guard let cache else { return nil }
-        var cached = await cache.read(ForecastCache.here)
-        if cached == nil, let first = await book?.load().places.first {
-            cached = await cache.read(first.id.uuidString)
+        let current = now()
+        if var cached = await cache.read(ForecastCache.here), Self.isFresh(cached, at: current) {
+            let location = await here()
+            if location.allowed, location.coordinate == nil || location.coordinate?.rough == cached.coordinate {
+                if location.coordinate == nil { cached.name += " · Last known location" }
+                if let forecast = Self.day(cached, on: date, in: display, units: units()) { return forecast }
+            }
         }
-        guard let cached else { return nil }
-        return Self.day(cached, on: date, units: units())
+        guard let first = await book?.load().places.first, let cached = await cache.read(first.id.uuidString),
+              Self.isFresh(cached, at: current),
+              cached.coordinate.map({ $0 == first.coordinate.rough }) ?? (cached.name == first.name) else { return nil }
+        return Self.day(cached, on: date, in: display, units: units())
     }
 
-    static func day(_ cached: CachedForecast, on date: Date, units: WeatherUnits) -> DayForecast? {
+    private static func isFresh(_ cached: CachedForecast, at now: Date) -> Bool {
+        let age = now.timeIntervalSince(cached.forecast.fetchedAt)
+        return age >= 0 && age < WeatherModel.freshFor
+    }
+
+    static func day(_ cached: CachedForecast, on date: Date, in display: Calendar = .autoupdatingCurrent, units: WeatherUnits) -> DayForecast? {
         let forecast = cached.forecast
         // The day the person means, in their own time, matched to the place's day of the same date.
-        let wanted = Calendar.current.dateComponents([.year, .month, .day], from: date)
+        let wanted = display.dateComponents([.year, .month, .day], from: date)
         guard let day = forecast.days.first(where: { forecast.calendar.dateComponents([.year, .month, .day], from: $0.date) == wanted }) else { return nil }
         let chance = Int(day.chance.rounded())
         return DayForecast(

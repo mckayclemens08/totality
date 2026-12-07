@@ -119,7 +119,7 @@ public final class ReaderModel {
         guard phase == .ready else { return nil }
         let shelf = shelf
         guard !shelf.isEmpty else { return ModuleGlance(lines: ["Nothing saved yet"], isQuiet: true) }
-        let playing = listen.current
+        let playing = glanceTrack
         let recent = glanceTitles(in: shelf, leaving: playing?.id).map(\.title)
         let count = switch items.count {
         case 0: "In Google Drive"
@@ -129,13 +129,18 @@ public final class ReaderModel {
         return ModuleGlance(lines: (playing.map { ["Listening to \($0.title)"] } ?? []) + recent + [count])
     }
 
+    private var glanceTrack: ListenTrack? {
+        guard let track = listen.current, track.source == nil else { return nil }
+        return track
+    }
+
     private func glanceTitles(in shelf: [ShelfEntry], leaving playing: UUID?) -> [ShelfEntry] {
         Array(shelf.filter { $0.id != playing }.prefix(Self.glanceTitles))
     }
 
     /// The entry behind a line of the glance. The last line counts items, so it opens nothing.
     public func glanceItem(at line: Int) -> UUID? {
-        let playing = listen.current?.id
+        let playing = glanceTrack?.id
         let ids = (playing.map { [$0] } ?? []) + glanceTitles(in: shelf, leaving: playing).map(\.id)
         return ids.indices.contains(line) ? ids[line] : nil
     }
@@ -576,7 +581,8 @@ public final class ReaderModel {
     /// Read headings changed, so what's playing is read again from where it is, the new way.
     public func readHeadingsChanged() async {
         // Paused, it carries on the old way until it's played again, rather than starting to speak.
-        guard let current = listen.current, !listen.isPaused, current.script.sentences.indices.contains(listen.sentence) else { return }
+        guard let current = listen.current, current.source == nil, !listen.isPaused,
+              current.script.sentences.indices.contains(listen.sentence) else { return }
         let offset = current.script.sentences[listen.sentence].offset
         guard let script = await readAlongScript(of: current.id), script.fingerprint != current.script.fingerprint,
               let track = ListenTrack(id: current.id, title: current.title, script: script, startOffset: offset)

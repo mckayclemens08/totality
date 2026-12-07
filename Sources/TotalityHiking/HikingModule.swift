@@ -9,10 +9,15 @@ public struct HikingModule: ContentHandler, ModuleSearcher {
     public let kinds: Set<ContentKind> = [.hike]
     private let log: HikeLog?
     private let units: @Sendable () -> HikeUnits
+    private let loadedHikes: @Sendable () async -> [Hike]?
 
-    public init(log: HikeLog?, units: @escaping @Sendable () -> HikeUnits = { HikeUnits(locale: .autoupdatingCurrent) }) {
+    public init(
+        log: HikeLog?, units: @escaping @Sendable () -> HikeUnits = { HikeUnits(locale: .autoupdatingCurrent) },
+        loadedHikes: @escaping @Sendable () async -> [Hike]? = { nil }
+    ) {
         self.log = log
         self.units = units
+        self.loadedHikes = loadedHikes
     }
 
     public func search(_ query: String) async throws -> [SearchHit] {
@@ -37,7 +42,11 @@ public struct HikingModule: ContentHandler, ModuleSearcher {
 extension HikingModule: ActivityProvider {
     public func activities(from start: Date, to end: Date) async -> [ActivityItem] {
         guard let log else { return [] }
-        return await log.hikes().filter { $0.endedAt > start && $0.startedAt < end }.map { hike in
+        // The model knows about a deletion whose Undo period is still open.
+        let hikes: [Hike]
+        if let visible = await loadedHikes() { hikes = visible }
+        else { hikes = await log.hikes() }
+        return hikes.filter { $0.endedAt > start && $0.startedAt < end }.map { hike in
             ActivityItem(
                 id: hike.id.uuidString, module: .hiking, kind: .hike, title: hike.title,
                 start: hike.startedAt, end: hike.endedAt, seconds: hike.seconds, metres: hike.metres, climb: hike.climb

@@ -15,6 +15,8 @@ public final class MusicModel {
 
     public private(set) var phase = Phase.idle
     public private(set) var catalog = MusicCatalog()
+    private var catalogRead = UUID()
+    private var closed = false
     public private(set) var activeTab = MusicFilterTab.library
     public var selectedSourceFilter: MusicSourceKind? = nil
     public var searchQuery = ""
@@ -167,15 +169,19 @@ public final class MusicModel {
     // MARK: Lifecycle
 
     public func load() async {
-        guard phase == .idle || phase == .loading else { return }
+        guard !closed, phase == .idle else { return }
         player.listeningHistory.prune()
         phase = .loading
-        catalog = (try? await vault.loadCatalog()) ?? MusicCatalog()
+        let read = UUID()
+        catalogRead = read
+        let loaded = (try? await vault.loadCatalog()) ?? MusicCatalog()
+        guard catalogRead == read else { return }
+        catalog = loaded
         // An earlier sync could save a Spotify entry with no name; it showed as a blank row that couldn't play.
         let before = catalog.tracks.count
         catalog.tracks.removeAll { $0.source == .spotify && $0.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         if catalog.tracks.count != before { _ = try? await vault.saveCatalog(catalog) }
-        phase = .ready
+        if catalogRead == read { phase = .ready }
     }
 
     /// Resolve after loading, with one fresh read when the search hit came from a just-synced catalog.
@@ -200,11 +206,20 @@ public final class MusicModel {
     }
 
     public func reload() async {
-        catalog = (try? await vault.loadCatalog()) ?? catalog
-        if phase != .ready { phase = .ready }
+        guard !closed else { return }
+        if phase == .idle { await load(); return }
+        let read = UUID()
+        catalogRead = read
+        let before = catalog
+        let loaded = try? await vault.loadCatalog()
+        guard catalogRead == read else { return }
+        if let loaded { catalog = catalog == before ? loaded : MusicCatalog.merged(loaded, catalog) }
+        phase = .ready
     }
 
     public func close() async {
+        closed = true
+        catalogRead = UUID()
         requestedItemID = nil
         player.stop()
         appleMusicListeningTask?.cancel()
@@ -666,15 +681,12 @@ public final class MusicModel {
 }
 
 /// Registry entry for Music so Universal Search & ModuleRegistry work without cross-module imports.
-public struct MusicModule: ContentHandler, ModuleSearcher, ModuleRefresher {
+public struct MusicModule: ContentHandler, ModuleSearcher {
     public let module: ModuleID = .player
     public let kinds: Set<ContentKind> = [.musicCatalog]
     private let vault: MusicVault
-    private let refreshHandler: @Sendable () async -> Void
-
-    public init(vault: MusicVault, refresh: @escaping @Sendable () async -> Void = {}) {
+    public init(vault: MusicVault) {
         self.vault = vault
-        self.refreshHandler = refresh
     }
 
     public func search(_ query: String) async throws -> [SearchHit] {
@@ -696,7 +708,4 @@ public struct MusicModule: ContentHandler, ModuleSearcher, ModuleRefresher {
         }
     }
 
-    public func refreshAhead() async {
-        await refreshHandler()
-    }
 }

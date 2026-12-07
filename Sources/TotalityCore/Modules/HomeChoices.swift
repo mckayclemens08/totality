@@ -129,6 +129,9 @@ public final class HomeChoicesModel {
 
     @ObservationIgnored private var book: HomeChoicesBook?
     @ObservationIgnored private var owner: String?
+    @ObservationIgnored private var bookTurn = UUID()
+    @ObservationIgnored private var editsWhileOpening: HomeChoices?
+    @ObservationIgnored private var accountChoices = HomeChoices()
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let now: @Sendable () -> Date
 
@@ -136,6 +139,7 @@ public final class HomeChoicesModel {
         let choices: HomeChoices
         /// Nil for choices made before any record was open on this device.
         let owner: String?
+        let accountChoices: HomeChoices?
     }
 
     public init(defaults: UserDefaults = .standard, now: @escaping @Sendable () -> Date = Date.init) {
@@ -144,58 +148,86 @@ public final class HomeChoicesModel {
         let cached = defaults.data(forKey: Self.cacheKey).flatMap { try? JSONDecoder().decode(Cached.self, from: $0) }
         choices = cached?.choices ?? HomeChoices()
         owner = cached?.owner
+        accountChoices = cached?.accountChoices ?? HomeChoices()
     }
 
     public func remove(_ module: ModuleID) async {
-        choices.remove(module, at: now())
+        let date = now()
+        choices.remove(module, at: date)
+        editsWhileOpening?.remove(module, at: date)
         await keep()
     }
 
     public func restore(_ module: ModuleID) async {
-        choices.restore(module, at: now())
+        let date = now()
+        choices.restore(module, at: date)
+        editsWhileOpening?.restore(module, at: date)
         await keep()
     }
 
     /// Joins this key's record. Choices made here before any record was open go into it; a copy from
     /// someone else's record is dropped.
     public func open(_ book: HomeChoicesBook) async {
-        self.book = book
+        let turn = UUID()
+        bookTurn = turn
+        self.book = nil
+        if editsWhileOpening == nil { editsWhileOpening = HomeChoices() }
         let theirs = await book.owner()
-        if owner != nil, owner != theirs { choices = HomeChoices() }
+        guard bookTurn == turn else { return }
+        if owner != nil, owner != theirs {
+            choices = HomeChoices.merged(accountChoices, editsWhileOpening ?? HomeChoices())
+        }
+        editsWhileOpening = nil
         owner = theirs
+        self.book = book
         await keep()
     }
 
     /// Lets go of the record, for a key change. What shows stays until the next record opens.
     public func close() {
+        bookTurn = UUID()
+        editsWhileOpening = nil
         book = nil
     }
 
     /// Merges choices restored at sign-in into this device's choices, keeping whichever timestamp is newer per module.
     public func applySynced(_ remote: HomeChoices) async {
+        // Keep this account's sign-in result through a sealed-record owner check, in either arrival order.
+        let priorAccountChoices = accountChoices
+        accountChoices = HomeChoices.merged(accountChoices, remote)
         let merged = HomeChoices.merged(remote, choices)
         if merged != choices {
             choices = merged
             await keep()
+        } else if accountChoices != priorAccountChoices {
+            save()
         }
     }
 
     /// Reads the record again, after a sync may have brought another device's choices.
     public func reload() async {
         guard let book else { return }
+        let turn = bookTurn
         let stored = await book.load()
+        guard bookTurn == turn else { return }
         let merged = HomeChoices.merged(stored, choices)
         if merged != choices { choices = merged }
         save()
     }
 
     private func keep() async {
-        if let book, let merged = try? await book.add(choices), merged != choices { choices = merged }
+        if let book {
+            let turn = bookTurn
+            let merged = try? await book.add(choices)
+            guard bookTurn == turn else { return }
+            if let merged { choices = HomeChoices.merged(choices, merged) }
+        }
         save()
     }
 
     private func save() {
-        guard let data = try? JSONEncoder().encode(Cached(choices: choices, owner: owner)) else { return }
+        let cached = Cached(choices: choices, owner: owner, accountChoices: accountChoices)
+        guard let data = try? JSONEncoder().encode(cached) else { return }
         defaults.set(data, forKey: Self.cacheKey)
     }
 }
@@ -221,6 +253,15 @@ public struct SyncedHomeLayout: Codable, Equatable, Sendable {
         self.tiles = tiles
         self.choices = choices
         self.updatedAt = updatedAt
+    }
+
+    /// Tile order and size are one arrangement per device kind. Equal timestamps use the same tie
+    /// breaker on every device. Visibility is merged separately, using the individual choice dates.
+    public func prefersTiles(over local: [Tile], updatedAt localDate: Date?) -> Bool {
+        guard !tiles.isEmpty else { return false }
+        guard !local.isEmpty, let localDate else { return true }
+        if updatedAt != localDate { return updatedAt > localDate }
+        return local.lexicographicallyPrecedes(tiles) { ($0.module, $0.size) < ($1.module, $1.size) }
     }
 }
 

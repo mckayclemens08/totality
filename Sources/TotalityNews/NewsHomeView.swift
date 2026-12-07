@@ -125,7 +125,7 @@ public struct NewsHomeView: View {
                 HeaderPill("Following") { section = .following }
             }
             if model.notice != nil && !model.loading {
-                HeaderPill("Try again", systemImage: "arrow.clockwise") { Task { await model.refresh() } }
+                HeaderPill("Try again", systemImage: "arrow.clockwise") { Task { await model.refreshHeadlines() } }
             }
         }
     }
@@ -133,9 +133,7 @@ public struct NewsHomeView: View {
     private func reload() async {
         switch section {
         case .today:
-            async let feeds: Void = model.refresh()
-            async let topStories: Void = model.refreshTopStories(force: true)
-            _ = await (feeds, topStories)
+            await model.refreshHeadlines()
         case .search:
             await model.discover(topic)
         case .saved, .following:
@@ -339,7 +337,7 @@ public struct NewsHomeTile: View {
     }
 
     var headlines: [NewsArticle] {
-        Array(model.record.latest.prefix(size == .small ? 1 : size == .medium ? 2 : 4))
+        Array(model.todayStories.prefix(size == .small ? 1 : size == .medium ? 2 : 4))
     }
 
     public var body: some View {

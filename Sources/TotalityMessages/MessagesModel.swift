@@ -19,6 +19,7 @@ public final class MessagesModel {
 
     public private(set) var phase: Phase = .idle
     public private(set) var chats: [ChatSummary] = []
+    private var loadedChatList = false
     public private(set) var requests: [ChatSummary] = []
     public private(set) var connection: Connection = .connecting
     public private(set) var sharedContentRevision = UUID()
@@ -145,6 +146,7 @@ public final class MessagesModel {
         generation += 1
         let mine = generation
         phase = .loading
+        loadedChatList = false
         VideoFiles.emptyFolder()
         do {
             let service = try await connector(current)
@@ -230,6 +232,7 @@ public final class MessagesModel {
         generation += 1
         keys = .checking
         chats = []
+        loadedChatList = false
         requests = []
         messageRequests = []
         reach = nil
@@ -253,42 +256,77 @@ public final class MessagesModel {
     public func decline(_ request: ChatSummary) async { await act { try await $0.decline(request.id) } }
     public func block(_ request: ChatSummary) async { await act { try await $0.block(request.id) } }
 
-    /// The chat's ID, ready to open, or nil with `notice` saying why not.
+    private enum ChatStart {
+        case opened(String)
+        case requestNeeded(String)
+        case failed(String)
+        case superseded
+    }
+
+    /// The chat's ID, ready to open, or nil with the existing request flow or notice.
     public func startChat(with typed: String) async -> String? {
+        notice = nil
+        needsRequest = nil
+        sentRequestTo = nil
+        switch await resolveChatStart(typed) {
+        case .opened(let chat): return chat
+        case .requestNeeded(let username): needsRequest = username
+        case .failed(let message): notice = message
+        case .superseded: break
+        }
+        return nil
+    }
+
+    /// Messages may still be idle when opened from Contacts or Social.
+    public func connectForLinkedChatIfNeeded() async {
+        guard service == nil, phase == .idle else { return }
+        await connect()
+    }
+
+    /// Contacts and Social keep any failure on their own screen. A link never sends a request.
+    public func startChatFromLink(with typed: String) async -> Result<String, MessagesError> {
+        if connection == .offline { return .failure(.offline) }
+        return switch await resolveChatStart(typed) {
+        case .opened(let chat): .success(chat)
+        case .requestNeeded: .failure(.failed("Open Messages to send this person a request."))
+        case .failed(let message): .failure(.failed(message))
+        case .superseded: .failure(.failed("Messages couldn’t open this chat. Try again."))
+        }
+    }
+
+    private func resolveChatStart(_ typed: String) async -> ChatStart {
         guard let username = MessagesUsername.normalized(typed) else {
-            notice = MessagesError.notAUsername.message
-            return nil
+            return .failed(MessagesError.notAUsername.message)
         }
-        guard let service else { return nil }
-        if MessagesUsername.display(service.userID) == username {
-            notice = MessagesError.ownUsername.message
-            return nil
-        }
-        do {
-            notice = nil
-            needsRequest = nil
-            sentRequestTo = nil
-            if !hasChat(with: username), let answer = await reachAnswer(for: username) {
-                switch answer {
-                case .allowed: break
-                case .ask:
-                    needsRequest = username
-                    return nil
-                case .asked:
-                    notice = "Your request to @\(username) is waiting for them to accept."
-                    return nil
-                case .unknown:
-                    notice = MessagesError.noSuchPerson.message
-                    return nil
-                }
+        guard let service else {
+            switch phase {
+            case .unavailable(let reason), .failed(let reason): return .failed(reason)
+            case .loading: return .failed("Messages is still connecting. Try again in a moment.")
+            case .idle, .ready: return .failed(MessagesError.notSignedIn.message)
             }
+        }
+        if MessagesUsername.display(service.userID) == username {
+            return .failed(MessagesError.ownUsername.message)
+        }
+        let current = generation
+        if !hasChat(with: username), let answer = await reachAnswer(for: username) {
+            guard current == generation, !Task.isCancelled else { return .superseded }
+            switch answer {
+            case .allowed: break
+            case .ask: return .requestNeeded(username)
+            case .asked: return .failed("Your request to @\(username) is waiting for them to accept.")
+            case .unknown: return .failed(MessagesError.noSuchPerson.message)
+            }
+        }
+        guard current == generation, !Task.isCancelled else { return .superseded }
+        do {
             let known = Set(chats.map(\.id))
             let chat = try await service.startChat(with: username)
+            guard current == generation, !Task.isCancelled else { return .superseded }
             if !known.contains(chat) { await applyNewChatDefault(to: chat) }
-            return chat
+            return current == generation && !Task.isCancelled ? .opened(chat) : .superseded
         } catch {
-            notice = Self.describe(error)
-            return nil
+            return current == generation && !Task.isCancelled ? .failed(Self.describe(error)) : .superseded
         }
     }
 
@@ -609,9 +647,17 @@ public final class MessagesModel {
     private func show(_ all: [ChatSummary]) {
         requests = all.filter(\.isRequest).sorted(by: ChatSummary.newestFirst)
         chats = all.filter { !$0.isRequest }.sorted(by: ChatSummary.newestFirst)
+        loadedChatList = true
         joinAcceptedRequests()
         let others = Array(Set(chats.compactMap(\.otherPerson) + chats.filter(\.isGroup).compactMap(\.lastSender)))
         if !others.isEmpty { Task { await people.want(matrixIDs: others) } }
+    }
+
+    /// An empty list can establish absence only after the connection has delivered its first list.
+    public func hasConversation(_ id: String) -> Bool? {
+        guard phase == .ready else { return nil }
+        if chats.contains(where: { $0.id == id }) { return true }
+        return loadedChatList && connection == .online ? false : nil
     }
 
     private func act(_ work: (any MessagesService) async throws -> Void) async {

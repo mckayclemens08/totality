@@ -251,16 +251,50 @@ import TotalityCore
         places.add(provo, at: friday)
         try await book.add(places)
         try await cache.write(CachedForecast(name: "Provo", forecast: sampleForecast()), for: provo.id.uuidString)
-        let module = WeatherModule(book: book, cache: cache, units: { WeatherUnits(temperature: .fahrenheit, speed: .mph) })
+        let module = WeatherModule(book: book, cache: cache, units: { WeatherUnits(temperature: .fahrenheit, speed: .mph) },
+                                   now: { friday })
         let registry = try ModuleRegistry(handlers: [module])
         var calendar = Calendar.current
-        calendar.timeZone = .current
+        calendar.timeZone = denver
         let saturday = sampleForecast().days[1].date.addingTimeInterval(12 * 3600)
-        let day = try #require(await registry.forecast(on: saturday))
+        let day = try #require(await registry.forecast(on: saturday, in: calendar))
         #expect(day.place == "Provo" && day.high == 45 && day.low == 27)
         #expect(day.short == "45° / 27°")
         #expect(await registry.forecast(on: friday.addingTimeInterval(30 * 86_400)) == nil, "too far ahead")
         #expect(try await module.search("pro").map(\.title) == ["Provo"])
+    }
+
+    @Test func calendarForecastUsesTheDisplayDateAndOnlyFreshEligiblePlaces() async throws {
+        let key = try ContentRootKey.generate()
+        let book = WeatherPlaceBook(store: MemoryBlobStore(), rootKey: key)
+        let cache = ForecastCache(store: MemoryBlobStore(), rootKey: key)
+        var places = WeatherPlaces()
+        places.add(provo, at: friday)
+        try await book.add(places)
+        let forecast = sampleForecast()
+        let saved = CachedForecast(name: provo.name, forecast: forecast, coordinate: provo.coordinate.rough)
+        try await cache.write(saved, for: provo.id.uuidString)
+        var display = Calendar(identifier: .gregorian)
+        display.timeZone = TimeZone(identifier: "Asia/Tokyo")!
+        let fields = forecast.calendar.dateComponents([.year, .month, .day], from: forecast.days[1].date)
+        let day = try #require(display.date(from: fields))
+        let module = WeatherModule(book: book, cache: cache, here: { (true, provo.coordinate.rough) }, now: { friday })
+        #expect(await module.forecast(on: day, in: display)?.day == forecast.days[1].date)
+        #expect(await module.forecast(on: day, in: display)?.place == provo.name)
+
+        var here = CachedForecast(name: lisbon.name, forecast: forecast, coordinate: lisbon.coordinate.rough)
+        try await cache.write(here, for: ForecastCache.here)
+        #expect(await module.forecast(on: day, in: display)?.place == provo.name)
+        let lastKnown = WeatherModule(book: book, cache: cache, here: { (true, nil) }, now: { friday })
+        #expect(await lastKnown.forecast(on: day, in: display)?.place == "\(lisbon.name) · Last known location")
+        let denied = WeatherModule(book: book, cache: cache, now: { friday })
+        #expect(await denied.forecast(on: day, in: display)?.place == provo.name)
+
+        here.forecast.fetchedAt = friday - WeatherModel.freshFor
+        try await cache.write(here, for: ForecastCache.here)
+        #expect(await lastKnown.forecast(on: day, in: display)?.place == provo.name)
+        let stale = WeatherModule(book: book, cache: cache, now: { friday + WeatherModel.freshFor })
+        #expect(await stale.forecast(on: day, in: display) == nil)
     }
 }
 

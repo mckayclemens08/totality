@@ -303,6 +303,7 @@ enum ContentSetup {
             WeatherModule(
                 book: weatherBook, cache: weatherCache,
                 units: { [suite = defaultsName()] in WeatherUnits.stored(in: UserDefaults(suiteName: suite) ?? .standard) },
+                here: { [weak weather] in weather?.calendarLocation ?? (false, nil) },
                 refresh: { await refresh(.weather) }
             ),
             // Alarms other modules ask for go through the Clock's model, so its screens show them at once.
@@ -315,9 +316,12 @@ enum ContentSetup {
                 vault: contactVault, directory: contacts.directory, refresh: { await refresh(.contacts) },
                 changed: { @MainActor [weak contacts] in await contacts?.load() }
             ),
-            HikingModule(log: hikeLog),
+            HikingModule(log: hikeLog, loadedHikes: { @MainActor [weak hiking] in
+                guard let hiking, hiking.phase == .ready else { return nil }
+                return hiking.hikes
+            }),
             AIModule(),
-            MusicModule(vault: musicVault, refresh: { await refresh(.player) }),
+            MusicModule(vault: musicVault),
             news,
             HealthModule(),
         ], profiles: AccountSetup.profiles)

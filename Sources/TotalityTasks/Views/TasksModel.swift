@@ -58,9 +58,9 @@ public final class TasksModel {
     /// Modules that say when someone replied, for tasks waiting on a reply (step 4).
     @ObservationIgnored public var replyWatchers: [any ReplyWatcher] = []
     /// Opens a task's source in its own module. The app does it, since Tasks can't reach other modules.
-    @ObservationIgnored public var onOpenSource: ((TaskSource) -> Void)?
-    /// Whether a task's source is gone, asked of its own module. Nil means nobody can tell.
-    @ObservationIgnored public var sourceGone: ((TaskSource) async -> Bool)?
+    @ObservationIgnored public var onOpenSource: ((TaskSource) async -> TaskSourceAvailability?)?
+    /// A local check only. Sources that need current access are validated when Open is tapped.
+    @ObservationIgnored public var sourceAvailability: ((TaskSource) -> TaskSourceAvailability)?
     @ObservationIgnored private let vault: TaskVault?
     @ObservationIgnored private let clock: @Sendable () -> Date
     @ObservationIgnored private var undoTimer: Task<Void, Never>?

@@ -23,7 +23,7 @@ public final class WeatherModel {
 
     /// How old a forecast may be before the automatic refresh fetches again. Keeps one person well inside
     /// the free limits: Open-Meteo's 10,000 calls a day and WeatherKit's 500,000 a month.
-    public static let freshFor: TimeInterval = 15 * 60
+    public nonisolated static let freshFor: TimeInterval = 15 * 60
     /// How many places are fetched at once.
     static let together = 3
     static let useLocationKey = "weather.useLocation"
@@ -33,6 +33,7 @@ public final class WeatherModel {
     public private(set) var phase = Phase.loading
     public private(set) var places: [WeatherPlace] = []
     public private(set) var forecasts: [String: CachedForecast] = [:]
+    public private(set) var calendarForecastRevision = UUID()
     /// Where the person is, rounded, in memory only.
     public private(set) var here: Coordinate?
     public private(set) var locationAccess: LocationAccess
@@ -90,6 +91,12 @@ public final class WeatherModel {
     /// Whether to show where the person is: they allowed it and didn't turn it off here.
     public var usesLocation: Bool {
         locationAccess == .allowed && (defaults.object(forKey: Self.useLocationKey) as? Bool ?? true)
+    }
+
+    /// What Weather already knows, without requesting a location for Calendar.
+    public var calendarLocation: (allowed: Bool, coordinate: Coordinate?) {
+        let allowed = location?.access == .allowed && usesLocation
+        return (allowed, allowed ? here : nil)
     }
 
     /// Where the person is first, if they allow it, then the saved places in their order.
@@ -178,6 +185,7 @@ public final class WeatherModel {
         forecasts = found
         locationAccess = location?.access ?? .denied
         phase = .ready
+        calendarForecastRevision = UUID()
     }
 
     /// Reads the places again, after a sync may have brought another device's.
@@ -190,6 +198,7 @@ public final class WeatherModel {
         for place in places where forecasts[place.id.uuidString] == nil {
             if let cached = await cache?.read(place.id.uuidString) { forecasts[place.id.uuidString] = cached }
         }
+        calendarForecastRevision = UUID()
     }
 
     /// Lets go of the sealed stores, for a key change. Nothing is deleted.
@@ -214,6 +223,7 @@ public final class WeatherModel {
     /// forecasts aren't fetched again unless the person pulled down.
     func fetch() async -> RefreshOutcome {
         guard phase == .ready, cache != nil else { return .done }
+        defer { calendarForecastRevision = UUID() }
         let force = forceNext
         forceNext = false
         locationAccess = location?.access ?? .denied
@@ -224,6 +234,7 @@ public final class WeatherModel {
             // Where the person is moved: that one has to be fetched again.
             moved = here != found
             here = found
+            if moved { calendarForecastRevision = UUID() }
             let name: String
             if let namedHere, namedHere.coordinate == found {
                 name = namedHere.name
@@ -268,7 +279,7 @@ public final class WeatherModel {
         for target in targets {
             switch results[target.key] {
             case .success(let forecast):
-                let cached = CachedForecast(name: target.name, forecast: forecast)
+                let cached = CachedForecast(name: target.name, forecast: forecast, coordinate: target.coordinate.rough)
                 forecasts[target.key] = cached
                 try? await cache?.write(cached, for: target.key)
                 fresh += forecast.activeAlerts(at: date).map { (target.name, target.key, $0) }
@@ -334,6 +345,7 @@ public final class WeatherModel {
         forecasts[ForecastCache.here] = nil
         locationAccess = location?.access ?? .denied
         if selected == ForecastCache.here { selected = nil }
+        calendarForecastRevision = UUID()
         Task { await cache?.keepOnly(Set(places.map(\.id.uuidString))) }
     }
 
@@ -376,6 +388,7 @@ public final class WeatherModel {
         do {
             placesRecord = try await book.add(placesRecord)
             places = placesRecord.places
+            calendarForecastRevision = UUID()
             return true
         } catch {
             places = placesRecord.places

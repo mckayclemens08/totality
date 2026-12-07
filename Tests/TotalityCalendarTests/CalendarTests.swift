@@ -67,6 +67,25 @@ struct FakeProvider: ContentProvider {
     func current(_ ref: ContentRef) async throws -> ContentRef? { items.first { $0.id == ref.id } }
 }
 
+private actor SlowForecast: ForecastProvider {
+    nonisolated let module = ModuleID.weather
+    nonisolated let kinds: Set<ContentKind> = []
+    private var waiting: CheckedContinuation<Void, Never>?
+    var isWaiting: Bool { waiting != nil }
+
+    func finish() {
+        waiting?.resume()
+        waiting = nil
+    }
+
+    func forecast(on date: Date, in display: Calendar) async -> DayForecast? {
+        let day = display.component(.day, from: date)
+        if day == 15 { await withCheckedContinuation { waiting = $0 } }
+        return DayForecast(day: date, place: "Provo", high: day, low: 5, unit: "°C",
+                           conditions: "Clear", systemImage: "sun.max", chance: nil)
+    }
+}
+
 enum Dates {
     static func calendar(_ zone: String = "America/Denver") -> Calendar {
         var calendar = Calendar(identifier: .gregorian)
@@ -633,6 +652,22 @@ enum Dates {
     private let devices = FakeDevices()
     private let reminders = FakeReminders()
     private let blobs = MemoryBlobs()
+
+    @Test func aLateForecastCannotReplaceTheNewSelectedDaysForecast() async throws {
+        let weather = SlowForecast()
+        let registry = try ModuleRegistry(handlers: [weather])
+        let model = try model(mode: .week, registry: registry, display: Dates.calendar("Asia/Tokyo"))
+        model.select(CalendarDay(year: 2026, month: 10, day: 15))
+        let old = Task { await model.reloadDayForecast() }
+        while !(await weather.isWaiting) { await Task.yield() }
+        model.select(CalendarDay(year: 2026, month: 10, day: 16))
+        #expect(model.dayForecast == nil)
+        await model.reloadDayForecast()
+        #expect(model.dayForecast?.high == 16)
+        await weather.finish()
+        await old.value
+        #expect(model.dayForecast?.high == 16)
+    }
 
     private func model(
         mode: CalendarModel.Mode = .schedule, registry: ModuleRegistry? = nil, weekSpan: Int = 3,

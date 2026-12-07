@@ -266,8 +266,8 @@ struct ComposeView: View {
     /// Fills the composer with a post another module started, like a hike (issue 240). The person still
     /// picks who sees it and presses Post; nothing is posted from the draft alone.
     private func takeDraft() async {
-        guard let draft = model.draft else { return }
-        model.draft = nil
+        guard let draft = model.takeComposerDraft() else { return }
+        model.notice = model.composerDraftNotice
         title = draft.title
         text = draft.body
         guard let image = draft.image else { return }
