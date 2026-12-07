@@ -26,11 +26,14 @@ public struct ChatSummary: Identifiable, Sendable, Equatable {
     public let lastSender: String?
     /// A broadcast channel: only its owner and admins post.
     public let isChannel: Bool
+    /// Latest open-once status in the chat, so the Chats list can show its mark and label.
+    public let lastOnce: LastOncePreview?
 
     public init(
         id: String, title: String, isRequest: Bool = false, from: String? = nil,
         lastMessage: String? = nil, lastActivity: Date? = nil, unread: Int = 0, isGroup: Bool = false,
-        photo: String? = nil, otherPerson: String? = nil, lastSender: String? = nil, isChannel: Bool = false
+        photo: String? = nil, otherPerson: String? = nil, lastSender: String? = nil, isChannel: Bool = false,
+        lastOnce: LastOncePreview? = nil
     ) {
         self.isChannel = isChannel
         self.id = id
@@ -44,6 +47,7 @@ public struct ChatSummary: Identifiable, Sendable, Equatable {
         self.lastMessage = lastMessage
         self.lastActivity = lastActivity
         self.unread = unread
+        self.lastOnce = lastOnce
     }
 
     /// The same chat under another name, such as the person's name in place of the server's "2 people".
@@ -51,7 +55,7 @@ public struct ChatSummary: Identifiable, Sendable, Equatable {
         ChatSummary(
             id: id, title: title, isRequest: isRequest, from: from, lastMessage: lastMessage,
             lastActivity: lastActivity, unread: unread, isGroup: isGroup, photo: photo,
-            otherPerson: otherPerson, lastSender: lastSender, isChannel: isChannel
+            otherPerson: otherPerson, lastSender: lastSender, isChannel: isChannel, lastOnce: lastOnce
         )
     }
 
@@ -66,6 +70,30 @@ public struct ChatSummary: Identifiable, Sendable, Equatable {
     }
 }
 
+/// Summary status for an open-once photo or video shown on a Chats list row.
+public struct LastOncePreview: Sendable, Equatable {
+    public enum Kind: Sendable, Equatable {
+        case incomingNewPhoto
+        case incomingNewVideo
+        case incomingOpenedPhoto
+        case incomingOpenedVideo
+        case outgoingDelivered
+        case outgoingOpened
+    }
+
+    public let kind: Kind
+    public let label: String
+
+    public init(kind: Kind, label: String) {
+        self.kind = kind
+        self.label = label
+    }
+
+    public var isNew: Bool {
+        kind == .incomingNewPhoto || kind == .incomingNewVideo
+    }
+}
+
 /// One message in a conversation.
 public struct ChatMessage: Identifiable, Sendable, Equatable {
     public enum State: Sendable, Equatable {
@@ -73,6 +101,11 @@ public struct ChatMessage: Identifiable, Sendable, Equatable {
         /// It didn't go. `canRetry` is false when the server refused it outright.
         case failed(canRetry: Bool)
         case sent
+    }
+
+    public enum OnceNoticeKind: Sendable, Equatable {
+        case screenshot
+        case saved(media: ViewOnce.MediaKind, targetSender: String)
     }
 
     public enum Kind: Sendable, Equatable {
@@ -83,6 +116,8 @@ public struct ChatMessage: Identifiable, Sendable, Equatable {
         case video(seconds: Double?)
         /// Removed by its sender. Only the fact that something was there remains.
         case deleted
+        /// Quiet status line in the chat for open-once screenshots or saving in chat.
+        case onceNotice(OnceNoticeKind)
     }
 
     public let id: String
@@ -101,17 +136,35 @@ public struct ChatMessage: Identifiable, Sendable, Equatable {
     public let replyTo: ReplyPreview?
     /// The server has it, so it can be replied to.
     public let canReply: Bool
-    /// A photo sent to be opened once.
+    /// A photo or video sent to be opened once.
     public let viewOnce: Bool
-    /// For a view-once photo: someone other than the sender has opened it (or, on the receiving
+    /// How long it stays on screen once opened, in seconds.
+    public let onceSeconds: Int
+    /// Optional caption sealed inside the encrypted media event.
+    public let caption: String?
+    /// For a view-once item: someone other than the sender has opened it (or, on the receiving
     /// side, you have). Nothing else sets this.
     public var opened: Bool
+    /// First open timestamp per user Matrix ID.
+    public var openedBy: [String: Date]
+    /// One-time replay timestamp per user Matrix ID.
+    public var replayedBy: [String: Date]
+    /// Matrix ID of the person who saved this open-once item in the chat, if saved.
+    public var savedBy: String?
+    /// For an open-once item: its sender's app has removed it from the server (used up, removed from the
+    /// chat, or expired), so only what happened to it is left.
+    public var onceGone: Bool
+    /// Whether an open-once item was saved and then removed from the chat.
+    public var onceRemovedFromChat: Bool
 
     public init(
         id: String, sender: String, body: String, isOwn: Bool, time: Date,
         state: State = .sent, decrypted: Bool = true, seen: Bool = false,
         kind: Kind = .text, reactions: [ChatReaction] = [], replyTo: ReplyPreview? = nil, canReply: Bool = true,
-        viewOnce: Bool = false, opened: Bool = false
+        viewOnce: Bool = false, opened: Bool = false,
+        onceSeconds: Int = ViewOnce.defaultDurationSeconds, caption: String? = nil,
+        openedBy: [String: Date] = [:], replayedBy: [String: Date] = [:], savedBy: String? = nil,
+        onceGone: Bool = false, onceRemovedFromChat: Bool = false
     ) {
         self.id = id
         self.sender = sender
@@ -126,15 +179,28 @@ public struct ChatMessage: Identifiable, Sendable, Equatable {
         self.replyTo = replyTo
         self.canReply = canReply
         self.viewOnce = viewOnce
-        self.opened = opened
+        self.onceSeconds = onceSeconds
+        self.caption = caption
+        self.opened = opened || !openedBy.isEmpty
+        self.openedBy = openedBy
+        self.replayedBy = replayedBy
+        self.savedBy = savedBy
+        self.onceGone = onceGone
+        self.onceRemovedFromChat = onceRemovedFromChat
     }
 
     /// Only your own messages, and only once they exist on the server or failed to get there.
-    public var canDelete: Bool { isOwn && kind != .deleted }
+    public var canDelete: Bool {
+        if case .onceNotice = kind { return false }
+        if onceGone { return false }
+        return isOwn && kind != .deleted
+    }
     /// Text you can copy. Photos and deleted messages have none.
     public var copyableText: String? { kind == .text && decrypted && SharedContentLink.parse(body) == nil ? body : nil }
     public var isPhoto: Bool { if case .photo = kind { true } else { false } }
     public var isVideo: Bool { if case .video = kind { true } else { false } }
+    public var isOnceNotice: Bool { if case .onceNotice = kind { true } else { false } }
+    public var isSavedOnce: Bool { viewOnce && !onceGone && savedBy != nil }
 }
 
 /// One reaction on a message: which emoji, how many people, and whether you're one of them.
@@ -360,6 +426,8 @@ public protocol ChatChannel: AnyObject, Sendable {
     func setAdmin(_ person: String, to isAdmin: Bool) async throws
     /// Tells Totality's server's admins about this chat. Nothing from the chat goes with it.
     func report(_ reason: String) async throws
+    /// Sends an end-to-end encrypted open-once status event (opened, replayed, screenshot, saved, unsaved).
+    func sendOnceEvent(_ event: OnceEvent) async throws
 }
 
 public extension ChatChannel {
@@ -374,6 +442,7 @@ public extension ChatChannel {
     func report(_ reason: String) async throws {
         throw MessagesError.failed("Reports aren't available here.")
     }
+    func sendOnceEvent(_ event: OnceEvent) async throws {}
     var channelAccess: ChannelAccess? { nil }
     var channelOwner: String? { nil }
     var channelMembers: Int { 0 }
@@ -469,16 +538,164 @@ extension MessagesPreferences {
     }
 }
 
-/// View-once photos. The marker is the file's name, which travels inside the encrypted message, and
-/// "opened" is a reaction with a key no emoji picker offers, so the server sees neither.
+/// How open-once photos and videos are marked inside the encrypted message content.
+/// Everything about them — type, timer, caption, and status events — stays inside the encrypted room.
 public enum ViewOnce {
+    public enum MediaKind: String, Codable, Sendable, Equatable {
+        case photo
+        case video
+    }
+
     public static let filename = "totality-once.jpg"
     public static let openedKey = "app.totality.opened"
+    public static let defaultDurationSeconds = 10
+    public static let durationChoices = [3, 5, 10, 15, 30]
+    /// Unopened open-once photos and videos expire after 30 days.
+    public static let expiryInterval: TimeInterval = 30 * 86_400
 
-    public static func isViewOnce(filename: String) -> Bool { filename == Self.filename }
+    public static func filename(for media: MediaKind, seconds: Int = defaultDurationSeconds) -> String {
+        let clamped = min(max(seconds, 1), 60)
+        let ext = media == .video ? "mp4" : "jpg"
+        return "totality-once-\(clamped)s.\(ext)"
+    }
 
-    /// The words under the choice to send one, and in its viewer. Literally what happens.
-    public static let explanation = "Opens once on their phone, then the sender's app deletes it for everyone. A copy may stay in the phone's media cache until the system clears it. In a group, the first person to open it removes it for the others. It is removed from the server the next time your app opens this chat. Nothing stops a screenshot or another camera."
+    public static func parse(filename: String) -> (mediaKind: MediaKind, seconds: Int)? {
+        if filename == Self.filename { return (.photo, defaultDurationSeconds) }
+        if filename == "totality-once.mp4" { return (.video, defaultDurationSeconds) }
+        guard filename.hasPrefix("totality-once-") else { return nil }
+        let mediaKind: MediaKind
+        let suffix: String
+        if filename.hasSuffix("s.jpg") {
+            mediaKind = .photo
+            suffix = "s.jpg"
+        } else if filename.hasSuffix("s.mp4") {
+            mediaKind = .video
+            suffix = "s.mp4"
+        } else {
+            return nil
+        }
+        let middle = filename.dropFirst("totality-once-".count).dropLast(suffix.count)
+        guard let seconds = Int(middle), (1...60).contains(seconds) else { return nil }
+        return (mediaKind, seconds)
+    }
+
+    public static func isViewOnce(filename: String) -> Bool { parse(filename: filename) != nil }
+
+    /// What happens to open-once media, shown before sending.
+    public static let explanation = "Opens once, with one replay. In a one-to-one chat, the sender’s app removes the message from the server after the replay, the next time they open the chat. Unsaved ones go after 30 days even if unopened. In groups, the app waits 30 days so everyone gets a turn. You can save it in chat while it’s open, and the sender is told. Nothing can stop a screenshot or another camera. The sender is told if Totality notices a screenshot."
+}
+
+/// Encrypted timeline payload recording what happened to an open-once photo or video.
+public struct OnceEvent: Codable, Sendable, Equatable {
+    public static let messageType = "app.totality.once.status"
+
+    public enum Kind: String, Codable, Sendable, Equatable {
+        case opened
+        case replayed
+        case screenshot
+        case saved
+        case unsaved
+    }
+
+    public let targetID: String
+    public let kind: Kind
+    public let media: ViewOnce.MediaKind?
+    public let mediaSender: String?
+
+    public init(targetID: String, kind: Kind, media: ViewOnce.MediaKind? = nil, mediaSender: String? = nil) {
+        self.targetID = targetID
+        self.kind = kind
+        self.media = media
+        self.mediaSender = mediaSender
+    }
+}
+
+/// Lifecycle state evaluated for open-once bubbles.
+public enum OnceRule {
+    public enum ReceiverStatus: Sendable, Equatable {
+        case unopened
+        case canReplay
+        case replayed
+        /// Opened, then removed by the sender's app before a replay was used.
+        case gone
+        case expired
+    }
+
+    public enum SenderStatus: Sendable, Equatable {
+        case sending
+        case failed(canRetry: Bool)
+        case delivered(Date)
+        case opened(Date)
+        case replayed(Date)
+        case expired
+    }
+
+    public static func isExpired(_ message: ChatMessage, now: Date = .now) -> Bool {
+        guard message.viewOnce, message.state == .sent, message.savedBy == nil,
+              message.openedBy.isEmpty, !message.opened else { return false }
+        return now.timeIntervalSince(message.time) >= ViewOnce.expiryInterval
+    }
+
+    public static func receiverStatus(
+        for message: ChatMessage,
+        ownUserID: String?,
+        localOpenCount: Int = 0,
+        now: Date = .now
+    ) -> ReceiverStatus {
+        if isExpired(message, now: now) { return .expired }
+        let openedRemote = ownUserID.map { message.openedBy[$0] != nil } ?? message.opened
+        let replayedRemote = ownUserID.map { message.replayedBy[$0] != nil } ?? false
+        if message.onceGone {
+            if replayedRemote { return .replayed }
+            return openedRemote || localOpenCount > 0 ? .gone : .expired
+        }
+        let opens = max(localOpenCount, replayedRemote ? 2 : (openedRemote ? 1 : 0))
+        switch opens {
+        case 0: return .unopened
+        case 1: return .canReplay
+        default: return .replayed
+        }
+    }
+
+    public static func senderStatus(
+        for message: ChatMessage,
+        ownUserID: String?,
+        now: Date = .now
+    ) -> SenderStatus {
+        switch message.state {
+        case .sending: return .sending
+        case .failed(let canRetry): return .failed(canRetry: canRetry)
+        case .sent: break
+        }
+        if isExpired(message, now: now) { return .expired }
+        let replayedDates = message.replayedBy.compactMap { $0.key == ownUserID ? nil : $0.value }
+        if let latest = replayedDates.max() { return .replayed(latest) }
+        let openedDates = message.openedBy.compactMap { $0.key == ownUserID ? nil : $0.value }
+        if let latest = openedDates.max() { return .opened(latest) }
+        if message.opened { return .opened(message.time) }
+        return .delivered(message.time)
+    }
+
+    public static func canOpen(
+        _ message: ChatMessage,
+        ownUserID: String?,
+        localOpenCount: Int = 0,
+        now: Date = .now
+    ) -> Bool {
+        guard message.viewOnce, !message.isOwn, message.decrypted,
+              message.state == .sent, message.kind != .deleted, !message.isOnceNotice else { return false }
+        let status = receiverStatus(for: message, ownUserID: ownUserID, localOpenCount: localOpenCount, now: now)
+        return status == .unopened || status == .canReplay
+    }
+
+    public static func nextOpenKind(
+        for message: ChatMessage,
+        ownUserID: String?,
+        localOpenCount: Int = 0
+    ) -> OnceEvent.Kind {
+        let status = receiverStatus(for: message, ownUserID: ownUserID, localOpenCount: localOpenCount)
+        return status == .unopened ? .opened : .replayed
+    }
 }
 
 /// Disappearing messages, per chat and off by default (owner, 2026-11-05).
@@ -603,7 +820,7 @@ public enum DisappearingRule {
     ) -> [ChatMessage] {
         let setting = state.setting
         return messages.filter { message in
-            guard message.kind != .deleted, state.covers(message) else { return true }
+            guard message.kind != .deleted, !message.viewOnce, !message.isOnceNotice, state.covers(message) else { return true }
             if let lifetime = setting.lifetime { return message.time.addingTimeInterval(lifetime) > now }
             if setting == .afterViewing, !message.isOwn, let viewedUpTo { return message.time > viewedUpTo }
             return true
@@ -613,7 +830,7 @@ public enum DisappearingRule {
     /// The words under a message that will disappear, or nil when it won't. Only what's true: a timed
     /// message says how long is left here; "after viewing" says what it waits for.
     public static func marker(for message: ChatMessage, state: DisappearingState, now: Date) -> String? {
-        guard message.kind != .deleted, !message.viewOnce, state.covers(message) else { return nil }
+        guard message.kind != .deleted, !message.viewOnce, !message.isOnceNotice, state.covers(message) else { return nil }
         if let lifetime = state.setting.lifetime {
             let left = message.time.addingTimeInterval(lifetime).timeIntervalSince(now)
             guard left > 0 else { return "Disappearing now" }
@@ -635,13 +852,22 @@ public enum DisappearingRule {
         return days == 1 ? "1 day" : "\(days) days"
     }
 
-    /// Your own messages that are due to go: past their time, or seen by someone when it's after viewing.
-    public static func due(_ messages: [ChatMessage], state: DisappearingState, now: Date) -> [ChatMessage] {
+    /// Your own messages due for redaction under the disappearing or open-once rules.
+    public static func due(
+        _ messages: [ChatMessage], state: DisappearingState, now: Date,
+        isGroup: Bool = false, ownUserID: String? = nil
+    ) -> [ChatMessage] {
         let setting = state.setting
         return messages.filter { message in
-            // A view-once photo goes as soon as someone opens it, whatever the chat's own setting.
-            if message.isOwn, message.state == .sent, message.kind != .deleted, message.viewOnce, message.opened { return true }
-            guard message.isOwn, message.state == .sent, message.kind != .deleted, state.covers(message) else { return false }
+            guard message.isOwn, message.state == .sent, message.kind != .deleted, !message.isOnceNotice else { return false }
+            if message.viewOnce {
+                guard message.savedBy == nil, !message.onceGone else { return false }
+                if now.timeIntervalSince(message.time) >= ViewOnce.expiryInterval { return true }
+                guard !isGroup else { return false }
+                let senderID = ownUserID ?? message.sender
+                return message.onceRemovedFromChat || message.replayedBy.keys.contains { $0 != senderID }
+            }
+            guard state.covers(message) else { return false }
             if let lifetime = setting.lifetime { return message.time.addingTimeInterval(lifetime) <= now }
             return setting == .afterViewing && message.seen
         }

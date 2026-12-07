@@ -187,10 +187,11 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
             summaryRound += 1
             return (rooms, summaryRound)
         }
+        let me = userID
         Task {
             var summaries: [ChatSummary] = []
             for room in snapshot {
-                if let summary = await Self.summary(of: room) { summaries.append(summary) }
+                if let summary = await Self.summary(of: room, ownUserID: me) { summaries.append(summary) }
             }
             // Only the newest round is shown, so a slow older one can't put back a stale list.
             guard lock.withLock({ round == summaryRound }) else { return }
@@ -198,7 +199,7 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
         }
     }
 
-    private static func summary(of room: Room) async -> ChatSummary? {
+    private static func summary(of room: Room, ownUserID: String) async -> ChatSummary? {
         guard let info = try? await room.roomInfo(), !info.isSpace else { return nil }
         // A shared task list's room belongs to Tasks, never to the chat list or requests.
         if SharedRoomMarker.isSharedRoom(name: info.rawName, topic: info.topic) { return nil }
@@ -216,34 +217,90 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
         case .joined:
             // Messages only shows end-to-end encrypted chats, so its label stays true.
             guard await room.isEncrypted() else { return nil }
-            let (text, time, sender) = preview(await room.latestEvent())
+            let previewResult = Self.previewSummary(await room.latestEvent(), ownUserID: ownUserID)
             let title = info.displayName ?? info.heroes.first.map { MessagesUsername.display($0.userId) } ?? "Chat"
             let unread = Int(info.numUnreadMessages) + (info.isMarkedUnread ? 1 : 0)
             // A group's photo is shown once you've joined, never on a request: fetching it would tell
             // the server, and so whoever invited you, that the request was looked at.
             return ChatSummary(
-                id: info.id, title: title, lastMessage: text, lastActivity: time, unread: unread,
-                isGroup: !info.isDirect, photo: info.isDirect ? nil : info.avatarUrl,
-                otherPerson: info.isDirect ? info.heroes.first?.userId : nil, lastSender: sender,
-                isChannel: channelAccess(of: room, info: info) != nil
+                id: info.id, title: title, lastMessage: previewResult.text, lastActivity: previewResult.time,
+                unread: unread, isGroup: !info.isDirect, photo: info.isDirect ? nil : info.avatarUrl,
+                otherPerson: info.isDirect ? info.heroes.first?.userId : nil, lastSender: previewResult.sender,
+                isChannel: channelAccess(of: room, info: info) != nil,
+                lastOnce: previewResult.lastOnce
             )
         default:
             return nil
         }
     }
 
-    /// The last message's words, when, and who sent it if it wasn't you.
-    private static func preview(_ latest: LatestEventValue) -> (String?, Date?, String?) {
+    private struct PreviewSummary {
+        let text: String?
+        let time: Date?
+        let sender: String?
+        let lastOnce: LastOncePreview?
+    }
+
+    /// The last message's words (or open-once mark/status), when, and who sent it if it wasn't you.
+    private static func previewSummary(_ latest: LatestEventValue, ownUserID: String) -> PreviewSummary {
         switch latest {
-        case .none, .remoteInvite: (nil, nil, nil)
+        case .none, .remoteInvite:
+            return PreviewSummary(text: nil, time: nil, sender: nil, lastOnce: nil)
         case .remote(let timestamp, let sender, let isOwn, _, let content):
-            if let text = preview(content, isOwn: isOwn) {
-                (isOwn ? "You: \(text)" : text, date(timestamp), isOwn ? nil : sender)
-            } else {
-                (nil, date(timestamp), nil)
+            let when = date(timestamp)
+            if let once = oncePreview(content, sender: sender, isOwn: isOwn, ownUserID: ownUserID) {
+                return PreviewSummary(text: once.fallbackText, time: when, sender: isOwn ? nil : sender, lastOnce: once.preview)
             }
+            if let text = preview(content, isOwn: isOwn) {
+                return PreviewSummary(text: isOwn ? "You: \(text)" : text, time: when, sender: isOwn ? nil : sender, lastOnce: nil)
+            }
+            return PreviewSummary(text: nil, time: when, sender: nil, lastOnce: nil)
         case .local(let timestamp, _, _, let content, _):
-            (preview(content).map { "You: \($0)" }, date(timestamp), nil)
+            let when = date(timestamp)
+            if let once = oncePreview(content, sender: ownUserID, isOwn: true, ownUserID: ownUserID) {
+                return PreviewSummary(text: once.fallbackText, time: when, sender: nil, lastOnce: once.preview)
+            }
+            return PreviewSummary(text: preview(content).map { "You: \($0)" }, time: when, sender: nil, lastOnce: nil)
+        }
+    }
+
+    private static func oncePreview(
+        _ content: TimelineItemContent,
+        sender: String,
+        isOwn: Bool,
+        ownUserID: String
+    ) -> (preview: LastOncePreview?, fallbackText: String?)? {
+        guard case .msgLike(let like) = content, case .message(let message) = like.kind else { return nil }
+        switch message.msgType {
+        case .image(let image) where ViewOnce.isViewOnce(filename: image.filename):
+            let kind: LastOncePreview.Kind = isOwn ? .outgoingDelivered : .incomingNewPhoto
+            let label = isOwn ? "Delivered" : "New photo"
+            return (LastOncePreview(kind: kind, label: label), label)
+        case .video(let video) where ViewOnce.isViewOnce(filename: video.filename):
+            let kind: LastOncePreview.Kind = isOwn ? .outgoingDelivered : .incomingNewVideo
+            let label = isOwn ? "Delivered" : "New video"
+            return (LastOncePreview(kind: kind, label: label), label)
+        case .other(let msgtype, let body) where msgtype == OnceEvent.messageType:
+            guard let event = try? JSONDecoder().decode(OnceEvent.self, from: Data(body.utf8)) else {
+                return (nil, nil)
+            }
+            switch event.kind {
+            case .opened, .replayed, .unsaved:
+                if event.mediaSender == ownUserID {
+                    return (LastOncePreview(kind: .outgoingOpened, label: "Opened"), "Opened")
+                }
+                let kind: LastOncePreview.Kind = event.media == .video ? .incomingOpenedVideo : .incomingOpenedPhoto
+                return (LastOncePreview(kind: kind, label: "Opened"), "Opened")
+            case .screenshot:
+                let line = isOwn ? "You took a screenshot" : "\(MessagesUsername.display(sender)) took a screenshot"
+                return (nil, line)
+            case .saved:
+                let what = event.media == .video ? "video" : "photo"
+                let line = isOwn ? "Saved a \(what)" : "\(MessagesUsername.display(sender)) saved a \(what)"
+                return (nil, line)
+            }
+        default:
+            return nil
         }
     }
 
@@ -725,43 +782,161 @@ final class MatrixChat: ChatChannel, @unchecked Sendable {
     private func apply(_ diffs: [TimelineDiff]) -> [ChatMessage] {
         lock.withLock {
             for diff in diffs { Self.change(diff).apply(to: &items) }
+
+            var openedByTarget: [String: [String: Date]] = [:]
+            var replayedByTarget: [String: [String: Date]] = [:]
+            var savedByTarget: [String: String] = [:]
+            var mediaByTarget: [String: ViewOnce.MediaKind] = [:]
+            var unsavedTargets: Set<String> = []
+
+            for item in items {
+                guard let event = item.asEvent(),
+                      case .msgLike(let like) = event.content,
+                      case .message(let content) = like.kind,
+                      case .other(let msgtype, let body) = content.msgType,
+                      msgtype == OnceEvent.messageType,
+                      let once = try? JSONDecoder().decode(OnceEvent.self, from: Data(body.utf8))
+                else { continue }
+                if let media = once.media {
+                    mediaByTarget[once.targetID] = media
+                } else if mediaByTarget[once.targetID] == nil {
+                    mediaByTarget[once.targetID] = .photo
+                }
+                let when = MatrixMessagesService.date(event.timestamp)
+                switch once.kind {
+                case .opened:
+                    var byUser = openedByTarget[once.targetID, default: [:]]
+                    if byUser[event.sender] == nil { byUser[event.sender] = when }
+                    openedByTarget[once.targetID] = byUser
+                case .replayed:
+                    var openMap = openedByTarget[once.targetID, default: [:]]
+                    if openMap[event.sender] == nil { openMap[event.sender] = when }
+                    openedByTarget[once.targetID] = openMap
+                    var replayMap = replayedByTarget[once.targetID, default: [:]]
+                    if replayMap[event.sender] == nil { replayMap[event.sender] = when }
+                    replayedByTarget[once.targetID] = replayMap
+                case .saved:
+                    savedByTarget[once.targetID] = event.sender
+                case .unsaved:
+                    savedByTarget.removeValue(forKey: once.targetID)
+                    unsavedTargets.insert(once.targetID)
+                case .screenshot:
+                    break
+                }
+            }
+
             var result: [ChatMessage] = []
             var readUpTo: Int?
             for item in items {
-                guard let event = item.asEvent(), let message = message(item, event) else { continue }
+                guard let event = item.asEvent() else { continue }
+                let itemUniqueID = item.uniqueId().id
+                let serverEventID: String? = if case .eventId(let eid) = event.eventOrTransactionId { eid } else { nil }
+                let lookupKeys = serverEventID.map { [$0, itemUniqueID] } ?? [itemUniqueID]
+                let extraOpened = lookupKeys.reduce(into: [String: Date]()) { acc, key in
+                    if let map = openedByTarget[key] {
+                        for (u, d) in map where acc[u] == nil { acc[u] = d }
+                    }
+                }
+                let extraReplayed = lookupKeys.reduce(into: [String: Date]()) { acc, key in
+                    if let map = replayedByTarget[key] {
+                        for (u, d) in map where acc[u] == nil { acc[u] = d }
+                    }
+                }
+                let savedBy = lookupKeys.lazy.compactMap { savedByTarget[$0] }.first
+                let onceMedia = lookupKeys.lazy.compactMap { mediaByTarget[$0] }.first
+                let onceRemovedFromChat = savedBy == nil && lookupKeys.contains { unsavedTargets.contains($0) }
+                guard let message = message(
+                    item,
+                    event,
+                    openedEvents: extraOpened,
+                    replayedEvents: extraReplayed,
+                    savedBy: savedBy,
+                    onceMedia: onceMedia,
+                    onceRemovedFromChat: onceRemovedFromChat
+                ) else { continue }
                 result.append(message)
                 sendIDs[message.id] = event.eventOrTransactionId
-                if event.readReceipts.keys.contains(where: { $0 != ownUserID }) { readUpTo = result.count - 1 }
+                if !message.isOnceNotice, event.readReceipts.keys.contains(where: { $0 != ownUserID }) {
+                    readUpTo = result.count - 1
+                }
             }
             return ChatMessage.markingSeen(result, readUpTo: readUpTo)
         }
     }
 
-    private func message(_ item: TimelineItem, _ event: EventTimelineItem) -> ChatMessage? {
+    private func message(
+        _ item: TimelineItem,
+        _ event: EventTimelineItem,
+        openedEvents: [String: Date] = [:],
+        replayedEvents: [String: Date] = [:],
+        savedBy: String? = nil,
+        onceMedia: ViewOnce.MediaKind? = nil,
+        onceRemovedFromChat: Bool = false
+    ) -> ChatMessage? {
         guard case .msgLike(let like) = event.content else { return nil }
         let id = item.uniqueId().id
         var decrypted = true
         var kind = ChatMessage.Kind.text
         var viewOnce = false
+        var onceGone = false
+        var onceSeconds = ViewOnce.defaultDurationSeconds
+        var caption: String? = nil
         let body: String
         switch like.kind {
         case .unableToDecrypt:
             decrypted = false
             body = LockedMessage.placeholder(isOwn: event.isOwn)
         case .redacted:
-            kind = .deleted
-            body = "Message deleted"
+            photoSources.removeValue(forKey: id)
+            videoSources.removeValue(forKey: id)
+            if let onceMedia {
+                viewOnce = true
+                onceGone = true
+                kind = onceMedia == .video ? .video(seconds: nil) : .photo(width: nil, height: nil)
+                body = onceMedia == .video ? "Video" : "Photo"
+            } else {
+                kind = .deleted
+                body = "Message deleted"
+            }
         case .message(let content):
             if case .image(let image) = content.msgType {
                 kind = .photo(width: image.info?.width.map { Int(clamping: $0) }, height: image.info?.height.map { Int(clamping: $0) })
                 body = "Photo"
-                viewOnce = ViewOnce.isViewOnce(filename: image.filename)
-                photoSources[id] = (image.source, viewOnce ? nil : image.info?.thumbnailSource)
+                if let parsed = ViewOnce.parse(filename: image.filename) {
+                    viewOnce = true
+                    onceSeconds = parsed.seconds
+                    caption = image.caption
+                    photoSources[id] = (image.source, nil)
+                } else {
+                    photoSources[id] = (image.source, image.info?.thumbnailSource)
+                }
             } else if case .video(let video) = content.msgType {
                 kind = .video(seconds: video.info?.duration)
                 body = "Video"
-                videoSources[id] = video.source
-                photoSources[id] = video.info?.thumbnailSource.map { ($0, nil) }
+                if let parsed = ViewOnce.parse(filename: video.filename) {
+                    viewOnce = true
+                    onceSeconds = parsed.seconds
+                    caption = video.caption
+                    videoSources[id] = video.source
+                    photoSources[id] = nil
+                } else {
+                    videoSources[id] = video.source
+                    photoSources[id] = video.info?.thumbnailSource.map { ($0, nil) }
+                }
+            } else if case .other(let msgtype, let rawBody) = content.msgType, msgtype == OnceEvent.messageType {
+                guard let once = try? JSONDecoder().decode(OnceEvent.self, from: Data(rawBody.utf8)) else {
+                    return nil
+                }
+                switch once.kind {
+                case .screenshot:
+                    kind = .onceNotice(.screenshot)
+                    body = "Screenshot"
+                case .saved:
+                    kind = .onceNotice(.saved(media: once.media ?? .photo, targetSender: once.mediaSender ?? ""))
+                    body = "Saved"
+                case .opened, .replayed, .unsaved:
+                    return nil
+                }
             } else {
                 guard let text = MatrixMessagesService.preview(event.content) else { return nil }
                 body = text
@@ -775,18 +950,30 @@ final class MatrixChat: ChatChannel, @unchecked Sendable {
         case .notSentYet: .sending
         case .sendingFailed(_, let recoverable): .failed(canRetry: recoverable)
         }
-        // The "opened" mark on a view-once photo isn't shown as a reaction: it's what makes it open once.
-        let openers = event.reactions.first { $0.key == ViewOnce.openedKey }?.senders.map(\.senderId) ?? []
-        let opened = viewOnce && (event.isOwn ? openers.contains { $0 != ownUserID } : openers.contains(ownUserID))
-        let reactions = kind == .deleted ? [] : event.reactions.filter { $0.key != ViewOnce.openedKey }.map {
+        var openedBy = openedEvents
+        if let legacy = event.reactions.first(where: { $0.key == ViewOnce.openedKey }) {
+            for senderData in legacy.senders where openedBy[senderData.senderId] == nil {
+                openedBy[senderData.senderId] = MatrixMessagesService.date(senderData.timestamp)
+            }
+        }
+        let opened = viewOnce && (event.isOwn ? openedBy.keys.contains { $0 != ownUserID } : openedBy[ownUserID] != nil)
+        let reactions = kind == .deleted || isNotice(kind) ? [] : event.reactions.filter { $0.key != ViewOnce.openedKey }.map {
             ChatReaction(key: $0.key, count: $0.senders.count, mine: $0.senders.contains { $0.senderId == ownUserID })
         }
         return ChatMessage(
             id: id, sender: event.sender, body: body, isOwn: event.isOwn,
             time: MatrixMessagesService.date(event.timestamp), state: state, decrypted: decrypted,
-            kind: kind, reactions: reactions, replyTo: like.inReplyTo.flatMap(Self.reply), canReply: event.canBeRepliedTo,
-            viewOnce: viewOnce, opened: opened
+            kind: kind, reactions: reactions, replyTo: like.inReplyTo.flatMap(Self.reply),
+            canReply: event.canBeRepliedTo && !isNotice(kind),
+            viewOnce: viewOnce, opened: opened,
+            onceSeconds: onceSeconds, caption: caption,
+            openedBy: openedBy, replayedBy: replayedEvents, savedBy: savedBy,
+            onceGone: onceGone, onceRemovedFromChat: onceRemovedFromChat
         )
+    }
+
+    private func isNotice(_ kind: ChatMessage.Kind) -> Bool {
+        if case .onceNotice = kind { true } else { false }
     }
 
     private static func reply(_ details: InReplyToDetails) -> ReplyPreview? {
@@ -845,9 +1032,10 @@ final class MatrixChat: ChatChannel, @unchecked Sendable {
                 ),
                 thumbnailSource: nil, blurhash: nil, isAnimated: false
             )
+            let filename = photo.viewOnce ? ViewOnce.filename(for: .photo, seconds: photo.onceSeconds) : "photo.jpg"
             let params = UploadParameters(
-                source: .data(bytes: photo.data, filename: photo.viewOnce ? ViewOnce.filename : "photo.jpg"),
-                caption: nil, formattedCaption: nil,
+                source: .data(bytes: photo.data, filename: filename),
+                caption: photo.caption, formattedCaption: nil,
                 mentions: nil, inReplyTo: replyingTo.flatMap(eventID)
             )
             let handle = try timeline.sendImage(
@@ -869,7 +1057,7 @@ final class MatrixChat: ChatChannel, @unchecked Sendable {
             let info = VideoInfo(
                 duration: video.seconds, height: UInt64(video.height), width: UInt64(video.width), mimetype: "video/mp4",
                 size: size,
-                thumbnailInfo: ThumbnailInfo(
+                thumbnailInfo: video.viewOnce ? nil : ThumbnailInfo(
                     height: UInt64(video.thumbnailHeight), width: UInt64(video.thumbnailWidth),
                     mimetype: "image/jpeg", size: UInt64(video.thumbnail.count)
                 ),
@@ -877,14 +1065,36 @@ final class MatrixChat: ChatChannel, @unchecked Sendable {
             )
             // Read into memory so the plain file can go as soon as this returns.
             let data = try Data(contentsOf: video.file)
+            let filename = video.viewOnce ? ViewOnce.filename(for: .video, seconds: video.onceSeconds) : "video.mp4"
             let params = UploadParameters(
-                source: .data(bytes: data, filename: "video.mp4"), caption: nil, formattedCaption: nil,
+                source: .data(bytes: data, filename: filename), caption: video.caption, formattedCaption: nil,
                 mentions: nil, inReplyTo: replyingTo.flatMap(eventID)
             )
             let handle = try timeline.sendVideo(
-                params: params, thumbnailSource: .data(bytes: video.thumbnail, filename: "thumbnail.jpg"), videoInfo: info
+                params: params,
+                thumbnailSource: video.viewOnce ? nil : .data(bytes: video.thumbnail, filename: "thumbnail.jpg"),
+                videoInfo: info
             )
             try await handle.join()
+        } catch {
+            throw MatrixMessagesService.translate(error)
+        }
+    }
+
+    func sendOnceEvent(_ event: OnceEvent) async throws {
+        guard await room.isEncrypted() else { throw MessagesError.notEncrypted }
+        do {
+            let resolvedTarget = eventID(event.targetID) ?? event.targetID
+            let payloadEvent = OnceEvent(
+                targetID: resolvedTarget,
+                kind: event.kind,
+                media: event.media,
+                mediaSender: event.mediaSender
+            )
+            let payload = String(decoding: try JSONEncoder().encode(payloadEvent), as: UTF8.self)
+            let content = ["msgtype": OnceEvent.messageType, "body": payload]
+            let json = String(decoding: try JSONEncoder().encode(content), as: UTF8.self)
+            _ = try await room.sendRaw(eventType: "m.room.message", content: json)
         } catch {
             throw MatrixMessagesService.translate(error)
         }

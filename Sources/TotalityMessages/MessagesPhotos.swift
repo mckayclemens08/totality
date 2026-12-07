@@ -12,6 +12,10 @@ public struct OutgoingPhoto: Sendable, Equatable {
     public let thumbnailHeight: Int
     /// Sent to be opened once: no small version goes with it, so nothing is left to look at again.
     public var viewOnce = false
+    /// How long an open-once photo stays on screen, in seconds.
+    public var onceSeconds: Int = ViewOnce.defaultDurationSeconds
+    /// Optional caption sealed inside the encrypted message.
+    public var caption: String? = nil
 }
 
 public enum PhotoPrep {
@@ -92,6 +96,11 @@ final class PhotoMemory {
             order.append(key)
             while order.count > limit { store[order.removeFirst()] = nil }
         }
+    }
+
+    func remove(_ key: String) {
+        store[key] = nil
+        order.removeAll { $0 == key }
     }
 
     func removeAll() {

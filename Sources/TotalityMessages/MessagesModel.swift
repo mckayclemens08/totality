@@ -293,22 +293,99 @@ public final class MessagesModel {
         }
     }
 
-    /// Sends a camera video straight into a chat. True once it's queued. The file is removed either way.
-    public func sendVideo(_ original: URL, to chat: String) async -> Bool {
+    /// Sends a camera or library video into a chat. True once it's queued. The file is removed either way.
+    public func sendVideo(
+        _ original: URL,
+        to chat: String,
+        viewOnce: Bool = false,
+        seconds: Int = ViewOnce.defaultDurationSeconds,
+        caption: String? = nil
+    ) async -> Bool {
         defer { try? FileManager.default.removeItem(at: original) }
         guard let service else { return false }
+        if viewOnce, chats.first(where: { $0.id == chat })?.isChannel == true {
+            notice = "Photos that open once can't be sent to broadcast channels."
+            return false
+        }
         do {
             notice = nil
-            let video = try await VideoPrep.prepare(original)
+            var video = try await (viewOnce ? VideoPrep.prepareOnce(original) : VideoPrep.prepare(original))
+            video.viewOnce = viewOnce
+            video.onceSeconds = seconds
+            let cleanCaption = caption?.trimmingCharacters(in: .whitespacesAndNewlines)
+            video.caption = (cleanCaption?.isEmpty == false) ? cleanCaption : nil
             defer { try? FileManager.default.removeItem(at: video.file) }
             let channel = try await service.openChat(chat)
             defer { channel.close() }
+            if viewOnce, channel.channelAccess != nil {
+                notice = "Photos that open once can't be sent to broadcast channels."
+                return false
+            }
             try await channel.sendVideo(video, replyingTo: nil)
             return true
         } catch {
             notice = Self.describe(error)
             return false
         }
+    }
+
+    /// Sends one photo or video to one or more 1:1/group chats. Broadcast channels are skipped.
+    /// Returns the chat IDs that succeeded.
+    public func sendOnceBatch(
+        photo: Data? = nil,
+        videoURL: URL? = nil,
+        to chatIDs: [String],
+        viewOnce: Bool = true,
+        seconds: Int = ViewOnce.defaultDurationSeconds,
+        caption: String? = nil
+    ) async -> [String] {
+        defer { if let videoURL { VideoFiles.remove(videoURL) } }
+        guard let service else { return [] }
+        let allowedIDs = chatIDs.filter { id in
+            chats.first(where: { $0.id == id })?.isChannel != true
+        }
+        guard !allowedIDs.isEmpty else {
+            notice = viewOnce ? "Photos that open once can't be sent to broadcast channels." : "No chats selected."
+            return []
+        }
+        let cleanCaption = caption?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let finalCaption = (cleanCaption?.isEmpty == false) ? cleanCaption : nil
+        notice = nil
+        do {
+            if let photo {
+                var prepared = try await Task.detached(priority: .userInitiated) { try PhotoPrep.prepare(photo) }.value
+                prepared.viewOnce = viewOnce
+                prepared.onceSeconds = seconds
+                prepared.caption = finalCaption
+                var sent: [String] = []
+                for chat in allowedIDs {
+                    let channel = try await service.openChat(chat)
+                    defer { channel.close() }
+                    if viewOnce, channel.channelAccess != nil { continue }
+                    try await channel.sendPhoto(prepared, replyingTo: nil)
+                    sent.append(chat)
+                }
+                return sent
+            } else if let videoURL {
+                var prepared = try await (viewOnce ? VideoPrep.prepareOnce(videoURL) : VideoPrep.prepare(videoURL))
+                prepared.viewOnce = viewOnce
+                prepared.onceSeconds = seconds
+                prepared.caption = finalCaption
+                defer { VideoFiles.remove(prepared.file) }
+                var sent: [String] = []
+                for chat in allowedIDs {
+                    let channel = try await service.openChat(chat)
+                    defer { channel.close() }
+                    if viewOnce, channel.channelAccess != nil { continue }
+                    try await channel.sendVideo(prepared, replyingTo: nil)
+                    sent.append(chat)
+                }
+                return sent
+            }
+        } catch {
+            notice = Self.describe(error)
+        }
+        return []
     }
 
     /// Starts an encrypted group from typed usernames. Its ID, or nil with `notice` saying why not.
@@ -382,19 +459,37 @@ public final class MessagesModel {
 
     public func open(_ chat: String) async throws -> ChatModel {
         guard let service else { throw MessagesError.notSignedIn }
-        let model = ChatModel(channel: try await service.openChat(chat))
+        let model = ChatModel(channel: try await service.openChat(chat), ownUserID: service.userID)
         model.sharedContent = sharedContent
         return model
     }
 
     /// Sends a photo from the camera straight into a chat, without opening it. True once it's queued.
-    public func sendPhoto(_ original: Data, to chat: String) async -> Bool {
+    public func sendPhoto(
+        _ original: Data,
+        to chat: String,
+        viewOnce: Bool = false,
+        seconds: Int = ViewOnce.defaultDurationSeconds,
+        caption: String? = nil
+    ) async -> Bool {
         guard let service else { return false }
+        if viewOnce, chats.first(where: { $0.id == chat })?.isChannel == true {
+            notice = "Photos that open once can't be sent to broadcast channels."
+            return false
+        }
         do {
             notice = nil
-            let photo = try await Task.detached(priority: .userInitiated) { try PhotoPrep.prepare(original) }.value
+            var photo = try await Task.detached(priority: .userInitiated) { try PhotoPrep.prepare(original) }.value
+            photo.viewOnce = viewOnce
+            photo.onceSeconds = seconds
+            let cleanCaption = caption?.trimmingCharacters(in: .whitespacesAndNewlines)
+            photo.caption = (cleanCaption?.isEmpty == false) ? cleanCaption : nil
             let channel = try await service.openChat(chat)
             defer { channel.close() }
+            if viewOnce, channel.channelAccess != nil {
+                notice = "Photos that open once can't be sent to broadcast channels."
+                return false
+            }
             try await channel.sendPhoto(photo, replyingTo: nil)
             return true
         } catch {
@@ -485,6 +580,12 @@ public final class MessagesModel {
     }
 }
 
+/// Decrypted bytes ready for `OnceViewer`, which deletes temporary video files on close.
+public enum OnceOpenedMedia: Sendable, Equatable {
+    case photo(Data)
+    case video(URL)
+}
+
 /// One open conversation: its messages, who's typing, and sending.
 @MainActor
 @Observable
@@ -492,17 +593,30 @@ public final class ChatModel {
     /// What the chat shows: everything, minus anything a disappearing setting has expired.
     public var messages: [ChatMessage] {
         let shown = DisappearingRule.visible(all, state: disappearingState, now: now, viewedUpTo: viewedUpTo)
-        guard !openedHere.isEmpty else { return shown }
+        guard !openedCountsHere.isEmpty || !savedHere.isEmpty else { return shown }
         return shown.map { message in
-            guard openedHere.contains(message.id) else { return message }
-            var message = message
-            message.opened = true
-            return message
+            var copy = message
+            if let count = openedCountsHere[message.id] {
+                if count >= 1 {
+                    copy.opened = true
+                    if let own = ownUserID, copy.openedBy[own] == nil { copy.openedBy[own] = now }
+                }
+                if count >= 2, let own = ownUserID, copy.replayedBy[own] == nil {
+                    copy.replayedBy[own] = now
+                }
+            }
+            if let override = savedHere[message.id] {
+                copy.savedBy = override
+            }
+            return copy
         }
     }
     private var all: [ChatMessage] = []
-    /// View-once photos opened on this device, so they show as opened before the server echoes it.
-    private var openedHere: Set<String> = []
+    /// Open-once open/replay counts recorded locally on this device before sync echoes back.
+    private var openedCountsHere: [String: Int] = [:]
+    /// Optimistic Save-in-chat / Unsave overrides before sync echoes back.
+    private var savedHere: [String: String?] = [:]
+    public let ownUserID: String?
     public private(set) var disappearingState = DisappearingState.off
     public var disappearing: Disappearing { disappearingState.setting }
     /// Who turned the current setting on, when it wasn't you.
@@ -555,8 +669,9 @@ public final class ChatModel {
     private var typingSent = false
     private let defaults: UserDefaults
 
-    init(channel: any ChatChannel, defaults: UserDefaults = .standard) {
+    init(channel: any ChatChannel, ownUserID: String? = nil, defaults: UserDefaults = .standard) {
         self.channel = channel
+        self.ownUserID = ownUserID
         self.title = channel.title
         self.groupPhotoLocation = channel.photo
         self.defaults = defaults
@@ -569,9 +684,11 @@ public final class ChatModel {
     /// False while the chat only shows on the home tile. Seeing it there isn't reading it, so nothing
     /// is marked read and no receipt goes until the person opens the chat.
     private var marksRead = true
+    private var chatOpenedAt = Date()
 
     public func start(markingRead: Bool = true) async {
         marksRead = markingRead
+        chatOpenedAt = Date()
         viewedUpTo = defaults.object(forKey: viewedKey) as? Date
         await channel.observeDisappearing { [weak self] setting in
             Task { @MainActor in
@@ -593,6 +710,11 @@ public final class ChatModel {
                 Task { @MainActor in
                     guard let self else { return }
                     let grew = messages.last?.id != self.all.last?.id
+                    for (id, override) in self.savedHere {
+                        if let remote = messages.first(where: { $0.id == id }), remote.savedBy == override {
+                            self.savedHere.removeValue(forKey: id)
+                        }
+                    }
                     self.all = messages
                     self.now = Date()
                     self.loaded = true
@@ -611,11 +733,30 @@ public final class ChatModel {
 
     public func loadEarlier() async { await channel.loadEarlier() }
 
-    /// Removes your own messages that a disappearing setting says are due, once each.
+    /// Redacts your own messages when their disappearing or open-once rule is due.
     func removeDue() async {
-        for message in DisappearingRule.due(all, state: disappearingState, now: now) where !removing.contains(message.id) {
+        let due = DisappearingRule.due(
+            all, state: disappearingState, now: now, isGroup: channel.isGroup, ownUserID: ownUserID
+        )
+        for message in due where !removing.contains(message.id) {
+            if message.viewOnce {
+                guard marksRead, let latest = all.first(where: { $0.id == message.id }),
+                      latest.savedBy == nil, !latest.onceGone, latest.kind != .deleted else { continue }
+                if !channel.isGroup, !latest.onceRemovedFromChat,
+                   now.timeIntervalSince(latest.time) < ViewOnce.expiryInterval {
+                    // A replay that starts while this chat is open can still be saved during viewing.
+                    let senderID = ownUserID ?? latest.sender
+                    guard latest.replayedBy.contains(where: { $0.key != senderID && $0.value <= chatOpenedAt }) else {
+                        continue
+                    }
+                }
+            }
             removing.insert(message.id)
-            try? await channel.delete(message.id)
+            do {
+                try await channel.delete(message.id)
+            } catch {
+                if message.viewOnce { removing.remove(message.id) }
+            }
         }
     }
 
@@ -694,8 +835,18 @@ public final class ChatModel {
     }
 
     /// Prepares a short video off the main thread, then queues it.
-    public func sendVideo(_ original: URL) async {
+    public func sendVideo(
+        _ original: URL,
+        viewOnce: Bool = false,
+        seconds: Int = ViewOnce.defaultDurationSeconds,
+        caption: String? = nil
+    ) async {
         guard !sendingVideo else { return }
+        if viewOnce && channel.channelAccess != nil {
+            try? FileManager.default.removeItem(at: original)
+            notice = "Photos that open once can't be sent to broadcast channels."
+            return
+        }
         sendingVideo = true
         defer {
             sendingVideo = false
@@ -705,7 +856,11 @@ public final class ChatModel {
         replyingTo = nil
         do {
             notice = nil
-            let video = try await VideoPrep.prepare(original)
+            var video = try await (viewOnce ? VideoPrep.prepareOnce(original) : VideoPrep.prepare(original))
+            video.viewOnce = viewOnce
+            video.onceSeconds = seconds
+            let cleanCaption = caption?.trimmingCharacters(in: .whitespacesAndNewlines)
+            video.caption = (cleanCaption?.isEmpty == false) ? cleanCaption : nil
             defer { try? FileManager.default.removeItem(at: video.file) }
             try await channel.sendVideo(video, replyingTo: reply?.id)
         } catch {
@@ -717,6 +872,7 @@ public final class ChatModel {
     /// A video opened on this device, written briefly where the player can read it. The caller
     /// removes the file when the player closes.
     public func playableVideo(_ message: ChatMessage) async -> URL? {
+        guard !message.viewOnce || message.isSavedOnce else { return nil }
         guard let data = try? await channel.video(message.id) else { return nil }
         return try? VideoFiles.playable(data)
     }
@@ -744,8 +900,17 @@ public final class ChatModel {
     }
 
     /// Prepares a photo off the main thread, then queues it. It's sealed by the SDK before upload.
-    public func sendPhoto(_ original: Data, viewOnce: Bool = false) async {
+    public func sendPhoto(
+        _ original: Data,
+        viewOnce: Bool = false,
+        seconds: Int = ViewOnce.defaultDurationSeconds,
+        caption: String? = nil
+    ) async {
         guard !sendingPhoto else { return }
+        if viewOnce && channel.channelAccess != nil {
+            notice = "Photos that open once can't be sent to broadcast channels."
+            return
+        }
         sendingPhoto = true
         defer { sendingPhoto = false }
         let reply = replyingTo
@@ -754,6 +919,9 @@ public final class ChatModel {
             notice = nil
             var photo = try await Task.detached(priority: .userInitiated) { try PhotoPrep.prepare(original) }.value
             photo.viewOnce = viewOnce
+            photo.onceSeconds = seconds
+            let cleanCaption = caption?.trimmingCharacters(in: .whitespacesAndNewlines)
+            photo.caption = (cleanCaption?.isEmpty == false) ? cleanCaption : nil
             try await channel.sendPhoto(photo, replyingTo: reply?.id)
         } catch {
             replyingTo = reply
@@ -782,12 +950,17 @@ public final class ChatModel {
         }
     }
 
-    /// A photo opened on this device, kept in memory while the chat is open.
+    /// A photo opened on this device, kept in memory while the chat is open (unless open-once & unsaved).
     public func photo(_ message: ChatMessage, thumbnail: Bool) async -> Data? {
-        // A view-once photo is only ever handed over by `openOnce`.
-        guard !message.viewOnce else { return nil }
+        guard !message.viewOnce || message.isSavedOnce else { return nil }
         let key = "\(message.id)|\(thumbnail)"
         if let cached = photos[key] { return cached }
+        if message.isVideo && message.isSavedOnce,
+           let videoData = try? await channel.video(message.id),
+           let frame = await VideoFiles.thumbnail(fromVideoData: videoData) {
+            photos[key] = frame
+            return frame
+        }
         guard let data = try? await channel.photo(message.id, thumbnail: thumbnail) else { return nil }
         photos[key] = data
         return data
@@ -798,27 +971,141 @@ public final class ChatModel {
         DisappearingRule.marker(for: message, state: disappearingState, now: now)
     }
 
-    /// A view-once photo, for the one time it can be opened. It's fetched first, so a bad connection
-    /// doesn't use it up, then marked opened for the sender and everyone else before it's handed over.
-    /// The bytes are never kept: not in the photo memory, and the viewer lets go of them on closing.
-    public func openOnce(_ message: ChatMessage) async -> Data? {
-        guard message.viewOnce, !message.isOwn, message.decrypted, message.state == .sent,
-              !message.opened, !openedHere.contains(message.id), message.kind != .deleted
-        else { return nil }
-        guard let data = try? await channel.photo(message.id, thumbnail: false) else {
-            notice = "That photo didn't open, and it hasn't been used up. Check your connection and try again."
+    public func receiverStatus(for message: ChatMessage) -> OnceRule.ReceiverStatus {
+        OnceRule.receiverStatus(
+            for: message,
+            ownUserID: ownUserID,
+            localOpenCount: openedCountsHere[message.id] ?? 0,
+            now: now
+        )
+    }
+
+    public func senderStatus(for message: ChatMessage) -> OnceRule.SenderStatus {
+        OnceRule.senderStatus(for: message, ownUserID: ownUserID, now: now)
+    }
+
+    /// Opens an open-once photo or video for its initial view or its one allowed replay.
+    /// Status is recorded first via encrypted `OnceEvent`, so a bad connection does not burn it.
+    public func openOnce(_ message: ChatMessage, now currentNow: Date? = nil) async -> OnceOpenedMedia? {
+        let evalNow = currentNow ?? now
+        let localCount = openedCountsHere[message.id] ?? 0
+        if OnceRule.isExpired(message, now: evalNow) {
+            notice = "That \(message.isVideo ? "video" : "photo") expired before it was opened."
             return nil
         }
+        guard OnceRule.canOpen(message, ownUserID: ownUserID, localOpenCount: localCount, now: evalNow) else {
+            return nil
+        }
+        let mediaKind: ViewOnce.MediaKind = message.isVideo ? .video : .photo
+        let loadedMedia: OnceOpenedMedia
+        if message.isVideo {
+            guard let data = try? await channel.video(message.id), let url = try? VideoFiles.playable(data) else {
+                notice = "That video didn't open, and it hasn't been used up. Check your connection and try again."
+                return nil
+            }
+            loadedMedia = .video(url)
+        } else {
+            guard let data = try? await channel.photo(message.id, thumbnail: false) else {
+                notice = "That photo didn't open, and it hasn't been used up. Check your connection and try again."
+                return nil
+            }
+            loadedMedia = .photo(data)
+        }
+        let nextKind = OnceRule.nextOpenKind(for: message, ownUserID: ownUserID, localOpenCount: localCount)
         do {
             notice = nil
-            try await channel.toggleReaction(ViewOnce.openedKey, on: message.id)
+            try await channel.sendOnceEvent(OnceEvent(
+                targetID: message.id,
+                kind: nextKind,
+                media: mediaKind,
+                mediaSender: message.sender
+            ))
         } catch {
+            if case .video(let url) = loadedMedia { VideoFiles.remove(url) }
             notice = "It couldn't be marked opened, so it stays closed for now. \(MessagesModel.describe(error))"
             return nil
         }
-        openedHere.insert(message.id)
+        openedCountsHere[message.id] = max(localCount + 1, nextKind == .replayed ? 2 : 1)
         photos.removeAll()
-        return data
+        return loadedMedia
+    }
+
+    /// Cleans up temporary decrypted files/cache once the viewer dismisses an open-once photo/video.
+    public func finishOnceViewing(_ message: ChatMessage, videoURL: URL?) {
+        if let videoURL { VideoFiles.remove(videoURL) }
+        if !message.isSavedOnce {
+            photos.remove("\(message.id)|false")
+            photos.remove("\(message.id)|true")
+        }
+    }
+
+    /// Tells the sender (encrypted inside the room) when the viewer took a screenshot.
+    public func markScreenshot(on message: ChatMessage) async {
+        guard message.viewOnce else { return }
+        let mediaKind: ViewOnce.MediaKind = message.isVideo ? .video : .photo
+        try? await channel.sendOnceEvent(OnceEvent(
+            targetID: message.id,
+            kind: .screenshot,
+            media: mediaKind,
+            mediaSender: message.sender
+        ))
+    }
+
+    /// Saves an open-once photo/video in the chat (both sides see who saved it; stays E2EE).
+    @discardableResult
+    public func saveOnce(_ message: ChatMessage) async -> Bool {
+        guard message.viewOnce, message.state == .sent, message.decrypted, !message.onceGone,
+              all.first(where: { $0.id == message.id })?.onceGone != true else { return false }
+        let mediaKind: ViewOnce.MediaKind = message.isVideo ? .video : .photo
+        let previous = savedHere[message.id]
+        let optimistic = ownUserID ?? "you"
+        savedHere[message.id] = optimistic
+        do {
+            notice = nil
+            try await channel.sendOnceEvent(OnceEvent(
+                targetID: message.id,
+                kind: .saved,
+                media: mediaKind,
+                mediaSender: message.sender
+            ))
+            if all.first(where: { $0.id == message.id })?.savedBy == optimistic {
+                savedHere.removeValue(forKey: message.id)
+            }
+            return true
+        } catch {
+            if let previous { savedHere[message.id] = previous } else { savedHere.removeValue(forKey: message.id) }
+            notice = MessagesModel.describe(error)
+            return false
+        }
+    }
+
+    /// Removes a previously saved open-once item from the chat for both people.
+    @discardableResult
+    public func unsaveOnce(_ message: ChatMessage) async -> Bool {
+        guard message.viewOnce, message.isSavedOnce else { return false }
+        let mediaKind: ViewOnce.MediaKind = message.isVideo ? .video : .photo
+        let previous = savedHere[message.id]
+        savedHere[message.id] = .some(nil)
+        do {
+            notice = nil
+            try await channel.sendOnceEvent(OnceEvent(
+                targetID: message.id,
+                kind: .unsaved,
+                media: mediaKind,
+                mediaSender: message.sender
+            ))
+            if all.first(where: { $0.id == message.id })?.savedBy == nil {
+                savedHere.removeValue(forKey: message.id)
+            }
+            openedCountsHere[message.id] = max(openedCountsHere[message.id] ?? 0, 2)
+            photos.remove("\(message.id)|false")
+            photos.remove("\(message.id)|true")
+            return true
+        } catch {
+            if let previous { savedHere[message.id] = previous } else { savedHere.removeValue(forKey: message.id) }
+            notice = MessagesModel.describe(error)
+            return false
+        }
     }
 
     public func retry(_ message: ChatMessage) async {

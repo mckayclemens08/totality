@@ -14,20 +14,33 @@ public struct OutgoingVideo: Sendable, Equatable {
     public let height: Int
     public let thumbnailWidth: Int
     public let thumbnailHeight: Int
+    /// Sent to be opened once: no thumbnail uploaded, 15s max, sealed with timer metadata.
+    public var viewOnce = false
+    public var onceSeconds: Int = ViewOnce.defaultDurationSeconds
+    public var caption: String? = nil
 }
 
 public enum VideoPrep {
-    /// Short video only, as the spec says.
+    /// Short regular video limit, as the spec says.
     public static let longest: Double = 60
+    /// Open-once video limit (owner decision, 2026-12-06).
+    public static let onceLongest: Double = 15
+
+    /// Re-exports an open-once video at medium quality, cutting at 15 seconds if longer.
+    public static func prepareOnce(_ original: URL) async throws -> OutgoingVideo {
+        var prepared = try await prepare(original, maxSeconds: onceLongest, trimToLimit: true)
+        prepared.viewOnce = true
+        return prepared
+    }
 
     /// Re-exports the video as an MP4 with no metadata, so where and when it was filmed and the
     /// camera's details stay on the device, and takes a still for the chat.
-    public static func prepare(_ original: URL) async throws -> OutgoingVideo {
+    public static func prepare(_ original: URL, maxSeconds: Double = longest, trimToLimit: Bool = false) async throws -> OutgoingVideo {
         let asset = AVURLAsset(url: original)
-        let seconds: Double
+        let rawSeconds: Double
         let size: CGSize
         do {
-            seconds = try await asset.load(.duration).seconds
+            rawSeconds = try await asset.load(.duration).seconds
             guard let track = try await asset.loadTracks(withMediaType: .video).first else { throw MessagesError.failed("That video couldn't be opened.") }
             let (natural, transform) = try await track.load(.naturalSize, .preferredTransform)
             let shown = natural.applying(transform)
@@ -37,8 +50,11 @@ public enum VideoPrep {
         } catch {
             throw MessagesError.failed("That video couldn't be opened.")
         }
-        guard seconds.isFinite, seconds > 0 else { throw MessagesError.failed("That video couldn't be opened.") }
-        guard seconds <= longest + 0.5 else { throw MessagesError.failed("Videos can be up to a minute long.") }
+        guard rawSeconds.isFinite, rawSeconds > 0 else { throw MessagesError.failed("That video couldn't be opened.") }
+        if !trimToLimit {
+            guard rawSeconds <= maxSeconds + 0.5 else { throw MessagesError.failed("Videos can be up to a minute long.") }
+        }
+        let seconds = trimToLimit ? min(rawSeconds, maxSeconds) : rawSeconds
 
         let generator = AVAssetImageGenerator(asset: asset)
         generator.appliesPreferredTrackTransform = true
@@ -52,6 +68,9 @@ public enum VideoPrep {
         export.metadata = []
         export.metadataItemFilter = .forSharing()
         export.shouldOptimizeForNetworkUse = true
+        if trimToLimit, rawSeconds > maxSeconds {
+            export.timeRange = CMTimeRange(start: .zero, duration: CMTime(seconds: maxSeconds, preferredTimescale: 600))
+        }
         do {
             if #available(iOS 18, macOS 15, *) {
                 try await export.export(to: out, as: .mp4)
@@ -120,6 +139,20 @@ public enum VideoFiles {
         #if os(iOS)
         try? FileManager.default.setAttributes([.protectionKey: FileProtectionType.complete], ofItemAtPath: url.path)
         #endif
+    }
+
+    public static func remove(_ url: URL) {
+        try? FileManager.default.removeItem(at: url)
+    }
+
+    public static func thumbnail(fromVideoData data: Data) async -> Data? {
+        guard let url = try? playable(data) else { return nil }
+        defer { remove(url) }
+        let asset = AVURLAsset(url: url)
+        let generator = AVAssetImageGenerator(asset: asset)
+        generator.appliesPreferredTrackTransform = true
+        guard let cgImage = try? await generator.image(at: .zero).image else { return nil }
+        return try? PhotoPrep.thumbnail(of: cgImage).0
     }
 
     public static func emptyFolder() {

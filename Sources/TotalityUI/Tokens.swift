@@ -298,6 +298,8 @@ public enum Metric {
     public static let swatchDot: CGFloat = 14
     /// The round check, or empty ring, that marks the chosen one of a list.
     public static let choiceMark: CGFloat = 22
+    /// Open-once media status mark in chat bubbles and previews.
+    public static let statusMark: CGFloat = 13
     /// The widest a sign-in form grows, so it stays a column on a Mac window or an iPad.
     public static let formWidth: CGFloat = 440
     /// Totality's mark on the launch screen.
