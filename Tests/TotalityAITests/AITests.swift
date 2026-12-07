@@ -307,3 +307,13 @@ struct ModelDownloadHashTests {
         #expect(LocalOpenModelStore.defaultDownloadURL.absoluteString.contains("/resolve/91cad51170dc346986eccefdc2dd33a9da36ead9/"))
     }
 }
+
+@Suite("Ask Totality scroll behavior")
+struct AIScrollTests {
+    @Test("Scroll follows at bottom or when sending own prompt, pauses when reading earlier messages")
+    func followsAtBottomOrOwn() {
+        #expect(AIScroll.follows(atBottom: true, newestIsOwn: false))
+        #expect(AIScroll.follows(atBottom: false, newestIsOwn: true))
+        #expect(!AIScroll.follows(atBottom: false, newestIsOwn: false))
+    }
+}
