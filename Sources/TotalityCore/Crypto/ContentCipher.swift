@@ -60,6 +60,8 @@ public enum KeyPurpose: String, Sendable, Hashable {
     /// either for anything another module keeps.
     case task
     case taskList = "task-list"
+    case blueskySave = "bluesky-save"
+    case blueskyHide = "bluesky-hide"
     /// Which modules were removed from Home. Its own purpose, so the record can't pass for anything else.
     case homeLayout = "home-layout"
     /// The places saved in Weather, as one synced record (issue 203). Its own purpose, so it can't pass for

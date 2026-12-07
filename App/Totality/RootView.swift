@@ -1645,7 +1645,18 @@ struct RootView: View {
         #else
         let rooms: (any SharedRooms)? = nil
         #endif
-        let model = SocialModel(server: server, privateRooms: rooms, profiles: AccountSetup.profiles, remembered: .standard)
+        let keys = contentKeys
+        let model = SocialModel(server: server, privateRooms: rooms, profiles: AccountSetup.profiles, remembered: .standard, blueskyActivity: { username in
+            guard await AccountSetup.username?() == username,
+                  let account = await AccountSetup.accountID?(), let owner = UUID(uuidString: account),
+                  !keys.isMoving, try await keys.keyOwner() == account else {
+                throw SocialError.refused("Your content key isn't available on this device.")
+            }
+            let key = try await keys.rootKey()
+            guard await AccountSetup.accountID?() == account, await AccountSetup.username?() == username,
+                  !keys.isMoving else { throw SocialError.signedOut }
+            return BlueskyActivity(owner: owner, rootKey: key)
+        })
         model.taskMaker = registry?.taskMaker
         model.receiver = registry?.receiver(for: .social)
         model.onOpenInReader = { [weak model] ref in
@@ -1689,6 +1700,8 @@ struct RootView: View {
         closingContent = true
         defer { closingContent = false }
         clearContentPresentations()
+        social?.forgetBlueskyAccount()
+        social = nil
         #if os(iOS)
         NotificationsSetup.disconnect(clearDeliveredAlerts: clearDeliveredAlerts)
         #endif
@@ -1725,7 +1738,6 @@ struct RootView: View {
         web = nil
         tasks = nil
         sharedLists = nil
-        social = nil
         await mailWiring.disconnect()
         installedMailVault = nil
         mail.keyChanged()

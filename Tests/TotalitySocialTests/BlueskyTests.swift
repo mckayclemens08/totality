@@ -1,26 +1,30 @@
 import CryptoKit
 import Foundation
 import Testing
+import TotalityCore
 @testable import TotalitySocial
 
 /// Bluesky in For you (issue 303): which posts qualify, how they mix in, and the sign-in's DPoP proofs.
 @MainActor
 @Suite struct BlueskyTests {
     private func item(likes: Int = 50, avatar: Bool = true, langs: [String]? = ["en"], reply: Bool = false, repost: Bool = false,
-                      postLabel: Bool = false, authorLabel: String? = nil, embed: String? = nil, text: String = "Low tide",
+                      postLabel: Bool = false, authorLabel: String? = nil, selfLabel: String? = nil,
+                      embed: String? = nil, text: String = "Low tide",
                       did: String = "did:plc:abc") throws -> BlueskyAPI.FeedItem {
+        var record: [String: Any] = ["text": text, "createdAt": "2026-12-06T08:00:00.000Z", "langs": langs ?? NSNull()]
+        if reply { record["reply"] = ["root": ["uri": "at://did:plc:abc/app.bsky.feed.post/3kroot", "cid": "bafyroot"]] }
+        if let selfLabel { record["labels"] = ["$type": "com.atproto.label.defs#selfLabels", "values": [["val": selfLabel]]] }
         var post: [String: Any] = [
             "uri": "at://\(did)/app.bsky.feed.post/3kabc", "cid": "bafy",
             "author": ["did": did, "handle": "rowan.bsky.social", "displayName": "Rowan Vale",
-                       "avatar": avatar ? "https://cdn.bsky.app/img/avatar/plain/x/y@jpeg" : NSNull(),
+                       "avatar": avatar ? "https://cdn.bsky.app/img/avatar/plain/did:plc:abc/bafy@jpeg" : NSNull(),
                        "labels": authorLabel.map { [["val": $0]] } ?? []] as [String: Any],
-            "record": ["text": text, "createdAt": "2026-12-06T08:00:00.000Z", "langs": langs ?? NSNull(),
-                       "reply": reply ? ["root": [:], "parent": [:]] : NSNull()] as [String: Any],
+            "record": record,
             "likeCount": likes, "replyCount": 3, "repostCount": 2,
             "labels": postLabel ? [["val": "nudity"]] : [],
         ]
         if let embed {
-            post["embed"] = ["$type": embed, "images": [["fullsize": "https://cdn.bsky.app/img/feed_fullsize/plain/x/y@jpeg"]]]
+            post["embed"] = ["$type": embed, "images": [["fullsize": "https://cdn.bsky.app/img/feed_fullsize/plain/did:plc:abc/bafy@jpeg"]]]
         }
         var entry: [String: Any] = ["post": post]
         if repost { entry["reason"] = ["$type": "app.bsky.feed.defs#reasonRepost"] }
@@ -41,6 +45,9 @@ import Testing
         #expect(!qualifies(try item(postLabel: true)))
         #expect(!qualifies(try item(authorLabel: "!no-unauthenticated")), "authors who opted out of signed-out viewing")
         #expect(!qualifies(try item(authorLabel: "porn")))
+        let selfLabelled = try item(selfLabel: "graphic-media")
+        #expect(!qualifies(selfLabelled))
+        #expect(selfLabelled.post.socialPost == nil)
     }
 
     @Test func repliesRepostsAndThinPostsAreLeftOut() throws {
@@ -67,11 +74,84 @@ import Testing
         #expect(post.id == BlueskyAPI.id(for: "at://did:plc:abc/app.bsky.feed.post/3kabc"), "the same post keeps one ID")
     }
 
-    @Test func photosOnlyComeFromBlueskysImageServer() {
-        #expect(BlueskyRules.isImageURL(URL(string: "https://cdn.bsky.app/img/x")!))
-        #expect(!BlueskyRules.isImageURL(URL(string: "https://evil.example/img.jpg")!))
-        #expect(!BlueskyRules.isImageURL(URL(string: "http://cdn.bsky.app/img/x")!))
-        #expect(!BlueskyRules.isImageURL(URL(string: "https://cdn.bsky.app.evil.example/x")!))
+    @Test(arguments: [
+        "https://evil.example/img/avatar/plain/did:plc:abc/bafy@jpeg",
+        "http://cdn.bsky.app/img/avatar/plain/did:plc:abc/bafy@jpeg",
+        "https://other.bsky.app/img/avatar/plain/did:plc:abc/bafy@jpeg",
+        "https://cdn.bsky.app.evil.example/img/avatar/plain/did:plc:abc/bafy@jpeg",
+        "https://viewer@cdn.bsky.app/img/avatar/plain/did:plc:abc/bafy@jpeg",
+        "https://cdn.bsky.app:444/img/avatar/plain/did:plc:abc/bafy@jpeg",
+        "https://cdn.bsky.app/img/avatar/plain/did:plc:abc/bafy@jpeg?",
+        "https://cdn.bsky.app/img/avatar/plain/did:plc:abc/bafy@jpeg#fragment",
+        "https://cdn.bsky.app/img/avatar/plain/%2e%2e/y@jpeg",
+        "https://cdn.bsky.app/img/other/plain/did:plc:abc/bafy@jpeg",
+    ])
+    func rejectsImagesOutsideAllowedCDNPaths(address: String) throws {
+        #expect(!BlueskyRules.isImageURL(try #require(URL(string: address))))
+    }
+
+    @Test func acceptsImagePresetsAndRejectsAllRedirects() async throws {
+        let initial = URL(string: "https://cdn.bsky.app/img/avatar/plain/did:plc:abc/bafy@jpeg")!
+        let photo = URL(string: "https://cdn.bsky.app/img/feed_fullsize/plain/did:plc:abc/bafy@webp")!
+        #expect(BlueskyRules.isImageURL(initial))
+        #expect(BlueskyRules.isImageURL(photo))
+        let session = URLSession(configuration: .ephemeral)
+        let task = session.dataTask(with: initial)
+        for target in [photo, URL(string: "https://outside.example/image.png")!] {
+            let response = try #require(HTTPURLResponse(url: initial, statusCode: 307, httpVersion: nil, headerFields: [
+                "Location": target.absoluteString,
+            ]))
+            let redirect: URLRequest? = await withCheckedContinuation { continuation in
+                BlueskyNoRedirect().urlSession(session, task: task, willPerformHTTPRedirection: response,
+                                               newRequest: URLRequest(url: target)) { continuation.resume(returning: $0) }
+            }
+            #expect(redirect == nil)
+        }
+        session.invalidateAndCancel()
+    }
+
+    @Test func savedAndHiddenIdentifiersAreSealedAndScoped() throws {
+        let key = try ContentRootKey.generate()
+        let owner = UUID()
+        let first = BlueskyActivity(owner: owner, rootKey: key)
+        let secondDevice = BlueskyActivity(owner: owner, rootKey: key)
+        let otherAccount = BlueskyActivity(owner: UUID(), rootKey: key)
+        let wrongKey = BlueskyActivity(owner: owner, rootKey: try ContentRootKey.generate())
+        let uri = "at://did:plc:abc/app.bsky.feed.post/3kabc"
+        let saved = try first.seal(uri, in: .saves)
+        let again = try secondDevice.seal(uri, in: .saves)
+        let hidden = try first.seal("did:plc:abc", in: .hidden)
+
+        #expect(try secondDevice.open(saved, in: .saves) == uri)
+        #expect(try secondDevice.open(hidden, in: .hidden) == "did:plc:abc")
+        #expect(saved.digest == again.digest)
+        #expect(saved.ciphertext != again.ciphertext)
+        #expect(saved.ciphertext.count == hidden.ciphertext.count)
+        #expect(!saved.ciphertext.contains(Data(uri.utf8).hexString))
+        #expect(saved.digest != otherAccount.digest(for: uri, in: .saves))
+        #expect(saved.digest != first.digest(for: uri, in: .hidden))
+        #expect(throws: CryptoError.self) { try wrongKey.open(saved, in: .saves) }
+        #expect(throws: CryptoError.self) { try otherAccount.open(saved, in: .saves) }
+        #expect(throws: CryptoError.self) { try first.open(saved, in: .hidden) }
+        let swapped = BlueskyActivity.Row(digest: hidden.digest, ciphertext: saved.ciphertext)
+        #expect(throws: CryptoError.self) { try first.open(swapped, in: .saves) }
+    }
+
+    @Test func requiredModerationLabelerMustBeConfirmed() async throws {
+        let actor = "rowan.bsky.social"
+        let client = BlueskyClient(load: { request in
+            #expect(request.value(forHTTPHeaderField: "atproto-accept-labelers") == BlueskyRules.labeler)
+            return (Data(#"{"did":"did:plc:abc","handle":"rowan.bsky.social"}"#.utf8),
+                    HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: [:])!)
+        })
+        await #expect(throws: SocialError.self) { try await client.profile(actor) }
+        let confirmed = BlueskyClient(load: { request in
+            (Data(#"{"did":"did:plc:abc","handle":"rowan.bsky.social"}"#.utf8),
+             HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: [
+                "Atproto-Content-Labelers": "did:plc:another, \(BlueskyRules.labeler)",
+             ])!)
+        })
+        #expect(try await confirmed.profile(actor)?.handle == actor)
     }
 
     @Test func oneBlueskyPostAfterEveryTwoOfTotalitys() {

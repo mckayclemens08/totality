@@ -11,6 +11,9 @@ public struct BlueskyRef: Hashable, Sendable {
     public let did: String
     public let handle: String
     public let avatar: URL?
+    let threadRoot: BlueskyPostLink
+
+    var postLink: BlueskyPostLink { BlueskyPostLink(uri: uri, cid: cid) }
 
     public var rkey: String { String(uri.split(separator: "/").last ?? "") }
 
@@ -18,6 +21,14 @@ public struct BlueskyRef: Hashable, Sendable {
     public var webURL: URL? {
         URL(string: "https://bsky.app/profile/\(did)/post/\(rkey)")
     }
+}
+
+/// The record and exact revision used in a Bluesky reply.
+public struct BlueskyPostLink: Decodable, Hashable, Sendable {
+    public let uri: String
+    public let cid: String
+
+    var recordFields: [String: String] { ["uri": uri, "cid": cid] }
 }
 
 /// Someone on Bluesky, read-only (mockup screen 8).
@@ -42,7 +53,8 @@ public struct BlueskyProfile: Hashable, Sendable {
 
 /// One reply under a Bluesky post, shown read-only inside Totality (owner, 2026-12-06: "within totality").
 public struct BlueskyReply: Identifiable, Hashable, Sendable {
-    public let id: String
+    public var id: String { link.uri }
+    let link: BlueskyPostLink
     public let handle: String
     public let name: String
     public let avatar: URL?
@@ -61,8 +73,8 @@ public enum BlueskyRules {
     static func qualifies(_ item: BlueskyAPI.FeedItem, languages: Set<String>, hidden: Set<String>) -> Bool {
         let post = item.post
         guard item.reason == nil, post.record.reply == nil else { return false }
-        guard (post.likeCount ?? 0) >= leastLikes, post.author.avatar != nil else { return false }
-        guard (post.labels ?? []).isEmpty, (post.author.labels ?? []).isEmpty else { return false }
+        guard (post.likeCount ?? 0) >= leastLikes, post.author.avatarURL != nil else { return false }
+        guard post.canShow else { return false }
         guard !hidden.contains(post.author.did) else { return false }
         guard let langs = post.record.langs, langs.contains(where: { languages.contains(language(of: $0)) }) else { return false }
         switch post.embed?.type {
@@ -84,8 +96,34 @@ public enum BlueskyRules {
 
     /// Where Bluesky's photos may be fetched from. Anything else in a post's data is ignored.
     static func isImageURL(_ url: URL) -> Bool {
-        url.scheme == "https" && (url.host == "cdn.bsky.app" || url.host?.hasSuffix(".bsky.app") == true)
+        guard let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              parts.scheme == "https", parts.percentEncodedHost == "cdn.bsky.app",
+              parts.user == nil, parts.password == nil, parts.port == nil || parts.port == 443,
+              parts.query == nil, parts.fragment == nil else { return false }
+        let path = parts.percentEncodedPath
+        return path.range(
+            of: #"^/img/(avatar|avatar_thumbnail|banner|feed_fullsize|feed_thumbnail)/plain/did:[a-z0-9]+:[A-Za-z0-9:._-]+/[A-Za-z0-9]+@(jpeg|png|webp)$"#,
+            options: .regularExpression
+        ) != nil
     }
+
+    static let labeler = "did:plc:ar7c4by46qjdydhdevvrndac"
+
+    static func requestLabelers(_ request: inout URLRequest) {
+        request.setValue(labeler, forHTTPHeaderField: "atproto-accept-labelers")
+    }
+
+    static func verifyLabelers(_ response: HTTPURLResponse) throws {
+        let header = response.value(forHTTPHeaderField: "atproto-content-labelers") ?? ""
+        let included = header.split(separator: ",").compactMap {
+            $0.split(separator: ";", maxSplits: 1).first?.trimmingCharacters(in: .whitespaces)
+        }
+        guard included.contains(labeler) else {
+            throw SocialError.failed("Bluesky couldn't confirm its moderation checks.")
+        }
+    }
+
+    static func canShow(labels: [BlueskyAPI.Label]?) -> Bool { labels?.isEmpty ?? true }
 
     /// One Bluesky post every this many Totality posts in For you (my call: two Totality posts, then one
     /// from Bluesky). When Totality's posts run out, Bluesky fills the rest.
@@ -113,10 +151,14 @@ public struct BlueskyClient: Sendable {
     static let base = URL(string: "https://public.api.bsky.app/xrpc/")!
     /// Bluesky's own Discover feed.
     static let discoverFeed = "at://did:plc:z72i7hdynmk6r22z27h6tvur/app.bsky.feed.generator/whats-hot"
-    let session: URLSession
+    private let load: BlueskyHTTP.Load
 
-    public init(session: URLSession = .shared) {
-        self.session = session
+    public init(session: URLSession? = nil) {
+        self.init(load: { try await BlueskyHTTP.load($0, using: session ?? BlueskyHTTP.session) })
+    }
+
+    init(load: @escaping BlueskyHTTP.Load) {
+        self.load = load
     }
 
     /// A page of Discover, filtered to the posts that qualify.
@@ -135,7 +177,7 @@ public struct BlueskyClient: Sendable {
             URLQueryItem(name: "actor", value: actor), URLQueryItem(name: "limit", value: "30"),
             URLQueryItem(name: "filter", value: "posts_no_replies"),
         ])
-        return page.feed.filter { $0.reason == nil && ($0.post.labels ?? []).isEmpty && ($0.post.author.labels ?? []).isEmpty }
+        return page.feed.filter { $0.reason == nil && $0.post.record.reply == nil }
             .compactMap { $0.post.socialPost }
     }
 
@@ -144,14 +186,14 @@ public struct BlueskyClient: Sendable {
         var found: [SocialPost] = []
         for chunk in stride(from: 0, to: uris.count, by: 25).map({ Array(uris[$0..<min($0 + 25, uris.count)]) }) {
             let page: BlueskyAPI.PostsPage = try await get("app.bsky.feed.getPosts", chunk.map { URLQueryItem(name: "uris", value: $0) })
-            found += page.posts.filter { ($0.labels ?? []).isEmpty && ($0.author.labels ?? []).isEmpty }.compactMap(\.socialPost)
+            found += page.posts.compactMap(\.socialPost)
         }
         return found
     }
 
     public func profile(_ actor: String) async throws -> BlueskyProfile? {
         let found: BlueskyAPI.Profile = try await get("app.bsky.actor.getProfile", [URLQueryItem(name: "actor", value: actor)])
-        guard (found.labels ?? []).isEmpty else { return nil }
+        guard BlueskyRules.canShow(labels: found.labels) else { return nil }
         return BlueskyProfile(
             did: found.did, handle: found.handle, displayName: found.displayName, bio: found.description,
             avatar: found.avatar.flatMap(URL.init(string:)).flatMap { BlueskyRules.isImageURL($0) ? $0 : nil },
@@ -165,11 +207,12 @@ public struct BlueskyClient: Sendable {
         let thread: BlueskyAPI.ThreadPage = try await get("app.bsky.feed.getPostThread", [
             URLQueryItem(name: "uri", value: uri), URLQueryItem(name: "depth", value: "1"), URLQueryItem(name: "parentHeight", value: "0"),
         ])
+        guard thread.thread.post?.canShow == true else { return [] }
         return (thread.thread.replies ?? []).compactMap { node -> BlueskyReply? in
-            guard let post = node.post, (post.labels ?? []).isEmpty, (post.author.labels ?? []).isEmpty,
+            guard let post = node.post, post.canShow,
                   let date = BlueskyAPI.date(post.record.createdAt) else { return nil }
             return BlueskyReply(
-                id: post.uri, handle: post.author.handle, name: post.author.name, avatar: post.author.avatarURL,
+                link: BlueskyPostLink(uri: post.uri, cid: post.cid), handle: post.author.handle, name: post.author.name, avatar: post.author.avatarURL,
                 body: post.record.text, date: date, likes: post.likeCount ?? 0
             )
         }
@@ -192,17 +235,18 @@ public struct BlueskyClient: Sendable {
         var request = URLRequest(url: components.url!)
         request.timeoutInterval = 20
         request.setValue("application/json", forHTTPHeaderField: "Accept")
-        let data = try await fetch(request)
+        BlueskyRules.requestLabelers(&request)
+        let data = try await fetch(request, moderated: true)
         do { return try JSONDecoder().decode(T.self, from: data) } catch {
             throw SocialError.failed("Bluesky sent something Totality couldn't read.")
         }
     }
 
-    private func fetch(_ request: URLRequest) async throws -> Data {
+    private func fetch(_ request: URLRequest, moderated: Bool = false) async throws -> Data {
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await session.data(for: request)
+            (data, response) = try await load(request)
         } catch let error as URLError where error.code == .cancelled || Task.isCancelled {
             throw CancellationError()
         } catch let error as URLError where [.notConnectedToInternet, .networkConnectionLost, .dataNotAllowed].contains(error.code) {
@@ -210,9 +254,11 @@ public struct BlueskyClient: Sendable {
         } catch {
             throw SocialError.failed("Bluesky didn't answer.")
         }
-        guard let status = (response as? HTTPURLResponse)?.statusCode, (200..<300).contains(status) else {
+        guard let response = response as? HTTPURLResponse, response.url == request.url,
+              (200..<300).contains(response.statusCode) else {
             throw SocialError.failed("Bluesky didn't answer.")
         }
+        if moderated { try BlueskyRules.verifyLabelers(response) }
         return data
     }
 }
@@ -272,9 +318,16 @@ enum BlueskyAPI {
         let createdAt: String
         let langs: [String]?
         let reply: ReplyRef?
+        let labels: SelfLabels?
     }
 
-    struct ReplyRef: Decodable {}
+    struct SelfLabels: Decodable {
+        let values: [Label]
+    }
+
+    struct ReplyRef: Decodable {
+        let root: BlueskyPostLink
+    }
 
     struct Embed: Decodable {
         let type: String?
@@ -305,9 +358,14 @@ enum BlueskyAPI {
         let indexedAt: String?
         let labels: [Label]?
 
+        var canShow: Bool {
+            BlueskyRules.canShow(labels: labels) && BlueskyRules.canShow(labels: author.labels)
+                && BlueskyRules.canShow(labels: record.labels?.values)
+        }
+
         /// The post as Social shows it: the same tile as a Totality post, marked as from Bluesky.
         var socialPost: SocialPost? {
-            guard let date = BlueskyAPI.date(record.createdAt) ?? indexedAt.flatMap(BlueskyAPI.date) else { return nil }
+            guard canShow, let date = BlueskyAPI.date(record.createdAt) ?? indexedAt.flatMap(BlueskyAPI.date) else { return nil }
             let photos: [PostMedia] = (embed?.images ?? []).prefix(MediaLimits.photos).compactMap { image in
                 guard let url = URL(string: image.fullsize), BlueskyRules.isImageURL(url) else { return nil }
                 return PostMedia(kind: .photo, path: url.absoluteString, size: 0, width: image.aspectRatio?.width,
@@ -318,7 +376,10 @@ enum BlueskyAPI {
                 body: record.text, date: date, likes: likeCount ?? 0, comments: replyCount ?? 0, media: photos
             )
             post.reposts = repostCount ?? 0
-            post.bluesky = BlueskyRef(uri: uri, cid: cid, did: author.did, handle: author.handle, avatar: author.avatarURL)
+            post.bluesky = BlueskyRef(
+                uri: uri, cid: cid, did: author.did, handle: author.handle, avatar: author.avatarURL,
+                threadRoot: record.reply?.root ?? BlueskyPostLink(uri: uri, cid: cid)
+            )
             return post
         }
     }

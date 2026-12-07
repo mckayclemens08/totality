@@ -96,10 +96,9 @@ public protocol SocialServer: Sendable {
     func storyViewers(_ id: UUID) async throws -> [String]
 
     // Bluesky (issue 303): only what you saved and whom you hid, both private to you.
-    func blueskySaves() async throws -> [String]
-    func setBlueskySaved(_ saved: Bool, uri: String) async throws
-    func blueskyHidden() async throws -> [String]
-    func setBlueskyHidden(_ hidden: Bool, did: String) async throws
+    func blueskyActivity(_ list: BlueskyActivity.List, owner: UUID) async throws -> [BlueskyActivity.Row]
+    func addBlueskyActivity(_ row: BlueskyActivity.Row, to list: BlueskyActivity.List, owner: UUID) async throws
+    func removeBlueskyActivity(_ digest: UUID, from list: BlueskyActivity.List, owner: UUID) async throws
 }
 
 /// `SocialServer` over Supabase's REST interface. Everything is a call to one of the `social_*` functions
@@ -120,10 +119,9 @@ public extension SocialServer {
         try await uploadMedia(data, contentType: contentType, store: .totality)
     }
 
-    func blueskySaves() async throws -> [String] { [] }
-    func setBlueskySaved(_ saved: Bool, uri: String) async throws {}
-    func blueskyHidden() async throws -> [String] { [] }
-    func setBlueskyHidden(_ hidden: Bool, did: String) async throws {}
+    func blueskyActivity(_ list: BlueskyActivity.List, owner: UUID) async throws -> [BlueskyActivity.Row] { [] }
+    func addBlueskyActivity(_ row: BlueskyActivity.Row, to list: BlueskyActivity.List, owner: UUID) async throws {}
+    func removeBlueskyActivity(_ digest: UUID, from list: BlueskyActivity.List, owner: UUID) async throws {}
 }
 
 public struct RestSocialServer: SocialServer {
@@ -671,35 +669,36 @@ public struct RestSocialServer: SocialServer {
 
     // MARK: Bluesky (issue 303)
 
-    struct BlueskySaveRow: Decodable { let uri: String }
-    struct BlueskyHiddenRow: Decodable { let did: String }
+    public func blueskyActivity(_ list: BlueskyActivity.List, owner: UUID) async throws -> [BlueskyActivity.Row] {
+        var rows: [BlueskyActivity.Row] = []
+        let pageSize = 500
+        while true {
+            let data = try await request(list.table, method: "GET", query: [
+                URLQueryItem(name: "select", value: "digest,ciphertext"),
+                URLQueryItem(name: "owner_id", value: "eq.\(owner.uuidString)"),
+                URLQueryItem(name: "order", value: "created_at.desc,id.desc"),
+                URLQueryItem(name: "limit", value: String(pageSize)),
+                URLQueryItem(name: "offset", value: String(rows.count)),
+            ])
+            let page = try JSONDecoder().decode([BlueskyActivity.Row].self, from: data)
+            rows.append(contentsOf: page)
+            if page.count < pageSize { return rows }
+        }
+    }
 
-    public func blueskySaves() async throws -> [String] {
-        let data = try await request("social_bluesky_saves", method: "GET", query: [
-            URLQueryItem(name: "select", value: "uri"), URLQueryItem(name: "order", value: "created_at.desc"),
+    public func addBlueskyActivity(_ row: BlueskyActivity.Row, to list: BlueskyActivity.List, owner: UUID) async throws {
+        do {
+            _ = try await request(list.table, body: [
+                "owner_id": owner.uuidString, "digest": row.digest.uuidString, "ciphertext": row.ciphertext,
+            ])
+        } catch SocialError.refused("Already done.") {}
+    }
+
+    public func removeBlueskyActivity(_ digest: UUID, from list: BlueskyActivity.List, owner: UUID) async throws {
+        _ = try await request(list.table, method: "DELETE", query: [
+            URLQueryItem(name: "owner_id", value: "eq.\(owner.uuidString)"),
+            URLQueryItem(name: "digest", value: "eq.\(digest.uuidString)"),
         ])
-        return try JSONDecoder().decode([BlueskySaveRow].self, from: data).map(\.uri)
-    }
-
-    public func setBlueskySaved(_ saved: Bool, uri: String) async throws {
-        if saved {
-            do { _ = try await request("social_bluesky_saves", body: ["uri": uri]) } catch SocialError.refused("Already done.") {}
-        } else {
-            _ = try await request("social_bluesky_saves", method: "DELETE", query: [URLQueryItem(name: "uri", value: "eq.\(uri)")])
-        }
-    }
-
-    public func blueskyHidden() async throws -> [String] {
-        let data = try await request("social_bluesky_hidden", method: "GET", query: [URLQueryItem(name: "select", value: "did")])
-        return try JSONDecoder().decode([BlueskyHiddenRow].self, from: data).map(\.did)
-    }
-
-    public func setBlueskyHidden(_ hidden: Bool, did: String) async throws {
-        if hidden {
-            do { _ = try await request("social_bluesky_hidden", body: ["did": did]) } catch SocialError.refused("Already done.") {}
-        } else {
-            _ = try await request("social_bluesky_hidden", method: "DELETE", query: [URLQueryItem(name: "did", value: "eq.\(did)")])
-        }
     }
 
     // MARK: Reposts

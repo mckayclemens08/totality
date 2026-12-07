@@ -12,6 +12,7 @@ struct BlueskyProfileView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var profile: BlueskyProfile?
     @State private var posts: [SocialPost] = []
+    @State private var loadedGeneration: Int?
     @State private var problem: String?
     @State private var loading = true
     @State private var followRecord: String?
@@ -25,7 +26,7 @@ struct BlueskyProfileView: View {
                     HeaderButton("Back", systemImage: "chevron.left") { dismiss() }
                     Spacer(minLength: 0)
                 }
-                if let profile {
+                if let profile, model.blueskyOn, loadedGeneration == model.blueskyGeneration {
                     header(profile)
                     Text("Recent posts").font(Typeface.headline).foregroundStyle(theme.textPrimary.color)
                         .padding(.top, Space.s2)
@@ -130,10 +131,12 @@ struct BlueskyProfileView: View {
                 problem = "This account isn't shown in Totality."
                 return
             }
-            profile = found.0
-            posts = found.1
+            guard model.isCurrentBluesky(found.generation) else { return }
+            loadedGeneration = found.generation
+            profile = found.profile
+            posts = found.posts
             problem = nil
-            followRecord = await model.blueskyFollowRecord(found.0)
+            followRecord = await model.blueskyFollowRecord(found.profile)
         } catch {
             problem = SocialModel.blueskyMessage(error)
         }
@@ -198,8 +201,7 @@ struct BlueskySettingsSection: View {
                 }
             }
             .tint(theme.accent.color)
-            .disabled(!model.blueskyAllowed)
-            Text(model.blueskyAllowed
+            Text(!model.showBluesky || model.blueskyAllowed
                  ? "This is temporary. Once there are enough people on Totality, For you goes back to Totality posts only."
                  : "Bluesky posts are off for everyone right now.")
                 .font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
@@ -215,6 +217,8 @@ struct BlueskySettingsSection: View {
                 }
                 Text("Likes, replies and reposts on Bluesky posts go out as \(handle). Totality never posts your Totality posts to Bluesky, and Bluesky users never see them. The sign-in is kept only on this iPhone, never on Totality's server.")
                     .font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
+            } else if model.blueskyAccount?.needsDisconnect == true {
+                HeaderPill("Disconnect") { confirmingDisconnect = true }
             } else {
                 HStack {
                     VStack(alignment: .leading, spacing: Space.s1) {
@@ -232,14 +236,14 @@ struct BlueskySettingsSection: View {
                             connecting = false
                         }
                     }
-                    .disabled(connecting)
+                    .disabled(connecting || !model.showBluesky)
                 }
                 Text("Reading Bluesky posts never needs an account. Turning the switch off hides them right away.")
                     .font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
             }
         }
         .confirmationDialog("Disconnect Bluesky?", isPresented: $confirmingDisconnect, titleVisibility: .visible) {
-            Button("Disconnect", role: .destructive) { model.disconnectBluesky() }
+            Button("Disconnect", role: .destructive) { Task { await model.disconnectBluesky() } }
         } message: {
             Text("This signs this iPhone out of Bluesky. Things you already did on Bluesky stay there.")
         }

@@ -309,9 +309,17 @@ struct PostDetailView: View {
                     .lineLimit(1...4)
                     .raisedField()
                 Button {
+                    let parent = replyingTo
+                    let text = draft
                     Task {
                         sending = true
-                        if await model.comment(draft, on: post, replyingTo: replyingTo?.id) {
+                        let posted: Bool
+                        if post.bluesky != nil {
+                            posted = await model.replyOnBluesky(text, to: post, parent: parent)
+                        } else {
+                            posted = await model.comment(text, on: post, replyingTo: parent?.id)
+                        }
+                        if posted {
                             draft = ""
                             replyingTo = nil
                         }

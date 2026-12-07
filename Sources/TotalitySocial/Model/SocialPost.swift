@@ -172,6 +172,8 @@ public struct SocialComment: Identifiable, Hashable, Sendable {
     public let body: String
     public let date: Date
 
+    var blueskyParent: BlueskyPostLink?
+
     public init(id: UUID, parent: UUID?, author: String, authorName: String? = nil, body: String, date: Date) {
         self.id = id
         self.parent = parent

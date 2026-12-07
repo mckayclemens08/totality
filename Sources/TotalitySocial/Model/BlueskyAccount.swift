@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import Observation
 import TotalityCore
 
 /// Your own Bluesky account, connected only to like, reply, repost and follow on Bluesky posts (issue 303).
@@ -37,7 +38,7 @@ public enum BlueskyAccountError: Error, Equatable {
 /// What the account needs from its home, so tests can stand in for the network and the Keychain.
 public protocol BlueskySessionStore: Sendable {
     func load() -> BlueskySession?
-    func save(_ session: BlueskySession?)
+    func save(_ session: BlueskySession?) throws
 }
 
 public struct KeychainBlueskySessionStore: BlueskySessionStore {
@@ -55,16 +56,17 @@ public struct KeychainBlueskySessionStore: BlueskySessionStore {
         return try? JSONDecoder().decode(BlueskySession.self, from: data)
     }
 
-    public func save(_ session: BlueskySession?) {
-        if let session, let data = try? JSONEncoder().encode(session) {
-            try? store.save(data, as: name)
+    public func save(_ session: BlueskySession?) throws {
+        if let session {
+            try store.save(JSONEncoder().encode(session), as: name)
         } else {
-            try? store.delete(name)
+            try store.delete(name)
         }
     }
 }
 
 @MainActor
+@Observable
 public final class BlueskyAccount {
     public typealias SignIn = @MainActor (_ page: URL, _ callbackScheme: String) async throws -> URL
 
@@ -77,21 +79,58 @@ public final class BlueskyAccount {
     static let appView = "did:web:api.bsky.app#bsky_appview"
 
     private let sessionStore: any BlueskySessionStore
-    private let http: URLSession
+    private let load: BlueskyHTTP.Load
+    private let now: () -> Date
+    private var generation = 0
+    private var requests: [UUID: Task<(Data, URLResponse), Error>] = [:]
+    private var refreshTask: Task<Void, Error>?
+    private var verifiedPDS = false
+    private var disconnecting = false
+    private var pendingDisconnect: BlueskySession?
     public private(set) var session: BlueskySession?
 
-    public init(store: any BlueskySessionStore, http: URLSession = .shared) {
+    public convenience init(store: any BlueskySessionStore, http: URLSession? = nil) {
+        self.init(store: store, load: { try await BlueskyHTTP.load($0, using: http ?? BlueskyHTTP.session) })
+    }
+
+    init(store: any BlueskySessionStore, now: @escaping () -> Date = Date.init, load: @escaping BlueskyHTTP.Load) {
         sessionStore = store
-        self.http = http
+        self.now = now
+        self.load = load
         session = store.load()
     }
 
     public var handle: String? { session?.handle }
+    var needsDisconnect: Bool { disconnecting || pendingDisconnect != nil }
+
+    /// Stops integration work when the feature closes. A user-initiated revocation may still finish.
+    func suspend() {
+        if !disconnecting { invalidateRequests() }
+    }
+
+    /// Ends work tied to this generation without changing the sign-in stored on disk.
+    private func invalidateRequests() {
+        generation += 1
+        for request in requests.values { request.cancel() }
+        requests.removeAll()
+        refreshTask?.cancel()
+        refreshTask = nil
+    }
+
+    private func check(_ expected: Int) throws {
+        try Task.checkCancellation()
+        guard generation == expected else { throw CancellationError() }
+    }
 
     // MARK: Signing in
 
     public func connect(signIn: SignIn) async throws {
-        let server = try await authorizationServer(Self.entryway)
+        guard session == nil, !needsDisconnect else {
+            throw BlueskyAccountError.failed("Finish disconnecting Bluesky before connecting again.")
+        }
+        invalidateRequests()
+        let turn = generation
+        let server = try await authorizationServer(turn: turn)
         let key = P256.Signing.PrivateKey()
         let verifier = Self.randomToken()
         let state = Self.randomToken()
@@ -99,8 +138,8 @@ public final class BlueskyAccount {
         let par: [String: Any] = try await form(server.par, [
             "client_id": Self.clientID, "response_type": "code", "redirect_uri": Self.redirectURI, "scope": Self.scope,
             "state": state, "code_challenge": Self.challenge(verifier), "code_challenge_method": "S256",
-        ], key: key, nonce: &nonce)
-        guard let requestURI = par["request_uri"] as? String,
+        ], key: key, nonce: &nonce, turn: turn)
+        guard let requestURI = par["request_uri"] as? String, !requestURI.isEmpty,
               var page = URLComponents(url: server.authorize, resolvingAgainstBaseURL: false) else {
             throw BlueskyAccountError.failed("Bluesky's sign-in didn't start. Try again.")
         }
@@ -108,39 +147,113 @@ public final class BlueskyAccount {
         guard let pageURL = page.url else { throw BlueskyAccountError.failed("Bluesky's sign-in didn't start.") }
 
         let callback = try await signIn(pageURL, Self.callbackScheme)
-        let items = URLComponents(url: callback, resolvingAgainstBaseURL: false)?.queryItems ?? []
-        func value(_ name: String) -> String? { items.first { $0.name == name }?.value }
-        guard value("state") == state else { throw BlueskyAccountError.failed("That sign-in didn't match. Try again.") }
-        if value("error") != nil { throw BlueskyAccountError.failed("Bluesky didn't connect. Nothing was changed.") }
-        guard let code = value("code"), value("iss") == server.issuer else {
-            throw BlueskyAccountError.failed("That sign-in came from somewhere unexpected. Nothing was changed.")
-        }
+        try check(turn)
+        let code = try Self.callbackCode(callback, state: state, issuer: server.issuer)
         let token: [String: Any] = try await form(server.token, [
             "grant_type": "authorization_code", "code": code, "redirect_uri": Self.redirectURI,
             "code_verifier": verifier, "client_id": Self.clientID,
-        ], key: key, nonce: &nonce)
-        guard let access = token["access_token"] as? String, let did = token["sub"] as? String,
-              (token["token_type"] as? String)?.lowercased() == "dpop", did.hasPrefix("did:") else {
-            throw BlueskyAccountError.failed("Bluesky's answer wasn't what Totality expected. Nothing was changed.")
+        ], key: key, nonce: &nonce, turn: turn)
+        guard let access = Self.accessToken(token), let did = token["sub"] as? String else {
+            throw BlueskyAccountError.failed("Bluesky returned invalid credentials.")
         }
-        // The account must really be hosted where this sign-in server speaks for it.
-        let identity = try await resolve(did)
-        let host = try await authorizationServerURL(for: identity.pds)
-        guard host == server.issuer else { throw BlueskyAccountError.failed("That account's sign-in server didn't match. Nothing was changed.") }
+        let identity = try await resolve(did, turn: turn)
+        try await verifyResource(identity.pds, issuer: server.issuer, turn: turn)
         let new = BlueskySession(
             did: did, handle: identity.handle ?? did, pds: identity.pds, issuer: server.issuer, tokenEndpoint: server.token,
             accessToken: access, refreshToken: token["refresh_token"] as? String,
-            expires: Date().addingTimeInterval((token["expires_in"] as? Double) ?? 300), dpopKey: key.rawRepresentation,
+            expires: now().addingTimeInterval((token["expires_in"] as? Double) ?? 300), dpopKey: key.rawRepresentation,
             authNonce: nonce, pdsNonce: nil
         )
-        session = new
-        sessionStore.save(new)
+        try persist(new, turn: turn)
+        verifiedPDS = true
     }
 
-    /// Signs this iPhone out of Bluesky. Anything already done there stays there.
-    public func disconnect() {
+    static func callbackCode(_ callback: URL, state: String, issuer: String) throws -> String {
+        let failure = BlueskyAccountError.failed("That sign-in didn't match. Try again.")
+        guard var target = URLComponents(url: callback, resolvingAgainstBaseURL: false),
+              let items = target.queryItems else { throw failure }
+        target.percentEncodedQuery = nil
+        guard target.string == redirectURI else { throw failure }
+        let required = Dictionary(grouping: items, by: \.name)
+        func value(_ name: String) -> String? {
+            guard let items = required[name], items.count == 1, let value = items[0].value, !value.isEmpty else { return nil }
+            return value
+        }
+        guard required["error"] == nil, value("state") == state, value("iss") == issuer,
+              let code = value("code") else { throw failure }
+        return code
+    }
+
+    /// Invalidate before touching the Keychain or waiting on the network.
+    public func disconnect() async throws {
+        guard !disconnecting else { return }
+        let old = session ?? pendingDisconnect
+        invalidateRequests()
+        let turn = generation
         session = nil
-        sessionStore.save(nil)
+        verifiedPDS = false
+        disconnecting = true
+        defer { disconnecting = false }
+
+        let deleted: Bool
+        do {
+            try sessionStore.save(nil)
+            deleted = true
+        } catch {
+            deleted = false
+        }
+
+        let revoked: Bool
+        do {
+            if let old {
+                let server = try await authorizationServer(turn: turn)
+                guard old.issuer == server.issuer else { throw BlueskyAccountError.failed("Bluesky's sign-in server didn't match.") }
+                let key = try P256.Signing.PrivateKey(rawRepresentation: old.dpopKey)
+                var nonce = old.authNonce
+                // Revoke both handles to the grant in case a refresh rotated the refresh token during logout.
+                let tokens = [old.refreshToken, old.accessToken].compactMap { $0 }
+                for token in tokens {
+                    _ = try await form(server.revoke, ["token": token, "client_id": Self.clientID],
+                                       key: key, nonce: &nonce, turn: turn)
+                }
+            }
+            revoked = true
+        } catch {
+            revoked = false
+        }
+
+        pendingDisconnect = deleted && revoked ? nil : old
+        if !deleted {
+            throw BlueskyAccountError.failed("This iPhone couldn't remove your Bluesky sign-in from Keychain. Try disconnecting again.")
+        }
+        if !revoked {
+            throw BlueskyAccountError.failed("Bluesky couldn't confirm revocation. Try disconnecting again.")
+        }
+    }
+
+    private func persist(_ new: BlueskySession, turn: Int) throws {
+        try check(turn)
+        do { try sessionStore.save(new) } catch {
+            throw BlueskyAccountError.failed("This iPhone couldn't save your Bluesky sign-in to Keychain.")
+        }
+        session = new
+    }
+
+    private func expire(_ old: BlueskySession) throws {
+        invalidateRequests()
+        session = nil
+        verifiedPDS = false
+        do { try sessionStore.save(nil) } catch {
+            pendingDisconnect = old
+            throw BlueskyAccountError.failed("This iPhone couldn't remove your Bluesky sign-in from Keychain. Disconnect in Social settings.")
+        }
+    }
+
+    private static func accessToken(_ token: [String: Any]) -> String? {
+        guard let access = token["access_token"] as? String, !access.isEmpty,
+              (token["token_type"] as? String)?.lowercased() == "dpop",
+              let scope = token["scope"] as? String, scope.split(separator: " ").contains("atproto") else { return nil }
+        return access
     }
 
     // MARK: Acting
@@ -158,12 +271,13 @@ public final class BlueskyAccount {
         try await create("app.bsky.graph.follow", ["subject": did])
     }
 
-    /// A reply you typed, under a top-level Bluesky post. Bluesky allows 300 characters.
-    public func reply(_ text: String, to ref: BlueskyRef) async throws {
+    /// A reply you typed, with the thread root and the selected parent as separate references.
+    public func reply(_ text: String, root: BlueskyPostLink, parent: BlueskyPostLink) async throws {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, trimmed.count <= 300 else { throw BlueskyAccountError.failed("A reply on Bluesky can be up to 300 characters.") }
-        let parent = ["uri": ref.uri, "cid": ref.cid]
-        var record: [String: Any] = ["text": trimmed, "reply": ["root": parent, "parent": parent]]
+        var record: [String: Any] = [
+            "text": trimmed, "reply": ["root": root.recordFields, "parent": parent.recordFields],
+        ]
         if let language = Locale.current.language.languageCode?.identifier { record["langs"] = [language] }
         _ = try await create("app.bsky.feed.post", record)
     }
@@ -182,8 +296,10 @@ public final class BlueskyAccount {
     /// Your likes and reposts on these posts, so the buttons show what you already did on Bluesky.
     public func viewer(_ uris: [String]) async throws -> [String: (like: String?, repost: String?)] {
         guard !uris.isEmpty else { return [:] }
+        let turn = generation
         var result: [String: (like: String?, repost: String?)] = [:]
         for chunk in stride(from: 0, to: uris.count, by: 25).map({ Array(uris[$0..<min($0 + 25, uris.count)]) }) {
+            try check(turn)
             let data = try await pds("app.bsky.feed.getPosts", query: chunk.map { URLQueryItem(name: "uris", value: $0) }, appView: true)
             let posts = ((try? JSONSerialization.jsonObject(with: data)) as? [String: Any])?["posts"] as? [[String: Any]] ?? []
             for post in posts {
@@ -210,7 +326,7 @@ public final class BlueskyAccount {
             throw BlueskyAccountError.failed("Bluesky sent something Totality couldn't read.")
         }
         return page.feed.filter {
-            $0.reason == nil && $0.post.record.reply == nil && ($0.post.labels ?? []).isEmpty && ($0.post.author.labels ?? []).isEmpty
+            $0.reason == nil && $0.post.record.reply == nil
                 && ($0.post.embed == nil || $0.post.embed?.type == "app.bsky.embed.images#view")
         }
         .compactMap { $0.post.socialPost }
@@ -231,91 +347,151 @@ public final class BlueskyAccount {
     }
 
     private func pds(_ method: String, query: [URLQueryItem] = [], body: [String: Any]? = nil, appView: Bool = false) async throws -> Data {
-        try await refreshIfNeeded()
-        guard var session else { throw BlueskyAccountError.notConnected }
+        let turn = generation
+        guard let saved = session else { throw BlueskyAccountError.notConnected }
+        if !verifiedPDS {
+            // Sessions stored by older clients must also pass the current discovery checks.
+            let identity = try await resolve(saved.did, turn: turn)
+            guard identity.pds == saved.pds, saved.issuer == Self.entryway.absoluteString else {
+                throw BlueskyAccountError.failed("Bluesky's account server changed. Reconnect in Social settings.")
+            }
+            try await verifyResource(saved.pds, issuer: saved.issuer, turn: turn)
+            try check(turn)
+            verifiedPDS = true
+        }
+        try await refreshIfNeeded(turn: turn)
+        try check(turn)
+        guard let session else { throw BlueskyAccountError.notConnected }
         let key = try P256.Signing.PrivateKey(rawRepresentation: session.dpopKey)
         var components = URLComponents(url: session.pds.appendingPathComponent("xrpc/" + method), resolvingAgainstBaseURL: false)!
         if !query.isEmpty { components.queryItems = query }
         guard let url = components.url else { throw BlueskyAccountError.failed("Bluesky's address was wrong.") }
+
+        var nonce = session.pdsNonce
         for attempt in 0..<2 {
+            try check(turn)
+            guard let current = self.session else { throw BlueskyAccountError.notConnected }
+            let previousNonce = current.pdsNonce
+            let verb = body == nil ? "GET" : "POST"
             var request = URLRequest(url: url)
             request.timeoutInterval = 20
-            request.httpMethod = body == nil ? "GET" : "POST"
+            request.httpMethod = verb
             if let body {
                 request.setValue("application/json", forHTTPHeaderField: "Content-Type")
                 request.httpBody = try JSONSerialization.data(withJSONObject: body)
             }
-            if appView { request.setValue(Self.appView, forHTTPHeaderField: "atproto-proxy") }
-            request.setValue("DPoP \(session.accessToken)", forHTTPHeaderField: "Authorization")
-            request.setValue(try Self.proof(key: key, method: request.httpMethod ?? "GET", url: url, nonce: session.pdsNonce,
-                                            accessToken: session.accessToken), forHTTPHeaderField: "DPoP")
-            let (data, response) = try await send(request)
-            if let nonce = response.value(forHTTPHeaderField: "DPoP-Nonce") { session.pdsNonce = nonce }
-            if response.statusCode == 401, attempt == 0,
+            if appView {
+                request.setValue(Self.appView, forHTTPHeaderField: "atproto-proxy")
+                BlueskyRules.requestLabelers(&request)
+            }
+            request.setValue("DPoP \(current.accessToken)", forHTTPHeaderField: "Authorization")
+            request.setValue(try Self.proof(key: key, method: verb, url: url, nonce: nonce,
+                                            accessToken: current.accessToken), forHTTPHeaderField: "DPoP")
+            let (data, response) = try await send(request, turn: turn)
+            let fresh = try Self.responseNonce(response)
+            if self.session?.pdsNonce == previousNonce { self.session?.pdsNonce = fresh }
+            if response.statusCode == 401, attempt == 0, fresh != nonce,
                response.value(forHTTPHeaderField: "WWW-Authenticate")?.contains("use_dpop_nonce") == true {
+                nonce = fresh
                 continue
             }
-            self.session = session
-            sessionStore.save(session)
-            if response.statusCode == 401 { throw BlueskyAccountError.failed("Bluesky signed this iPhone out. Connect again in Social settings.") }
-            guard (200..<300).contains(response.statusCode) else { throw BlueskyAccountError.failed("Bluesky didn't answer. Nothing was changed there.") }
+            guard (200..<300).contains(response.statusCode) else {
+                throw BlueskyAccountError.failed("Bluesky didn't confirm the request.")
+            }
+            if appView { try BlueskyRules.verifyLabelers(response) }
             return data
         }
-        throw BlueskyAccountError.failed("Bluesky didn't answer. Nothing was changed there.")
+        throw BlueskyAccountError.failed("Bluesky didn't confirm the request.")
     }
 
-    private func refreshIfNeeded() async throws {
-        guard var session else { throw BlueskyAccountError.notConnected }
-        guard session.expires.timeIntervalSinceNow < 60 else { return }
-        guard let refresh = session.refreshToken else { disconnect(); throw BlueskyAccountError.failed("Bluesky signed this iPhone out. Connect again in Social settings.") }
-        let key = try P256.Signing.PrivateKey(rawRepresentation: session.dpopKey)
-        var nonce = session.authNonce
+    private func refreshIfNeeded(turn: Int) async throws {
+        try check(turn)
+        if let refreshTask { return try await refreshTask.value }
+        guard let session else { throw BlueskyAccountError.notConnected }
+        guard session.expires.timeIntervalSince(now()) < 60 else { return }
+        let task = Task { try await self.refresh(session, turn: turn) }
+        refreshTask = task
+        defer { if generation == turn { refreshTask = nil } }
+        try await task.value
+    }
+
+    private func refresh(_ old: BlueskySession, turn: Int) async throws {
+        try check(turn)
+        let signedOut = BlueskyAccountError.failed("Bluesky signed this iPhone out. Connect again in Social settings.")
+        guard let refresh = old.refreshToken, !refresh.isEmpty else {
+            try expire(old)
+            throw signedOut
+        }
+        guard old.issuer == Self.entryway.absoluteString, Self.isIssuerEndpoint(old.tokenEndpoint) else {
+            try expire(old)
+            throw signedOut
+        }
+        let key = try P256.Signing.PrivateKey(rawRepresentation: old.dpopKey)
+        var nonce = old.authNonce
         let token: [String: Any]
         do {
-            token = try await form(session.tokenEndpoint, ["grant_type": "refresh_token", "refresh_token": refresh, "client_id": Self.clientID],
-                                   key: key, nonce: &nonce)
-        } catch {
-            throw BlueskyAccountError.failed("Bluesky didn't answer. Nothing was changed there.")
+            token = try await form(old.tokenEndpoint, ["grant_type": "refresh_token", "refresh_token": refresh, "client_id": Self.clientID],
+                                   key: key, nonce: &nonce, turn: turn)
+        } catch FormError.invalidGrant {
+            try check(turn)
+            try expire(old)
+            throw signedOut
         }
-        guard let access = token["access_token"] as? String, token["sub"] as? String == session.did else {
-            disconnect()
-            throw BlueskyAccountError.failed("Bluesky signed this iPhone out. Connect again in Social settings.")
+        try check(turn)
+        guard let access = Self.accessToken(token), token["sub"] as? String == old.did else {
+            try expire(old)
+            throw signedOut
         }
-        session.accessToken = access
-        session.refreshToken = token["refresh_token"] as? String ?? session.refreshToken
-        session.expires = Date().addingTimeInterval((token["expires_in"] as? Double) ?? 300)
-        session.authNonce = nonce
-        self.session = session
-        sessionStore.save(session)
+        guard var updated = session else { throw BlueskyAccountError.notConnected }
+        updated.accessToken = access
+        updated.refreshToken = token["refresh_token"] as? String ?? refresh
+        updated.expires = now().addingTimeInterval((token["expires_in"] as? Double) ?? 300)
+        updated.authNonce = nonce
+        do { try persist(updated, turn: turn) } catch {
+            // Rotation already happened. Keep the new credentials only for revocation.
+            invalidateRequests()
+            session = nil
+            pendingDisconnect = updated
+            throw error
+        }
     }
 
-    // MARK: Sign-in server
+    // MARK: Discovery
 
     struct AuthorizationServer {
         let issuer: String
         let par: URL
         let authorize: URL
         let token: URL
+        let revoke: URL
     }
 
-    private func authorizationServer(_ base: URL) async throws -> AuthorizationServer {
-        let data = try await get(base.appendingPathComponent(".well-known/oauth-authorization-server"))
-        let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
-        guard let issuer = json["issuer"] as? String, issuer == base.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/")),
-              let par = (json["pushed_authorization_request_endpoint"] as? String).flatMap(URL.init(string:)),
-              let authorize = (json["authorization_endpoint"] as? String).flatMap(URL.init(string:)),
-              let token = (json["token_endpoint"] as? String).flatMap(URL.init(string:)),
-              [par, authorize, token].allSatisfy({ $0.scheme == "https" }) else {
+    static func isIssuerEndpoint(_ url: URL) -> Bool {
+        guard let parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return false }
+        return parts.scheme == "https" && parts.percentEncodedHost == entryway.host && parts.port == nil
+            && parts.user == nil && parts.password == nil && parts.query == nil && parts.fragment == nil
+            && parts.percentEncodedPath.hasPrefix("/") && !parts.percentEncodedPath.hasPrefix("//")
+    }
+
+    private func authorizationServer(turn: Int) async throws -> AuthorizationServer {
+        let json = try await get(Self.entryway.appendingPathComponent(".well-known/oauth-authorization-server"), turn: turn)
+        func endpoint(_ name: String) -> URL? {
+            guard let text = json[name] as? String, let url = URL(string: text), Self.isIssuerEndpoint(url) else { return nil }
+            return url
+        }
+        guard json["issuer"] as? String == Self.entryway.absoluteString,
+              let par = endpoint("pushed_authorization_request_endpoint"), let authorize = endpoint("authorization_endpoint"),
+              let token = endpoint("token_endpoint"), let revoke = endpoint("revocation_endpoint") else {
             throw BlueskyAccountError.failed("Bluesky's sign-in isn't available right now.")
         }
-        return AuthorizationServer(issuer: issuer, par: par, authorize: authorize, token: token)
+        return AuthorizationServer(issuer: Self.entryway.absoluteString, par: par, authorize: authorize, token: token, revoke: revoke)
     }
 
-    private func authorizationServerURL(for pds: URL) async throws -> String {
-        let data = try await get(pds.appendingPathComponent(".well-known/oauth-protected-resource"))
-        let servers = ((try? JSONSerialization.jsonObject(with: data)) as? [String: Any])?["authorization_servers"] as? [String]
-        guard let first = servers?.first else { throw BlueskyAccountError.failed("That Bluesky account's server didn't answer.") }
-        return first
+    private func verifyResource(_ pds: URL, issuer: String, turn: Int) async throws {
+        let json = try await get(pds.appendingPathComponent(".well-known/oauth-protected-resource"), turn: turn)
+        guard json["resource"] as? String == pds.absoluteString, json["authorization_servers"] as? [String] == [issuer] else {
+            throw BlueskyAccountError.failed("That Bluesky account's sign-in server didn't match.")
+        }
     }
 
     struct Identity {
@@ -324,39 +500,64 @@ public final class BlueskyAccount {
     }
 
     /// Where a Bluesky account lives, from its DID document.
-    private func resolve(_ did: String) async throws -> Identity {
+    private func resolve(_ did: String, turn: Int) async throws -> Identity {
         let url: URL?
-        if did.hasPrefix("did:plc:") {
+        if did.range(of: "^did:plc:[a-z2-7]{24}$", options: .regularExpression) != nil {
             url = URL(string: "https://plc.directory/" + did)
-        } else if did.hasPrefix("did:web:") {
+        } else if did.range(of: "^did:web:[a-zA-Z0-9-]+(\\.[a-zA-Z0-9-]+)+$", options: .regularExpression) != nil {
             url = URL(string: "https://\(did.dropFirst("did:web:".count))/.well-known/did.json")
         } else {
             url = nil
         }
         guard let url else { throw BlueskyAccountError.failed("That Bluesky account isn't supported.") }
-        let json = (try? JSONSerialization.jsonObject(with: try await get(url))) as? [String: Any] ?? [:]
-        guard json["id"] as? String == did,
-              let services = json["service"] as? [[String: Any]],
-              let pds = services.first(where: { ($0["id"] as? String)?.hasSuffix("#atproto_pds") == true })?["serviceEndpoint"] as? String,
-              let pdsURL = URL(string: pds), pdsURL.scheme == "https" else {
+        let json = try await get(url, turn: turn)
+        let services = json["service"] as? [[String: Any]] ?? []
+        let service = services.first {
+            let id = $0["id"] as? String
+            return (id == "#atproto_pds" || id == did + "#atproto_pds") && $0["type"] as? String == "AtprotoPersonalDataServer"
+        }
+        guard json["id"] as? String == did, let endpoint = service?["serviceEndpoint"] as? String,
+              var origin = URLComponents(string: endpoint), origin.scheme == "https",
+              let host = origin.host, !host.isEmpty, origin.percentEncodedHost == host,
+              origin.user == nil, origin.password == nil, origin.query == nil, origin.fragment == nil,
+              origin.path.isEmpty || origin.percentEncodedPath == "/" else {
             throw BlueskyAccountError.failed("That Bluesky account's server couldn't be found.")
         }
+        origin.path = ""
+        if origin.port == 443 { origin.port = nil }
+        guard let pds = origin.url else { throw BlueskyAccountError.failed("That Bluesky account's server couldn't be found.") }
         let handle = (json["alsoKnownAs"] as? [String])?.first { $0.hasPrefix("at://") }.map { String($0.dropFirst(5)) }
-        return Identity(pds: pdsURL, handle: handle)
+        return Identity(pds: pds, handle: handle)
     }
 
     // MARK: HTTP
 
-    private func get(_ url: URL) async throws -> Data {
+    private func get(_ url: URL, turn: Int) async throws -> [String: Any] {
         var request = URLRequest(url: url)
         request.timeoutInterval = 20
-        let (data, response) = try await send(request)
-        guard (200..<300).contains(response.statusCode) else { throw BlueskyAccountError.failed("Bluesky didn't answer. Try again in a moment.") }
-        return data
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        let (data, response) = try await send(request, turn: turn)
+        guard response.statusCode == 200, ["application/json", "application/did+json", "application/did+ld+json"].contains(response.mimeType ?? ""),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw BlueskyAccountError.failed("Bluesky didn't answer. Try again in a moment.")
+        }
+        return json
     }
 
-    /// A form post to the sign-in server with a DPoP proof, retried once with the nonce it asks for.
-    private func form(_ url: URL, _ fields: [String: String], key: P256.Signing.PrivateKey, nonce: inout String?) async throws -> [String: Any] {
+    private enum FormError: Error { case invalidGrant }
+
+    private static func responseNonce(_ response: HTTPURLResponse) throws -> String {
+        guard let nonce = response.value(forHTTPHeaderField: "DPoP-Nonce"), !nonce.isEmpty,
+              nonce.utf8.allSatisfy({ (33...126).contains($0) && $0 != 44 }) else {
+            throw BlueskyAccountError.failed("Bluesky returned an invalid security nonce.")
+        }
+        return nonce
+    }
+
+    /// A form post to the verified sign-in server, retried once for a fresh nonce.
+    private func form(_ url: URL, _ fields: [String: String], key: P256.Signing.PrivateKey,
+                      nonce: inout String?, turn: Int) async throws -> [String: Any] {
+        guard Self.isIssuerEndpoint(url) else { throw BlueskyAccountError.failed("Bluesky's sign-in server didn't match.") }
         var allowed = CharacterSet.alphanumerics
         allowed.insert(charactersIn: "-._~")
         let body = fields.map { "\($0.key)=\($0.value.addingPercentEncoding(withAllowedCharacters: allowed) ?? "")" }.joined(separator: "&")
@@ -367,24 +568,40 @@ public final class BlueskyAccount {
             request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
             request.httpBody = Data(body.utf8)
             request.setValue(try Self.proof(key: key, method: "POST", url: url, nonce: nonce, accessToken: nil), forHTTPHeaderField: "DPoP")
-            let (data, response) = try await send(request)
-            if let fresh = response.value(forHTTPHeaderField: "DPoP-Nonce") { nonce = fresh }
+            let (data, response) = try await send(request, turn: turn)
             let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
-            if response.statusCode == 400, json["error"] as? String == "use_dpop_nonce", attempt == 0 { continue }
-            guard (200..<300).contains(response.statusCode) else { throw BlueskyAccountError.failed("Bluesky didn't connect. Nothing was changed.") }
+            if response.statusCode == 400, json["error"] as? String == "invalid_grant" { throw FormError.invalidGrant }
+            let fresh = try Self.responseNonce(response)
+            let changed = fresh != nonce
+            nonce = fresh
+            if response.statusCode == 400, json["error"] as? String == "use_dpop_nonce", attempt == 0, changed { continue }
+            guard (200..<300).contains(response.statusCode) else { throw BlueskyAccountError.failed("Bluesky rejected the sign-in request.") }
             return json
         }
-        throw BlueskyAccountError.failed("Bluesky didn't connect. Nothing was changed.")
+        throw BlueskyAccountError.failed("Bluesky rejected the sign-in request.")
     }
 
-    private func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+    private func send(_ request: URLRequest, turn: Int) async throws -> (Data, HTTPURLResponse) {
+        try check(turn)
+        let id = UUID()
+        let task = Task { [load] in try await load(request) }
+        requests[id] = task
+        defer { requests[id] = nil }
         do {
-            let (data, response) = try await http.data(for: request)
-            guard let response = response as? HTTPURLResponse else { throw BlueskyAccountError.failed("Bluesky didn't answer.") }
+            let (data, response) = try await withTaskCancellationHandler {
+                try await task.value
+            } onCancel: {
+                task.cancel()
+            }
+            try check(turn)
+            guard let response = response as? HTTPURLResponse, response.url == request.url,
+                  !(300..<400).contains(response.statusCode) else {
+                throw BlueskyAccountError.failed("Bluesky returned an unexpected address.")
+            }
             return (data, response)
-        } catch let error as BlueskyAccountError {
-            throw error
         } catch {
+            try check(turn)
+            if let failure = error as? BlueskyAccountError { throw failure }
             throw BlueskyAccountError.failed("Bluesky didn't answer. Check your connection and try again.")
         }
     }
