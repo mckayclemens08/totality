@@ -81,6 +81,10 @@ public final class MailComposer: Identifiable {
         MailComposer(draft: signed(MailDraft(), with: model.mailbox.settings.signature), model: model)
     }
 
+    static func eventDetails(_ details: EventEmailDraft, in model: MailModel) -> MailComposer {
+        MailComposer(draft: MailDraft(subject: details.subject, body: details.body), model: model)
+    }
+
     /// Mail that came to an outside account is answered from it when it can send, so the reply comes
     /// from the address it was sent to. Otherwise from the Totality address.
     public static func reply(to message: MailMessage, all: Bool, in model: MailModel) -> MailComposer {

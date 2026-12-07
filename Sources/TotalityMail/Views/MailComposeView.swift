@@ -10,6 +10,7 @@ struct MailComposeView: View {
     private static let mostSuggestions = 5
 
     @Bindable var composer: MailComposer
+    var includesCalendarDetails = false
     let onClose: () -> Void
 
     @State private var importing = false
@@ -21,6 +22,11 @@ struct MailComposeView: View {
 
     enum Focus: Hashable {
         case field(MailField), subject, body
+    }
+
+    private var calendarRoutePreview: String {
+        if let sender = composer.sender { return "\(OutsideWording.sendingThrough(sender.provider)) Calendar guests aren’t changed." }
+        return "Totality-to-Totality mail is sealed on your device. Outside email isn’t end-to-end encrypted. Calendar guests aren’t changed."
     }
 
     private var title: String {
@@ -167,13 +173,21 @@ struct MailComposeView: View {
                 draftTools
 
                 if let note = composer.routeNote {
-                    Label(note.text, systemImage: note.isSealed ? "lock" : "info.circle")
+                    Label(includesCalendarDetails ? "\(note.text) Calendar guests aren’t changed." : note.text,
+                          systemImage: note.isSealed ? "lock" : "info.circle")
                         .font(Typeface.caption)
                         .foregroundStyle(theme.textSecondary.color)
                         .padding(.horizontal, Space.s3)
                         .padding(.vertical, Space.s2)
                         .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.field))
                         .frame(maxWidth: .infinity)
+                } else if includesCalendarDetails {
+                    Label(calendarRoutePreview, systemImage: "info.circle")
+                        .font(Typeface.caption)
+                        .foregroundStyle(theme.textSecondary.color)
+                        .padding(.horizontal, Space.s3)
+                        .padding(.vertical, Space.s2)
+                        .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.field))
                 }
             }
             .padding(Space.s4)
@@ -627,5 +641,50 @@ struct MailSendOutcomeView: View {
             }
         }
         .accessibilityElement(children: .combine)
+    }
+}
+
+/// A Calendar handoff into the ordinary editable composer on the current mailbox.
+public struct EventMailComposeSheet: View {
+    private let draft: EventEmailDraft
+    private let model: MailModel
+    private let onClose: () -> Void
+    @State private var composer: MailComposer?
+
+    public init(draft: EventEmailDraft, model: MailModel, onClose: @escaping () -> Void) {
+        self.draft = draft
+        self.model = model
+        self.onClose = onClose
+    }
+
+    public var body: some View {
+        Group {
+            if let composer {
+                MailComposeView(composer: composer, includesCalendarDetails: true, onClose: onClose)
+            } else {
+                VStack(alignment: .leading, spacing: Space.s3) {
+                    HeaderButton("Back", systemImage: "chevron.left", action: onClose)
+                    if case .loading = model.phase {
+                        ProgressView("Opening Mail…")
+                    } else {
+                        Text("Mail couldn’t open. Unlock your mailbox or try again.").font(Typeface.callout)
+                        HeaderPill("Try again") { Task { await model.refresh() } }
+                    }
+                }
+                .padding(Space.s4)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .background(Backdrop())
+            }
+        }
+        .task {
+            if case .loading = model.phase { await model.refresh() }
+            prepare()
+        }
+        .onChange(of: model.phase) { prepare() }
+    }
+
+    private func prepare() {
+        guard !Task.isCancelled, composer == nil, model.phase == .ready else { return }
+        composer = MailComposer.eventDetails(draft, in: model)
     }
 }

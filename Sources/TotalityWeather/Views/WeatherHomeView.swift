@@ -51,7 +51,7 @@ public struct WeatherHomeView: View {
             Text(model.notice ?? "")
         }
         .sheet(isPresented: $showsPlaces) {
-            PlacesSheet(model: model) { showsPlaces = false }
+            PlacesSheet(model: model, onDone: { showsPlaces = false })
         }
         .sheet(isPresented: $showsSettings) {
             WeatherSettingsSheet(model: model) { showsSettings = false }

@@ -150,6 +150,8 @@ final class FakeChannel: ChatChannel, @unchecked Sendable {
     var failOnceEvents = false
     var startingSetting = DisappearingState.off
     var startingMessages: [ChatMessage] = []
+    var appointmentResults: [String: AppointmentMessageLookup] = [:]
+    private(set) var requestedAppointments: [String] = []
     let id = "!chat"
     let otherPerson: String? = "@mckay_test:usetotality.com"
     var isGroup = false
@@ -176,6 +178,12 @@ final class FakeChannel: ChatChannel, @unchecked Sendable {
     }
     func video(_ message: String) async throws -> Data { Data(message.utf8) }
     func loadEarlier() async {}
+    func appointmentMessage(eventID: String) async -> AppointmentMessageLookup {
+        lock.withLock {
+            requestedAppointments.append(eventID)
+            return appointmentResults[eventID] ?? .unavailable
+        }
+    }
     func send(_ text: String, replyingTo: String?) async throws {
         if failSending { throw MessagesError.offline }
         lock.withLock {
@@ -1736,4 +1744,56 @@ private func privacyModel(_ privacy: FakePrivacy, chats: [ChatSummary] = []) asy
     #expect(String(linked.characters) == body)
     #expect(linked.runs.compactMap(\.link) == [url])
     #expect(MessageLinks.linked("javascript:alert(1)").runs.compactMap(\.link).isEmpty)
+}
+
+@Suite struct CalendarConnectionTests {
+    @Test func appointmentOnlyOffersIncomingDecryptedOrdinaryText() {
+        let date = Date(timeIntervalSince1970: 1_797_365_400)
+        let text = "Check-in with Dr. Ortiz on Dec 15 at 2:30 pm"
+        let from = "@rowan:usetotality.com"
+        let incoming = ChatMessage(id: "$check-in", sender: from, body: text, isOwn: false, time: date)
+        let locked = ChatMessage(id: "$locked", sender: from, body: text, isOwn: false, time: date, decrypted: false)
+        let once = ChatMessage(id: "$once", sender: from, body: text, isOwn: false, time: date, kind: .photo(width: nil, height: nil), viewOnce: true)
+        let redacted = ChatMessage(id: "$redacted", sender: from, body: text, isOwn: false, time: date, kind: .deleted)
+        let outgoing = ChatMessage(id: "$outgoing", sender: from, body: text, isOwn: true, time: date)
+        #expect(incoming.appointmentText == text)
+        #expect([locked, once, redacted, outgoing].allSatisfy { $0.appointmentText == nil })
+    }
+
+    @MainActor @Test func appointmentBacklinkIsConsumedOnlyForTheRequestedChat() async {
+        let chat = ChatSummary(id: "!trip", title: "Rowan Vale", otherPerson: "@rowan:usetotality.com")
+        let model = await homeModel([chat])
+        let source = AppointmentSource(chatID: chat.id, title: chat.title, messageID: "$appointment")
+        #expect(model.requestAppointmentSource(source))
+        #expect(model.requestedChat == chat.id)
+        #expect(model.takeAppointmentMessage(in: chat.id) == "$appointment")
+        #expect(model.takeAppointmentMessage(in: chat.id) == nil)
+        #expect(!model.requestAppointmentSource(AppointmentSource(chatID: "!gone", title: "Former chat")))
+    }
+
+    @MainActor @Test func appointmentBacklinkLooksUpTheMatrixEventOutsideLoadedHistoryAndCanRetry() async {
+        let channel = FakeChannel()
+        let model = ChatModel(channel: channel)
+        let eventID = "$check-in"
+        let message = ChatMessage(id: "temporary-timeline-id", sender: "@rowan:usetotality.com",
+                                  body: "Check-in with Dr. Ortiz on Dec 15 at 2:30 pm", isOwn: false, time: Date(),
+                                  matrixEventID: eventID)
+        #expect(model.messages.isEmpty)
+        #expect(await model.appointmentMessage(eventID) == .unavailable)
+        channel.appointmentResults[eventID] = .available(message)
+        #expect(await model.appointmentMessage(eventID) == .available(message))
+        channel.appointmentResults[eventID] = .deleted
+        #expect(await model.appointmentMessage(eventID) == .deleted)
+        #expect(channel.requestedAppointments == [eventID, eventID, eventID])
+    }
+
+    @Test func callPickerCandidatesExcludeRequestsGroupsChannelsAndUnknownParticipants() {
+        let rowan = "@rowan:usetotality.com"
+        let direct = ChatSummary(id: "!trip", title: "Rowan Vale", otherPerson: rowan)
+        let request = ChatSummary(id: "!invite", title: "Request", isRequest: true, otherPerson: rowan)
+        let group = ChatSummary(id: "!group", title: "Trip group", isGroup: true, otherPerson: rowan)
+        let channel = ChatSummary(id: "!channel", title: "Trail update", otherPerson: rowan, isChannel: true)
+        let unknown = ChatSummary(id: "!unknown", title: "Trip")
+        #expect([direct, request, group, channel, unknown].filter(\.canLinkCalendarCall) == [direct])
+    }
 }

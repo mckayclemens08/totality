@@ -35,6 +35,9 @@ struct TrailDetailView: View {
         let units = model.units
         VStack(alignment: .leading, spacing: Space.s4) {
             ScreenTitle(trail.name, subtitle: [trail.kind, trail.surface?.replacingOccurrences(of: "_", with: " ")].compactMap { $0 }.joined(separator: " · "))
+            if let provider = model.placeForecaster {
+                TrailWeatherCard(trail: trail, provider: provider, now: model.now)
+            }
             RouteMap(lines: trail.lines, here: model.here)
                 .frame(height: Space.s8 * 4)
             Text(trail.isImported ? "Map: Apple Maps · Route from a GPX file" : "Map: Apple Maps · \(OverpassTrails.credit)")

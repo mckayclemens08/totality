@@ -8,7 +8,12 @@ A new contract is recorded here before it is implemented.
 | any | Messages | attach a `ContentRef` to a message | not built |
 | Reader | Player | Listen plays through the shared player | **changed, see below** |
 | Calendar | Reader | an event may attach a Reader item through `ContentProvider` | built |
-| Calendar | Calls | an event may attach a call ref | not built |
+| Calendar | Calls | a private Totality event links an eligible 1:1 room through `CalendarCalls`. Calls checks the live room again on Call | implemented, device verification pending |
+| Mail | Calendar | `CalendarHandoffs` opens an on-device `.ics` preview. Add writes a sealed Calendar copy after duplicate review | implemented, device verification pending |
+| Messages | Calendar | `CalendarHandoffs` opens an editable local draft from a selected ordinary message. The sealed event can link back to the message | implemented, device verification pending |
+| Calendar | Tasks | `TaskMaker` saves an Inbox task whose sealed `TaskSource` identifies the exact occurrence | implemented, device verification pending |
+| Calendar | Mail | `EventEmailDraft` contains title, time and location. Mail holds it in the ordinary composer for the person to address and send | implemented, device verification pending |
+| Calendar, Hiking | Weather | `PlaceForecastProvider` matches a saved place locally. An explicit weather check uses only that place’s or the trailhead’s rough coordinates | implemented, device verification pending |
 | AI | Reader, Calendar, Mail, Tasks, Weather, Messages, Contacts, Hiking | read granted module summaries and propose actions through `AISourceBridge`; outbound actions always stop for per-action approval | built |
 | Social | Messages | social DMs are Messages threads | not built |
 | Calendar | Tasks | each day's events for Upcoming, through `AgendaProvider` | built |

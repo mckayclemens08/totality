@@ -54,6 +54,12 @@ extension TasksModel {
     /// Opens where a task came from.
     public func openSource(of task: TaskItem) async {
         guard let source = task.source, let availability = await onOpenSource?(source) else { return }
+        if source.module == .calendar, availability != .available {
+            notice = availability == .missing
+                ? "This event was deleted. The task is still here."
+                : "This event couldn’t open. Check your calendar access or try again."
+            return
+        }
         switch availability {
         case .available: break
         case .unavailable: notice = "This source couldn’t open. Check your access or connection and try again."
@@ -63,7 +69,10 @@ extension TasksModel {
 
     /// Takes away a link whose source is gone. The task keeps its title (decision 6).
     public func removeSource(of id: UUID) async {
-        await change(id) { $0.source = nil }
+        await change(id) {
+            if !$0.isAvailableToAsk { $0.cameFromCalendar = true }
+            $0.source = nil
+        }
     }
 }
 

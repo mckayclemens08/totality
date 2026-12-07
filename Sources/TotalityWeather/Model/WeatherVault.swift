@@ -21,6 +21,11 @@ public actor WeatherPlaceBook {
         (try? record.load()) ?? WeatherPlaces()
     }
 
+    func connectionPlaces() -> [WeatherPlace]? {
+        guard !isClosed else { return nil }
+        return load().places
+    }
+
     /// Adds `places` to what's kept and returns the result.
     @discardableResult
     public func add(_ places: WeatherPlaces) throws -> WeatherPlaces {

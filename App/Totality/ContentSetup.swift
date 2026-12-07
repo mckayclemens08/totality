@@ -305,7 +305,7 @@ enum ContentSetup {
                 pendingAttachmentDeletes: { @MainActor [weak tasks] in Set(tasks?.pendingDelete?.tasks.map(\.id) ?? []) }
             ),
             WeatherModule(
-                book: weatherBook, cache: weatherCache,
+                book: weatherBook, cache: weatherCache, checkSource: weather.service.source,
                 units: { [suite = defaultsName()] in WeatherUnits.stored(in: UserDefaults(suiteName: suite) ?? .standard) },
                 here: { [weak weather] in weather?.calendarLocation ?? (false, nil) },
                 refresh: { await refresh(.weather) }
@@ -352,6 +352,7 @@ enum ContentSetup {
         }
         // Upcoming's events come through the registry, so Tasks never reaches into the Calendar.
         // Tasks is on the calendar too now, so it leaves itself out.
+        hiking.placeForecaster = registry.placeForecaster
         tasks.agenda = { [registry] start, end in await registry.agenda(from: start, to: end, except: .tasks) }
         return (
             reader,

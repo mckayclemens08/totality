@@ -29,6 +29,9 @@ public struct DeviceEvent: Identifiable, Sendable, Hashable {
     public var origin: Origin = .device
     /// Where a Google event lives, for changing it. Nil for everything else.
     public var google: GoogleEventKey?
+    var externalID: String?
+    var timeZoneID: String?
+    var originalStart: Date?
 }
 
 /// One Google event and the calendar it's on, which is everything needed to change it.
@@ -63,6 +66,11 @@ public protocol DeviceCalendarSource: Sendable {
     func requestAccess() async -> Bool
     func calendars() -> [DeviceCalendar]
     func events(from start: Date, to end: Date, calendarIDs: Set<String>) -> [DeviceEvent]
+    func events(externalID: String, calendarIDs: Set<String>) -> [DeviceEvent]
+}
+
+public extension DeviceCalendarSource {
+    func events(externalID: String, calendarIDs: Set<String>) -> [DeviceEvent] { [] }
 }
 
 /// EventKit's store has no concurrency annotations, but Apple documents it as safe across threads.
@@ -97,17 +105,35 @@ public final class SystemCalendarSource: DeviceCalendarSource, @unchecked Sendab
         let chosen = store.calendars(for: .event).filter { calendarIDs.contains($0.calendarIdentifier) }
         guard !chosen.isEmpty else { return [] }
         let predicate = store.predicateForEvents(withStart: start, end: end, calendars: chosen)
-        return store.events(matching: predicate).map { event in
-            DeviceEvent(
-                id: "\(event.eventIdentifier ?? "")-\(event.startDate.timeIntervalSince1970)",
-                title: event.title ?? "",
-                location: event.location ?? "",
-                notes: event.notes ?? "",
-                start: event.startDate,
-                end: event.endDate,
-                isAllDay: event.isAllDay,
-                calendarTitle: event.calendar?.title ?? ""
-            )
+        return store.events(matching: predicate).map(Self.deviceEvent)
+    }
+
+    public func events(externalID: String, calendarIDs: Set<String>) -> [DeviceEvent] {
+        guard access() == .allowed else { return [] }
+        return store.calendarItems(withExternalIdentifier: externalID).compactMap { item in
+            guard let event = item as? EKEvent, let calendar = event.calendar,
+                  calendarIDs.contains(calendar.calendarIdentifier) else { return nil }
+            return Self.deviceEvent(event)
         }
+    }
+
+    private static func deviceEvent(_ event: EKEvent) -> DeviceEvent {
+        var originalStart = event.occurrenceDate ?? (event.hasRecurrenceRules ? event.startDate : nil)
+        if event.isAllDay, let original = originalStart {
+            var utc = Calendar(identifier: .gregorian)
+            utc.timeZone = .gmt
+            originalStart = CalendarDay(original, in: .current).start(in: utc)
+        }
+        return DeviceEvent(
+            id: "\(event.eventIdentifier ?? "")-\(event.startDate.timeIntervalSince1970)",
+            title: event.title ?? "",
+            location: event.location ?? "",
+            notes: event.notes ?? "",
+            start: event.startDate,
+            end: event.endDate,
+            isAllDay: event.isAllDay,
+            calendarTitle: event.calendar?.title ?? "", externalID: event.calendarItemExternalIdentifier,
+            timeZoneID: event.timeZone?.identifier, originalStart: originalStart
+        )
     }
 }

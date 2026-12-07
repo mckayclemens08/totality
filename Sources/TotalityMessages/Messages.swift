@@ -50,6 +50,10 @@ public struct ChatSummary: Identifiable, Sendable, Equatable {
         self.lastOnce = lastOnce
     }
 
+    public var canLinkCalendarCall: Bool {
+        !isRequest && !isGroup && !isChannel && otherPerson?.isEmpty == false
+    }
+
     /// The same chat under another name, such as the person's name in place of the server's "2 people".
     public func titled(_ title: String) -> ChatSummary {
         ChatSummary(
@@ -121,6 +125,8 @@ public struct ChatMessage: Identifiable, Sendable, Equatable {
     }
 
     public let id: String
+    /// The Matrix event ID survives reopening the room and loading a different timeline.
+    public let matrixEventID: String?
     public let sender: String
     /// The text, or a short description for a photo or a deleted message.
     public let body: String
@@ -157,6 +163,12 @@ public struct ChatMessage: Identifiable, Sendable, Equatable {
     /// Whether an open-once item was saved and then removed from the chat.
     public var onceRemovedFromChat: Bool
 
+    var appointmentText: String? {
+        guard !isOwn, kind == .text, state == .sent, decrypted, !viewOnce, !onceGone, !isSavedOnce,
+              !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        return body
+    }
+
     public init(
         id: String, sender: String, body: String, isOwn: Bool, time: Date,
         state: State = .sent, decrypted: Bool = true, seen: Bool = false,
@@ -164,9 +176,10 @@ public struct ChatMessage: Identifiable, Sendable, Equatable {
         viewOnce: Bool = false, opened: Bool = false,
         onceSeconds: Int = ViewOnce.defaultDurationSeconds, caption: String? = nil,
         openedBy: [String: Date] = [:], replayedBy: [String: Date] = [:], savedBy: String? = nil,
-        onceGone: Bool = false, onceRemovedFromChat: Bool = false
+        onceGone: Bool = false, onceRemovedFromChat: Bool = false, matrixEventID: String? = nil
     ) {
         self.id = id
+        self.matrixEventID = matrixEventID
         self.sender = sender
         self.body = body
         self.isOwn = isOwn
@@ -371,6 +384,11 @@ public extension MessagesService {
     }
 }
 
+/// Result of opening an appointment's linked event in its original chat.
+public enum AppointmentMessageLookup: Sendable, Equatable {
+    case available(ChatMessage), deleted, unavailable
+}
+
 /// One open conversation.
 public protocol ChatChannel: AnyObject, Sendable {
     var title: String { get }
@@ -379,6 +397,7 @@ public protocol ChatChannel: AnyObject, Sendable {
         typing: @escaping @Sendable ([String]) -> Void
     ) async
     func loadEarlier() async
+    func appointmentMessage(eventID: String) async -> AppointmentMessageLookup
     /// Sends text, as a reply when `replyingTo` names a message.
     func send(_ text: String, replyingTo: String?) async throws
     /// Queues one part of a share. If submission may have succeeded, throws deliveryUnknown.
@@ -437,6 +456,8 @@ public protocol ChatChannel: AnyObject, Sendable {
 }
 
 public extension ChatChannel {
+    func appointmentMessage(eventID: String) async -> AppointmentMessageLookup { .unavailable }
+
     func sendSharedText(_ text: String) async throws {
         try await send(text, replyingTo: nil)
     }

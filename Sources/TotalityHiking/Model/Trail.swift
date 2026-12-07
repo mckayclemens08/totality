@@ -1,4 +1,5 @@
 import Foundation
+import TotalityCore
 
 /// How hard a trail is (issue 240, section 4).
 public enum Difficulty: String, Codable, Sendable, CaseIterable {
@@ -67,6 +68,12 @@ public struct Trail: Codable, Hashable, Sendable, Identifiable {
         self.kind = kind
         self.profile = profile
         self.savedAt = savedAt
+    }
+
+    /// The weather card uses the mapped trail start and never uses the phone’s current GPS fix.
+    var forecastLocation: PlaceForecastLocation? {
+        guard let start = lines.lazy.compactMap(\.first).first else { return nil }
+        return .trail(name: "\(name) trailhead", latitude: start.latitude, longitude: start.longitude)
     }
 
     public var metres: Double { lines.reduce(0) { $0 + GeoLine.length($1) } }

@@ -245,6 +245,7 @@ public final class MessagesModel {
         people.close()
         closeHome()
         selectedAskChat = nil
+        requestedAppointmentSource = nil
         if let service {
             self.service = nil
             await service.stop()
@@ -617,6 +618,24 @@ public final class MessagesModel {
 
     /// A chat another part of the app asked to open, such as the home tile or search.
     public var requestedChat: String?
+    private var requestedAppointmentSource: AppointmentSource?
+
+    public func requestAppointmentSource(_ source: AppointmentSource) -> Bool {
+        guard hasConversation(source.chatID) == true else { return false }
+        requestedAppointmentSource = source
+        requestedChat = source.chatID
+        return true
+    }
+
+    func takeAppointmentMessage(in chatID: String) -> String? {
+        guard let source = requestedAppointmentSource else { return nil }
+        requestedAppointmentSource = nil
+        return source.chatID == chatID ? source.messageID : nil
+    }
+
+    public func clearAppointmentRequest() {
+        requestedAppointmentSource = nil
+    }
     /// The chat the home square shows, opened without marking it read (issue 127).
     public internal(set) var homeChat: ChatModel?
     /// The chat picked from the square's faces row. Nil follows the newest with something unread.
@@ -838,6 +857,24 @@ public final class ChatModel {
     }
 
     public func loadEarlier() async { await channel.loadEarlier() }
+
+    func appointmentMessage(_ id: String) async -> AppointmentMessageLookup {
+        // Older appointments kept a local timeline ID. Upgrade the lookup when that item is still loaded.
+        let local = all.first { $0.id == id }
+        guard let eventID = id.hasPrefix("$") ? id : local?.matrixEventID else {
+            return local?.kind == .deleted ? .deleted : .unavailable
+        }
+        let result = await channel.appointmentMessage(eventID: eventID)
+        guard !Task.isCancelled else { return .unavailable }
+        if case .available(let message) = result, !canShowAppointmentMessage(message) { return .unavailable }
+        return result
+    }
+
+    func canShowAppointmentMessage(_ message: ChatMessage) -> Bool {
+        let live = all.first { $0.matrixEventID == message.matrixEventID }
+        return live?.kind != .deleted && message.appointmentText != nil
+            && !DisappearingRule.visible([message], state: disappearingState, now: now, viewedUpTo: viewedUpTo).isEmpty
+    }
 
     /// Redacts your own messages when their disappearing or open-once rule is due.
     func removeDue() async {

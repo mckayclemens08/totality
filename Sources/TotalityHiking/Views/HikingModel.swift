@@ -67,6 +67,7 @@ public final class HikingModel {
         return hike
     }
     public var units: HikeUnits
+    public var placeForecaster: (any PlaceForecastProvider)?
     /// Starts a Social post through the app, which hands it to Social's composer. Nothing posts from here.
     public var onShare: (@MainActor (PostDraft) -> Void)?
 

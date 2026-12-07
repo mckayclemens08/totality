@@ -70,7 +70,7 @@ final class AppAIToolBridge: AISourceBridge {
         let uuid = UUID(uuidString: id)
         switch module {
         case .calendar:
-            guard let entry = calendar.entryForAsk(id) else { return nil }
+            guard let entry = calendar.entryForAsk(id), entry.isAvailableToAsk else { return nil }
             let start = entry.start.formatted(date: .abbreviated, time: entry.isAllDay ? .omitted : .shortened)
             let end = entry.end.formatted(date: .abbreviated, time: entry.isAllDay ? .omitted : .shortened)
             let details = [entry.isAllDay ? "All day" : "", "\(start) – \(end)", entry.location, entry.notes]
@@ -93,7 +93,7 @@ final class AppAIToolBridge: AISourceBridge {
             return selection(id, module, thread.subject, body: body, date: latest.date,
                              metadata: ["sender": latest.from.displayName, "email": latest.from.address])
         case .tasks:
-            guard let uuid, let task = tasks.tasks.first(where: { $0.id == uuid }) else { return nil }
+            guard let uuid, let task = tasks.tasks.first(where: { $0.id == uuid && $0.isAvailableToAsk }) else { return nil }
             let details = [
                 task.deadline.map { "Due \($0.month)/\($0.day)" },
                 task.when.map { "Scheduled \($0.month)/\($0.day)" },
@@ -190,7 +190,7 @@ final class AppAIToolBridge: AISourceBridge {
         case .calendar:
             let now = Date()
             return calendar.events
-                .filter { $0.end >= now.addingTimeInterval(-86_400) }
+                .filter { $0.isAvailableToAsk && $0.end >= now.addingTimeInterval(-86_400) }
                 .sorted { $0.start < $1.start }
                 .prefix(limit)
                 .map { event in
@@ -225,7 +225,7 @@ final class AppAIToolBridge: AISourceBridge {
                 )
             }
         case .tasks:
-            return tasks.tasks.filter { $0.completedAt == nil }.prefix(limit).map { task in
+            return tasks.tasks.filter { $0.completedAt == nil && $0.isAvailableToAsk }.prefix(limit).map { task in
                 let whenText = task.deadline.map { "\($0.month)/\($0.day)" }
                     ?? task.when.map { "\($0.month)/\($0.day)" }
                     ?? "Open"

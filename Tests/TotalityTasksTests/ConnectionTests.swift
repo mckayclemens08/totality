@@ -94,6 +94,31 @@ private struct FakeMail: ReplyWatcher {
         #expect(!stored.contains("Philosophy of Right"))
     }
 
+    @Test func calendarFollowUpKeepsItsOccurrenceDateInTheSealedInboxTask() async throws {
+        let (tasks, vault) = module(MemoryBlobs(), key: try .generate())
+        let date = moment(2026, 12, 10, 14)
+        let source = TaskSource(module: .calendar, itemID: "own-\(UUID())-\(date.timeIntervalSince1970)",
+                                title: "Quarterly budget check", detail: "Dec 10 at 2:00 PM (Totality)", date: date)
+        let made = try await tasks.makeTask(TaskDraft(title: "Follow up on Quarterly budget check", source: source))
+        let task = try await vault.task(made.id)
+        #expect(task.place == .inbox)
+        #expect(task.source == source && task.source?.hit.date == date)
+        #expect(!task.isAvailableToAsk)
+        let model = TasksModel(vault: vault, calendar: denver)
+        await model.load()
+        model.onOpenSource = { _ in .unavailable }
+        await model.openSource(of: task)
+        #expect(model.notice?.contains("try again") == true)
+        model.onOpenSource = { _ in .missing }
+        await model.openSource(of: task)
+        #expect(model.notice?.contains("was deleted") == true)
+        #expect(try await vault.task(made.id).source == source)
+        await model.removeSource(of: made.id)
+        let unlinked = try await vault.task(made.id)
+        #expect(unlinked.source == nil && unlinked.title == task.title && !unlinked.isAvailableToAsk)
+        #expect(!task.merged(with: unlinked).isAvailableToAsk && !unlinked.merged(with: task).isAvailableToAsk)
+    }
+
     @Test("A blank title falls back to the source's name")
     func blankTitle() {
         let draft = TaskDraft(title: " ", source: TaskSource(module: .web, itemID: "https://plato.stanford.edu", title: "Original Position"))

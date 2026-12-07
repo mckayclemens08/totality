@@ -606,6 +606,12 @@ public final class MailModel {
         }
     }
 
+    func calendarInviteData(_ attachment: MailAttachment) async -> Data? {
+        guard mailboxIsCurrent, phase == .ready, attachment.isCalendarInvite else { return nil }
+        let bytes = await data(of: attachment)
+        return mailboxIsCurrent && !Task.isCancelled ? bytes : nil
+    }
+
     public var canSaveToReader: Bool { receiver != nil }
 
     func isSavingToReader(_ attachment: MailAttachment) -> Bool {

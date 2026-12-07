@@ -127,6 +127,11 @@ public struct MailAttachment: Identifiable, Hashable, Sendable {
     public let mimeType: String
     public let size: Int64
 
+    var isCalendarInvite: Bool {
+        name.lowercased().hasSuffix(".ics")
+            || mimeType.split(separator: ";").first?.trimmingCharacters(in: .whitespaces).lowercased() == "text/calendar"
+    }
+
     public init(id: UUID = UUID(), name: String, mimeType: String, size: Int64) {
         self.id = id
         self.name = name

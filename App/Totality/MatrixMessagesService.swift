@@ -976,6 +976,7 @@ final class MatrixChat: ChatChannel, @unchecked Sendable {
         let reactions = kind == .deleted || isNotice(kind) ? [] : event.reactions.filter { $0.key != ViewOnce.openedKey }.map {
             ChatReaction(key: $0.key, count: $0.senders.count, mine: $0.senders.contains { $0.senderId == ownUserID })
         }
+        let matrixEventID: String? = if case .eventId(let value) = event.eventOrTransactionId { value } else { nil }
         return ChatMessage(
             id: id, sender: event.sender, body: body, isOwn: event.isOwn,
             time: MatrixMessagesService.date(event.timestamp), state: state, decrypted: decrypted,
@@ -984,7 +985,7 @@ final class MatrixChat: ChatChannel, @unchecked Sendable {
             viewOnce: viewOnce, opened: opened,
             onceSeconds: onceSeconds, caption: caption,
             openedBy: openedBy, replayedBy: replayedEvents, savedBy: savedBy,
-            onceGone: onceGone, onceRemovedFromChat: onceRemovedFromChat
+            onceGone: onceGone, onceRemovedFromChat: onceRemovedFromChat, matrixEventID: matrixEventID
         )
     }
 
@@ -1016,6 +1017,29 @@ final class MatrixChat: ChatChannel, @unchecked Sendable {
 
     func loadEarlier() async {
         _ = try? await timeline.paginateBackwards(numEvents: 40)
+    }
+
+    func appointmentMessage(eventID: String) async -> AppointmentMessageLookup {
+        guard room.membership() == .joined, eventID.hasPrefix("$") else { return .unavailable }
+        do {
+            let focused = try await room.timelineWithConfiguration(configuration: TimelineConfiguration(
+                focus: .event(eventId: eventID, numContextEvents: 0, threadMode: .automatic(hideThreadedEvents: false)),
+                filter: .all, internalIdPrefix: nil, dateDividerMode: .daily, trackReadReceipts: .disabled, reportUtds: false
+            ))
+            let event = try await focused.getEventTimelineItemByEventId(eventId: eventID)
+            guard !Task.isCancelled, room.membership() == .joined,
+                  case .msgLike(let like) = event.content else { return .unavailable }
+            if case .redacted = like.kind { return .deleted }
+            guard case .message(let content) = like.kind, !event.isOwn else { return .unavailable }
+            // Use the same text conversion as the live timeline without exposing media or their actions.
+            guard case .text = content.msgType else { return .unavailable }
+            return .available(ChatMessage(
+                id: eventID, sender: event.sender, body: content.body, isOwn: false,
+                time: MatrixMessagesService.date(event.timestamp), matrixEventID: eventID
+            ))
+        } catch {
+            return .unavailable
+        }
     }
 
     func send(_ text: String, replyingTo: String?) async throws {

@@ -52,6 +52,19 @@ struct RootView: View {
     @AppStorage("home.recentModule") private var recentModule = ModuleID.reader
     @State private var reader: ReaderModel?
     @State private var calendar: CalendarModel?
+    @State private var calendarPresentation: CalendarPresentation?
+
+    private struct CalendarPresentation: Identifiable {
+        enum Content {
+            case invite(Data)
+            case appointment(String, AppointmentSource)
+            case email(EventEmailDraft, MailModel)
+            case weatherPlaces(WeatherModel)
+        }
+
+        let id = UUID()
+        let content: Content
+    }
     @State private var web: WebModel?
     @State private var tasks: TasksModel?
     @State private var weather: WeatherModel?
@@ -84,7 +97,7 @@ struct RootView: View {
     @State private var voiceCalls = VoiceCalls()
 
     private var voiceChats: [ChatSummary] {
-        messages.chats.filter { !$0.isRequest && !$0.isGroup && $0.otherPerson != nil }
+        messages.chats.filter(\.canLinkCalendarCall)
             .map { $0.titled(messages.people.title(of: $0)) }
     }
 
@@ -245,8 +258,145 @@ struct RootView: View {
         #endif
     }
 
-    private var watchedBody: some View {
+    private var calendarConnectionsBody: some View {
         launchAndSignIn
+            .environment(\.calendarHandoffs, calendarHandoffs)
+            .environment(\.calendarCalls, calendarCalls)
+            .sheet(item: $calendarPresentation) { request in
+                calendarSheet(request)
+            }
+            .onChange(of: ObjectIdentifier(mail.current)) {
+                if case .email = calendarPresentation?.content { calendarPresentation = nil }
+            }
+    }
+
+    private var calendarHandoffs: CalendarHandoffs {
+        guard let session = contentSession else { return CalendarHandoffs() }
+        return CalendarHandoffs(
+            reviewInvite: { data in
+                guard contentSession == session, open == .mail, calendar != nil, calendarPresentation == nil else { return false }
+                calendarPresentation = CalendarPresentation(content: .invite(data))
+                return true
+            },
+            draftAppointment: { text, source in
+                guard contentSession == session, open == .messages, calendar != nil, calendarPresentation == nil,
+                      messages.hasConversation(source.chatID) == true else { return false }
+                calendarPresentation = CalendarPresentation(content: .appointment(text, source))
+                return true
+            },
+            openAppointmentSource: { source in
+                guard contentSession == session, open == .calendar, messages.requestAppointmentSource(source) else { return false }
+                bringUp(.messages)
+                return true
+            },
+            composeEventEmail: { draft in
+                guard contentSession == session, open == .calendar, calendarPresentation == nil else { return false }
+                calendarPresentation = CalendarPresentation(content: .email(draft, mail.current))
+                return true
+            },
+            chooseWeatherPlace: {
+                guard contentSession == session, open == .calendar, calendarPresentation == nil, let weather else { return }
+                calendarPresentation = CalendarPresentation(content: .weatherPlaces(weather))
+            }
+        )
+    }
+
+    @ViewBuilder private func calendarSheet(_ request: CalendarPresentation) -> some View {
+        switch request.content {
+        case .invite(let data):
+            if let calendar {
+                CalendarInviteSheet(data: data, model: calendar, onClose: { calendarPresentation = nil }, onOpen: { entry in
+                    guard self.calendar === calendar, calendarPresentation?.id == request.id else { return }
+                    calendarPresentation = nil
+                    calendar.request(.entry(entry))
+                    bringUp(.calendar)
+                })
+            }
+        case .appointment(let text, let source):
+            if let calendar {
+                CalendarAppointmentSheet(model: calendar, text: text, source: source) { calendarPresentation = nil }
+            }
+        case .weatherPlaces(let model):
+            if weather === model {
+                PlacesSheet(model: model, onPick: { id in
+                    guard weather === model, calendarPresentation?.id == request.id else { return }
+                    model.requestedPlace = id
+                    calendarPresentation = nil
+                    bringUp(.weather)
+                    Task { await model.checkSavedPlace(id) }
+                }, onDone: { calendarPresentation = nil })
+                .task { if model.phase == .loading { await model.load() } }
+            }
+        case .email(let draft, let mailbox):
+            if mail.current === mailbox {
+                EventMailComposeSheet(draft: draft, model: mailbox) { calendarPresentation = nil }
+            }
+        }
+    }
+
+    private var calendarCalls: CalendarCalls? {
+        #if os(iOS) && canImport(MatrixRustSDK) && canImport(WebRTC)
+        guard let session = contentSession else { return nil }
+        var revision = Hasher()
+        revision.combine(messages.sharedContentRevision)
+        revision.combine(messages.blockedPeople)
+        revision.combine(voiceService.map(ObjectIdentifier.init))
+        revision.combine(voiceChats.map(\.id))
+        return CalendarCalls(
+            revision: revision.finalize(),
+            chats: {
+                guard contentSession == session, open == .calendar else { return [] }
+                guard let service = voiceService else {
+                    if case .failed = messages.phase { throw MessagesError.failed("Couldn’t check your 1:1 chats.") }
+                    if messages.phase == .loading { throw MessagesError.failed("Messages is still connecting.") }
+                    return []
+                }
+                var choices: [CalendarCallChat] = []
+                var failed = false
+                for chat in voiceChats {
+                    guard !Task.isCancelled, contentSession == session, voiceService === service, open == .calendar else { return [] }
+                    switch await voiceCalls.calendarEligibility(chat, service: service) {
+                    case .eligible(let choice):
+                        let photo = chat.otherPerson.flatMap { messages.people.profile(ofMatrixID: $0)?.photo }
+                        choices.append(CalendarCallChat(id: choice.id, name: choice.name, handle: choice.handle, photo: photo))
+                    case .unavailable, .busy: break
+                    case .failed: failed = true
+                    }
+                }
+                guard contentSession == session, voiceService === service, open == .calendar else { return [] }
+                if failed && choices.isEmpty { throw MessagesError.failed("Couldn’t check your 1:1 chats.") }
+                return choices
+            },
+            check: { id in
+                guard contentSession == session, open == .calendar else { return .unavailable }
+                guard let service = voiceService else {
+                    if case .failed = messages.phase { return .failed }
+                    if messages.phase == .loading { return .failed }
+                    return .unavailable
+                }
+                guard let chat = voiceChats.first(where: { $0.id == id }) else { return .unavailable }
+                let result = await voiceCalls.calendarEligibility(chat, service: service)
+                return contentSession == session && voiceService === service && open == .calendar ? result : .unavailable
+            },
+            dial: { occurrenceID, id in
+                guard contentSession == session, open == .calendar, let calendar, let service = voiceService,
+                      let chat = voiceChats.first(where: { $0.id == id }) else { return .unavailable }
+                return await voiceCalls.dialFromCalendar(chat, service: service) {
+                    guard !Task.isCancelled, contentSession == session, self.calendar === calendar,
+                          voiceService === service, open == .calendar,
+                          await calendar.currentlyLinksCall(occurrenceID: occurrenceID, roomID: id) else { return false }
+                    return !Task.isCancelled && contentSession == session && self.calendar === calendar
+                        && voiceService === service && open == .calendar
+                }
+            }
+        )
+        #else
+        return nil
+        #endif
+    }
+
+    private var watchedBody: some View {
+        calendarConnectionsBody
         #if os(iOS) && canImport(MatrixRustSDK) && canImport(WebRTC)
         .environment(\.startVoiceCall, voiceService == nil ? nil : dialVoiceChat)
         .task(id: VoiceWatchKey(service: voiceService.map(ObjectIdentifier.init), rooms: Set(voiceChats.map(\.id)))) {
@@ -1107,6 +1257,8 @@ struct RootView: View {
     private func clearContentPresentations() {
         contentRevision = UUID()
         clearShareAndAsk()
+        calendarPresentation = nil
+        messages.clearAppointmentRequest()
         pendingGPX = nil
         pendingOpen = nil
         pendingNewsRef = nil
@@ -1790,6 +1942,9 @@ struct RootView: View {
             if DriveSearcher.parse(source.itemID) != nil { return reader == nil ? .unavailable : .available }
             present = reader?.hasItem(source.itemID)
         case .messages: present = messages.hasConversation(source.itemID)
+        case .calendar:
+            let result = calendar?.taskSourceAvailability(source) ?? .unavailable
+            return result == .missing && account?.sync?.status == .syncing ? .unavailable : result
         case .contacts:
             guard let id = UUID(uuidString: source.itemID) else { return .missing }
             guard let contacts, contacts.phase == .ready else { return .unavailable }
@@ -1818,7 +1973,14 @@ struct RootView: View {
             if result == .available { bringUp(.social) }
             return result
         }
-        let result = taskSourceAvailability(source)
+        let result: TaskSourceAvailability
+        if source.module == .calendar, let calendar {
+            result = await calendar.resolveTaskSource(source)
+            guard !Task.isCancelled, taskSourceRequest == request, contentSession == session,
+                  self.calendar === calendar, open == .tasks else { return nil }
+        } else {
+            result = taskSourceAvailability(source)
+        }
         if result == .available {
             if let url = source.webURL {
                 web?.open(url)

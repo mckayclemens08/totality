@@ -41,7 +41,11 @@ final class FakeDevices: DeviceCalendarSource, @unchecked Sendable {
     func events(from start: Date, to end: Date, calendarIDs: Set<String>) -> [DeviceEvent] {
         askedFor.append(calendarIDs)
         askedBetween = (start, end)
-        return state == .allowed && !calendarIDs.isEmpty ? stored : []
+        return state == .allowed && !calendarIDs.isEmpty ? stored.filter { $0.start < end && $0.end >= start } : []
+    }
+
+    func events(externalID: String, calendarIDs: Set<String>) -> [DeviceEvent] {
+        state == .allowed && !calendarIDs.isEmpty ? stored.filter { $0.externalID == externalID } : []
     }
 }
 
@@ -647,6 +651,26 @@ enum Dates {
     }
 }
 
+private actor EventWeatherProvider: PlaceForecastProvider {
+    nonisolated let module = ModuleID.weather
+    nonisolated let kinds: Set<ContentKind> = [.weatherPlaces]
+    private(set) var lookups: [PlaceForecastLocation] = []
+    private(set) var checks: [PlaceForecastLocation] = []
+
+    func forecast(on date: Date, in display: Calendar) async -> DayForecast? { nil }
+
+    func cachedPlaceForecast(for location: PlaceForecastLocation, on date: Date, in display: Calendar) async -> PlaceForecastState {
+        lookups.append(location)
+        return .missing("Moab")
+    }
+
+    func checkPlaceForecast(for location: PlaceForecastLocation, on date: Date, in display: Calendar) async -> PlaceForecastState {
+        checks.append(location)
+        let forecast = DayForecast(day: date, place: "Moab", high: 64, low: 38, unit: "°F", conditions: "Clear", systemImage: "sun.max", chance: nil)
+        return .ready(PlaceForecast(day: forecast, temperature: 62, currentConditions: "Clear", updatedAt: date, isCached: false))
+    }
+}
+
 @MainActor
 @Suite struct CalendarModelTests {
     private let devices = FakeDevices()
@@ -671,11 +695,11 @@ enum Dates {
 
     private func model(
         mode: CalendarModel.Mode = .schedule, registry: ModuleRegistry? = nil, weekSpan: Int = 3,
-        display: Calendar = Dates.calendar(), defaults: UserDefaults? = nil
+        display: Calendar = Dates.calendar(), defaults: UserDefaults? = nil, vault: CalendarVault? = nil
     ) throws -> CalendarModel {
         let suite = "totality.tests.\(UUID().uuidString)"
         return CalendarModel(
-            vault: CalendarVault(store: blobs, rootKey: try ContentRootKey.generate()), devices: devices, reminders: reminders,
+            vault: try vault ?? CalendarVault(store: blobs, rootKey: ContentRootKey.generate()), devices: devices, reminders: reminders,
             registry: registry, startingMode: mode, display: display, weekSpan: weekSpan,
             defaults: defaults ?? UserDefaults(suiteName: suite)!, now: { Dates.date(2026, 10, 15, 8, 30) }
         )
@@ -685,6 +709,277 @@ enum Dates {
         var draft = EventDraft(start: Dates.date(2026, 10, day, hour), end: Dates.date(2026, 10, day, hour + 1))
         draft.title = title
         return draft
+    }
+
+    @Test func dayWeatherPassesOnlyEventLocationsAndChecksOnlyOnRequest() async throws {
+        let weather = EventWeatherProvider()
+        let registry = try ModuleRegistry(handlers: [weather])
+        let model = try model(mode: .day, registry: registry)
+        var entry = draft("Moab briefing")
+        entry.location = "Moab Field Station"
+        entry.notes = "Private permit ID"
+        #expect(await model.create(entry))
+        await model.reloadDayForecast()
+        #expect(model.placeForecast == .missing("Moab"))
+        #expect(await weather.lookups == [.events(["Moab Field Station"])])
+        #expect(await weather.checks.isEmpty)
+        await model.checkEventWeather()
+        guard case .ready(let result) = model.placeForecast else { Issue.record("Expected a checked Moab forecast"); return }
+        #expect(result.day.place == "Moab")
+        #expect(await weather.checks == [.events(["Moab Field Station"])])
+    }
+
+    private func inviteText(repeatLine: String = "RRULE:FREQ=WEEKLY") -> Data {
+        Data("""
+        BEGIN:VCALENDAR
+        VERSION:2.0
+        METHOD:REQUEST
+        BEGIN:VEVENT
+        UID:design-review@example.com
+        DTSTART;TZID=America/New_York:20261210T100000
+        DTEND;TZID=America/New_York:20261210T110000
+        SUMMARY:Design review — Q1
+        LOCATION:Foothill Clinic
+        DESCRIPTION:Read the design notes
+          before Thursday.
+        \(repeatLine)
+        BEGIN:VALARM
+        DESCRIPTION:Nested alarm text
+        END:VALARM
+        END:VEVENT
+        END:VCALENDAR
+        """.utf8)
+    }
+
+    @Test func inviteReviewDoesNotSaveAndTheLocalCopyKeepsItsUIDAndZone() async throws {
+        let model = try model()
+        let invite = try CalendarInvite(inviteText(), in: model.display)
+        #expect(invite.start == Dates.date(2026, 12, 10, 8))
+        #expect(invite.end == Dates.date(2026, 12, 10, 9))
+        #expect(invite.zone.identifier == "America/New_York")
+        #expect(invite.notes == "Read the design notes before Thursday.")
+        #expect(try await model.inviteDuplicate(invite) == nil)
+        #expect(try blobs.names().isEmpty)
+        #expect(await reminders.asked == 0)
+        let draft = invite.draft(in: model.display, alerts: [15])
+        #expect(await model.create(draft))
+        let copy = try #require(model.events.first)
+        #expect(copy.inviteUID == "design-review@example.com")
+        #expect(copy.timeZoneID == "America/New_York" && copy.repeatRule?.frequency == .weekly)
+        #expect(copy.alerts == [15] && !copy.isAvailableToAsk)
+        #expect(try await model.inviteDuplicate(invite)?.title == "Design review — Q1")
+    }
+
+    @Test func inviteReviewRejectsMalformedCancelledAndUnsupportedRepeats() {
+        let display = Dates.calendar()
+        #expect(throws: CalendarInvite.Problem.self) { try CalendarInvite(Data("redacted".utf8), in: display) }
+        #expect(throws: CalendarInvite.Problem.self) { try CalendarInvite(inviteText(repeatLine: "RRULE:FREQ=WEEKLY;BYDAY=MO,TH"), in: display) }
+        let invite = String(decoding: inviteText(), as: UTF8.self).replacingOccurrences(of: "METHOD:REQUEST", with: "METHOD:CANCEL")
+        #expect(throws: CalendarInvite.Problem.self) { try CalendarInvite(Data(invite.utf8), in: display) }
+    }
+
+    @Test func movedSingleInvitesMatchByUIDAcrossDaysAndCalendars() async throws {
+        let model = try model()
+        let invite = try CalendarInvite(inviteText(repeatLine: ""), in: model.display)
+        let movedText = String(decoding: inviteText(repeatLine: ""), as: UTF8.self)
+            .replacingOccurrences(of: "20261210T10", with: "20261224T14")
+            .replacingOccurrences(of: "20261210T11", with: "20261224T15")
+        let moved = try CalendarInvite(Data(movedText.utf8), in: model.display)
+        let meeting = DeviceEvent(id: "design-review", title: "Q1 review", location: "", notes: "", start: invite.start, end: invite.end,
+                                  isAllDay: false, calendarTitle: "Work", externalID: invite.uid)
+        devices.state = .allowed
+        devices.available = [DeviceCalendar(id: "work", title: "Work", account: "Device")]
+        devices.stored = [meeting]
+        #expect(try await model.inviteDuplicate(moved)?.title == "Q1 review")
+        devices.stored = []
+        #expect(await model.create(invite.draft(in: model.display, alerts: [])))
+        #expect(try await model.inviteDuplicate(moved)?.start == invite.start)
+    }
+
+    @Test func movedRepeatInviteMatchesTheOriginalOccurrence() async throws {
+        let model = try model()
+        let series = try CalendarInvite(inviteText(), in: model.display)
+        #expect(await model.create(series.draft(in: model.display, alerts: [])))
+        let original = Dates.date(2026, 12, 17, 8)
+        let update = String(decoding: inviteText(repeatLine: "RECURRENCE-ID;TZID=America/New_York:20261217T100000"), as: UTF8.self)
+        let invite = try CalendarInvite(Data(update.utf8), in: model.display)
+        #expect(invite.start != original && invite.originalStart == original)
+        let existing = try #require(try await model.inviteDuplicate(invite))
+        #expect(existing.start == original)
+        guard case .own(let occurrence) = existing.source else { Issue.record("Expected a Totality occurrence"); return }
+        var edited = model.draft(for: occurrence)
+        edited.start = Dates.date(2026, 12, 18, 9)
+        edited.end = Dates.date(2026, 12, 18, 10)
+        #expect(await model.update(occurrence, with: edited, scope: .thisOccurrence))
+        #expect(try await model.inviteDuplicate(invite)?.start == edited.start)
+
+        let google = GoogleCalendarEvent(id: "review", title: "Q1 review with Jules", location: "", notes: "",
+                                        start: series.start, end: series.end, isAllDay: false, link: nil,
+                                        seriesID: "weekly-review", inviteUID: invite.uid, originalStart: original)
+        let key = GoogleEventKey(account: "jules@example.com", calendar: "work", calendarTitle: "Work", event: google,
+                                 canEdit: false, canAllowEditing: false)
+        let moved = DeviceEvent(id: "review", title: google.title, location: "", notes: "", start: google.start, end: google.end,
+                                isAllDay: false, calendarTitle: "Work", google: key)
+        #expect(invite.matches(CalendarEntry(source: .device(moved)), in: model.display))
+        #expect(!series.matches(CalendarEntry(source: .device(moved)), in: model.display))
+        #expect(await model.create(invite.draft(in: model.display, alerts: [])))
+        #expect(model.events.contains { $0.inviteRecurrenceID == original && $0.repeatRule == nil })
+    }
+
+    @Test func inviteUntilUsesTheEventsOwnDayAcrossTheDateLine() async throws {
+        let model = try model(display: Dates.calendar("Asia/Tokyo"))
+        let text = String(decoding: inviteText(repeatLine: "RRULE:FREQ=WEEKLY;UNTIL=20261211T050000Z"), as: UTF8.self)
+            .replacingOccurrences(of: "20261210T100000", with: "20261210T220000")
+            .replacingOccurrences(of: "20261210T110000", with: "20261210T230000")
+        let invite = try CalendarInvite(Data(text.utf8), in: model.display)
+        let draft = invite.draft(in: model.display, alerts: [])
+        #expect(CalendarDay(draft.start, in: model.display).day == 11)
+        #expect(await model.create(draft))
+        #expect(model.events.first?.repeatRule?.until == CalendarDay(year: 2026, month: 12, day: 10))
+    }
+
+    @Test func appointmentPrefillsTimeAndKeepsOnlyTheExtractedDetails() async throws {
+        let model = try model()
+        let source = AppointmentSource(chatID: "!rowan:usetotality.com", title: "Rowan Vale")
+        let text = "Dr. Ortiz moved our check-in to Tue Dec 15 at 2:30 pm at Foothill Clinic. Keep this conversation private. https://example.com/check-in"
+        let appointment = AppointmentDraft(text: text, source: source, base: model.newDraft(), display: model.display, now: model.currentDate)
+        #expect(appointment.event.title == "Check-in with Dr. Ortiz")
+        #expect(appointment.event.location == "Foothill Clinic")
+        #expect(appointment.event.start == Dates.date(2026, 12, 15, 14, 30))
+        #expect(appointment.event.end.timeIntervalSince(appointment.event.start) == 3_600)
+        #expect(appointment.event.notes == "https://example.com/check-in")
+        #expect(appointment.timeNote.contains("inferred"))
+        #expect(!appointment.needsTimeConfirmation)
+        #expect(try blobs.names().isEmpty)
+        #expect(await model.create(appointment.event))
+        #expect(model.events.first?.appointmentSource == source)
+        #expect(model.events.first?.isAvailableToAsk == false)
+    }
+
+    @Test func ambiguousAppointmentRequiresConfirmationAndDoesNotCopyPrivateWords() throws {
+        let model = try model()
+        let source = AppointmentSource(chatID: "!rowan:usetotality.com", title: "Rowan Vale")
+        let text = "Private results: meet Dec 15 at 2:30 pm or 4:30 pm?"
+        let appointment = AppointmentDraft(text: text, source: source, base: model.newDraft(), display: model.display, now: model.currentDate)
+        #expect(appointment.needsTimeConfirmation)
+        #expect(appointment.event.title.isEmpty && appointment.event.notes.isEmpty)
+    }
+
+    @Test func appointmentUsesNamedZonesAndShowsUnknownZonesForConfirmation() throws {
+        let model = try model()
+        let source = AppointmentSource(chatID: "!rowan:usetotality.com", title: "Rowan Vale", messageID: "$check-in")
+        let base = model.newDraft()
+        for (name, hour) in [("Eastern Time", 12), ("ET", 12), ("PST", 15), ("America/New_York", 12)] {
+            let draft = AppointmentDraft(text: "Dec 15 at 2:30 pm \(name) at Foothill Clinic", source: source,
+                                         base: base, display: model.display, now: model.currentDate)
+            #expect(!draft.needsTimeConfirmation)
+            #expect(draft.event.start == Dates.date(2026, 12, 15, hour, 30))
+            #expect(draft.event.location == "Foothill Clinic")
+        }
+        for name in ["Mountain Village Time", "XST", "Mars/Olympus"] {
+            let draft = AppointmentDraft(text: "Dec 15 at 2:30 pm \(name)", source: source,
+                                         base: base, display: model.display, now: model.currentDate)
+            #expect(draft.needsTimeConfirmation && draft.timeNote.contains(name))
+            #expect(draft.event.start == base.start)
+        }
+    }
+
+    @Test func taskLinkOpensItsExactRepeatThenGoesMissingWithoutOpeningTheSeries() async throws {
+        let model = try model()
+        var budget = draft("Quarterly budget check")
+        budget.frequency = .weekly
+        #expect(await model.create(budget))
+        let following = CalendarDay(year: 2026, month: 10, day: 22)
+        let entry = try #require(model.entries(on: following).first)
+        let task = try #require(entry.taskDraft(in: model.display))
+        #expect(task.title == "Follow up on Quarterly budget check")
+        #expect(task.source.hit.date == Dates.date(2026, 10, 22, 9))
+        #expect(model.taskSourceAvailability(task.source) == .available)
+        guard case .own(let occurrence) = entry.source else { Issue.record("Expected the repeating Totality event"); return }
+        var renamed = model.draft(for: occurrence)
+        renamed.title = "Budget check with Dana"
+        #expect(await model.update(occurrence, with: renamed, scope: .allOccurrences))
+        model.requestedHit = task.source.hit
+        let reopened = try #require(model.takeRequestedEntry())
+        #expect(reopened.id == entry.id && reopened.title == renamed.title)
+        guard case .own(let current) = reopened.source else { Issue.record("Expected the same repeating event"); return }
+        await model.delete(current, scope: .thisOccurrence)
+        #expect(model.taskSourceAvailability(task.source) == .missing)
+        #expect(model.events.count == 1)
+        await model.stopForKeyChange()
+        #expect(model.taskSourceAvailability(task.source) == .unavailable)
+    }
+
+    @Test func taskLinkFollowsARescheduledExceptionAndDistinguishesDeletionFromAbsentData() async throws {
+        let model = try model()
+        var budget = draft("Quarterly budget check")
+        budget.frequency = .weekly
+        #expect(await model.create(budget))
+        let originalDay = CalendarDay(year: 2026, month: 10, day: 22)
+        let entry = try #require(model.entries(on: originalDay).first)
+        let source = try #require(entry.taskDraft(in: model.display)?.source)
+        guard case .own(let occurrence) = entry.source else { Issue.record("Expected a repeating event"); return }
+        var moved = model.draft(for: occurrence)
+        moved.start = Dates.date(2026, 10, 23, 13)
+        moved.end = Dates.date(2026, 10, 23, 14)
+        #expect(await model.update(occurrence, with: moved, scope: .thisOccurrence))
+        #expect(model.entries(on: originalDay).isEmpty)
+        #expect(await model.resolveTaskSource(source) == .available)
+        model.requestedHit = source.hit
+        let reopened = try #require(model.takeRequestedEntry())
+        #expect(reopened.id == entry.id && reopened.start == moved.start)
+        guard case .own(let exception) = reopened.source else { Issue.record("Expected the edited occurrence"); return }
+
+        let uncached = TaskSource(module: .calendar, itemID: "device-google-uncached", title: "Clinic", date: moved.start)
+        #expect(await model.resolveTaskSource(uncached) == .unavailable)
+        await model.delete(exception, scope: .allOccurrences)
+        #expect(model.taskSourceAvailability(source) == .missing)
+        #expect(await model.resolveTaskSource(source) == .missing)
+    }
+
+    @Test func eventEmailUsesTheEventsZoneAndOmitsPrivateNotesAndGuests() async throws {
+        let model = try model(display: Dates.calendar("America/New_York"))
+        var event = draft("Moab permits pickup")
+        event.location = "Moab Field Station, 82 E Dogwood"
+        event.notes = "Private permit ID"
+        event.importedTimeZoneID = "America/Denver"
+        #expect(await model.create(event))
+        let entry = try #require(model.entries(on: model.today).first)
+        let draft = try #require(await model.currentConnectionEntry(entry)?.emailDraft(in: model.display))
+        #expect(draft.subject == "Moab permits pickup")
+        #expect(draft.body.contains("MDT") && draft.body.contains(event.location))
+        #expect(!draft.body.contains("Private permit ID"))
+        guard case .own(let occurrence) = entry.source else { Issue.record("Expected a Totality event"); return }
+        await model.delete(occurrence, scope: .allOccurrences)
+        #expect(await model.currentConnectionEntry(entry) == nil)
+    }
+
+    @Test func callLinkStaysPrivateAndChangesOnlyWhenTheEventIsSaved() async throws {
+        let vault = CalendarVault(store: blobs, rootKey: try .generate())
+        let model = try model(vault: vault)
+        var event = draft("Weekend trip sync")
+        #expect(await model.create(event))
+        let entry = try #require(model.entries(on: model.today).first)
+        guard case .own(let occurrence) = entry.source else { Issue.record("Expected a Totality event"); return }
+        event = model.draft(for: occurrence)
+        let room = "!trip-chat:usetotality.com"
+        event.callRoomID = room
+        #expect(model.events.first?.callRoomID == nil)
+        #expect(await model.update(occurrence, with: event, scope: .allOccurrences))
+        #expect(model.events.first?.callRoomID == room)
+        #expect(await model.currentlyLinksCall(occurrenceID: entry.id, roomID: room))
+        for name in try blobs.names() where name.hasSuffix(".event") {
+            let stored = try #require(try blobs.read(name))
+            #expect(stored.range(of: Data(room.utf8)) == nil)
+        }
+        var remote = try await vault.event(occurrence.event.id)
+        remote.callRoomID = "!another-chat:usetotality.com"
+        try await vault.save(remote)
+        #expect(model.events.first?.callRoomID == room)
+        #expect(!(await model.currentlyLinksCall(occurrenceID: entry.id, roomID: room)))
+        #expect(await model.currentlyLinksCall(occurrenceID: entry.id, roomID: "!another-chat:usetotality.com"))
+        try await vault.delete(remote.id)
+        #expect(!(await model.currentlyLinksCall(occurrenceID: entry.id, roomID: "!another-chat:usetotality.com")))
     }
 
     @Test("The home tile says nothing until the Calendar has opened")

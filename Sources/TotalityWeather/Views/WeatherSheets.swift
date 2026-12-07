@@ -7,94 +7,125 @@ import MapKit
 
 /// The saved places in the person's order, where they're reordered and removed, with a search above
 /// for adding a city. Only the words typed go to the search; where the person is never does.
-struct PlacesSheet: View {
+public struct PlacesSheet: View {
     @Bindable var model: WeatherModel
     let onDone: () -> Void
+    private let onPick: ((UUID) -> Void)?
     @State private var query = ""
     @State private var found: [WeatherPlace] = []
     @State private var searchProblem: String?
     @State private var searching = false
 
-    var body: some View {
+    public init(model: WeatherModel, onPick: ((UUID) -> Void)? = nil, onDone: @escaping () -> Void) {
+        self.model = model
+        self.onPick = onPick
+        self.onDone = onDone
+    }
+
+    public var body: some View {
         let theme = Theme.current
-        NavigationStack {
+        return NavigationStack {
             List {
-                Section {
-                    SearchBox("Search for a city", text: $query)
-                    if let searchProblem {
-                        Text(searchProblem)
-                            .font(Typeface.caption)
-                            .foregroundStyle(theme.danger.color)
-                            .listRowBackground(Color.clear)
-                    }
-                    ForEach(found) { place in
-                        Button {
-                            Task {
-                                if await model.add(place) { onDone() }
-                            }
-                        } label: {
-                            PlaceRow(name: place.name, detail: place.region, systemImage: "plus.circle")
-                        }
-                        .buttonStyle(SoftPress())
-                        .listRowBackground(Color.clear)
-                        .listRowSeparator(.hidden)
-                    }
-                }
-                if query.isEmpty {
+                if onPick != nil {
                     Section {
-                        if model.usesLocation {
-                            PlaceRow(name: "Current location", detail: model.forecasts[ForecastCache.here]?.name, systemImage: "location.fill")
+                        if model.phase == .loading {
+                            ProgressView("Loading places…").listRowBackground(Color.clear)
+                        } else if model.places.isEmpty {
+                            Text(model.phase == .failed ? "Saved places couldn’t open." : "No saved places")
+                                .font(Typeface.callout)
+                                .foregroundStyle(theme.textSecondary.color)
                                 .listRowBackground(Color.clear)
                                 .listRowSeparator(.hidden)
-                                .swipeActions {
-                                    Button("Stop using location") { model.stopUsingLocation() }
+                        } else {
+                            placeRows
+                        }
+                    }
+                } else {
+                    Section {
+                        SearchBox("Search for a city", text: $query)
+                        if let searchProblem {
+                            Text(searchProblem)
+                                .font(Typeface.caption)
+                                .foregroundStyle(theme.danger.color)
+                                .listRowBackground(Color.clear)
+                        }
+                        ForEach(found) { place in
+                            Button {
+                                Task {
+                                    if await model.add(place) { onDone() }
                                 }
-                        } else if model.locationAccess != .denied {
-                            Button {
-                                Task { await model.useMyLocation() }
                             } label: {
-                                PlaceRow(name: "Use my location", detail: "Asked only while you use the app", systemImage: "location")
+                                PlaceRow(name: place.name, detail: place.region, systemImage: "plus.circle")
                             }
                             .buttonStyle(SoftPress())
                             .listRowBackground(Color.clear)
                             .listRowSeparator(.hidden)
                         }
-                        ForEach(model.places) { place in
-                            Button {
-                                model.selected = place.id.uuidString
-                                onDone()
-                            } label: {
-                                PlaceRow(name: place.name, detail: summary(place), systemImage: nil)
+                    }
+                    if query.isEmpty {
+                        Section {
+                            if model.usesLocation {
+                                PlaceRow(name: "Current location", detail: model.forecasts[ForecastCache.here]?.name, systemImage: "location.fill")
+                                    .listRowBackground(Color.clear)
+                                    .listRowSeparator(.hidden)
+                                    .swipeActions {
+                                        Button("Stop using location") { model.stopUsingLocation() }
+                                    }
+                            } else if model.locationAccess != .denied {
+                                Button {
+                                    Task { await model.useMyLocation() }
+                                } label: {
+                                    PlaceRow(name: "Use my location", detail: "Asked only while you use the app", systemImage: "location")
+                                }
+                                .buttonStyle(SoftPress())
+                                .listRowBackground(Color.clear)
+                                .listRowSeparator(.hidden)
                             }
-                            .buttonStyle(SoftPress())
-                            .listRowBackground(Color.clear)
-                            .listRowSeparator(.hidden)
+                            placeRows
+                                .onMove { from, to in Task { await model.move(fromOffsets: from, toOffset: to) } }
+                                .onDelete { offsets in
+                                    let ids = offsets.map { model.places[$0].id }
+                                    Task { for id in ids { await model.remove(id) } }
+                                }
+                            // A plain last row, not a Section footer: a footer gets the system's own band.
+                            Text("Your places are end-to-end encrypted and follow you to your other devices.")
+                                .font(Typeface.caption)
+                                .foregroundStyle(theme.textSecondary.color)
+                                .listRowBackground(Color.clear)
+                                .listRowSeparator(.hidden)
                         }
-                        .onMove { from, to in Task { await model.move(fromOffsets: from, toOffset: to) } }
-                        .onDelete { offsets in
-                            let ids = offsets.map { model.places[$0].id }
-                            Task { for id in ids { await model.remove(id) } }
-                        }
-                        // A plain last row, not a Section footer: a footer gets the system's own band.
-                        Text("Your places are end-to-end encrypted and follow you to your other devices.")
-                            .font(Typeface.caption)
-                            .foregroundStyle(theme.textSecondary.color)
-                            .listRowBackground(Color.clear)
-                            .listRowSeparator(.hidden)
                     }
                 }
             }
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
             .background(Backdrop())
-            .navigationTitle("Places")
+            .navigationTitle(onPick == nil ? "Places" : "Choose a place")
             .toolbar {
                 #if os(iOS)
-                ToolbarItem(placement: .topBarLeading) { EditButton() }
+                if onPick == nil { ToolbarItem(placement: .topBarLeading) { EditButton() } }
                 #endif
                 ToolbarItem(placement: .confirmationAction) { Button("Done", action: onDone) }
             }
-            .task(id: query) { await search() }
+            .task(id: query) { if onPick == nil { await search() } }
+        }
+    }
+
+    private var placeRows: some DynamicViewContent {
+        ForEach(model.places) { place in
+            Button {
+                if let onPick {
+                    onPick(place.id)
+                } else {
+                    model.selected = place.id.uuidString
+                    onDone()
+                }
+            } label: {
+                PlaceRow(name: place.name, detail: summary(place), systemImage: nil)
+            }
+            .buttonStyle(SoftPress())
+            .listRowBackground(Color.clear)
+            .listRowSeparator(.hidden)
         }
     }
 

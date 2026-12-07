@@ -5,6 +5,8 @@ public struct CalendarListing: Sendable, Equatable {
     public let events: [CalendarEvent]
     /// Events that would not decrypt. The UI says so instead of hiding them.
     public let unreadable: Int
+    let deleted: Set<UUID>
+    let present: Set<UUID>
 }
 
 public enum CalendarError: Error, Equatable {
@@ -69,15 +71,23 @@ public actor CalendarVault {
     public func list() throws -> CalendarListing {
         var events: [CalendarEvent] = []
         var unreadable = 0
-        for file in try store.names() where file.hasSuffix(".event") {
-            guard let id = UUID(uuidString: String(file.dropLast(".event".count))) else { continue }
+        var deleted: Set<UUID> = []
+        var present: Set<UUID> = []
+        for file in try store.names() {
+            if file.hasSuffix(".deleted") || file.hasSuffix(".trashed") {
+                if let id = UUID(uuidString: String(file.dropLast(8))) { deleted.insert(id) }
+                continue
+            }
+            guard file.hasSuffix(".event"), let id = UUID(uuidString: String(file.dropLast(".event".count))) else { continue }
+            present.insert(id)
             do {
                 events.append(try event(id))
             } catch is CryptoError, is DecodingError, is CalendarError {
                 unreadable += 1
             }
         }
-        return CalendarListing(events: events.sorted { $0.start < $1.start }, unreadable: unreadable)
+        return CalendarListing(events: events.sorted { $0.start < $1.start }, unreadable: unreadable,
+                               deleted: deleted.subtracting(present), present: present)
     }
 
     public func delete(_ id: UUID) throws {
@@ -176,7 +186,7 @@ extension CalendarVault: SyncArea {
         let newer = keepMine ? mine : theirs
         older.updatedAt = newer.updatedAt
         if older != newer {
-            let copy = CalendarEvent(
+            var copy = CalendarEvent(
                 // Named for the version it preserves, so retries can't double it.
                 id: UUID(derivedFrom: (keepMine ? remote : local).hash),
                 title: "\(older.displayTitle) (conflict copy)", location: older.location, notes: older.notes,
@@ -185,6 +195,11 @@ extension CalendarVault: SyncArea {
                 alertMinutes: older.alertMinutes,
                 attachments: older.attachments
             )
+            copy.inviteUID = older.inviteUID
+            copy.inviteRecurrenceID = older.inviteRecurrenceID ?? older.occurrenceOrigin?.start
+            copy.deletedOccurrences = older.deletedOccurrences
+            copy.appointmentSource = older.appointmentSource
+            copy.callRoomID = older.callRoomID
             if try store.read(name(copy.id)) == nil { try save(copy) }
         }
         return keepMine ? .keepLocal : .keepRemote

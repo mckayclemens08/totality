@@ -99,6 +99,15 @@ public struct CalendarEvent: Identifiable, Codable, Sendable, Hashable {
     /// the app still show a sensible alert. Read and write through `alerts`.
     public var alertMinutes: [Int]?
     public var attachments: [ContentRef]
+    var inviteUID: String?
+    var inviteRecurrenceID: Date?
+    var occurrenceOrigin: OccurrenceOrigin?
+    var detachedOccurrences: [Date: UUID]?
+    var deletedOccurrences: Set<Date>?
+    var appointmentSource: AppointmentSource?
+    var callRoomID: String?
+
+    public var isAvailableToAsk: Bool { inviteUID == nil && appointmentSource == nil }
     public let createdAt: Date
     public var updatedAt: Date
 
@@ -216,10 +225,34 @@ public struct CalendarEvent: Identifiable, Codable, Sendable, Hashable {
     }
 }
 
+struct OccurrenceOrigin: Codable, Sendable, Hashable {
+    let eventID: UUID
+    let start: Date
+
+    var id: String { "\(eventID.uuidString)-\(start.timeIntervalSince1970)" }
+    init(eventID: UUID, start: Date) {
+        self.eventID = eventID
+        self.start = start
+    }
+
+    init?(entryID: String) {
+        guard entryID.hasPrefix("own-") else { return nil }
+        let value = entryID.dropFirst("own-".count)
+        guard let eventID = UUID(uuidString: String(value.prefix(36))),
+              value.dropFirst(36).first == "-",
+              let seconds = Double(value.dropFirst(37)), seconds.isFinite else { return nil }
+        self.init(eventID: eventID, start: Date(timeIntervalSince1970: seconds))
+    }
+}
+
 public struct EventOccurrence: Identifiable, Sendable, Hashable {
     public let event: CalendarEvent
     public let start: Date
     public let end: Date
 
-    public var id: String { "\(event.id.uuidString)-\(start.timeIntervalSince1970)" }
+    var origin: OccurrenceOrigin {
+        (start == event.start ? event.occurrenceOrigin : nil) ?? OccurrenceOrigin(eventID: event.id, start: start)
+    }
+
+    public var id: String { origin.id }
 }

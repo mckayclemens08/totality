@@ -106,10 +106,14 @@ public struct GoogleCalendarEvent: Codable, Hashable, Sendable {
     public var seriesID: String?
     /// The event has guests. Totality never changes them or emails them.
     public var hasGuests: Bool
+    var inviteUID: String?
+    var originalStart: Date?
+    var timeZoneID: String?
 
     public init(
         id: String, title: String, location: String, notes: String, start: Date, end: Date, isAllDay: Bool, link: URL?,
-        etag: String? = nil, seriesID: String? = nil, hasGuests: Bool = false
+        etag: String? = nil, seriesID: String? = nil, hasGuests: Bool = false,
+        inviteUID: String? = nil, timeZoneID: String? = nil, originalStart: Date? = nil
     ) {
         self.id = id
         self.title = title
@@ -122,6 +126,9 @@ public struct GoogleCalendarEvent: Codable, Hashable, Sendable {
         self.etag = etag
         self.seriesID = seriesID
         self.hasGuests = hasGuests
+        self.inviteUID = inviteUID
+        self.originalStart = originalStart
+        self.timeZoneID = timeZoneID
     }
 
     public init(from decoder: any Decoder) throws {
@@ -137,6 +144,9 @@ public struct GoogleCalendarEvent: Codable, Hashable, Sendable {
         etag = try values.decodeIfPresent(String.self, forKey: .etag)
         seriesID = try values.decodeIfPresent(String.self, forKey: .seriesID)
         hasGuests = try values.decodeIfPresent(Bool.self, forKey: .hasGuests) ?? false
+        inviteUID = try values.decodeIfPresent(String.self, forKey: .inviteUID)
+        originalStart = try values.decodeIfPresent(Date.self, forKey: .originalStart)
+        timeZoneID = try values.decodeIfPresent(String.self, forKey: .timeZoneID)
     }
 }
 
@@ -321,6 +331,8 @@ struct GoogleCalendarAPI: Sendable {
             let htmlLink: String?
             let etag: String?
             let recurringEventId: String?
+            let originalStartTime: GoogleWhen?
+            let iCalUID: String?
             let attendees: [Guest]?
         }
         struct Listing: Decodable {
@@ -345,7 +357,8 @@ struct GoogleCalendarAPI: Sendable {
                 link: item.htmlLink.flatMap(Self.googleLink),
                 etag: item.etag.flatMap(Self.etag),
                 seriesID: item.recurringEventId.flatMap { Self.isEventID($0) ? $0 : nil },
-                hasGuests: !(item.attendees ?? []).isEmpty
+                hasGuests: !(item.attendees ?? []).isEmpty, inviteUID: item.iCalUID, timeZoneID: start.eventTimeZoneID,
+                originalStart: item.originalStartTime.flatMap { $0.date.flatMap(Self.day) ?? $0.dateTime.flatMap(Self.moment) }
             ))
         }
         return result
@@ -555,6 +568,16 @@ struct GoogleWhen: Decodable, Sendable {
     var date: String?
     var dateTime: String?
     var timeZone: String?
+
+    var eventTimeZoneID: String? {
+        if let timeZone, TimeZone(identifier: timeZone) != nil { return timeZone }
+        guard let dateTime else { return nil }
+        if dateTime.hasSuffix("Z") { return TimeZone.gmt.identifier }
+        guard let offset = dateTime.suffix(6).wholeMatch(of: /([+-])(\d{2}):(\d{2})/),
+              let hours = Int(offset.2), let minutes = Int(offset.3), minutes < 60 else { return nil }
+        let seconds = (hours * 3_600 + minutes * 60) * (offset.1 == "-" ? -1 : 1)
+        return TimeZone(secondsFromGMT: seconds)?.identifier
+    }
 }
 
 struct Guest: Decodable, Sendable {}
