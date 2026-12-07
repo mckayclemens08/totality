@@ -113,12 +113,19 @@ public struct MailHomeView: View {
             writeRequested()
         }
         .onChange(of: model.requestedRecipients, initial: true) { writeRequested() }
+        .onChange(of: model.requestedContactCopy, initial: true) { writeRequested() }
     }
 
     /// A new message to people another module named, such as Mail on a contact card. It's only started:
     /// it goes when the person presses Send.
     private func writeRequested() {
-        guard let addresses = model.requestedRecipients, model.phase == .ready else { return }
+        guard model.phase == .ready else { return }
+        if let copy = model.requestedContactCopy {
+            model.requestedContactCopy = nil
+            composing = MailComposer.contactCopy(copy, in: model)
+            return
+        }
+        guard let addresses = model.requestedRecipients else { return }
         model.requestedRecipients = nil
         let composer = MailComposer.new(in: model)
         composer.draft.to = addresses.prefix(MailDraft.maxRecipients).map { address in

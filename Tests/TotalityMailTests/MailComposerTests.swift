@@ -62,6 +62,39 @@ private actor CountingStore: MailStore {
     private let sam = MailAddress(name: "Sam Ortiz", address: "sam@ortizbuilds.example")
     private let date = Date(timeIntervalSince1970: 1_793_870_000)
 
+    @Test func readerPickerOnlyReadsBytesOnAttachAndRefusesOversizedFiles() async throws {
+        let store = CountingStore(mailbox())
+        let model = await ready(store)
+        let source = ReaderAttachmentStub()
+        model.readerAttachments = source
+        let composer = MailComposer(draft: MailDraft(to: [dana], body: "The latest trail notes."), model: model)
+        let candidates = await source.mailAttachments()
+        #expect(candidates.count == 2)
+        #expect(await source.copies.isEmpty)
+        #expect(composer.draft.attachments.isEmpty)
+        await #expect(throws: CancellationError.self) {
+            try await composer.attachFromReader(candidates[0], stillSelected: { false })
+        }
+        await #expect(throws: ReaderAttachmentError.tooLarge) { try await composer.attachFromReader(candidates[1]) }
+        #expect(await source.copies.isEmpty)
+        try await composer.attachFromReader(candidates[0])
+        #expect(await source.copies == [candidates[0].id])
+        #expect(composer.draft.attachments.map(\.name) == ["Moab trail log.pdf"])
+        #expect(composer.draft.attachments.first?.data == Data("%PDF-1.7\nTrail log".utf8))
+        #expect(await store.sends.isEmpty)
+    }
+
+    @Test func selectedContactFieldsStartAnUnaddressedMailDraft() async {
+        let store = CountingStore(mailbox())
+        let model = await ready(store)
+        let copy = "Rowan Vale\nMobile: +1 (801) 555-0148"
+        let composer = MailComposer.contactCopy(copy, in: model)
+        #expect(composer.draft.body.hasPrefix(copy))
+        #expect(composer.draft.recipients.isEmpty && !composer.canSend)
+        #expect(composer.phase == .writing)
+        #expect(await store.sends.isEmpty)
+    }
+
     private func mailbox() -> Mailbox {
         let trail = UUID()
         return Mailbox(address: me.address, messages: [
@@ -342,6 +375,31 @@ private actor CountingStore: MailStore {
         #expect(await store.discards == [composer.draft.id])
     }
 
+    @Test func uncommittedToCcAndBccDriveTheLabelBudgetAndSendTogether() async throws {
+        let store = CountingStore(mailbox())
+        let model = await ready(store)
+        let composer = MailComposer(draft: MailDraft(to: [dana]), model: model, hold: .zero)
+        let item = try #require(await ReaderAttachmentStub().mailAttachments().first)
+        let sealedBudget = composer.readerAttachmentBudget(item)
+        composer.typed[.to] = "Mara Quinn <mara@usetotality.com>"
+        composer.typed[.cc] = "DANA@usetotality.com, rowan@usetotality.com"
+        #expect(composer.routeNote?.isSealed == true)
+        composer.typed[.bcc] = sam.address
+        #expect(composer.routeNote?.text == MailWording.mixedSending)
+        #expect(composer.routeNote?.isSealed == false)
+        let budget = composer.readerAttachmentBudget(item)
+        #expect(budget < sealedBudget)
+
+        await composer.pressSend()
+        await composer.waitForSend()
+
+        let sent = try #require(await store.sends.first)
+        #expect(sent.to.map(\.key) == [dana.key, "mara@usetotality.com"])
+        #expect(sent.cc.map(\.key) == ["rowan@usetotality.com"])
+        #expect(sent.bcc.map(\.key) == [sam.key])
+        #expect(budget == MailWriter.attachmentBudget(in: sent, fromAddress: me.address, name: item.filename, mimeType: item.mimeType))
+    }
+
     @Test("Settings saved before signatures existed still open")
     func oldSettingsDecode() throws {
         let old = Data(#"{"folders":[],"blockedSenders":[],"alwaysLoadImages":["dana@usetotality.com"]}"#.utf8)
@@ -366,5 +424,28 @@ private actor CountingStore: MailStore {
                                                 .keyChanged, .sentOutside, .newAccount, .dailyLimit, .monthLimit, .busy, .refused, .mayHaveSent] {
             #expect(!MailWording.outcome(outcome).localizedCaseInsensitiveContains("end-to-end"))
         }
+    }
+}
+
+private actor ReaderAttachmentStub: ReaderAttachmentSource {
+    nonisolated let module = ModuleID.reader
+    nonisolated let kinds: Set<ContentKind> = [.note, .file]
+    private(set) var copies: [UUID] = []
+    let items = [
+        ReaderAttachmentStub.item("Moab trail log.pdf", kind: .note, bytes: 14_000),
+        ReaderAttachmentStub.item("Topo map full.pdf", kind: .file, bytes: 24_000_000),
+    ]
+
+    func mailAttachments() -> [ReaderAttachment] { items }
+
+    func mailAttachment(_ item: ReaderAttachment, maxBytes: Int) throws -> Data {
+        copies.append(item.id)
+        return Data("%PDF-1.7\nTrail log".utf8)
+    }
+
+    private static func item(_ name: String, kind: ContentKind, bytes: Int) -> ReaderAttachment {
+        let id = UUID()
+        let ref = ContentRef(module: .reader, kind: kind, id: id, keyRef: .crk(objectID: id), preview: .init(title: name))
+        return ReaderAttachment(ref: ref, filename: name, mimeType: "application/pdf", detail: "PDF", byteCount: bytes)
     }
 }

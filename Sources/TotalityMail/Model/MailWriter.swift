@@ -6,6 +6,29 @@ import UniformTypeIdentifiers
 /// alongside as base64. Lines end in CRLF, every header line stays under 998 bytes, and no value the
 /// person typed can end a header early or start a new one.
 public enum MailWriter {
+    /// Count MIME bytes without loading or base64-encoding the attachment bodies.
+    static func attachmentBudget(
+        in draft: MailDraft, fromAddress: String, name: String, mimeType: String, limit: Int = MailDraft.maxBytes
+    ) -> Int {
+        var headersOnly = draft
+        let lengths = draft.attachments.map { $0.data.count }
+        headersOnly.attachments = draft.attachments.map { .init(name: $0.name, mimeType: $0.mimeType, data: Data()) }
+        headersOnly.attachments.append(.init(name: name, mimeType: mimeType, data: Data()))
+        let overhead = write(headersOnly, fromAddress: fromAddress, message: UUID(), date: Date(), keepingBcc: true).count
+        let existing = lengths.reduce(0) { $0 + base64Size($1) }
+        let available = limit - overhead - existing
+        guard available >= 0 else { return -1 }
+        // Each group of three bytes is four characters, with CRLF between wrapped lines.
+        let fullLines = available / 78
+        let groups = fullLines * 19 + (available % 78) / 4
+        return groups * 3
+    }
+
+    private static func base64Size(_ bytes: Int) -> Int {
+        let characters = ((bytes + 2) / 3) * 4
+        return characters + 2 * (max(0, characters - 1) / 76)
+    }
+
     /// `message` names the message in its `Message-ID`, so a reply can point back at it. Bcc is written
     /// only into your own Sent copy (`keepingBcc`), never into what's delivered.
     public static func write(

@@ -260,6 +260,24 @@ import TotalityCore
 @Suite struct SharingTwoUserTests {
     let server = FakeServer()
 
+    @Test func linkedListsHideTheirContentsUntilTheInviteIsAcceptedAndAfterRemoval() async throws {
+        let owner = SharedListsModel(rooms: server.device(for: "userone"))
+        let recipient = SharedListsModel(rooms: server.device(for: "usertwo"))
+        await owner.refresh()
+        let list = TaskList(name: "Moab gear checklist", kind: .project, createdAt: agreed)
+        let first = TaskItem(title: "Check headlamps", listID: list.id, createdAt: agreed, completedAt: agreed)
+        let second = TaskItem(title: "Pack the rope", listID: list.id, createdAt: agreed)
+        let room = try #require(await owner.share(list, tasks: [first, second], with: ["usertwo": .viewer]))
+        let link = try #require(SharedRoomLink(kind: .list, room: room, item: list.id))
+        await recipient.refresh()
+        await #expect(throws: SharedRoomError.notAllowed) { try await recipient.linkedCard(link) }
+        await recipient.accept(try #require(recipient.invites.first))
+        let card = try await recipient.linkedCard(link, opening: true)
+        #expect(card.title == "Moab gear checklist" && card.status == "1 of 2 items done")
+        await owner.remove("usertwo", from: room)
+        await #expect(throws: SharedRoomError.notAllowed) { try await recipient.linkedCard(link, opening: true) }
+    }
+
     @Test("Two-user: user 2 can't see user 1's private lists, only what was shared with them")
     func privateStaysPrivate() async throws {
         let one = SharedListsModel(rooms: server.device(for: "userone"))

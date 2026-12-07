@@ -337,14 +337,14 @@ struct PostDetailView: View {
                 Group {
                     if let video = post.video {
                         VideoCard(model: model, item: video, cover: post.photos.first, height: geo.size.height + geo.safeAreaInsets.top + geo.safeAreaInsets.bottom)
+                            .likesOnDoubleTap { Task { await model.like(post) } }
                     } else {
-                        TileMedia(model: model, post: post, dotsInset: Space.s8 * 3)
+                        TileMedia(model: model, post: post, dotsInset: Space.s8 * 3, allowsPhotoActions: true)
                     }
                 }
                 // A filled photo is wider than the screen; hold it to the screen so the caption and ••• stay on it.
                 .frame(width: geo.size.width, height: geo.size.height + geo.safeAreaInsets.top + geo.safeAreaInsets.bottom)
                 .clipped()
-                .likesOnDoubleTap { Task { await model.like(post) } }
                 VStack(alignment: .leading, spacing: Space.s4) {
                     caption(post, maxHeight: geo.size.height * 0.4)
                     PostFooter(model: model, post: post, onPhoto: true,

@@ -17,6 +17,10 @@ public struct ExportImage: @unchecked Sendable {
     let isPNG: Bool
 
     public init?(data original: Data) {
+        self.init(data: original, maxSide: Self.maxPixels)
+    }
+
+    init?(data original: Data, maxSide: Int) {
         guard original.count <= Self.maxBytes,
               let source = CGImageSourceCreateWithData(original as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
               CGImageSourceGetCount(source) > 0
@@ -24,7 +28,7 @@ public struct ExportImage: @unchecked Sendable {
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: Self.maxPixels,
+            kCGImageSourceThumbnailMaxPixelSize: maxSide,
             kCGImageSourceShouldCacheImmediately: true,
         ]
         guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }

@@ -12,6 +12,7 @@ public enum PhotoImport {
     /// The biggest original taken in this version. Sealing holds it in memory a few times over, and
     /// ProRAW photos are under this.
     public static let maxBytes = 100 * 1024 * 1024
+    private static let copySide = 4_096
 
     public struct Prepared: Sendable {
         public let thumbnail: Data
@@ -39,6 +40,17 @@ public enum PhotoImport {
             throw PhotoError.notAPhoto
         }
         return Prepared(thumbnail: thumbnail, width: width, height: height, taken: takenDate(properties), type: type)
+    }
+
+    /// Rebuild shared images from their oriented pixels, dropping the sender's metadata.
+    static func sanitizedCopy(_ data: Data) throws -> Data {
+        guard data.count <= maxBytes else { throw PhotoError.tooBig }
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let type = CGImageSourceGetType(source) as String?, UTType(type)?.conforms(to: .image) == true,
+              let image = downsampled(source, side: copySide), let copy = jpeg(image, quality: 0.92) else {
+            throw PhotoError.notAPhoto
+        }
+        return copy
     }
 
     /// What the original says about itself, for Info. Read on the device, from the opened original.

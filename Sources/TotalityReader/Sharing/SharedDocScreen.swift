@@ -24,6 +24,8 @@ struct SharedDocScreen: View {
     @State private var postedTitle = ""
     @State private var showsPeople = false
     @State private var showsInvite = false
+    @Environment(\.chatSharePresenter) private var chatSharePresenter
+    @State private var chatShare: ShareRequest?
 
     private var doc: SharedDocState? { shared.doc(room) }
     private var canEdit: Bool { shared.canEdit(room) }
@@ -41,6 +43,13 @@ struct SharedDocScreen: View {
                 ToolbarItem(placement: .primaryAction) {
                     Menu {
                         Button("People", systemImage: "person.2") { showsPeople = true }
+                        if chatSharePresenter != nil, let doc, doc.isComplete, doc.isEncrypted, !doc.isClosed,
+                           let me = shared.own, doc.member(me)?.isInvited == false,
+                           let item = doc.docID, let link = SharedRoomLink(kind: .doc, room: room, item: item) {
+                            Button("Share to Messages…", systemImage: "bubble.left") {
+                                chatShare = ShareRequest(roomLink: link, title: doc.displayTitle)
+                            }
+                        }
                         if let doc, doc.isComplete {
                             Button("Save to my Reader", systemImage: "doc.badge.plus") {
                                 Task {
@@ -70,6 +79,7 @@ struct SharedDocScreen: View {
             .sheet(isPresented: $showsInvite) {
                 ShareDocSheet(model: model, shared: shared, target: .room(room)) { _ in showsInvite = false }
             }
+            .chatShareSheet(item: $chatShare)
             .alert("Shared doc", isPresented: Binding(get: { shared.notice != nil }, set: { if !$0 { shared.notice = nil } })) {
                 Button("OK", role: .cancel) { shared.notice = nil }
             } message: {

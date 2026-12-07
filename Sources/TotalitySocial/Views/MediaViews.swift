@@ -46,6 +46,8 @@ struct PostPhoto: View {
     var side = 1200
     /// Show the whole picture, centred, instead of filling the frame and cropping its edges.
     var fit = false
+    var onOpen: (() -> Void)? = nil
+    var onLike: (() -> Void)? = nil
     @State private var load = MediaLoad()
 
     var body: some View {
@@ -58,7 +60,16 @@ struct PostPhoto: View {
                     .accessibilityLabel("Photo loading")
             case .ready(let data):
                 if let image = PhotoDecode.image(data, side: side) {
-                    Image(image, scale: 1, label: Text("Photo")).resizable().aspectRatio(contentMode: fit ? .fit : .fill)
+                    let picture = Image(image, scale: 1, label: Text("Photo")).resizable().aspectRatio(contentMode: fit ? .fit : .fill)
+                    if let onLike {
+                        picture.likesOnDoubleTap(onOpen: onOpen, onLike: onLike)
+                            .accessibilityLabel("Open photo")
+                    } else if let onOpen {
+                        Button(action: onOpen) { picture }.buttonStyle(.plain)
+                            .accessibilityLabel("Open photo")
+                    } else {
+                        picture
+                    }
                 } else {
                     failure("This photo couldn't be shown.")
                 }
@@ -93,7 +104,8 @@ struct PostPhoto: View {
 /// A post's photos, one at a time, swiped sideways, with page dots under them (the approved post canvas).
 struct PostPhotos: View {
     let model: SocialModel
-    let photos: [PostMedia]
+    let post: SocialPost
+    private var photos: [PostMedia] { post.photos }
     var height: CGFloat = 330
     @State private var page: Int? = 0
 
@@ -104,7 +116,7 @@ struct PostPhotos: View {
             ScrollView(.horizontal) {
                 LazyHStack(spacing: 0) {
                     ForEach(Array(photos.enumerated()), id: \.offset) { index, item in
-                        PostPhoto(model: model, item: item)
+                        ViewablePostPhoto(model: model, post: post, item: item)
                             .containerRelativeFrame(.horizontal)
                             .frame(height: height)
                             .id(index)
@@ -361,7 +373,7 @@ struct PostMediaView: View {
         if let video = post.video {
             VideoCard(model: model, item: video, cover: post.photos.first, height: photoHeight)
         } else if !post.photos.isEmpty {
-            PostPhotos(model: model, photos: post.photos, height: photoHeight)
+            PostPhotos(model: model, post: post, height: photoHeight)
         } else if let audio = post.audio {
             AudioCard(model: model, item: audio)
         }

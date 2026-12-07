@@ -46,6 +46,8 @@ public final class ContactsModel {
     /// The app sets these. Each hands the person over to another module; none sends anything by itself.
     @ObservationIgnored public var onMessage: ((String) -> Void)?
     @ObservationIgnored public var onMail: (([String]) -> Void)?
+    @ObservationIgnored public var onMailContactCopy: ((String) -> Void)?
+    @ObservationIgnored public var contactCopyReceiver: (any ContentReceiver)?
     @ObservationIgnored public var onProfile: ((String) -> Void)?
     @ObservationIgnored public var taskMaker: (any TaskMaker)?
     /// Public profiles, to check a handle exists before linking it and to show their photo.
@@ -227,6 +229,27 @@ public final class ContactsModel {
         directory.update(cards)
     }
 
+    func possibleMatches(_ identity: ContactIdentity) async throws -> [ContactCard] {
+        guard let vault else { throw ContactVaultError.closed }
+        return try await vault.possibleMatches(identity)
+    }
+
+    func saveSuggested(_ edited: ContactCard, acknowledged: Set<UUID>) async throws -> ContactCard {
+        guard let vault else { throw ContactVaultError.closed }
+        var card = edited.tidied()
+        card.updatedAt = now
+        try await vault.saveSuggested(card, acknowledged: acknowledged)
+        put(card)
+        return card
+    }
+
+    func refreshSuggestedMatch(_ id: UUID) async throws {
+        guard let vault else { throw ContactVaultError.closed }
+        let card = try await vault.card(id)
+        guard !card.isDeleted else { throw ContactVaultError.notFound }
+        put(card)
+    }
+
     public func toggleFavourite(_ card: ContactCard) async {
         var changed = card
         changed.isFavourite.toggle()
@@ -406,7 +429,7 @@ public final class ContactsModel {
         TaskDraft(title: "", source: TaskSource(module: .contacts, itemID: card.id.uuidString, title: card.shownName))
     }
 
-    /// The card as a vCard file in this device's temporary folder, for the share sheet.
+    /// The card as a vCard file in this device's temporary folder, for existing callers using the share sheet.
     public func vCardFile(_ card: ContactCard, options: VCard.Options) -> URL? {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("SharedCards", isDirectory: true)
         let file = folder.appendingPathComponent(VCard.fileName(card))

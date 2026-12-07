@@ -45,6 +45,20 @@ public protocol PeopleLookup: Sendable {
     func people(matching typed: String, limit: Int) -> [KnownPerson]
 }
 
+/// The few visible fields needed to start a new card. Opening the editor makes no changes.
+public struct ContactSeed: Identifiable, Sendable {
+    public let id = UUID()
+    public let name: String
+    public let email: String?
+    public let username: String?
+
+    public init(name: String, email: String? = nil, username: String? = nil) {
+        self.name = name
+        self.email = email
+        self.username = username
+    }
+}
+
 /// A module that keeps a card for someone another module shows, such as Social's "Add to Contacts" on a
 /// profile. Only the handle and the name shown cross over; the card is sealed like any other.
 public protocol ContactMaker: ContentHandler {

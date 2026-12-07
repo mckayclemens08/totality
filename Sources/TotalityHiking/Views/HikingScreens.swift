@@ -9,6 +9,8 @@ struct TrailDetailView: View {
     let onClose: () -> Void
     let onStart: () -> Void
     @Environment(\.openURL) private var openURL
+    @Environment(\.chatSharePresenter) private var chatSharePresenter
+    @State private var chatShare: ShareRequest?
 
     var body: some View {
         let theme = Theme.current
@@ -23,6 +25,7 @@ struct TrailDetailView: View {
                 }
             }
             .background(Backdrop())
+            .chatShareSheet(item: $chatShare)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Done", action: onClose) }
             }
@@ -97,6 +100,9 @@ struct TrailDetailView: View {
             }
             .buttonStyle(SoftPress())
             .disabled(model.recording != nil || model.locationAccess == .denied)
+            if chatSharePresenter != nil {
+                HeaderPill("Share to Messages…", systemImage: "bubble.left", expands: true) { chatShare = trail.messageShare }
+            }
             if let url = trail.sourceURL {
                 Button("See it on OpenStreetMap") { openURL(url) }
                     .font(Typeface.caption)
@@ -276,6 +282,8 @@ struct HikeDetailView: View {
     @State private var renaming = false
     @State private var newTitle = ""
     @State private var exporting = false
+    @Environment(\.chatSharePresenter) private var chatSharePresenter
+    @State private var chatShare: ShareRequest?
 
     var body: some View {
         let theme = Theme.current
@@ -320,6 +328,11 @@ struct HikeDetailView: View {
                             .font(Typeface.caption)
                             .foregroundStyle(theme.textSecondary.color)
                     }
+                    if chatSharePresenter != nil, model.hikes.contains(where: { $0.id == current.id }) {
+                        HeaderPill("Share to Messages…", systemImage: "bubble.left", expands: true) {
+                            chatShare = current.messageShare(units: units)
+                        }
+                    }
                 }
                 .padding(Space.s4)
             }
@@ -346,6 +359,7 @@ struct HikeDetailView: View {
             .sheet(isPresented: $exporting) {
                 GPXExportView(model: model, hike: current) { exporting = false }
             }
+            .chatShareSheet(item: $chatShare)
             .alert("Rename hike", isPresented: $renaming) {
                 TextField("Name", text: $newTitle)
                 Button("Rename") { Task { await model.rename(current, to: newTitle) } }

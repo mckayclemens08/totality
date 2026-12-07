@@ -9,6 +9,32 @@ private func postRef(_ title: String = "Finally got up to Delicate Arch") -> Con
 }
 
 @Suite struct SharedContentTests {
+    @Test func liveLinksCarryOnlyRoomAndItemIDs() throws {
+        for kind in [SharedRoomLink.Kind.doc, .list] {
+            let link = try #require(SharedRoomLink(kind: kind, room: "!MoabCrew:usetotality.com", item: postID))
+            let request = ShareRequest(roomLink: link, title: "Private Moab trip plan")
+            let parsed = try #require(SharedContentLink.parse(request.messageText))
+            #expect(parsed.roomLink == link && parsed.author == nil)
+            #expect(!request.messageText.contains("Private"))
+            #expect(SharedContentLink.summary(of: request.messageText) == "Shared a \(kind.noun)")
+            #expect(SharedContentLink.parse(request.messageText + "&title=Plan") == nil)
+        }
+        #expect(SharedRoomLink(kind: .doc, room: "local-note", item: postID) == nil)
+        let ownerLocal = ContentRef(module: .reader, kind: .note, id: postID, keyRef: .crk(objectID: postID), preview: .init(title: "Moab plan"))
+        #expect(SharedContentLink.parse(SharedContentLink.text(for: ownerLocal))?.roomLink == nil)
+    }
+
+    @Test func reviewedMessageMatchesThePreviewAndRefusesPrivateURLShapes() throws {
+        let url = try #require(URL(string: "https://www.openstreetmap.org/relation/1084152"))
+        let request = ShareRequest(module: .hiking, kind: .hike, title: "Timpanogos via Aspen Grove", publicLink: url, disclosure: "Trail summary")
+        #expect(request.messageText == "Timpanogos via Aspen Grove\n\(url.absoluteString)")
+        #expect(request.link == url && SharedContentLink.parse(request.messageText) == nil)
+        #expect(ShareRequest.sentNote("  Saturday morning? \n") == "Saturday morning?")
+        for rejected in ["file:///tmp/permit.pdf", "https://192.168.1.10/map", "https://trails.local/map", "https://person@maps.example.org"] {
+            let url = try #require(URL(string: rejected))
+            #expect(ShareRequest.shareableWebLink(url) == nil)
+        }
+    }
     @Test func onlyTheOriginatingScreenAndAccountCanPresentAChatShare() {
         let revision = UUID()
         let session = ContentSession(owner: "maya", revision: revision)

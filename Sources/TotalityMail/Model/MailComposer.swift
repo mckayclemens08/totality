@@ -85,6 +85,13 @@ public final class MailComposer: Identifiable {
         MailComposer(draft: MailDraft(subject: details.subject, body: details.body), model: model)
     }
 
+    static func contactCopy(_ text: String, in model: MailModel) -> MailComposer {
+        let composer = new(in: model)
+        let signature = composer.draft.body
+        composer.draft.body = signature.isEmpty ? text : text + "\n\n" + signature
+        return composer
+    }
+
     /// Mail that came to an outside account is answered from it when it can send, so the reply comes
     /// from the address it was sent to. Otherwise from the Totality address.
     public static func reply(to message: MailMessage, all: Bool, in model: MailModel) -> MailComposer {
@@ -171,12 +178,29 @@ public final class MailComposer: Identifiable {
     /// Everything typed on the line becomes addresses, written as they were, even ones that aren't
     /// right yet, so they can be seen and fixed.
     public func commit(_ field: MailField) {
-        for address in Self.addresses(in: typed[field] ?? "") { add(address, to: field) }
+        draft = includingTypedRecipients(in: [field])
         typed[field] = ""
     }
 
     func commitAll() {
-        for field in MailField.allCases { commit(field) }
+        draft = prospectiveDraft
+        typed.removeAll()
+    }
+
+    var prospectiveDraft: MailDraft { includingTypedRecipients(in: MailField.allCases) }
+
+    private func includingTypedRecipients(in fields: [MailField]) -> MailDraft {
+        var message = draft
+        var seen = Set(draft.recipients.map(\.key))
+        for field in fields {
+            let addresses = Self.addresses(in: typed[field] ?? "").filter { seen.insert($0.key).inserted }
+            switch field {
+            case .to: message.to += addresses
+            case .cc: message.cc += addresses
+            case .bcc: message.bcc += addresses
+            }
+        }
+        return message
     }
 
     /// `Dana <dana@usetotality.com>`, bare addresses, and lists of either.
@@ -259,9 +283,13 @@ public final class MailComposer: Identifiable {
     /// The honest line for who it's going to. Between Totality accounts it's sealed; anyone else gets
     /// ordinary email, and the line says so.
     public var routeNote: (text: String, isSealed: Bool)? {
-        let people = draft.recipients
-        guard !people.isEmpty else { return nil }
-        if let sender { return (OutsideWording.sendingThrough(sender.provider), false) }
+        let message = prospectiveDraft
+        let people = message.recipients
+        guard !people.isEmpty, people.allSatisfy(\.isWellFormed) else { return nil }
+        if message.from != nil {
+            guard let sender else { return nil }
+            return (OutsideWording.sendingThrough(sender.provider), false)
+        }
         if people.allSatisfy({ $0.totalityName != nil }) { return (MailWording.betweenAccounts, true) }
         if people.allSatisfy({ $0.totalityName == nil }) { return (MailWording.outsideSending, false) }
         return (MailWording.mixedSending, false)
@@ -286,10 +314,25 @@ public final class MailComposer: Identifiable {
     }
 
     public var canSend: Bool {
-        phase == .writing && (!draft.recipients.isEmpty || typed.values.contains { !$0.trimmingCharacters(in: .whitespaces).isEmpty })
+        phase == .writing && !prospectiveDraft.recipients.isEmpty
     }
 
     // MARK: Files
+
+    func readerAttachmentBudget(_ item: ReaderAttachment) -> Int {
+        MailWriter.attachmentBudget(in: prospectiveDraft, fromAddress: fromAddress, name: item.filename, mimeType: item.mimeType)
+    }
+
+    func attachFromReader(_ item: ReaderAttachment, stillSelected: @MainActor () -> Bool = { true }) async throws {
+        guard phase == .writing, stillSelected(), let source = model.readerAttachments else { throw CancellationError() }
+        let budget = readerAttachmentBudget(item)
+        guard item.fits(in: budget) else { throw ReaderAttachmentError.tooLarge }
+        let data = try await source.mailAttachment(item, maxBytes: budget)
+        try Task.checkCancellation()
+        guard phase == .writing, stillSelected(), model.readerAttachments != nil else { throw CancellationError() }
+        guard data.count <= readerAttachmentBudget(item) else { throw ReaderAttachmentError.tooLarge }
+        draft.attachments.append(.init(name: item.filename, mimeType: item.mimeType, data: data))
+    }
 
     /// Roughly how big it'll be written out: files grow by a third on the way.
     private var writtenSize: Int {

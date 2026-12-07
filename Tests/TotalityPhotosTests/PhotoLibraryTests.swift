@@ -585,6 +585,83 @@ final class Clock: @unchecked Sendable {
 }
 
 @Suite struct PhotosModelTests {
+    @MainActor
+    @Test func aSharedPhotoCopyIsDurableAndSanitizedBeforeAnyUpload() async throws {
+        let store = FakeStore()
+        await store.setOffline(true)
+        let rows = FakeRows()
+        let key = try ContentRootKey.generate()
+        let account = UUID().uuidString.lowercased()
+        let (library, cache) = try newLibrary(account: account, key: key, store: store, rows: rows)
+        let model = PhotosModel(library: library)
+        let data = samplePhoto()
+        let source = PhotoCopySource.message(room: "!moab:usetotality.com", event: "$trailhead")
+        let denied = PhotoCopyAccess(recheck: {}, isCurrent: { false })
+        let allowed = PhotoCopyAccess(recheck: {}, isCurrent: { true })
+        await #expect(throws: PhotoCopyError.unavailable) { try await model.savePhotoCopy(data, from: source, access: denied) }
+        #expect(model.items.isEmpty)
+        try await model.savePhotoCopy(data, from: source, access: allowed)
+        let item = try #require(model.items.first)
+        let name = item.id.uuidString.lowercased() + ".waiting-original"
+        let sealed = try #require(try cache.read(name))
+        #expect(PhotoImport.info(from: sealed).latitude == nil)
+        let (reopened, _) = try newLibrary(account: account, key: key, store: store, rows: rows, cache: cache)
+        let kept = try #require(try await reopened.cachedHomePreview().first)
+        let unsealed = try await reopened.original(of: kept)
+        #expect(kept.id == item.id && kept.isWaiting)
+        #expect(unsealed != sealed && unsealed != data)
+        #expect(PhotoImport.info(from: unsealed).latitude == nil)
+        #expect(try PhotoImport.prepare(unsealed).taken == nil)
+        let receiptName = try #require(try cache.names().first { $0.hasSuffix(".copy-receipt") })
+        let receipt = try #require(try cache.read(receiptName))
+        #expect(receipt.range(of: Data("$trailhead".utf8)) == nil)
+        #expect(try await reopened.addPreparedCopy(data, from: source, access: allowed) == nil)
+        #expect(try await reopened.cachedHomePreview().map(\.id) == [item.id])
+        try await reopened.deleteForGood(item)
+        #expect(try await reopened.addPreparedCopy(data, from: source, access: allowed) == nil)
+        #expect(try await reopened.cachedHomePreview().isEmpty)
+
+        let other = UUID().uuidString.lowercased()
+        let (anotherAccount, _) = try newLibrary(account: other, key: key, store: store, rows: rows, cache: cache)
+        let otherCopy = try #require(try await anotherAccount.addPreparedCopy(data, from: source, access: allowed))
+        #expect(otherCopy.id != item.id)
+        #expect(await store.all().isEmpty)
+    }
+
+    @MainActor private final class CopyPermission {
+        var sourceCurrent = true
+        var sessionCurrent = true
+    }
+
+    @Test(arguments: [false, true])
+    @MainActor func aStagedCopyStaysInvisibleWhenTheSourceOrSessionIsRevoked(_ switchAccount: Bool) async throws {
+        let store = FakeStore()
+        let rows = FakeRows()
+        let key = try ContentRootKey.generate()
+        let account = UUID().uuidString.lowercased()
+        let (library, cache) = try newLibrary(account: account, key: key, store: store, rows: rows)
+        let model = PhotosModel(library: library)
+        let permission = CopyPermission()
+        let source = PhotoCopySource.post(id: UUID(), media: "trailhead.jpg")
+        let access = PhotoCopyAccess(
+            recheck: {
+                #expect((try? cache.names().contains { $0.hasSuffix(".copy-staged") }) == true)
+                #expect((try? await library.cachedHomePreview().isEmpty) == true)
+                #expect(await library.upload().sent == 0)
+                if switchAccount { permission.sessionCurrent = false }
+                else { permission.sourceCurrent = false }
+            },
+            isCurrent: { permission.sourceCurrent && permission.sessionCurrent }
+        )
+
+        await #expect(throws: PhotoCopyError.unavailable) {
+            try await model.savePhotoCopy(samplePhoto(), from: source, access: access)
+        }
+        #expect(model.items.isEmpty)
+        #expect(try cache.names().isEmpty)
+        #expect(await store.all().isEmpty)
+    }
+
     @Test @MainActor func groupsTheLibraryByMonthNewestFirst() {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(identifier: "America/Denver")!

@@ -24,6 +24,22 @@ let folder = "0b6c2f7e-35d4-4d5c-9a51-6f3a1a0c9e21"
 func path() -> String { folder + "/" + UUID().uuidString.lowercased() }
 
 @Suite struct PostMediaTests {
+    @Test func onlyNormalPublicPostPhotosAllowAnIndependentCopy() {
+        let item = PostMedia(kind: .photo, path: path(), size: 8_000)
+        var post = SocialPost(id: UUID(), author: "rowan", audience: .everyone, body: "Trailhead", date: .now, media: [item])
+        #expect(post.allowsPhotoCopy(item, publicAccount: true))
+        #expect(!post.allowsPhotoCopy(item, publicAccount: false))
+        #expect(!post.allowsPhotoCopy(item, publicAccount: nil))
+        for audience in [Audience.friends, .closeFriends] {
+            let restricted = SocialPost(id: UUID(), author: "rowan", audience: audience, body: "Trailhead", date: .now, media: [item])
+            #expect(!restricted.allowsPhotoCopy(item, publicAccount: true))
+        }
+        let story = PostMedia(kind: .photo, path: path(), size: 8_000, store: .stories)
+        post.media = [story]
+        #expect(!post.allowsPhotoCopy(story, publicAccount: true))
+        post.media = [item, PostMedia(kind: .video, path: path(), size: 8_000, duration: 10)]
+        #expect(!post.allowsPhotoCopy(item, publicAccount: true))
+    }
     @Test func photosAreShrunkAndLoseWhereTheyWereTaken() throws {
         let photo = try Attachment.photo(sampleJPEG())
         #expect(photo.kind == .photo && photo.contentType == "image/jpeg")
@@ -128,6 +144,58 @@ func path() -> String { folder + "/" + UUID().uuidString.lowercased() }
     let world = FakeSocialWorld()
     let matrix = FakeServer()
 
+    @Test func aPublicPhotoCopySurvivesRemovalButADeletedPostCannotStartAnotherCopy() async throws {
+        let maya = SocialModel(server: world.person("maya"))
+        let recipient = SocialModel(server: world.person("jonah"))
+        await maya.load()
+        await recipient.load()
+        let photo = try Attachment.photo(sampleJPEG(width: 400, height: 300))
+        #expect(await maya.publish(.everyone, title: "", body: "Trailhead at dawn", attachments: [photo]))
+        let post = try #require(world.posts.values.first?.post)
+        let item = try #require(post.photos.first)
+        let saved = PostCopyRecorder()
+        #expect(saved.copies.isEmpty)
+        await recipient.savePhotoCopy(item, from: post, using: saved)
+        #expect(saved.copies == [photo.data])
+        await maya.delete(post)
+        let next = SocialModel(server: world.person("jonah"))
+        await next.load()
+        let rejected = PostCopyRecorder()
+        await next.savePhotoCopy(item, from: post, using: rejected)
+        #expect(rejected.copies.isEmpty && saved.copies.count == 1)
+    }
+
+    @Test func aReadablePostNeedsFreshPublicAccountVisibilityForTheAffordanceAndCommit() async throws {
+        let maya = SocialModel(server: world.person("maya"))
+        let server = world.person("jonah")
+        let reader = SocialModel(server: server)
+        await maya.load()
+        await reader.load()
+        try await server.setFollowing(true, "maya")
+        let photo = try Attachment.photo(sampleJPEG(width: 400, height: 300))
+        #expect(await maya.publish(.everyone, title: "", body: "Trailhead at dawn", attachments: [photo]))
+        let post = try #require(world.posts.values.first?.post)
+        let item = try #require(post.photos.first)
+
+        #expect(await reader.photoCopyAvailable(item, from: post))
+        world.omitAccountVisibility = true
+        #expect(!(await reader.photoCopyAvailable(item, from: post)))
+        let recorder = PostCopyRecorder()
+        await reader.savePhotoCopy(item, from: post, using: recorder)
+        #expect(recorder.copies.isEmpty)
+
+        world.omitAccountVisibility = false
+        #expect(await reader.photoCopyAvailable(item, from: post))
+        recorder.beforeCommit = { _ = await maya.save(SocialSettings(privateAccount: true)) }
+        await reader.savePhotoCopy(item, from: post, using: recorder)
+        #expect(try await server.post(post.id) != nil)
+        #expect(!(await reader.photoCopyAvailable(item, from: post)))
+        let viewed = try await reader.photoForViewer(item, from: post)
+        #expect(!viewed.allowsCopy)
+        #expect(reader.photoCopyStates[post.id]?[item.path] == .unavailable)
+        #expect(recorder.copies.isEmpty)
+    }
+
     @Test func publicPhotosAreStoredReadable() async throws {
         let maya = SocialModel(server: world.person("maya"))
         await maya.load()
@@ -186,5 +254,18 @@ func path() -> String { folder + "/" + UUID().uuidString.lowercased() }
         let post = try #require(maya.following.first)
         await maya.delete(post)
         #expect(world.files.isEmpty && world.posts.isEmpty)
+    }
+}
+
+@MainActor
+private final class PostCopyRecorder: PhotoCopySaver {
+    var copies: [Data] = []
+    var beforeCommit: (() async -> Void)?
+
+    func savePhotoCopy(_ data: Data, from source: PhotoCopySource, access: PhotoCopyAccess) async throws {
+        await beforeCommit?()
+        try await access.recheck()
+        guard access.isCurrent() else { throw PhotoCopyError.unavailable }
+        copies.append(data)
     }
 }

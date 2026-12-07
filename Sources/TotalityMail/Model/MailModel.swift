@@ -66,6 +66,7 @@ public final class MailModel {
     /// Addresses another module asked to write to, such as Mail on a contact card or a label's Mail all.
     /// Mail opens a new message to them and clears this; nothing is sent without the person's press.
     public var requestedRecipients: [String]?
+    public var requestedContactCopy: String?
     /// The person's own Contacts, through the registry, for names and address suggestions. In memory only.
     public var people: (any PeopleLookup)?
     /// Which unread conversation the big square shows, once Next has been pressed. Nil is the newest.
@@ -76,6 +77,7 @@ public final class MailModel {
     @ObservationIgnored public let store: any MailStore
     /// The module that keeps a saved attachment. It needs the content key, so it arrives after the key does.
     public var receiver: (any ContentReceiver)?
+    public var readerAttachments: (any ReaderAttachmentSource)?
     /// Makes tasks from mail, through the registry (issue 123, step 4).
     @ObservationIgnored public var taskMaker: (any TaskMaker)?
     @ObservationIgnored public var onSentToReader: (() -> Void)?
@@ -88,6 +90,8 @@ public final class MailModel {
         mailboxIsCurrent = false
         people = nil
         receiver = nil
+        readerAttachments = nil
+        requestedContactCopy = nil
         onOpenInReader = nil
         onSentToReader = nil
         readerReceipts.removeAll()

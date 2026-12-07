@@ -57,6 +57,44 @@ extension ReaderModule: ContentReceiver {
     }
 }
 
+extension ReaderModule: ReaderAttachmentSource {
+    public func mailAttachments() async throws -> [ReaderAttachment] {
+        guard let vault else { throw ReaderError.closed }
+        return try await vault.mailAttachments()
+    }
+
+    public func mailAttachment(_ item: ReaderAttachment, maxBytes: Int) async throws -> Data {
+        guard let vault else { throw ReaderError.closed }
+        do {
+            let (original, data) = try await vault.mailAttachmentContents(item, maxBytes: maxBytes)
+            guard item.makesPDF else { return data }
+            let markdown = ReaderVault.markdownForExport(data, mime: original.mime)
+            guard markdown.utf8.count <= maxBytes else { throw ReaderAttachmentError.tooLarge }
+            let references = markdown.contains("@") ? try await vault.referenceLibrary(maxBytes: maxBytes) : Data("[]".utf8)
+            let document = try await WritingEditorController.exportDocument(markdown, title: original.displayTitle, references: references)
+            try Task.checkCancellation()
+            let images = try await vault.exportImages(for: document, near: original.folderID, maxBytes: maxBytes)
+            guard let pdf = PDFExporter.pdf(document, template: .doc, paper: .local, images: images, palette: .light, maxBytes: maxBytes)
+            else { throw ReaderAttachmentError.tooLarge }
+            try Task.checkCancellation()
+            guard try await vault.mailAttachmentItem(item) == original else { throw ReaderAttachmentError.changed }
+            return pdf
+        } catch ReaderError.notFound {
+            throw ReaderAttachmentError.missing
+        }
+    }
+
+    static func mailAttachment(for item: ReaderItem) -> ReaderAttachment? {
+        guard let ref = attachment(item), item.journal == nil else { return nil }
+        let note = ref.kind == .note
+        return ReaderAttachment(
+            ref: ref, filename: note ? "\(ExportSheet.filename(item.displayTitle)).pdf" : item.displayTitle,
+            mimeType: note ? "application/pdf" : item.mime ?? "application/octet-stream",
+            detail: note ? "Writing note" : item.typeName, byteCount: item.byteCount
+        )
+    }
+}
+
 extension ReaderModule: ModuleSearcher {
     public func search(_ query: String) async throws -> [SearchHit] {
         try await vault?.search(query).map { hit in

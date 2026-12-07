@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import TotalityCore
 
@@ -53,6 +54,7 @@ public actor PhotoLibrary {
     public static let sealedPurposes: [String: KeyPurpose] = [
         ".thumb": .photoThumbnail, ".details": .photoDetails,
         ".waiting-original": .photo, ".waiting-thumb": .photoThumbnail, ".waiting-details": .photoDetails,
+        ".copy-receipt": .photoCopyReceipt, ".copy-staged": .photoDetails,
         ".deleting": .photoDetails, ".album": .photoAlbum, ".iphone-sync": .photoSync, ".google-import": .photoGoogleImport,
     ]
     /// How long a photo stays in Recently Deleted.
@@ -67,6 +69,22 @@ public actor PhotoLibrary {
     private let store: any SealedStore
     private let clock: @Sendable () -> Date
     private var isClosed = false
+    private final class CopyCommit: @unchecked Sendable {
+        private let lock = NSLock()
+        private var closed = false
+
+        func close() { lock.withLock { closed = true } }
+
+        func publish(_ write: () throws -> Void) throws {
+            try lock.withLock {
+                guard !closed else { throw PhotoError.closed }
+                try write()
+            }
+        }
+    }
+
+    private let copyCommit = CopyCommit()
+    private var copiesInProgress: Set<UUID> = []
     private var isUploading = false
     /// Each row's size as the server last said, so a change keeps it right.
     private var rowSizes: [UUID: Int] = [:]
@@ -90,6 +108,7 @@ public actor PhotoLibrary {
 
     /// Nothing more is read or written through this library. The account or the key changed.
     public func close() {
+        copyCommit.close()
         isClosed = true
     }
 
@@ -200,11 +219,121 @@ public actor PhotoLibrary {
             width: prepared.width, height: prepared.height, type: prepared.type, byteCount: data.count
         )
         let name = id.uuidString.lowercased()
-        try cache.write(try sealer.seal(data, .original, of: id), as: "\(name).waiting-original")
-        try cache.write(try sealer.seal(prepared.thumbnail, .thumbnail, of: id), as: "\(name).waiting-thumb")
-        // The details go last, because they're what makes a waiting photo count.
-        try cache.write(try sealer.sealDetails(details), as: "\(name).waiting-details")
+        do {
+            try cache.write(try sealer.seal(data, .original, of: id), as: "\(name).waiting-original")
+            try cache.write(try sealer.seal(prepared.thumbnail, .thumbnail, of: id), as: "\(name).waiting-thumb")
+            // The details go last, because they're what makes a waiting photo count.
+            try cache.write(try sealer.sealDetails(details), as: "\(name).waiting-details")
+        } catch {
+            try? cache.delete("\(name).waiting-original")
+            try? cache.delete("\(name).waiting-thumb")
+            throw error
+        }
         return PhotoItem(details: details, isWaiting: true)
+    }
+
+    private struct CopyIdentity: Codable, Equatable {
+        let account: String
+        let source: PhotoCopySource
+
+        func recordID() throws -> UUID {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = .sortedKeys
+            let plain = try encoder.encode(self)
+            let digest = Array(SHA256.hash(data: plain).prefix(16))
+            return UUID(uuid: (
+                digest[0], digest[1], digest[2], digest[3], digest[4], digest[5], digest[6], digest[7],
+                digest[8], digest[9], digest[10], digest[11], digest[12], digest[13], digest[14], digest[15]
+            ))
+        }
+    }
+
+    private struct CopyReceipt: Codable {
+        let identity: CopyIdentity
+        let photo: UUID
+    }
+
+    /// Stage sealed bytes without creating a waiting photo. Once permission is checked at commit,
+    /// the receipt makes retries idempotent even if the app quits before promoting the details.
+    func addPreparedCopy(_ data: Data, from source: PhotoCopySource, access: PhotoCopyAccess) async throws -> PhotoItem? {
+        try checkOpen()
+        try Task.checkCancellation()
+        let identity = CopyIdentity(account: account, source: source)
+        let receiptID = try identity.recordID()
+        let receiptName = receiptID.uuidString.lowercased() + ".copy-receipt"
+        guard copiesInProgress.insert(receiptID).inserted else { throw PhotoCopyError.unavailable }
+        defer { copiesInProgress.remove(receiptID) }
+
+        let existing = try cache.read(receiptName)
+        let receipt: CopyReceipt
+        if let existing {
+            let opened = try sealer.open(existing, .copyReceipt, of: receiptID)
+            receipt = try JSONDecoder().decode(CopyReceipt.self, from: opened)
+            guard receipt.identity == identity else { throw PhotoError.cantOpen }
+        } else {
+            receipt = CopyReceipt(identity: identity, photo: UUID())
+        }
+        let id = receipt.photo
+        let name = id.uuidString.lowercased()
+        let stagedName = name + ".copy-staged"
+        let details: PhotoDetails
+        let thumbnail: Data?
+        if existing != nil {
+            guard let staged = try cache.read(stagedName) else {
+                try await access.recheck()
+                try await commitCopy(access) {}
+                return nil
+            }
+            details = try sealer.openDetails(staged, of: id, account: account)
+            thumbnail = nil
+        } else {
+            let prepared = try PhotoImport.prepare(data)
+            thumbnail = prepared.thumbnail
+            details = PhotoDetails(
+                id: id, owner: account, original: UUID(), thumbnail: UUID(), added: wholeSeconds(clock()),
+                taken: prepared.taken, width: prepared.width, height: prepared.height, type: prepared.type, byteCount: data.count
+            )
+        }
+
+        let cache = cache
+        let staged = try cache.location(of: stagedName)
+        let visible = try cache.location(of: name + ".waiting-details")
+        do {
+            if let thumbnail {
+                try cache.write(try sealer.seal(data, .original, of: id), as: name + ".waiting-original")
+                try cache.write(try sealer.seal(thumbnail, .thumbnail, of: id), as: name + ".waiting-thumb")
+                try cache.write(try sealer.sealDetails(details), as: stagedName)
+            }
+            let sealedReceipt = try sealer.seal(JSONEncoder().encode(receipt), .copyReceipt, of: receiptID)
+            try await access.recheck()
+            try await commitCopy(access) {
+                if existing == nil { try cache.write(sealedReceipt, as: receiptName) }
+                guard access.isCurrent() else {
+                    if existing == nil { try cache.delete(receiptName) }
+                    throw PhotoCopyError.unavailable
+                }
+                try FileManager.default.moveItem(at: staged, to: visible)
+            }
+        } catch {
+            // If the receipt made it to disk, a later retry can publish the same staged copy.
+            if (try? cache.exists(receiptName)) == false {
+                discardWaiting(name)
+                try? cache.delete(stagedName)
+            }
+            throw error
+        }
+        return PhotoItem(details: details, isWaiting: true)
+    }
+
+    private func commitCopy(_ access: PhotoCopyAccess, publish: @escaping @MainActor @Sendable () throws -> Void) async throws {
+        try checkOpen()
+        try Task.checkCancellation()
+        let commit = copyCommit
+        try await MainActor.run {
+            try Task.checkCancellation()
+            guard access.isCurrent() else { throw PhotoCopyError.unavailable }
+            try commit.publish { try publish() }
+        }
     }
 
     /// Seals a video from its file and keeps it on the device, ready to upload. The file isn't changed or

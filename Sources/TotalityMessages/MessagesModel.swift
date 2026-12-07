@@ -156,6 +156,7 @@ public final class MessagesModel {
             service.observeConnection { [weak self] state in
                 Task { @MainActor in
                     guard let self, mine == self.generation else { return }
+                    if self.connection != state { self.sharedContentRevision = UUID() }
                     self.connection = state
                 }
             }
@@ -246,6 +247,7 @@ public final class MessagesModel {
         closeHome()
         selectedAskChat = nil
         requestedAppointmentSource = nil
+        clearContactDraft()
         if let service {
             self.service = nil
             await service.stop()
@@ -546,6 +548,16 @@ public final class MessagesModel {
                 openAuthor: { [weak self] author in
                     guard self?.generation == generation else { return }
                     hooks.openAuthor(author)
+                },
+                resolveRoom: { [weak self] link in
+                    guard self?.generation == generation else { return .unavailable(author: nil) }
+                    let result = await hooks.resolveRoom(link)
+                    return self?.generation == generation ? result : .unavailable(author: nil)
+                },
+                openRoom: { [weak self] link in
+                    guard self?.generation == generation else { return .unavailable(author: nil) }
+                    let result = await hooks.openRoom(link)
+                    return self?.generation == generation ? result : .unavailable(author: nil)
                 }
             )
         }
@@ -635,6 +647,32 @@ public final class MessagesModel {
 
     public func clearAppointmentRequest() {
         requestedAppointmentSource = nil
+    }
+
+    private var pendingContactDraft: ContactDraft?
+
+    private struct ContactDraft {
+        let text: String
+        let chat: String
+        let owner: String
+    }
+
+    public func stageContactDraft(_ text: String, in chat: String, owner: String) -> Bool {
+        guard service?.account == owner, phase == .ready, shareTargets.contains(where: { $0.id == chat }),
+              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        pendingContactDraft = ContactDraft(text: text, chat: chat, owner: owner)
+        requestedChat = chat
+        return true
+    }
+
+    public func clearContactDraft() { pendingContactDraft = nil }
+
+    func takeContactDraft(in chat: String) async -> String? {
+        guard let draft = pendingContactDraft, draft.chat == chat,
+              await account() == draft.owner, service?.account == draft.owner,
+              pendingContactDraft?.chat == draft.chat, pendingContactDraft?.text == draft.text else { return nil }
+        pendingContactDraft = nil
+        return draft.text
     }
     /// The chat the home square shows, opened without marking it read (issue 127).
     public internal(set) var homeChat: ChatModel?
@@ -732,7 +770,10 @@ public final class ChatModel {
         guard selection.hasPrefix(prefix) else { return nil }
         let eventID = selection.dropFirst(prefix.count)
         return DisappearingRule.visible(all, state: disappearingState, now: Date(), viewedUpTo: viewedUpTo)
-            .first { $0.id == eventID && $0.kind != .deleted && !$0.viewOnce && !$0.onceGone }
+            .first {
+                $0.id == eventID && $0.kind != .deleted && !$0.viewOnce && !$0.onceGone
+                    && SharedContentLink.parse($0.body)?.roomLink == nil
+            }
     }
 
     private var all: [ChatMessage] = []
@@ -760,6 +801,8 @@ public final class ChatModel {
     /// A photo is being prepared and queued.
     public private(set) var sendingPhoto = false
     private let photos = PhotoMemory()
+    private(set) var photoCopyStates: [String: PhotoCopyState] = [:]
+    private var photoCopiesClosed = false
 
     public private(set) var title: String
     public private(set) var groupPhotoLocation: String?
@@ -1065,6 +1108,7 @@ public final class ChatModel {
             photo.onceSeconds = seconds
             let cleanCaption = caption?.trimmingCharacters(in: .whitespacesAndNewlines)
             photo.caption = (cleanCaption?.isEmpty == false) ? cleanCaption : nil
+            photo.disappearingAtSend = disappearing != .off
             try await channel.sendPhoto(photo, replyingTo: reply?.id)
         } catch {
             replyingTo = reply
@@ -1107,6 +1151,33 @@ public final class ChatModel {
         guard let data = try? await channel.photo(message.id, thumbnail: thumbnail) else { return nil }
         photos[key] = data
         return data
+    }
+
+    func canSavePhotoCopy(_ message: ChatMessage) -> Bool {
+        guard !photoCopiesClosed, let event = message.eventID, message.allowsPhotoCopy(in: disappearingState),
+              let current = all.first(where: { $0.id == message.id }), current.eventID == event else { return false }
+        return current.allowsPhotoCopy(in: disappearingState) && channel.photoCopyIsCurrent(message.id, event: event)
+    }
+
+    func savePhotoCopy(_ message: ChatMessage, using saver: any PhotoCopySaver, report: Bool = false) async {
+        guard let event = message.eventID, canSavePhotoCopy(message),
+              photoCopyStates[message.id] != .saving, photoCopyStates[message.id] != .saved else { return }
+        photoCopyStates[message.id] = .saving
+        do {
+            let data = try await channel.photoForLibraryCopy(message.id)
+            try Task.checkCancellation()
+            guard canSavePhotoCopy(message) else { throw PhotoCopyError.unavailable }
+            try await saver.savePhotoCopy(data, from: .message(room: chatID, event: event), access: PhotoCopyAccess(
+                recheck: { try await self.channel.validatePhotoCopy(message.id, event: event) },
+                isCurrent: { self.canSavePhotoCopy(message) }
+            ))
+            guard canSavePhotoCopy(message) else { throw PhotoCopyError.unavailable }
+            photoCopyStates[message.id] = .saved
+            if report { notice = "Saved to Totality Photos" }
+        } catch {
+            photoCopyStates[message.id] = .failed
+            if report { notice = "This photo couldn’t be saved. Try again." }
+        }
     }
 
     /// What to say under a message about it disappearing, if it will.
@@ -1269,6 +1340,7 @@ public final class ChatModel {
     }
 
     public func close() {
+        photoCopiesClosed = true
         clock?.cancel()
         clock = nil
         // After viewing: what you've seen now won't show next time you open the chat. A look on the

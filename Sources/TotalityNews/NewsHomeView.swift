@@ -12,6 +12,8 @@ public struct NewsHomeView: View {
     @State private var topic = ""
     @State private var publisherQuery = ""
     @State private var changingPublishers = Set<URL>()
+    @Environment(\.chatSharePresenter) private var chatSharePresenter
+    @State private var chatShare: ShareRequest?
 
     public init(model: NewsModel, onClose: @escaping () -> Void, onOpen: @escaping (ContentRef) -> Void) {
         self.model = model
@@ -50,6 +52,7 @@ public struct NewsHomeView: View {
         }
         .background(Backdrop().ignoresSafeArea())
         .foregroundStyle(theme.textPrimary.color)
+        .chatShareSheet(item: $chatShare)
         .task { await model.refreshAhead() }
         .task { await model.refreshTopStories() }
         .task(id: section) {
@@ -262,6 +265,9 @@ public struct NewsHomeView: View {
                 .allowsHitTesting(false)
         }
         .contextMenu {
+            if chatSharePresenter != nil, let request = article.messageShare {
+                Button("Share to Messages…", systemImage: "bubble.left") { chatShare = request }
+            }
             AskTotalityMenuButton(context: AIAskContext(
                 id: model.reference(article).id.uuidString, module: .news
             ))

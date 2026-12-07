@@ -14,6 +14,9 @@ public final class MailAccountModel {
     @ObservationIgnored public var receiver: (any ContentReceiver)? {
         didSet { current.receiver = receiver }
     }
+    @ObservationIgnored public var readerAttachments: (any ReaderAttachmentSource)? {
+        didSet { current.readerAttachments = readerAttachments }
+    }
     @ObservationIgnored public var onSentToReader: (() -> Void)? {
         didSet { current.onSentToReader = onSentToReader }
     }
@@ -46,6 +49,7 @@ public final class MailAccountModel {
     /// The key is about to move, and what it opened goes with it.
     public func keyChanged() {
         receiver = nil
+        readerAttachments = nil
         people = nil
         taskMaker = nil
         startOver()
@@ -55,6 +59,7 @@ public final class MailAccountModel {
         current.retire()
         let model = MailModel(store: makeStore(account))
         model.receiver = receiver
+        model.readerAttachments = readerAttachments
         model.onSentToReader = onSentToReader
         model.onOpenInReader = onOpenInReader
         model.people = people

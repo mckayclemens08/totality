@@ -1,6 +1,7 @@
 import SwiftUI
 import TotalityCore
 import TotalityUI
+import UniformTypeIdentifiers
 
 /// A sheet with a title, Done or Cancel, and the background, the same in every one of Contacts' sheets.
 struct ContactsSheet<Content: View, Action: View>: View {
@@ -465,45 +466,138 @@ struct LinkSheet: View {
 
 struct ShareCardSheet: View {
     let model: ContactsModel
-    let card: ContactCard
     let onDone: () -> Void
-    @State private var options = VCard.Options()
-    @State private var file: URL?
+    private let share: ContactShare
+    @Environment(\.chatSharePresenter) private var chatSharePresenter
+    @State private var selected: Set<ContactShareField>
+    @State private var messagesDraft: ShareRequest?
+    @State private var exporting = false
+    @State private var saving = false
+    @State private var saved = false
+    @State private var problem: String?
 
-    var body: some View {
-        let theme = Theme.current
-        ContactsSheet(title: "Share card", cancel: "Done", onCancel: done) {
-            if let file {
-                ShareLink(item: file) { Text("Share") }
-            }
-        } content: {
-            Text("A shared card is a plain vCard file: whoever gets it can read it. The share sheet shows where it goes.")
-                .font(Typeface.caption)
-                .foregroundStyle(theme.textSecondary.color)
-            VStack(spacing: Space.s3) {
-                Toggle("Include my notes", isOn: $options.notes)
-                Toggle("Include labels", isOn: $options.labels)
-                Toggle("Include the photo", isOn: $options.photo).disabled(card.photo == nil)
-            }
-            .tint(theme.accent.color)
-            .itemCard()
-            if let file {
-                ShareLink(item: file) {
-                    Label("Share \(card.shownName)", systemImage: "square.and.arrow.up")
-                        .font(Typeface.callout.weight(.semibold))
-                        .foregroundStyle(theme.accentOn.color)
-                        .frame(maxWidth: .infinity, minHeight: Space.s7)
-                        .background(Capsule().fill(theme.accent.color))
-                }
-                .buttonStyle(SoftPress())
-            }
-        }
-        .task(id: options) { file = model.vCardFile(card, options: options) }
+    init(model: ContactsModel, card: ContactCard, onDone: @escaping () -> Void) {
+        self.model = model
+        self.onDone = onDone
+        let copy = ContactShare(card)
+        share = copy
+        _selected = State(initialValue: copy.defaults)
     }
 
-    /// The file is plain, so it doesn't stay in the temporary folder once the sheet closes.
-    private func done() {
-        if let file { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
-        onDone()
+    var body: some View {
+        ContactsSheet(title: "Share card", cancel: "Done", onCancel: onDone, action: { EmptyView() }) {
+            RowsCard {
+                ForEach(share.rows) { row in field(row) }
+            }
+            Text("STAGE DRAFT OR EXPORT SELECTED FIELDS")
+                .font(Typeface.tileLabel)
+                .foregroundStyle(Theme.current.textSecondary.color)
+            destinations
+            Text("Messages and Mail open a draft for a later Send tap. Export vCard writes a plain .vcf file (not encrypted).")
+                .font(Typeface.caption)
+                .foregroundStyle(Theme.current.textSecondary.color)
+            if text.isEmpty {
+                Text("Choose at least one field.").font(Typeface.caption)
+            }
+            if saving { ProgressView("Saving to Reader…") }
+            if saved {
+                Label("Saved to Reader", systemImage: "checkmark").font(Typeface.caption)
+            }
+            if let problem {
+                Text(problem).font(Typeface.caption).foregroundStyle(Theme.current.danger.color)
+            }
+        }
+        .chatShareSheet(item: $messagesDraft, asDraft: true)
+        .fileExporter(
+            isPresented: $exporting,
+            document: exporting ? ContactVCardFile(data: share.vCard(selected: selected)) : nil,
+            contentType: .vCard, defaultFilename: share.filename(selected: selected)
+        ) { result in
+            if case .failure = result { problem = "The vCard couldn’t be exported. Try again." }
+        }
+    }
+
+    private var text: String { share.text(selected: selected) }
+
+    private var destinations: some View {
+        LazyVGrid(columns: [.init(.flexible()), .init(.flexible())], spacing: Space.s2) {
+            HeaderPill("Messages draft…", isProminent: true, expands: true) {
+                messagesDraft = ShareRequest(
+                    module: .contacts, kind: .contact, title: "", summary: text,
+                    disclosure: "Only the contact fields you selected are included."
+                )
+            }
+            .disabled(chatSharePresenter == nil)
+            HeaderPill("Mail draft…", expands: true) {
+                model.onMailContactCopy?(text)
+                onDone()
+            }
+            .disabled(model.onMailContactCopy == nil)
+            HeaderPill("Save to Reader", expands: true) { Task { await saveToReader() } }
+                .disabled(model.contactCopyReceiver == nil || saved)
+            HeaderPill("Export vCard…", expands: true) {
+                problem = nil
+                exporting = true
+            }
+        }
+        .disabled(text.isEmpty || saving)
+    }
+
+    private func field(_ row: ContactShare.Row) -> some View {
+        let checked = selected.contains(row.id)
+        let detail = if row.id == .labels, !checked { "Off by default" }
+            else if row.id == .notes, !checked { "Private · off by default" }
+            else { row.value }
+        return Button {
+            withMotion(Motion.snappy) {
+                if checked { selected.remove(row.id) } else { selected.insert(row.id) }
+                saved = false
+            }
+        } label: {
+            HStack(spacing: Space.s3) {
+                Image(systemName: checked ? "checkmark.circle.fill" : "circle")
+                    .foregroundStyle(Theme.current.accent.color)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: Space.s1) {
+                    Text(row.label).font(Typeface.callout).foregroundStyle(Theme.current.textPrimary.color)
+                    Text(detail).font(Typeface.caption).foregroundStyle(Theme.current.textSecondary.color)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.vertical, Space.s2)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(SoftPress())
+        .accessibilityAddTraits(checked ? .isSelected : [])
+        .disabled(saving || row.value.isEmpty)
+    }
+
+    private func saveToReader() async {
+        guard let receiver = model.contactCopyReceiver, !saving, !saved, !text.isEmpty else { return }
+        saving = true
+        problem = nil
+        defer { saving = false }
+        do {
+            _ = try await receiver.receive(noteTitled: share.title(selected: selected), body: text)
+            saved = true
+        } catch {
+            problem = "The selected details couldn’t be saved to Reader. Try again."
+        }
+    }
+}
+
+private struct ContactVCardFile: FileDocument {
+    static let readableContentTypes: [UTType] = [.vCard]
+    let data: Data
+
+    init(data: Data) { self.data = data }
+
+    init(configuration: ReadConfiguration) throws {
+        guard let data = configuration.file.regularFileContents else { throw CocoaError(.fileReadCorruptFile) }
+        self.data = data
+    }
+
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+        FileWrapper(regularFileWithContents: data)
     }
 }

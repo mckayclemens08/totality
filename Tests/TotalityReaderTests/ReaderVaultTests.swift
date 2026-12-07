@@ -29,6 +29,38 @@ func makePDF(_ text: String, password: String? = nil) throws -> Data {
 }
 
 @Suite struct ReaderVaultTests {
+    @Test func overBudgetReaderFilesAreRejectedBeforeTheirBodiesAreOpened() async throws {
+        let store = MemoryBlobStore()
+        let vault = try newVault(store: store)
+        let bytes = Data("Park permit for four hikers".utf8)
+        let file = try await vault.importFile(bytes, filename: "Park permit 2027.txt")
+        let chosen = try #require(try await vault.mailAttachments().first)
+        #expect(try await ReaderModule(vault: vault).mailAttachment(chosen, maxBytes: bytes.count) == bytes)
+        try store.delete(file.id.uuidString.lowercased() + ".body")
+        await #expect(throws: ReaderAttachmentError.tooLarge) {
+            try await ReaderModule(vault: vault).mailAttachment(chosen, maxBytes: bytes.count - 1)
+        }
+        await #expect(throws: ReaderAttachmentError.missing) { try await ReaderModule(vault: vault).mailAttachment(chosen, maxBytes: bytes.count) }
+    }
+    @Test func mailAndChatSharingExcludeTemporaryAndTrashedReaderItems() async throws {
+        let vault = try newVault()
+        let note = try await vault.createNote(title: "Moab trip plan", body: "Leave before dawn.")
+        let candidate = try #require(try await vault.mailAttachments().first)
+        let held = ReaderItem(
+            id: UUID(), kind: .file, title: "Held Drive preview.txt", mime: "text/plain", byteCount: 5,
+            createdAt: .now, updatedAt: .now, listenPosition: 0
+        )
+        try await vault.hold(held, body: Data("Draft".utf8))
+        let journal = try await vault.journalToday()
+        _ = try await vault.saveJournal(journal, body: "Private entry after the canyon hike.", basedOn: journal.updatedAt)
+        #expect(try await vault.mailAttachments().map(\.id) == [note.id])
+        await #expect(throws: ReaderError.notFound) { try await vault.messageShare(of: held.id) }
+        let request = try await vault.messageShare(of: note.id)
+        #expect(request.messageText == "Moab trip plan\nLeave before dawn.")
+        #expect(request.roomLink == nil)
+        _ = try await vault.delete(note.id)
+        await #expect(throws: ReaderAttachmentError.missing) { try await ReaderModule(vault: vault).mailAttachment(candidate, maxBytes: 100_000) }
+    }
     @Test func noteRoundTrips() async throws {
         let vault = try newVault()
         let note = try await vault.createNote()

@@ -16,6 +16,8 @@ struct WebLibraryView: View {
     @State private var filter = ""
     @State private var editing: WebBookmark?
     @State private var clearing = false
+    @Environment(\.chatSharePresenter) private var chatSharePresenter
+    @State private var chatShare: ShareRequest?
 
     var body: some View {
         WebSheet(title: section.rawValue, onClose: onClose) {
@@ -36,6 +38,7 @@ struct WebLibraryView: View {
         .sheet(item: $editing) { bookmark in
             WebBookmarkEditor(model: model, bookmark: bookmark) { editing = nil }
         }
+        .chatShareSheet(item: $chatShare)
         .confirmationDialog("Clear which history?", isPresented: $clearing, titleVisibility: .visible) {
             ForEach(WebClearing.allCases) { reach in
                 Button(reach.label, role: .destructive) { model.clearHistory(reach) }
@@ -56,6 +59,10 @@ struct WebLibraryView: View {
                             ForEach(inside) { bookmark in
                                 row(bookmark.displayTitle, url: bookmark.url, image: "bookmark")
                                     .contextMenu {
+                                        if chatSharePresenter != nil,
+                                           let request = WebBookmark.messageShare(for: bookmark.url, isPrivate: false) {
+                                            Button("Share to Messages…", systemImage: "bubble.left") { chatShare = request }
+                                        }
                                         Button("Edit") { editing = bookmark }
                                         Button("Remove", role: .destructive) { Task { await model.remove(bookmark) } }
                                     }

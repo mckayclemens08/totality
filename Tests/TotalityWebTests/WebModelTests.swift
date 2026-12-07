@@ -5,6 +5,13 @@ import TotalityCore
 
 @MainActor
 @Suite struct WebModelTests {
+    @Test func webSharesExcludePrivateTabsAndCredentialBearingURLs() throws {
+        let url = try #require(URL(string: "https://www.nasa.gov/mission/artemis-ii/"))
+        #expect(WebBookmark.messageShare(for: url, isPrivate: true) == nil)
+        #expect(WebBookmark.messageShare(for: url, isPrivate: false)?.messageText == url.absoluteString)
+        let privateAddress = try #require(URL(string: "https://documents.example.org/permit?token=private"))
+        #expect(WebBookmark.messageShare(for: privateAddress, isPrivate: false) == nil)
+    }
     private func model(_ answer: @escaping @Sendable (FakeGateway.Sent) -> (Int, Data)) -> (WebModel, host: String) {
         let (client, host) = FakeGateway.client(answer: answer)
         return (WebModel(client: client), host)

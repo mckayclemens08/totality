@@ -17,9 +17,11 @@ private final class SharingService: MessagesService, @unchecked Sendable {
     let userID = "@mckay_clemens:usetotality.com"
     private let lock = NSLock()
     private var channels: [String: FakeChannel] = [:]
+    private var membershipChanged: (@Sendable () -> Void)?
     let summaries: [ChatSummary]
     var followerChannels: Set<String> = []
     var offline: Set<String> = []
+    var ignored: [String] = []
 
     init(_ summaries: [ChatSummary]) { self.summaries = summaries }
 
@@ -38,6 +40,13 @@ private final class SharingService: MessagesService, @unchecked Sendable {
 
     func observeChats(_ onChange: @escaping @Sendable ([ChatSummary]) -> Void) async throws { onChange(summaries) }
     func observeConnection(_ onChange: @escaping @Sendable (Connection) -> Void) { onChange(.online) }
+    func observeSharedRoomMembership(_ onChange: @escaping @Sendable () -> Void) {
+        lock.withLock { membershipChanged = onChange }
+    }
+    func revokeMembership() {
+        let callback = lock.withLock { membershipChanged }
+        callback?()
+    }
     func accept(_ chat: String) async throws {}
     func decline(_ chat: String) async throws {}
     func block(_ chat: String) async throws {}
@@ -46,7 +55,7 @@ private final class SharingService: MessagesService, @unchecked Sendable {
     func startGroup(with usernames: [String], name: String?, photo: GroupPhoto?) async throws -> String { "!group" }
     func groupPhoto(_ location: String) async throws -> Data { Data() }
     func block(person: String, leaving chat: String?) async throws {}
-    func blocked() async throws -> [String] { [] }
+    func blocked() async throws -> [String] { ignored }
     func unblock(_ person: String) async throws {}
     func leave(_ chat: String) async throws {}
     func settleKeys(recoverySecret: String?) async -> MessageKeys { .backedUp }
@@ -62,6 +71,93 @@ private func connected(_ service: SharingService) async -> MessagesModel {
 
 private func chats(_ count: Int) -> [ChatSummary] {
     (0..<count).map { ChatSummary(id: "!chat\($0)", title: "Person \($0)", lastActivity: Date(timeIntervalSince1970: Double(1_000 - $0))) }
+}
+
+@MainActor
+@Test func reviewedShareSendsTheExactCopyOnlyAfterDeliveryIsConfirmed() async throws {
+    let service = SharingService(chats(1))
+    let model = await connected(service)
+    let url = try #require(URL(string: "https://www.openstreetmap.org/relation/1084152"))
+    let snapshot = ShareRequest(module: .hiking, kind: .hike, title: "Timpanogos via Aspen Grove", publicLink: url, disclosure: "Public trail link")
+    let delivery = ShareDelivery(request: snapshot, owner: account)
+    let channel = service.channel("!chat0")
+    _ = await model.share(delivery, note: "", to: ["!chat0"], canDeliver: { false })
+    #expect(channel.sent.isEmpty)
+    service.ignored = ["@mckay_test:usetotality.com"]
+    let rejected = await model.share(delivery, note: "", to: ["!chat0"])
+    #expect(rejected.failed["!chat0"] != nil && channel.sent.isEmpty)
+    service.ignored = []
+    let result = await model.share(delivery, note: "  Saturday morning? ", to: ["!chat0"])
+    #expect(result.sent == ["!chat0"])
+    #expect(channel.sent == ["Timpanogos via Aspen Grove\n\(url.absoluteString)", "Saturday morning?"])
+}
+
+@MainActor
+@Test func contactCopyStagesOnceInTheChosenChatWithoutSending() async {
+    let service = SharingService(chats(2))
+    let model = await connected(service)
+    await Task.yield()
+    let text = "Rowan Vale\nMobile: +1 (801) 555-0148"
+    #expect(!model.stageContactDraft(text, in: "!chat0", owner: "another-account"))
+    #expect(model.stageContactDraft(text, in: "!chat0", owner: account))
+    #expect(model.requestedChat == "!chat0")
+    #expect(await model.takeContactDraft(in: "!chat1") == nil)
+    #expect(await model.takeContactDraft(in: "!chat0") == text)
+    #expect(await model.takeContactDraft(in: "!chat0") == nil)
+    #expect(service.channel("!chat0").sent.isEmpty)
+}
+
+@MainActor
+@Test func aRoomLinkIsWithheldWhenTheSendersSourceCanNoLongerBeRead() async throws {
+    let service = SharingService(chats(1))
+    let model = await connected(service)
+    let link = try #require(SharedRoomLink(kind: .doc, room: "!moab:usetotality.com", item: UUID()))
+    let roomRequest = ShareRequest(roomLink: link, title: "Moab trip plan")
+    model.sharedContent = SharedContentHooks(
+        resolve: { _, _ in .failed }, revision: { [] }, open: { _, _ in .failed }, openAuthor: { _ in },
+        resolveRoom: { _ in .unavailable(author: nil) }
+    )
+    let denied = await model.share(roomRequest, note: "", to: ["!chat0"])
+    #expect(!denied.allSent && service.channel("!chat0").sent.isEmpty)
+}
+
+@MainActor private final class SharedCardMembership {
+    var joined = true
+}
+
+@MainActor
+@Test(arguments: [SharedRoomLink.Kind.doc, .list])
+func shownSharedCardClearsOnMembershipRevocation(_ kind: SharedRoomLink.Kind) async throws {
+    let service = SharingService(chats(1))
+    let model = await connected(service)
+    let link = try #require(SharedRoomLink(kind: kind, room: "!moab:usetotality.com", item: UUID()))
+    let live: SharedCardState = kind == .doc
+        ? .live(.init(title: "Moab trip plan", excerpt: "Meet at Sand Flats.", status: "Can view"))
+        : .live(.init(title: "Camp checklist", status: "2 of 4 items done"))
+    let membership = SharedCardMembership()
+    let hooks = SharedContentHooks(
+        resolve: { _, _ in .failed }, revision: { [model.sharedContentRevision] },
+        open: { _, _ in .failed }, openAuthor: { _ in },
+        resolveRoom: { item in item == link && membership.joined ? live : .unavailable(author: nil) }
+    )
+    var presentation = SharedCardPresentation<[UUID]>()
+    let before = hooks.revision()
+    let granted = await hooks.resolveRoom(link)
+    presentation.show(granted, for: before, current: hooks.revision())
+    #expect(presentation.visible(for: before) == live)
+
+    membership.joined = false
+    service.revokeMembership()
+    for _ in 0..<10 where hooks.revision() == before { await Task.yield() }
+    let revoked = hooks.revision()
+    #expect(revoked != before)
+    #expect(presentation.visible(for: revoked) == nil)
+    presentation.clear()
+    presentation.show(granted, for: before, current: revoked)
+    #expect(presentation.visible(for: revoked) == nil)
+    let denied = await hooks.resolveRoom(link)
+    presentation.show(denied, for: revoked, current: hooks.revision())
+    #expect(presentation.visible(for: revoked) == .unavailable(author: nil))
 }
 
 @MainActor
@@ -242,7 +338,8 @@ private final class ShareLifetime {
     let source = try String(contentsOf: root.appendingPathComponent("Sources/TotalityMessages/Views/ChatView.swift"), encoding: .utf8)
     let action = try #require(source.components(separatedBy: "onAskTotality:").dropFirst().first)
     let condition = action.prefix(while: { $0 != "{" }).split(whereSeparator: \.isWhitespace).joined(separator: " ")
-    #expect(condition.contains("|| message.viewOnce || message.onceGone ? nil :"))
+    #expect(condition.contains("|| message.viewOnce || message.onceGone"))
+    #expect(condition.hasSuffix("? nil :"))
 }
 
 @Test func theChatListReadsSharedAPostNotItsLink() {

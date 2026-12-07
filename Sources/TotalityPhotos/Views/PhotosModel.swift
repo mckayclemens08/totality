@@ -756,3 +756,19 @@ extension PhotosModel {
         return unreadable == 0 ? false : nil
     }
 }
+extension PhotosModel: PhotoCopySaver {
+    public func savePhotoCopy(_ data: Data, from source: PhotoCopySource, access: PhotoCopyAccess) async throws {
+        guard let library, access.isCurrent() else { throw PhotoCopyError.unavailable }
+        let clean = try await Task.detached(priority: .userInitiated) { try PhotoImport.sanitizedCopy(data) }.value
+        try Task.checkCancellation()
+        guard access.isCurrent() else { throw PhotoCopyError.unavailable }
+        let saved = try await library.addPreparedCopy(clean, from: source, access: access)
+        guard access.isCurrent() else { throw PhotoCopyError.unavailable }
+        guard let saved else { return }
+        items = ([saved] + items.filter { $0.id != saved.id })
+            .sorted { $0.date != $1.date ? $0.date > $1.date : $0.id.uuidString < $1.id.uuidString }
+        waitingCount = items.filter(\.isWaiting).count
+        if phase != .ready { phase = .ready }
+        Task { if access.isCurrent() { await upload() } }
+    }
+}

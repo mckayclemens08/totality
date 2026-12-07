@@ -188,6 +188,18 @@ public extension SharedRooms {
     func historyForAccessCheck(of room: String) async throws -> SharedRoomHistory {
         try await history(of: room)
     }
+
+    /// Current joined access comes from the transport. An invitation alone never opens content.
+    func historyForLinkedItem(in room: String) async throws -> (SharedRoomHistory, SharedRoomMember) {
+        guard let username = await ownUsername else { throw SharedRoomError.notAllowed }
+        let history = try await historyForAccessCheck(of: room)
+        try Task.checkCancellation()
+        guard history.isEncrypted, localMembership(in: room, for: username) != false,
+              let member = history.members.first(where: { $0.username == username && !$0.isInvited }) else {
+            throw SharedRoomError.notAllowed
+        }
+        return (history, member)
+    }
 }
 
 /// How a module's rooms are told apart from chats and from each other's. The room's name and topic aren't

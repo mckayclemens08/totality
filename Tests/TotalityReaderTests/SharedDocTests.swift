@@ -64,6 +64,22 @@ struct DocBlocksTests {
 struct SharedDocTwoUserTests {
     let server = FakeServer()
 
+    @Test func liveDocCardsRequireCurrentJoinedAccessAndTheCorrectItemID() async throws {
+        let (owner, friend, room) = await pair()
+        let outsider = SharedDocsModel(rooms: server.device(for: "mara"))
+        let id = try #require(friend.doc(room)?.docID)
+        let link = try #require(SharedRoomLink(kind: .doc, room: room, item: id))
+        let card = try await friend.linkedCard(link, opening: true)
+        #expect(card.title == "Moab trip plan" && card.status == "Can edit · 2 people")
+        #expect(card.excerpt?.contains("Leave Friday") == true)
+        await #expect(throws: SharedRoomError.notAllowed) { try await outsider.linkedCard(link) }
+        let wrong = try #require(SharedRoomLink(kind: .doc, room: room, item: UUID()))
+        await #expect(throws: SharedRoomError.notAllowed) { try await friend.linkedCard(wrong) }
+        await owner.reload(room)
+        await owner.remove("jonah", from: room)
+        await #expect(throws: SharedRoomError.notAllowed) { try await friend.linkedCard(link, opening: true) }
+    }
+
     private func pair() async -> (owner: SharedDocsModel, friend: SharedDocsModel, room: String) {
         let owner = SharedDocsModel(rooms: server.device(for: "mckay"))
         let friend = SharedDocsModel(rooms: server.device(for: "jonah"))

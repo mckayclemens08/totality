@@ -1,4 +1,5 @@
 import SwiftUI
+import TotalityCore
 import TotalityUI
 
 /// The personal task screen stays open if the task moves to another list.
@@ -69,6 +70,8 @@ struct TaskEditor: View {
     @State private var editingReminders = false
     @State private var showsTags = false
     @State private var changingCompletion = false
+    @State private var chatShare: ShareRequest?
+    @Environment(\.chatSharePresenter) private var chatSharePresenter
     @FocusState private var focus: Focus?
 
     private enum Focus: Hashable { case title, notes, item(UUID), newItem, newTag }
@@ -128,6 +131,7 @@ struct TaskEditor: View {
         .sheet(isPresented: $editingRepeat) {
             RepeatSheet(model: model, taskID: task.id) { editingRepeat = false }
         }
+        .chatShareSheet(item: $chatShare)
         .sheet(isPresented: $editingReminders) {
             RemindersSheet(model: model, taskID: task.id) { editingReminders = false }
         }
@@ -155,6 +159,9 @@ struct TaskEditor: View {
                     ForEach(TaskItem.Priority.allCases, id: \.self) { Text($0.name).tag($0) }
                 }
                 Button("Edit tags", systemImage: "number", action: onEditTags)
+                if chatSharePresenter != nil {
+                    Button("Share to Messages…", systemImage: "bubble.left") { chatShare = draft.messageShare(in: model.calendar) }
+                }
                 Button("Delete", systemImage: "trash", role: .destructive) { confirmingDelete = true }
             }
         }

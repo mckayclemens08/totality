@@ -17,6 +17,7 @@ struct MailComposeView: View {
     @State private var confirmingDiscard = false
     @FocusState private var focus: Focus?
     @State private var choosingPhotos = false
+    @State private var choosingReader = false
     @ScaledMetric(relativeTo: .caption2) private var labelWidth = Space.s7 + Space.s2
     @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -63,6 +64,9 @@ struct MailComposeView: View {
             if case .success(let urls) = result { attach(urls) }
         }
         .photoChooser(isPresented: $choosingPhotos, kinds: .photosAndVideos, limit: 10) { attach($0) }
+        .sheet(isPresented: $choosingReader) {
+            ReaderAttachmentSheet(composer: composer)
+        }
         .confirmationDialog("Discard this draft?", isPresented: $confirmingDiscard, titleVisibility: .visible) {
             Button("Discard Draft", role: .destructive) {
                 Task {
@@ -391,15 +395,46 @@ struct MailComposeView: View {
         .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.md))
     }
 
-    private var draftTools: some View {
-        let layout = typeSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: Space.s2))
-            : AnyLayout(HStackLayout(spacing: Space.s2))
-        return layout {
-            TileButton("Attach a File", systemImage: "paperclip") { importing = true }
-            TileButton("Photos", systemImage: "photo.on.rectangle") { choosingPhotos = true }
-            HeaderButton("Discard", systemImage: "trash") { confirmingDiscard = true }
+    @ViewBuilder private var draftTools: some View {
+        if typeSize.isAccessibilitySize {
+            VStack(alignment: .leading, spacing: Space.s2) {
+                fileAndPhotoTools
+                discardTool
+                if composer.model.readerAttachments != nil { readerTool }
+            }
+        } else if composer.model.readerAttachments != nil {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: Space.s2) { attachmentTools }.fixedSize(horizontal: true, vertical: false)
+                VStack(alignment: .leading, spacing: Space.s2) {
+                    HStack(spacing: Space.s2) {
+                        fileAndPhotoTools
+                        discardTool
+                    }
+                    readerTool
+                }
+            }
+        } else {
+            HStack(spacing: Space.s2) { attachmentTools }
         }
+    }
+
+    @ViewBuilder private var attachmentTools: some View {
+        fileAndPhotoTools
+        if composer.model.readerAttachments != nil { readerTool }
+        discardTool
+    }
+
+    @ViewBuilder private var fileAndPhotoTools: some View {
+        TileButton("Attach a File", systemImage: "paperclip") { importing = true }
+        TileButton("Photos", systemImage: "photo.on.rectangle") { choosingPhotos = true }
+    }
+
+    private var readerTool: some View {
+        TileButton("Reader", systemImage: "book") { choosingReader = true }
+    }
+
+    private var discardTool: some View {
+        HeaderButton("Discard", systemImage: "trash") { confirmingDiscard = true }
     }
 
     private func attach(_ urls: [URL]) {

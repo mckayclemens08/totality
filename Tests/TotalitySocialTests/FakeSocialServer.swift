@@ -13,6 +13,7 @@ final class FakeSocialWorld: @unchecked Sendable {
     var offline = false
     var feedRequests = 0
     var settings: [String: SocialSettings] = [:]
+    var omitAccountVisibility = false
     var saves: [String: Set<UUID>] = [:]
     /// Who reposted what, and when.
     var reposts: [String: [UUID: Date]] = [:]
@@ -209,6 +210,7 @@ struct FakeSocial: SocialServer {
             p.id = world.id(username)
             p.muted = world.mutes[me]?.contains(world.id(username)) ?? false
             p.privateAccount = world.settings[username]?.privateAccount ?? false
+            p.confirmedPublicAccount = world.omitAccountVisibility ? nil : !p.privateAccount
             p.requested = world.requests[username]?.contains(me) ?? false
             return p
         }

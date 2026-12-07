@@ -96,6 +96,16 @@ public struct Trail: Codable, Hashable, Sendable, Identifiable {
     /// The ID prefix of a trail brought in from a GPX file, which has no OpenStreetMap page.
     public static let importedPrefix = "gpx/"
     public var isImported: Bool { id.hasPrefix(Self.importedPrefix) }
+
+    var messageShare: ShareRequest {
+        let publicLink = id.wholeMatch(of: /(?:way|relation)\/[1-9][0-9]*/) == nil ? nil : sourceURL
+        return ShareRequest(
+            module: .hiking, kind: .hike, title: name, publicLink: publicLink,
+            disclosure: publicLink == nil
+                ? "Trail name only. Your GPS track and saved hikes stay private."
+                : "Summary and vetted link only. Your GPS track and saved hikes stay private."
+        )
+    }
 }
 
 /// A named group of saved trails (owner, 2026-11-26). A trail is in one group or none, and "All saved" shows

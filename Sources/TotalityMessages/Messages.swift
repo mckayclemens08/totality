@@ -148,6 +148,10 @@ public struct ChatMessage: Identifiable, Sendable, Equatable {
     public let onceSeconds: Int
     /// Optional caption sealed inside the encrypted media event.
     public let caption: String?
+    /// A server event ID exists only once the source can be checked independently of this timeline.
+    public let eventID: String?
+    /// True only for a photo explicitly sent without a disappearing restriction.
+    public let sentWithoutPhotoRestriction: Bool
     /// For a view-once item: someone other than the sender has opened it (or, on the receiving
     /// side, you have). Nothing else sets this.
     public var opened: Bool
@@ -176,7 +180,8 @@ public struct ChatMessage: Identifiable, Sendable, Equatable {
         viewOnce: Bool = false, opened: Bool = false,
         onceSeconds: Int = ViewOnce.defaultDurationSeconds, caption: String? = nil,
         openedBy: [String: Date] = [:], replayedBy: [String: Date] = [:], savedBy: String? = nil,
-        onceGone: Bool = false, onceRemovedFromChat: Bool = false, matrixEventID: String? = nil
+        onceGone: Bool = false, onceRemovedFromChat: Bool = false, matrixEventID: String? = nil,
+        eventID: String? = nil, sentWithoutPhotoRestriction: Bool = false
     ) {
         self.id = id
         self.matrixEventID = matrixEventID
@@ -194,6 +199,8 @@ public struct ChatMessage: Identifiable, Sendable, Equatable {
         self.viewOnce = viewOnce
         self.onceSeconds = onceSeconds
         self.caption = caption
+        self.eventID = eventID
+        self.sentWithoutPhotoRestriction = sentWithoutPhotoRestriction
         self.opened = opened || !openedBy.isEmpty
         self.openedBy = openedBy
         self.replayedBy = replayedBy
@@ -214,6 +221,12 @@ public struct ChatMessage: Identifiable, Sendable, Equatable {
     public var isVideo: Bool { if case .video = kind { true } else { false } }
     public var isOnceNotice: Bool { if case .onceNotice = kind { true } else { false } }
     public var isSavedOnce: Bool { viewOnce && !onceGone && savedBy != nil }
+
+    func allowsPhotoCopy(in disappearing: DisappearingState) -> Bool {
+        isPhoto && state == .sent && decrypted && eventID != nil && sentWithoutPhotoRestriction
+            && !viewOnce && !onceGone && !onceRemovedFromChat
+            && savedBy == nil && !disappearing.covers(self)
+    }
 }
 
 /// One reaction on a message: which emoji, how many people, and whether you're one of them.
@@ -414,6 +427,9 @@ public protocol ChatChannel: AnyObject, Sendable {
     func delete(_ message: String) async throws
     /// A photo's bytes, opened on this device. `thumbnail` asks for the small version.
     func photo(_ message: String, thumbnail: Bool) async throws -> Data
+    func photoForLibraryCopy(_ message: String) async throws -> Data
+    func validatePhotoCopy(_ message: String, event: String) async throws
+    func photoCopyIsCurrent(_ message: String, event: String) -> Bool
     /// A video's bytes, opened on this device.
     func video(_ message: String) async throws -> Data
     /// This chat's ID, so per-chat settings on this device can be kept apart.
@@ -457,6 +473,13 @@ public protocol ChatChannel: AnyObject, Sendable {
 
 public extension ChatChannel {
     func appointmentMessage(eventID: String) async -> AppointmentMessageLookup { .unavailable }
+
+    func photoForLibraryCopy(_ message: String) async throws -> Data {
+        try await photo(message, thumbnail: false)
+    }
+
+    func validatePhotoCopy(_ message: String, event: String) async throws { throw PhotoCopyError.unavailable }
+    func photoCopyIsCurrent(_ message: String, event: String) -> Bool { false }
 
     func sendSharedText(_ text: String) async throws {
         try await send(text, replyingTo: nil)

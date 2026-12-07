@@ -182,6 +182,11 @@ public struct TasksHomeView: View {
             }
         }
         .onChange(of: model.requestedTask) { takeRequests() }
+        .onChange(of: shared?.requestedLinkedRoom, initial: true) {
+            guard let room = shared?.requestedLinkedRoom else { return }
+            shared?.requestedLinkedRoom = nil
+            openShared = SharedOpen(room: room, task: nil)
+        }
         .onChange(of: model.phase) { takeRequests() }
         .onChange(of: model.requestedQuickAdd) { takeRequests() }
         .onChange(of: bucket) { selection.end() }

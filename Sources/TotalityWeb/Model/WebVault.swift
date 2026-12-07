@@ -21,6 +21,16 @@ public struct WebBookmark: Codable, Equatable, Identifiable, Sendable {
     public var displayTitle: String {
         title.isEmpty ? url.host() ?? url.absoluteString : title
     }
+
+    static func messageShare(for url: URL, isPrivate: Bool) -> ShareRequest? {
+        guard !isPrivate, let link = ShareRequest.shareableWebLink(url),
+              let parts = URLComponents(url: link, resolvingAgainstBaseURL: false),
+              parts.query == nil, parts.fragment == nil else { return nil }
+        return ShareRequest(
+            module: .web, kind: .bookmark, title: "", publicLink: link,
+            disclosure: "Only the selected web address is included."
+        )
+    }
 }
 
 public struct WebVisit: Codable, Equatable, Identifiable, Sendable {

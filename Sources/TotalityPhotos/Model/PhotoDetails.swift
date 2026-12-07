@@ -154,12 +154,13 @@ public enum PhotoError: Error, Equatable, Sendable {
 /// between parts.
 struct PhotoSealer: Sendable {
     enum Part {
-        case original, thumbnail, details, album, sync, googleImport
+        case original, thumbnail, details, album, sync, googleImport, copyReceipt
 
         var purpose: KeyPurpose {
             switch self {
             case .sync: .photoSync
             case .googleImport: .photoGoogleImport
+            case .copyReceipt: .photoCopyReceipt
             case .original: .photo
             case .thumbnail: .photoThumbnail
             case .details: .photoDetails

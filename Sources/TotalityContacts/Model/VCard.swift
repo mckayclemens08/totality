@@ -17,9 +17,13 @@ public enum VCard {
     }
 
     public static func text(_ card: ContactCard, options: Options = Options()) -> String {
+        text(card, options: options, includeName: true)
+    }
+
+    static func text(_ card: ContactCard, options: Options, includeName: Bool) -> String {
         var lines = ["BEGIN:VCARD", "VERSION:3.0"]
         lines.append("N:\(escape(card.familyName));\(escape(card.givenName));;;")
-        lines.append("FN:\(escape(card.name))")
+        lines.append("FN:" + (includeName ? escape(card.name) : ""))
         if !card.nickname.isEmpty { lines.append("NICKNAME:\(escape(card.nickname))") }
         if !card.company.isEmpty { lines.append("ORG:\(escape(card.company))") }
         for phone in card.phones where !phone.isEmpty {

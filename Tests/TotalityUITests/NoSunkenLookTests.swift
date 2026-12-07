@@ -10,6 +10,14 @@ import Testing
         URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
     }
 
+    @Test func headerPillsHaveNoSunkenDisabledFill() throws {
+        let file = root.appendingPathComponent("Sources/TotalityUI/ScreenParts.swift")
+        let source = try String(contentsOf: file, encoding: .utf8)
+        let start = try #require(source.range(of: "public struct HeaderPill"))
+        let end = try #require(source.range(of: "public struct FilterPill"))
+        #expect(!source[start.lowerBound..<end.lowerBound].contains("surfaceSunken"))
+    }
+
     @Test("No source file draws a pressed-in or inset surface")
     func noSunkenLook() throws {
         var found: [String] = []

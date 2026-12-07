@@ -38,6 +38,7 @@ public enum KeyPurpose: String, Sendable, Hashable {
     /// Which Google Photos items have already come in, kept on the device only (issue 77). Its own
     /// purpose, so it can't be swapped with iPhone sync's record.
     case photoGoogleImport = "photo-google-import"
+    case photoCopyReceipt = "photo-copy-receipt"
     /// Which Google Drive folders the Reader links, and their cached listings (issue 102). On the device
     /// only, never synced.
     case googleDrive = "google-drive"

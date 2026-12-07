@@ -17,6 +17,8 @@ final class WritingEditorController: NSObject {
         case failed(String)
     }
 
+    private static let startupLimit: Duration = .seconds(12)
+
     private(set) var phase = Phase.starting
     /// Goes up whenever newer text has arrived, so the screen knows there's something to save.
     private(set) var revision = 0
@@ -102,7 +104,7 @@ final class WritingEditorController: NSObject {
         expectingLoad = true
         readinessDeadline?.cancel()
         readinessDeadline = Task { @MainActor [weak self, weak view] in
-            do { try await Task.sleep(for: .seconds(12)) } catch { return }
+            do { try await Task.sleep(for: Self.startupLimit) } catch { return }
             guard let self, let view, self.webView === view, !self.pageReady else { return }
             self.phase = .failed("The editor took too long to open. Your document is still saved.")
         }
@@ -172,6 +174,27 @@ final class WritingEditorController: NSObject {
         guard let webView, pageReady else { return nil }
         let arguments: [String: Any] = ["name": command, "argument": argument ?? NSNull()]
         return try? await webView.callAsyncJavaScript("return window.totality.command(name, argument)", arguments: arguments, in: nil, contentWorld: .page)
+    }
+
+    func exportDocument(_ markdown: String, title: String) async -> ExportDocument? {
+        guard let reply = await call("exportDoc", markdown) else { return nil }
+        return ExportDocument(page: reply, title: title)
+    }
+
+    /// Use the same isolated writing page for an export when the doc isn't open in the editor.
+    static func exportDocument(_ markdown: String, title: String, references: Data) async throws -> ExportDocument {
+        let editor = WritingEditorController()
+        editor.load("", library: references)
+        await editor.start()
+        let deadline = ContinuousClock.now + startupLimit
+        while editor.phase == .starting, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        try Task.checkCancellation()
+        guard editor.phase == .ready, let document = await editor.exportDocument(markdown, title: title) else {
+            throw ReaderError.notReadable
+        }
+        return document
     }
 
     /// The person's references, as CSL JSON, for citations and the bibliography.

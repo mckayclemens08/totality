@@ -18,6 +18,8 @@ public struct WebHomeView: View {
     @State private var findMissed = false
     @FocusState private var isFinding: Bool
     @Environment(\.openURL) private var openURL
+    @Environment(\.chatSharePresenter) private var chatSharePresenter
+    @State private var chatShare: ShareRequest?
     @AppStorage(SafeSearch.key) private var safety = SafeSearch.moderate.rawValue
 
     public init(model: WebModel, onClose: (() -> Void)? = nil) {
@@ -76,6 +78,7 @@ public struct WebHomeView: View {
         .sheet(isPresented: $showingLibrary) { WebLibraryView(model: model) { showingLibrary = false } }
         .sheet(isPresented: $showingSettings) { WebSettingsView(model: model) { showingSettings = false } }
         .sheet(isPresented: $showingDownloads) { WebDownloadsView(model: model) { showingDownloads = false } }
+        .chatShareSheet(item: $chatShare)
     }
 
     /// The Mac's usual keys, in one place. A keyboard on an iPhone gets them too.
@@ -399,6 +402,10 @@ public struct WebHomeView: View {
     }
 
     @ViewBuilder private func pageMenu(_ page: WebPage, url: URL) -> some View {
+        if chatSharePresenter != nil, page.failure == nil,
+           let request = WebBookmark.messageShare(for: url, isPrivate: tab.isPrivate) {
+            Button("Share to Messages…", systemImage: "bubble.left") { chatShare = request }
+        }
         if let saved = model.bookmark(for: url) {
             Button("Remove Bookmark", systemImage: "bookmark.slash") { Task { await model.remove(saved) } }
         } else {

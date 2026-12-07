@@ -205,6 +205,106 @@ public actor ReaderVault {
         )
     }
 
+    func mailAttachments() throws -> [ReaderAttachment] {
+        guard !isClosed else { throw ReaderError.closed }
+        return try list().items.compactMap(ReaderModule.mailAttachment(for:))
+    }
+
+    func messageShare(of id: UUID) throws -> ShareRequest {
+        let item = try attachedItem(id)
+        guard held[id] == nil, let attachment = ReaderModule.mailAttachment(for: item) else { throw ReaderError.notFound }
+        let excerpt: String
+        if item.mime == "application/pdf" {
+            excerpt = try pdfExcerpt(of: id, startingAt: 0)
+        } else if item.kind == .note || item.mime?.hasPrefix("text/") == true {
+            let file = try file(of: id)
+            let data = try file.read(0..<min(file.count, 8_192))
+            let prefix = String(decoding: data, as: UTF8.self)
+            excerpt = switch item.mime {
+            case MarkdownText.mime, ReadableText.markdownMime: MarkdownText.plainText(prefix)
+            case let mime where mime.map(HTMLText.mimes.contains) == true: HTMLText.read(data).document.plainText
+            default: prefix
+            }
+        } else {
+            excerpt = ""
+        }
+        let preview = String(excerpt.trimmingCharacters(in: .whitespacesAndNewlines).prefix(600))
+        return ShareRequest(
+            module: .reader, kind: attachment.ref.kind, title: item.displayTitle,
+            summary: preview.isEmpty ? item.typeName : preview,
+            disclosure: preview.isEmpty ? "Only the title and file type are included." : "Only the title and excerpt shown here are included."
+        )
+    }
+
+    func mailAttachmentItem(_ selection: ReaderAttachment) throws -> ReaderItem {
+        let item = try attachedItem(selection.id)
+        guard held[item.id] == nil, let current = ReaderModule.mailAttachment(for: item) else {
+            throw ReaderAttachmentError.missing
+        }
+        guard current == selection else { throw ReaderAttachmentError.changed }
+        return item
+    }
+
+    func mailAttachmentContents(_ selection: ReaderAttachment, maxBytes: Int) throws -> (ReaderItem, Data) {
+        try Task.checkCancellation()
+        let item = try mailAttachmentItem(selection)
+        guard selection.fits(in: maxBytes) else { throw ReaderAttachmentError.tooLarge }
+        let source = try file(of: item.id)
+        guard source.count <= min(maxBytes, ReaderFile.wholeLimit) else { throw ReaderAttachmentError.tooLarge }
+        return (item, try source.whole(limit: maxBytes))
+    }
+
+    static func markdownForExport(_ data: Data, mime: String?) -> String {
+        let text = String(decoding: data, as: UTF8.self)
+        if mime == MarkdownText.mime { return text }
+        return MarkdownText.markdown(from: mime == ReadableText.markdownMime ? DocText(markdown: text) : DocText(plain: text))
+    }
+
+    /// Resolve figures the same way for an ordinary export and for an attachment. With a budget,
+    /// bound both the encoded input and the decoded images retained for the PDF.
+    func exportImages(for document: ExportDocument, near folder: UUID?, maxBytes: Int? = nil) throws -> [String: ExportImage] {
+        let sources = document.imageSources
+        guard !sources.isEmpty else { return [:] }
+        let files = try list().items.filter { $0.kind == .file && ($0.mime ?? "").hasPrefix("image/") }
+        var found: [String: ExportImage] = [:]
+        var sourceBytes = maxBytes
+        var workingBytes = maxBytes.map { $0 * 4 }
+        func key(_ name: String) -> String {
+            (name.lowercased() as NSString).deletingPathExtension
+        }
+        for address in sources.prefix(200) {
+            try Task.checkCancellation()
+            let data: Data
+            if let inline = ExportImage.inline(address) {
+                data = inline
+            } else {
+                guard let name = ExportImage.filename(address).map(key), !name.isEmpty else { continue }
+                let matches = files.filter { key($0.title) == name }
+                guard let item = matches.first(where: { $0.folderID == folder }) ?? matches.max(by: { $0.updatedAt < $1.updatedAt })
+                else { continue }
+                if let remaining = sourceBytes, item.byteCount > remaining { throw ReaderAttachmentError.tooLarge }
+                guard let file = try? file(of: item.id) else { continue }
+                if let remaining = sourceBytes, file.count > remaining { throw ReaderAttachmentError.tooLarge }
+                guard let bytes = try? file.whole() else { continue }
+                data = bytes
+            }
+            if let remaining = sourceBytes {
+                guard data.count <= remaining else { throw ReaderAttachmentError.tooLarge }
+                sourceBytes = remaining - data.count
+            }
+            let side = workingBytes.map { min(ExportImage.maxPixels, Int(sqrt(Double(max(0, $0) / 8)))) }
+            if let side, side == 0 { throw ReaderAttachmentError.tooLarge }
+            guard let image = ExportImage(data: data, maxSide: side ?? ExportImage.maxPixels) else { continue }
+            if let remaining = workingBytes {
+                let cost = image.image.bytesPerRow * image.image.height + image.data.count
+                guard cost <= remaining else { throw ReaderAttachmentError.tooLarge }
+                workingBytes = remaining - cost
+            }
+            found[address] = image
+        }
+        return found
+    }
+
     /// Every item that opens, the journal's too, and the IDs that did not open.
     private func everything() throws -> ([ReaderItem], Set<UUID>) {
         var items: [ReaderItem] = []
@@ -527,11 +627,20 @@ public actor ReaderVault {
 
     /// Every reference library's items as one CSL JSON array, for citing. When two libraries share a
     /// key, the newer library wins, so re-importing an updated export takes effect.
-    public func referenceLibrary() throws -> Data {
+    public func referenceLibrary() throws -> Data { try referenceLibrary(maxBytes: nil) }
+
+    func referenceLibrary(maxBytes: Int?) throws -> Data {
+        var remaining = maxBytes
         var seen = Set<String>()
         var merged: [[String: Any]] = []
         for item in try list().items where item.mime == References.mime {
-            guard let body = try? body(of: item.id), let items = References.cslItems(body) else { continue }
+            if let remaining, item.byteCount > remaining { throw ReaderAttachmentError.tooLarge }
+            guard let file = try? file(of: item.id) else { continue }
+            if let bytes = remaining {
+                guard file.count <= bytes else { throw ReaderAttachmentError.tooLarge }
+                remaining = bytes - file.count
+            }
+            guard let body = try? file.whole(), let items = References.cslItems(body) else { continue }
             for entry in items {
                 guard let id = entry["id"] as? String, seen.insert(id).inserted, merged.count < References.maxItems else { continue }
                 merged.append(entry)
