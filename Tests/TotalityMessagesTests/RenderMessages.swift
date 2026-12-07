@@ -67,6 +67,121 @@ import TotalityUI
             }
             try write(screen, name: draft.isEmpty ? "chat-composer-empty.png" : "chat-composer-typing.png", to: directory)
         }
+
+        // Open-once screens in both Light and Dark themes.
+        let previousChoice = ThemeStore.shared.choice
+        defer { ThemeStore.shared.choice = previousChoice }
+        for (choice, suffix) in [(ThemeChoice.light, "light"), (ThemeChoice.dark, "dark")] {
+            ThemeStore.shared.choice = choice
+
+            let onceMessages: [ChatMessage] = [
+                ChatMessage(id: "o1", sender: Self.me, body: "Photo", isOwn: true, time: Self.now - 20 * 60, kind: .photo(width: 100, height: 100), viewOnce: true),
+                ChatMessage(id: "o2", sender: Self.me, body: "Photo", isOwn: true, time: Self.now - 15 * 60, kind: .photo(width: 100, height: 100), viewOnce: true, opened: true, openedBy: [Self.them: Self.now - 12 * 60], replayedBy: [Self.them: Self.now - 11 * 60]),
+                ChatMessage(id: "o3", sender: Self.them, body: "Screenshot", isOwn: false, time: Self.now - 10 * 60, kind: .onceNotice(.screenshot), canReply: false),
+                ChatMessage(id: "o4", sender: Self.them, body: "Photo", isOwn: false, time: Self.now - 6 * 60, kind: .photo(width: 100, height: 100), viewOnce: true),
+                ChatMessage(id: "o5", sender: Self.them, body: "Video", isOwn: false, time: Self.now - 4 * 60, kind: .video(seconds: 8), viewOnce: true, opened: true, openedBy: ["@mckay_test:usetotality.com": Self.now - 3 * 60]),
+                ChatMessage(id: "o6", sender: Self.them, body: "Saved", isOwn: false, time: Self.now - 2 * 60, kind: .onceNotice(.saved(media: .photo, targetSender: Self.me)), canReply: false),
+            ]
+            let onceScreen = VStack(spacing: 0) {
+                ChatHeader()
+                VStack(spacing: Space.s2 + 2) {
+                    ForEach(onceMessages) { msg in
+                        Bubble(
+                            message: msg, model: ChatModel(channel: FakeChannel(), ownUserID: "@mckay_test:usetotality.com"),
+                            showsSender: false, showsSeen: false,
+                            onRetry: {}, onOpenPhoto: {}, onReply: {}, onDelete: {},
+                            resolveName: { id in id == "@mckay_test:usetotality.com" ? "you" : "Rowan" }
+                        )
+                    }
+                }
+                .padding(.horizontal, Space.s4)
+                .padding(.top, Space.s3)
+                Spacer(minLength: 0)
+                ComposerBar(canSend: false, onSend: {}, onCamera: {}) {
+                    ComposerBar<EmptyView, EmptyView>.attachGlyph(busy: false)
+                } field: {
+                    Text("Message")
+                        .font(Typeface.body)
+                        .foregroundStyle(Theme.current.textTertiary.color)
+                }
+            }
+            try write(onceScreen, name: "once-chat-\(suffix).png", to: directory)
+
+            let chatsList = VStack(spacing: 0) {
+                HStack {
+                    Image(systemName: "chevron.left").font(Typeface.body.weight(.semibold))
+                    Spacer()
+                    Text("Messages").font(Typeface.headline)
+                    Spacer()
+                    Image(systemName: "square.and.pencil")
+                }
+                .foregroundStyle(Theme.current.textPrimary.color)
+                .padding(.horizontal, Space.s4)
+                .padding(.vertical, Space.s3)
+                VStack(spacing: Space.s3) {
+                    OnceChatsListSampleRow(name: "Rowan Vale", lastOnce: LastOncePreview(kind: .incomingNewPhoto, label: "New photo"), time: "2m", isChannel: false)
+                    OnceChatsListSampleRow(name: "Jules Park", lastOnce: LastOncePreview(kind: .outgoingDelivered, label: "Delivered"), time: "14m", isChannel: false)
+                    OnceChatsListSampleRow(name: "Mara Quinn", lastOnce: LastOncePreview(kind: .incomingOpenedPhoto, label: "Opened"), time: "1h", isChannel: false)
+                    OnceChatsListSampleRow(name: "Ivy Chen", lastOnce: LastOncePreview(kind: .incomingNewVideo, label: "New video"), time: "Sat", isChannel: false)
+                    OnceChatsListSampleRow(name: "Trail Updates", lastOnce: nil, time: "Sat", isChannel: true)
+                }
+                .padding(.horizontal, Space.s4)
+                Spacer(minLength: 0)
+            }
+            try write(chatsList, name: "once-chats-list-\(suffix).png", to: directory)
+        }
+    }
+}
+
+private struct OnceChatsListSampleRow: View {
+    let name: String
+    let lastOnce: LastOncePreview?
+    let time: String
+    let isChannel: Bool
+
+    var body: some View {
+        let theme = Theme.current
+        HStack(spacing: Space.s3) {
+            Circle()
+                .fill(theme.highlight.color)
+                .frame(width: Space.s7, height: Space.s7)
+                .overlay {
+                    Image(systemName: isChannel ? "megaphone.fill" : "person.fill")
+                        .font(Typeface.caption)
+                        .foregroundStyle(theme.textSecondary.color)
+                }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(name)
+                    .font(lastOnce?.isNew == true ? Typeface.tileRow.weight(.medium) : Typeface.tileRow)
+                    .foregroundStyle(theme.textPrimary.color)
+                if let lastOnce {
+                    HStack(spacing: 6) {
+                        OnceMarkIcon(lastOnce: lastOnce.kind)
+                            .foregroundStyle(lastOnce.isNew ? theme.accent.color : theme.textSecondary.color)
+                        Text(lastOnce.label)
+                            .font(lastOnce.isNew ? Typeface.caption.weight(.medium) : Typeface.caption)
+                            .foregroundStyle(lastOnce.isNew ? theme.textPrimary.color : theme.textSecondary.color)
+                    }
+                } else {
+                    Text("No messages yet")
+                        .font(Typeface.caption)
+                        .foregroundStyle(theme.textSecondary.color)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Text(time)
+                .font(Typeface.tileDetail)
+                .foregroundStyle(theme.textSecondary.color)
+            if !isChannel {
+                Image(systemName: "camera")
+                    .font(.system(size: 16, weight: .medium))
+                    .foregroundStyle(theme.textPrimary.color)
+                    .frame(width: 34, height: 34)
+                    .background(theme.highlight.color, in: Circle())
+            }
+        }
+        .padding(Space.s3)
+        .neumorphic(.subtle, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
     }
 }
 

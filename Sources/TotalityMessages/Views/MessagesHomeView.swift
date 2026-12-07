@@ -12,8 +12,10 @@ public struct MessagesHomeView: View {
     @State private var composing = false
     @State private var query = ""
     @State private var showingCamera = false
-    /// What the camera took, waiting for its chat to be chosen.
-    @State private var taken: TakenMedia?
+    /// Capture destination chat IDs when starting from a row or menu, and pending compose media.
+    @State private var pendingCameraRecipients: [String] = []
+    @State private var composePayload: OnceComposePayload?
+    @State private var showingOnceLibrary = false
     @State private var makingGroup = false
     @State private var makingChannel = false
     @State private var showingBlocked = false
@@ -67,37 +69,67 @@ public struct MessagesHomeView: View {
         }
         #if os(iOS)
         .fullScreenCover(isPresented: $showingCamera) {
-            CameraPicker { result in
+            CameraPicker(videoMaximumDuration: VideoPrep.onceLongest) { result in
                 showingCamera = false
                 switch result {
-                case .photo(let data): taken = .photo(data)
-                case .video(let url): taken = .video(url)
-                case nil: break
+                case .photo(let data): composePayload = .photo(data: data)
+                case .video(let url): composePayload = .video(url: url)
+                case nil: pendingCameraRecipients = []
                 }
             }
             .ignoresSafeArea()
         }
         #endif
-        .sheet(isPresented: Binding(get: { taken != nil }, set: { shown in
-            // Swiped away: a video from the camera mustn't be left behind.
-            if !shown, case .video(let url)? = taken { try? FileManager.default.removeItem(at: url) }
-            if !shown { taken = nil }
-        })) {
-            ChooseChatView(model: model) { chat in
-                let media = taken
-                taken = nil
-                switch (chat, media) {
-                case (let chat?, .photo(let data)?):
-                    Task { if await model.sendPhoto(data, to: chat) { opened = chat } }
-                case (let chat?, .video(let url)?):
-                    Task { if await model.sendVideo(url, to: chat) { opened = chat } }
-                case (nil, .video(let url)?):
-                    try? FileManager.default.removeItem(at: url)
-                default:
-                    break
-                }
+        .photoChooser(isPresented: $showingOnceLibrary, kinds: .photosAndVideos) { media in
+            switch media.first {
+            case .photo(let data, _)?:
+                composePayload = .photo(data: data)
+            case .video(let url)?:
+                composePayload = .video(url: url)
+            case nil:
+                pendingCameraRecipients = []
             }
         }
+        #if os(iOS)
+        .fullScreenCover(item: $composePayload) { payload in
+            OnceComposeSheet(
+                payload: payload,
+                messages: model,
+                recipients: pendingCameraRecipients,
+                onSent: { sentChats in
+                    composePayload = nil
+                    pendingCameraRecipients = []
+                    if sentChats.count == 1, let first = sentChats.first {
+                        opened = first
+                    }
+                },
+                onCancel: {
+                    composePayload = nil
+                    pendingCameraRecipients = []
+                }
+            )
+        }
+        #else
+        .sheet(item: $composePayload) { payload in
+            OnceComposeSheet(
+                payload: payload,
+                messages: model,
+                recipients: pendingCameraRecipients,
+                onSent: { sentChats in
+                    composePayload = nil
+                    pendingCameraRecipients = []
+                    if sentChats.count == 1, let first = sentChats.first {
+                        opened = first
+                    }
+                },
+                onCancel: {
+                    composePayload = nil
+                    pendingCameraRecipients = []
+                }
+            )
+            .frame(minWidth: 420, minHeight: 620)
+        }
+        #endif
         .sheet(isPresented: $makingGroup) {
             NewGroupView(model: model) { chat in
                 makingGroup = false
@@ -216,8 +248,13 @@ public struct MessagesHomeView: View {
                     // One glass card holding every chat, as on the canvas.
                     GlassGroup {
                         ForEach(chats) { chat in
-                            Button { opened = chat.id } label: { ChatRow(chat: chat, messages: model, inCard: true) }
-                                .buttonStyle(SoftPress())
+                            ChatRow(
+                                chat: chat,
+                                messages: model,
+                                inCard: true,
+                                onOpen: { opened = chat.id },
+                                onCamera: chat.isChannel ? nil : { startCapture(to: [chat.id]) }
+                            )
                         }
                     }
                 }
@@ -256,11 +293,22 @@ public struct MessagesHomeView: View {
         .padding(.bottom, Space.s2)
     }
 
+    private func startCapture(to recipients: [String]) {
+        pendingCameraRecipients = recipients
+        #if os(iOS)
+        if CameraPicker.isAvailable {
+            showingCamera = true
+            return
+        }
+        #endif
+        showingOnceLibrary = true
+    }
+
     private var settingsMenu: some View {
         HeaderMenu("More", systemImage: "ellipsis") {
             #if os(iOS)
-            if CameraPicker.isAvailable && !model.chats.isEmpty {
-                Button("Camera", systemImage: "camera") { showingCamera = true }
+            if CameraPicker.isAvailable && model.chats.contains(where: { !$0.isChannel }) {
+                Button("Camera", systemImage: "camera") { startCapture(to: []) }
             }
             #endif
             AskTotalityMenuButton(context: AIAskContext(id: "messages.home", module: .messages, title: "Messages"))
@@ -286,60 +334,100 @@ private struct ChatRow: View {
     let messages: MessagesModel
     /// Inside the chat list's one card, a row has no card of its own.
     var inCard = false
+    var onOpen: (() -> Void)? = nil
+    var onCamera: (() -> Void)? = nil
 
     var body: some View {
         let theme = Theme.current
         let unread = chat.unread > 0
         let title = self.title
         HStack(spacing: Space.s3) {
-            if let person = chat.otherPerson {
-                PersonFace(photo: messages.people.profile(ofMatrixID: person)?.photo, name: title)
-            } else if chat.isChannel {
-                // On a round glass avatar like every other conversation.
-                Image(systemName: "megaphone.fill")
-                    .font(Typeface.caption)
-                    .foregroundStyle(theme.textSecondary.color)
-                    .frame(width: Space.s7, height: Space.s7)
-                    .neumorphic(.raised, in: Circle())
-                    .accessibilityLabel("Broadcast channel")
-            } else {
-                GroupAvatar(title: chat.title, location: chat.photo, messages: messages)
-            }
-            VStack(alignment: .leading, spacing: Space.s1) {
-                HStack(alignment: .firstTextBaseline) {
-                    Text(title)
-                        .font(unread ? Typeface.tileRow.weight(.medium) : Typeface.tileRow)
-                        .foregroundStyle(theme.textPrimary.color)
-                        .lineLimit(1)
-                    Spacer(minLength: Space.s2)
-                    if let time = chat.lastActivity {
-                        Text(MessagesTime.short(time))
-                            .font(Typeface.tileDetail)
-                            .foregroundStyle(theme.textSecondary.color)
-                    }
-                }
-                HStack(alignment: .firstTextBaseline) {
-                    Text(chat.lastLine ?? "No messages yet")
+            let mainContent = HStack(spacing: Space.s3) {
+                if let person = chat.otherPerson {
+                    PersonFace(photo: messages.people.profile(ofMatrixID: person)?.photo, name: title)
+                } else if chat.isChannel {
+                    // On a round glass avatar like every other conversation.
+                    Image(systemName: "megaphone.fill")
                         .font(Typeface.caption)
                         .foregroundStyle(theme.textSecondary.color)
+                        .frame(width: Space.s7, height: Space.s7)
+                        .neumorphic(.raised, in: Circle())
+                        .accessibilityLabel("Broadcast channel")
+                } else {
+                    GroupAvatar(title: chat.title, location: chat.photo, messages: messages)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(unread || chat.lastOnce?.isNew == true ? Typeface.tileRow.weight(.medium) : Typeface.tileRow)
+                        .foregroundStyle(theme.textPrimary.color)
                         .lineLimit(1)
+                    statusLine()
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                if let time = chat.lastActivity {
+                    Text(MessagesTime.short(time))
+                        .font(Typeface.tileDetail)
+                        .foregroundStyle(theme.textSecondary.color)
+                        .frame(alignment: .trailing)
+                }
+                if unread {
+                    Text("\(chat.unread)")
+                        .font(Typeface.micro.weight(.semibold))
+                        .foregroundStyle(theme.accentOn.color)
+                        .padding(.horizontal, Space.s1 + Space.s1 / 2)
+                        .frame(minWidth: Space.s5 - Space.s1, minHeight: Space.s5 - Space.s1)
+                        .background(theme.accent.color, in: Capsule())
+                        .accessibilityHidden(true)
                 }
             }
-            // How many are unread, in a solid badge, as on the canvas.
-            Text(unread ? "\(chat.unread)" : "")
-                .font(Typeface.micro.weight(.semibold))
-                .foregroundStyle(theme.accentOn.color)
-                .padding(.horizontal, Space.s1 + Space.s1 / 2)
-                .frame(minWidth: Space.s5 - Space.s1, minHeight: Space.s5 - Space.s1)
-                .background(unread ? theme.accent.color : .clear, in: Capsule())
-                .accessibilityHidden(true)
+            .contentShape(Rectangle())
+
+            if let onOpen {
+                Button(action: onOpen) { mainContent }
+                    .buttonStyle(SoftPress())
+                    .accessibilityLabel(unread ? "Unread, \(title)" : title)
+            } else {
+                mainContent
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel(unread ? "Unread, \(title)" : title)
+            }
+
+            if let onCamera {
+                Button(action: onCamera) {
+                    Image(systemName: "camera")
+                        .font(.system(size: 16, weight: .medium))
+                        .foregroundStyle(theme.textPrimary.color)
+                        .frame(width: 34, height: 34)
+                        .background(theme.highlight.color, in: Circle())
+                        .contentShape(Circle())
+                }
+                .buttonStyle(SoftPress())
+                .accessibilityLabel("Send open-once photo or video to \(title)")
+            }
         }
         .padding(.horizontal, inCard ? 0 : Space.s3)
         .padding(.vertical, Space.s3)
         .modifier(OwnCard(isOn: !inCard))
-        .contentShape(Rectangle())
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(unread ? "Unread, \(title)" : title)
+    }
+
+    @ViewBuilder
+    private func statusLine() -> some View {
+        let theme = Theme.current
+        if let lastOnce = chat.lastOnce {
+            HStack(spacing: 6) {
+                OnceMarkIcon(lastOnce: lastOnce.kind)
+                    .foregroundStyle(lastOnce.isNew ? theme.accent.color : theme.textSecondary.color)
+                Text(lastOnce.label)
+                    .font(lastOnce.isNew ? Typeface.caption.weight(.medium) : Typeface.caption)
+                    .foregroundStyle(lastOnce.isNew ? theme.textPrimary.color : theme.textSecondary.color)
+                    .lineLimit(1)
+            }
+        } else {
+            Text(chat.lastLine ?? "No messages yet")
+                .font(Typeface.caption)
+                .foregroundStyle(theme.textSecondary.color)
+                .lineLimit(1)
+        }
     }
 
     /// A chat with one person goes by their profile's name once it's known.
@@ -419,7 +507,7 @@ private struct SectionTitle: View {
     }
 }
 
-/// Where a photo from the camera goes: one of your chats.
+/// Where a photo from the camera goes: one of your chats (never broadcast channels).
 struct ChooseChatView: View {
     let model: MessagesModel
     let onDone: (String?) -> Void
@@ -429,7 +517,7 @@ struct ChooseChatView: View {
         NavigationStack {
             ScrollView {
                 LazyVStack(spacing: Space.s3) {
-                    ForEach(model.chats) { chat in
+                    ForEach(model.chats.filter { !$0.isChannel }) { chat in
                         Button { onDone(chat.id) } label: { ChatRow(chat: chat, messages: model) }
                             .buttonStyle(.plain)
                     }
@@ -447,12 +535,6 @@ struct ChooseChatView: View {
         }
         .tint(theme.accent.color)
     }
-}
-
-/// A photo or video from the camera on the chat list.
-private enum TakenMedia {
-    case photo(Data)
-    case video(URL)
 }
 
 /// Starts a small group by usernames.

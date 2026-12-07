@@ -69,12 +69,11 @@ struct ChatView: View {
     @State private var showingInfo = false
     @State private var viewing: ChatMessage?
     @State private var viewingOnce: ChatMessage?
-    /// Choosing how to send a photo that opens once.
-    @State private var choosingOnce = false
-    @State private var cameraOnce = false
+    @State private var composeOnce: OnceComposePayload?
     @State private var showingOncePhotos = false
     @State private var deleting: ChatMessage?
     @State private var showingCamera = false
+    @State private var showingCameraForCompose = false
     @State private var showingPhotos = false
     /// The newest message is on screen. New ones scroll into view only then, so reading back isn't interrupted.
     @State private var atBottom = true
@@ -220,28 +219,78 @@ struct ChatView: View {
         .sheet(item: $viewing) { message in
             PhotoViewer(message: message, model: model) { viewing = nil }
         }
-        .sheet(item: $viewingOnce) { message in
-            OnceViewer(message: message, model: model) { viewingOnce = nil }
+        #if os(iOS)
+        .fullScreenCover(item: $viewingOnce) { message in
+            let senderName = messages.people.name(ofMatrixID: message.sender)
+            let senderPhoto = messages.people.profile(ofMatrixID: message.sender)?.photo
+            OnceFullscreenViewer(
+                message: message,
+                model: model,
+                senderName: senderName,
+                senderPhoto: senderPhoto,
+                onReplyText: { target in
+                    model.replyingTo = target
+                    writing = true
+                },
+                onReplyCamera: {
+                    startOnceCapture()
+                },
+                onClose: { viewingOnce = nil }
+            )
         }
-        .photoChooser(isPresented: $showingOncePhotos) { media in
-            if case .photo(let data, _)? = media.first {
-                await model.sendPhoto(data, viewOnce: true)
-            } else {
+        #else
+        .sheet(item: $viewingOnce) { message in
+            let senderName = messages.people.name(ofMatrixID: message.sender)
+            let senderPhoto = messages.people.profile(ofMatrixID: message.sender)?.photo
+            OnceFullscreenViewer(
+                message: message,
+                model: model,
+                senderName: senderName,
+                senderPhoto: senderPhoto,
+                onReplyText: { target in
+                    model.replyingTo = target
+                    writing = true
+                },
+                onReplyCamera: {
+                    startOnceCapture()
+                },
+                onClose: { viewingOnce = nil }
+            )
+            .frame(minWidth: 420, minHeight: 620)
+        }
+        #endif
+        .photoChooser(isPresented: $showingOncePhotos, kinds: .photosAndVideos) { media in
+            switch media.first {
+            case .photo(let data, _)?:
+                composeOnce = .photo(data: data)
+            case .video(let url)?:
+                composeOnce = .video(url: url)
+            case nil:
                 model.notice = "That photo couldn't be opened."
             }
         }
-        .confirmationDialog("Send a photo that opens once?", isPresented: $choosingOnce, titleVisibility: .visible) {
-            Button("Choose from your library") { showingOncePhotos = true }
-            if camera {
-                Button("Take a photo") {
-                    cameraOnce = true
-                    showingCamera = true
-                }
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text(ViewOnce.explanation)
+        #if os(iOS)
+        .fullScreenCover(item: $composeOnce) { payload in
+            OnceComposeSheet(
+                payload: payload,
+                messages: messages,
+                recipients: [model.chatID],
+                onSent: { _ in composeOnce = nil },
+                onCancel: { composeOnce = nil }
+            )
         }
+        #else
+        .sheet(item: $composeOnce) { payload in
+            OnceComposeSheet(
+                payload: payload,
+                messages: messages,
+                recipients: [model.chatID],
+                onSent: { _ in composeOnce = nil },
+                onCancel: { composeOnce = nil }
+            )
+            .frame(minWidth: 420, minHeight: 620)
+        }
+        #endif
         .sheet(item: $playing) { message in
             VideoViewer(message: message, model: model) { playing = nil }
         }
@@ -295,16 +344,21 @@ struct ChatView: View {
         }
         #if os(iOS)
         .fullScreenCover(isPresented: $showingCamera) {
-            CameraPicker { result in
+            let maxDuration = showingCameraForCompose ? VideoPrep.onceLongest : VideoPrep.longest
+            CameraPicker(videoMaximumDuration: maxDuration) { result in
                 showingCamera = false
-                let once = cameraOnce
-                cameraOnce = false
+                let routeToCompose = showingCameraForCompose
+                showingCameraForCompose = false
                 switch result {
-                case .photo(let data): Task { await model.sendPhoto(data, viewOnce: once) }
+                case .photo(let data):
+                    if routeToCompose {
+                        composeOnce = .photo(data: data)
+                    } else {
+                        Task { await model.sendPhoto(data) }
+                    }
                 case .video(let url):
-                    if once {
-                        try? FileManager.default.removeItem(at: url)
-                        model.notice = "Only photos can open once. A video wasn't sent."
+                    if routeToCompose {
+                        composeOnce = .video(url: url)
                     } else {
                         Task { await model.sendVideo(url) }
                     }
@@ -355,15 +409,23 @@ struct ChatView: View {
             joinsNext: joinsNext,
             onRetry: { Task { await model.retry(message) } },
             onOpenPhoto: {
-                if message.viewOnce { viewingOnce = message } else if message.isVideo { playing = message } else { viewing = message }
+                if message.isSavedOnce {
+                    if message.isVideo { playing = message } else { viewing = message }
+                } else if message.viewOnce {
+                    viewingOnce = message
+                } else if message.isVideo {
+                    playing = message
+                } else {
+                    viewing = message
+                }
             },
             onReply: {
                 model.replyingTo = message
                 writing = true
             },
             onDelete: { deleting = message },
-            onAddToTasks: messages.taskMaker == nil || message.kind == .deleted ? nil : { taskDraft = draft(for: message) },
-            onAskTotality: askTotality == nil || message.kind == .deleted ? nil : {
+            onAddToTasks: messages.taskMaker == nil || message.kind == .deleted || message.isOnceNotice ? nil : { taskDraft = draft(for: message) },
+            onAskTotality: askTotality == nil || message.kind == .deleted || message.isOnceNotice ? nil : {
                 let who = message.isOwn ? "You" : people.name(ofMatrixID: message.sender)
                 let when = message.time.formatted(date: .abbreviated, time: .shortened)
                 askTotality?(AIAskContext(
@@ -376,7 +438,11 @@ struct ChatView: View {
                 ))
             },
             keys: messages.keys,
-            onRestore: onOpenAccount
+            onRestore: onOpenAccount,
+            resolveName: { id in
+                if id == model.ownUserID || id == "you" { return "you" }
+                return people.name(ofMatrixID: id)
+            }
         )
     }
 
@@ -407,7 +473,9 @@ struct ChatView: View {
 
     /// The group members whose names and photos are needed.
     private var otherSenders: Set<String> {
-        Set(model.messages.lazy.filter { !$0.isOwn }.map(\.sender))
+        var ids = Set(model.messages.lazy.filter { !$0.isOwn }.map(\.sender))
+        ids.formUnion(model.messages.lazy.compactMap(\.savedBy))
+        return ids
     }
 
     /// A chat with one person goes by their profile's name once it's known.
@@ -511,19 +579,32 @@ struct ChatView: View {
         #endif
     }
 
+    private func startOnceCapture() {
+        #if os(iOS)
+        if CameraPicker.isAvailable {
+            showingCameraForCompose = true
+            showingCamera = true
+            return
+        }
+        #endif
+        showingOncePhotos = true
+    }
+
     private var composer: some View {
         ChatComposer(
             draft: $model.draft, writing: $writing,
             busy: model.sendingPhoto || model.sendingVideo, canUseCamera: camera,
-            onCamera: { showingCamera = true }, onPhotos: { showingPhotos = true },
-            onOnce: { choosingOnce = true },
+            onCamera: { showingCameraForCompose = false; showingCamera = true },
+            onPhotos: { showingPhotos = true },
+            onOnce: model.channelAccess == nil ? { showingOncePhotos = true } : nil,
+            onQuickCamera: model.channelAccess == nil ? { startOnceCapture() } : nil,
             onSend: { Task { await model.send() } },
             onDraftChanged: { Task { await model.draftChanged() } }
         )
     }
 }
 
-/// The attachment menu, message field and send button at the bottom of a chat.
+/// The attachment menu, message field and send/camera button at the bottom of a chat.
 struct ChatComposer: View {
     @Binding var draft: String
     var writing: FocusState<Bool>.Binding
@@ -532,6 +613,7 @@ struct ChatComposer: View {
     let onCamera: () -> Void
     let onPhotos: () -> Void
     var onOnce: (() -> Void)? = nil
+    var onQuickCamera: (() -> Void)? = nil
     let onSend: () -> Void
     let onDraftChanged: () -> Void
 
@@ -539,14 +621,14 @@ struct ChatComposer: View {
 
     var body: some View {
         let theme = Theme.current
-        ComposerBar(canSend: !empty, onSend: onSend) {
+        ComposerBar(canSend: !empty, onSend: onSend, onCamera: onQuickCamera) {
             Menu {
                 if canUseCamera {
                     Button("Take a photo or video", systemImage: "camera", action: onCamera)
                 }
                 Button("Choose from your library", systemImage: "photo.on.rectangle", action: onPhotos)
                 if let onOnce {
-                    Button("Photo that opens once", systemImage: "1.circle", action: onOnce)
+                    Button("Open-once photo or video", systemImage: "1.circle", action: onOnce)
                 }
             } label: {
                 ComposerBar<EmptyView, EmptyView>.attachGlyph(busy: busy)
@@ -572,6 +654,7 @@ struct ChatComposer: View {
 struct ComposerBar<Attach: View, Field: View>: View {
     let canSend: Bool
     let onSend: () -> Void
+    var onCamera: (() -> Void)? = nil
     @ViewBuilder let attach: Attach
     @ViewBuilder let field: Field
 
@@ -582,23 +665,36 @@ struct ComposerBar<Attach: View, Field: View>: View {
             field
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .raisedField()
-            Button(action: onSend) {
-                Image(systemName: "arrow.up")
-                    .font(Typeface.callout.weight(.bold))
-                    .foregroundStyle(canSend ? theme.accentOn.color : theme.textTertiary.color)
-                    .frame(width: Space.s7, height: Space.s7)
-                    .background {
-                        if canSend {
-                            Circle().fill(theme.accent.color)
-                        } else {
-                            Circle().fill(theme.highlight.color)
+            if !canSend, let onCamera {
+                Button(action: onCamera) {
+                    Image(systemName: "camera.fill")
+                        .font(Typeface.callout.weight(.semibold))
+                        .foregroundStyle(theme.accentOn.color)
+                        .frame(width: Space.s7, height: Space.s7)
+                        .background(Circle().fill(theme.accent.color))
+                        .contentShape(Circle())
+                }
+                .buttonStyle(SoftPress())
+                .accessibilityLabel("Take open-once photo or video")
+            } else {
+                Button(action: onSend) {
+                    Image(systemName: "arrow.up")
+                        .font(Typeface.callout.weight(.bold))
+                        .foregroundStyle(canSend ? theme.accentOn.color : theme.textTertiary.color)
+                        .frame(width: Space.s7, height: Space.s7)
+                        .background {
+                            if canSend {
+                                Circle().fill(theme.accent.color)
+                            } else {
+                                Circle().fill(theme.highlight.color)
+                            }
                         }
-                    }
-                    .contentShape(Circle())
+                        .contentShape(Circle())
+                }
+                .buttonStyle(SoftPress())
+                .disabled(!canSend)
+                .accessibilityLabel("Send")
             }
-            .buttonStyle(SoftPress())
-            .disabled(!canSend)
-            .accessibilityLabel("Send")
         }
         .padding(.horizontal, Space.s4)
         .padding(.top, Space.s2)
@@ -774,9 +870,18 @@ struct Bubble: View {
     /// Whether this account's message keys are backed up here, which decides what a locked message offers.
     var keys: MessageKeys = .checking
     var onRestore: (() -> Void)? = nil
+    var resolveName: ((String) -> String)? = nil
 
     var body: some View {
         let theme = Theme.current
+        if case .onceNotice(let noticeKind) = message.kind {
+            let actor = message.isOwn ? "you" : (senderName.isEmpty ? MessagesUsername.display(message.sender) : senderName)
+            let targetName: String = switch noticeKind {
+            case .screenshot: ""
+            case .saved(_, let targetSender): resolveName?(targetSender) ?? MessagesUsername.display(targetSender)
+            }
+            OnceNoticeRow(message: message, kind: noticeKind, actorName: actor, targetName: targetName)
+        } else {
         VStack(alignment: message.isOwn ? .trailing : .leading, spacing: Space.s1) {
             if showsSender {
                 let name = senderName.isEmpty ? MessagesUsername.display(message.sender) : senderName
@@ -832,6 +937,7 @@ struct Bubble: View {
         }
         .padding(message.isOwn ? .leading : .trailing, Space.s8)
         .frame(maxWidth: .infinity, alignment: message.isOwn ? .trailing : .leading)
+        }
     }
 
     private var textShape: UnevenRoundedRectangle {
@@ -849,8 +955,19 @@ struct Bubble: View {
     @ViewBuilder private var content: some View {
         let theme = Theme.current
         switch message.kind {
-        case .photo where message.viewOnce:
-            OnceTile(message: message, onOpen: onOpenPhoto)
+        case .onceNotice:
+            EmptyView()
+        case .photo where message.viewOnce, .video where message.viewOnce:
+            let saverName = message.savedBy.map { resolveName?($0) ?? MessagesUsername.display($0) } ?? ""
+            OnceBubbleView(
+                message: message,
+                model: model,
+                saverName: saverName,
+                onOpen: onOpenPhoto,
+                onRetry: onRetry,
+                onUnsave: { Task { await model.unsaveOnce(message) } },
+                onDoubleTap: heart
+            )
         case .photo:
             PhotoBubble(message: message, model: model, onOpen: onOpenPhoto, onDoubleTap: heart)
         case .video:
@@ -917,6 +1034,9 @@ struct Bubble: View {
 
     @ViewBuilder private var status: some View {
         let theme = Theme.current
+        if message.viewOnce && !message.isSavedOnce {
+            EmptyView()
+        } else {
         switch message.state {
         case .sending:
             Text("Not sent yet")
@@ -943,6 +1063,7 @@ struct Bubble: View {
                     .font(Typeface.micro)
                     .foregroundStyle(theme.textTertiary.color)
             }
+        }
         }
     }
 }
@@ -1076,7 +1197,7 @@ enum ChatScroll {
 
     /// Only a message that's on the server and opened can take a reaction.
     static func canHeart(_ message: ChatMessage) -> Bool {
-        message.state == .sent && message.decrypted && message.kind != .deleted && message.canReply
+        message.state == .sent && message.decrypted && message.kind != .deleted && !message.isOnceNotice && message.canReply
     }
 }
 

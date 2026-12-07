@@ -142,8 +142,10 @@ final class FakeChannel: ChatChannel, @unchecked Sendable {
     private(set) var deleted: [String] = []
     private(set) var videos: [OutgoingVideo] = []
     private(set) var settings: [Disappearing] = []
+    private(set) var onceEvents: [OnceEvent] = []
     var failSending = false
     var failReactions = false
+    var failOnceEvents = false
     var startingSetting = DisappearingState.off
     var startingMessages: [ChatMessage] = []
     let id = "!chat"
@@ -190,6 +192,10 @@ final class FakeChannel: ChatChannel, @unchecked Sendable {
     func toggleReaction(_ key: String, on message: String) async throws {
         if failReactions { throw MessagesError.offline }
         lock.withLock { reactions.append("\(key)@\(message)") }
+    }
+    func sendOnceEvent(_ event: OnceEvent) async throws {
+        if failReactions || failOnceEvents { throw MessagesError.offline }
+        lock.withLock { onceEvents.append(event) }
     }
     func delete(_ message: String) async throws { lock.withLock { deleted.append(message) } }
     func photo(_ message: String, thumbnail: Bool) async throws -> Data { Data("\(message)|\(thumbnail)".utf8) }
@@ -1525,34 +1531,39 @@ private func privacyModel(_ privacy: FakePrivacy, chats: [ChatSummary] = []) asy
     #expect(Disappearing.hour.explanation.contains("after 1 hour"))
 }
 
-@Test func anOpenedViewOncePhotoOfYoursIsDueEvenWithNoTimer() {
+@Test func anOpenedViewOncePhotoIsNeverAutoRedactedByDisappearingTimer() {
     let photo = ChatMessage(id: "p", sender: "@me:x", body: "Photo", isOwn: true, time: jan1, kind: .photo(width: 4, height: 3), viewOnce: true)
     var opened = photo
     opened.opened = true
     let theirs = ChatMessage(id: "t", sender: "@ana:x", body: "Photo", isOwn: false, time: jan1, kind: .photo(width: 4, height: 3), viewOnce: true, opened: true)
-    #expect(DisappearingRule.due([photo, opened, theirs], state: .off, now: jan1).map(\.id) == ["p"])
-    #expect(DisappearingRule.due([photo], state: .off, now: jan1).isEmpty)
+    #expect(DisappearingRule.due([photo, opened, theirs], state: on(.day), now: jan1.addingTimeInterval(2 * 86_400)).isEmpty)
     #expect(DisappearingRule.marker(for: photo, state: on(.day), now: jan1) == nil)
 }
 
 @MainActor
-@Test func aViewOncePhotoOpensOnceAndIsMarkedOpenedFirst() async throws {
+@Test func aViewOncePhotoOpensAndReplaysOnceBeforeExhausting() async throws {
     let defaults = try #require(UserDefaults(suiteName: UUID().uuidString))
     let channel = FakeChannel()
     let photo = ChatMessage(id: "$p", sender: "@ana:x", body: "Photo", isOwn: false, time: jan1, kind: .photo(width: 4, height: 3), viewOnce: true)
     channel.startingMessages = [photo]
-    let chat = ChatModel(channel: channel, defaults: defaults)
+    let chat = ChatModel(channel: channel, ownUserID: "@me:x", defaults: defaults)
     await chat.start()
     await settle()
     #expect(await chat.photo(photo, thumbnail: true) == nil)
-    let first = await chat.openOnce(photo)
+    let first = await chat.openOnce(photo, now: jan1)
     #expect(first != nil)
-    #expect(channel.reactions == ["\(ViewOnce.openedKey)@$p"])
+    #expect(channel.onceEvents.map(\.kind) == [.opened])
     #expect(chat.messages.first?.opened == true)
-    let again = try #require(chat.messages.first)
-    #expect(await chat.openOnce(again) == nil)
-    #expect(await chat.openOnce(photo) == nil)
-    #expect(channel.reactions.count == 1)
+    let current = try #require(chat.messages.first)
+    #expect(chat.receiverStatus(for: current) == .canReplay)
+    let replay = await chat.openOnce(current, now: jan1)
+    #expect(replay != nil)
+    #expect(channel.onceEvents.map(\.kind) == [.opened, .replayed])
+    let done = try #require(chat.messages.first)
+    #expect(chat.receiverStatus(for: done) == .replayed)
+    #expect(await chat.openOnce(done, now: jan1) == nil)
+    #expect(await chat.openOnce(photo, now: jan1) == nil)
+    #expect(channel.onceEvents.count == 2)
     chat.close()
 }
 
@@ -1560,32 +1571,39 @@ private func privacyModel(_ privacy: FakePrivacy, chats: [ChatSummary] = []) asy
 @Test func aViewOncePhotoStaysClosedWhenItCantBeMarkedOpened() async throws {
     let defaults = try #require(UserDefaults(suiteName: UUID().uuidString))
     let channel = FakeChannel()
-    channel.failReactions = true
+    channel.failOnceEvents = true
     let photo = ChatMessage(id: "$p", sender: "@ana:x", body: "Photo", isOwn: false, time: jan1, kind: .photo(width: 4, height: 3), viewOnce: true)
     channel.startingMessages = [photo]
-    let chat = ChatModel(channel: channel, defaults: defaults)
+    let chat = ChatModel(channel: channel, ownUserID: "@me:x", defaults: defaults)
     await chat.start()
     await settle()
-    #expect(await chat.openOnce(photo) == nil)
+    #expect(await chat.openOnce(photo, now: jan1) == nil)
     #expect(chat.messages.first?.opened == false)
     #expect(chat.notice != nil)
-    channel.failReactions = false
-    #expect(await chat.openOnce(photo) != nil)
+    channel.failOnceEvents = false
+    #expect(await chat.openOnce(photo, now: jan1) != nil)
     chat.close()
 }
 
 @MainActor
-@Test func yourOpenedViewOncePhotoIsDeletedOnce() async throws {
+@Test func yourOpenedViewOncePhotoKeepsItsOpenedStatusInChat() async throws {
     let defaults = try #require(UserDefaults(suiteName: UUID().uuidString))
     let channel = FakeChannel()
     channel.startingMessages = [
-        ChatMessage(id: "$p", sender: "@me:x", body: "Photo", isOwn: true, time: Date(), kind: .photo(width: 4, height: 3), viewOnce: true, opened: true),
+        ChatMessage(
+            id: "$p", sender: "@me:x", body: "Photo", isOwn: true, time: jan1,
+            kind: .photo(width: 4, height: 3), viewOnce: true, opened: true,
+            openedBy: ["@ana:x": jan1.addingTimeInterval(60)]
+        ),
     ]
-    let chat = ChatModel(channel: channel, defaults: defaults)
+    let chat = ChatModel(channel: channel, ownUserID: "@me:x", defaults: defaults)
     await chat.start()
     await settle()
     await chat.removeDue()
-    #expect(channel.deleted == ["$p"])
+    #expect(channel.deleted.isEmpty)
+    if case .opened = chat.senderStatus(for: try #require(chat.messages.first)) {} else {
+        Issue.record("Expected sender opened status to remain visible")
+    }
     chat.close()
 }
 
@@ -1595,15 +1613,20 @@ private func privacyModel(_ privacy: FakePrivacy, chats: [ChatSummary] = []) asy
     let channel = FakeChannel()
     let chat = ChatModel(channel: channel, defaults: defaults)
     await chat.start()
-    await chat.sendPhoto(try phonePhoto(), viewOnce: true)
+    await chat.sendPhoto(try phonePhoto(), viewOnce: true, seconds: 10, caption: "At the pass")
     await chat.sendPhoto(try phonePhoto())
     #expect(channel.photos.map(\.viewOnce) == [true, false])
+    #expect(channel.photos.first?.onceSeconds == 10)
+    #expect(channel.photos.first?.caption == "At the pass")
     chat.close()
 }
 
 @Test func viewOnceIsMarkedInsideTheMessageAndNeverGuessedFromAnythingElse() {
     #expect(ViewOnce.isViewOnce(filename: ViewOnce.filename))
+    #expect(ViewOnce.isViewOnce(filename: ViewOnce.filename(for: .photo, seconds: 10)))
+    #expect(ViewOnce.isViewOnce(filename: ViewOnce.filename(for: .video, seconds: 15)))
     #expect(!ViewOnce.isViewOnce(filename: "photo.jpg"))
+    #expect(ViewOnce.defaultDurationSeconds == 10)
     #expect(ViewOnce.explanation.contains("screenshot"))
 }
 
