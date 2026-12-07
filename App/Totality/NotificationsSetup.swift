@@ -1,6 +1,9 @@
 #if os(iOS)
 import Foundation
 import TotalityCalendar
+import TotalityClock
+import TotalityTasks
+import TotalityWeather
 import TotalityCore
 import TotalityMail
 import TotalityMessages
@@ -11,28 +14,53 @@ import UIKit
 /// import every module, so the modules never import each other.
 @MainActor
 enum NotificationsSetup {
-    /// Once content opens: Messages and Mail join, the hub collects on the refresh beat, and iOS is asked
+    /// Once content opens: Messages joins, the hub collects on the refresh beat, and iOS is asked
     /// for permission the first time.
-    static func connect(messages: MessagesModel, mail: MailAccountModel) {
+    static func connect(messages: MessagesModel) {
         let hub = NotificationHub.shared
         hub.isInFront = { UIApplication.shared.applicationState == .active }
         connectMessages(messages)
-        hub.register(MailNotifications(mail: mail))
         AppRefresh.shared.extras["notifications"] = { await NotificationHub.shared.collect() }
         Task { await hub.askPermission() }
     }
 
+    /// Register after the account's mailbox has been installed, so a cold tap reaches that model.
+    static func connect(mail: MailAccountModel) {
+        let hub = NotificationHub.shared
+        guard let owner = mail.account, owner == SignedInAccount.shared.id, hub.sources[.mail] == nil else { return }
+        hub.register(MailNotifications(mail: mail))
+    }
+
     /// A background wake must reach Messages even while Reader and the rest of Home are opening.
     static func connectMessages(_ messages: MessagesModel) {
-        let source = MessagesNotifications(model: messages)
+        let hub = NotificationHub.shared
+        guard let owner = SignedInAccount.shared.id, hub.sources[.messages] == nil else { return }
+        let source = MessagesNotifications(model: messages, expectedAccount: owner)
         source.primeCursorIfNeeded()
-        NotificationHub.shared.register(source)
+        hub.register(source)
     }
 
     /// Calendar joins so a tap on one of its alerts opens that event. Its alerts are planned on the phone
     /// by the Calendar itself, so it has nothing to fetch.
     static func connect(calendar: CalendarModel) {
         NotificationHub.shared.register(CalendarNotifications(model: calendar))
+    }
+
+    /// Device-scheduled alerts use the same account-bound route as alerts collected by the hub.
+    static func connect(tasks: TasksModel, clock: ClockModel, weather: WeatherModel) {
+        let hub = NotificationHub.shared
+        hub.register(LocalNotificationRoute(module: .tasks) { target in
+            guard target.kind == "task" else { return }
+            tasks.requestedTask = UUID(uuidString: target.item)
+        })
+        hub.register(LocalNotificationRoute(module: .clock) { target in
+            guard target.kind == "alarm" || target.kind == "timer" else { return }
+            clock.requestRow(target.kind + ":" + target.item)
+        })
+        hub.register(LocalNotificationRoute(module: .weather) { target in
+            guard target.kind == "alert" else { return }
+            weather.requestedAlert = target.item
+        })
     }
 
     /// Social joins once its model is made. Its likes, comments and follows poke the other person's phones.
@@ -45,12 +73,27 @@ enum NotificationsSetup {
     }
 
     /// Everything leaves with the account.
-    static func disconnect() {
+    static func disconnect(clearDeliveredAlerts: Bool = true) {
         let hub = NotificationHub.shared
-        for module in Array(hub.sources.keys) { hub.unregister(module) }
+        hub.resetAccount(clearDeliveredAlerts: clearDeliveredAlerts)
+        SystemTaskReminders.shared.onAction = nil
         AppRefresh.shared.extras["notifications"] = nil
         Task { await hub.updateBadge() }
     }
+}
+
+@MainActor
+private final class LocalNotificationRoute: NotificationSource {
+    let module: ModuleID
+    let kinds: [NotificationKind] = []
+    let open: (NotificationTarget) -> Void
+    init(module: ModuleID, open: @escaping (NotificationTarget) -> Void) {
+        self.module = module
+        self.open = open
+    }
+
+    func newNotifications() async -> [AppNotification] { [] }
+    func prepareToOpen(_ target: NotificationTarget) { open(target) }
 }
 
 /// Calendar's part: taps. Alerts are set by `SystemReminders` and Snooze is done by the hub.
@@ -104,15 +147,17 @@ final class MailNotifications: NotificationSource {
     }
 
     func prepareToOpen(_ target: NotificationTarget) {
-        guard let id = UUID(uuidString: target.item) else { return }
-        mail.current.requestedConversation = id
+        guard target.kind == "conversation", let id = UUID(uuidString: target.item) else { return }
+        mail.current.requestFromSearch(id)
     }
 
     func perform(_ action: NotificationAction, on target: NotificationTarget, text: String?) async {
-        guard action == .markRead, let id = UUID(uuidString: target.item) else { return }
-        if mail.current.phase != .ready { await mail.current.refresh() }
-        guard let conversation = mail.current.mailbox.conversations(in: .inbox).first(where: { $0.id == id }) else { return }
-        await mail.current.markRead(conversation)
+        guard action == .markRead, target.kind == "conversation", let id = UUID(uuidString: target.item) else { return }
+        let model = mail.current
+        if model.phase != .ready { await model.refresh() }
+        guard mail.current === model, target.owner == SignedInAccount.shared.id,
+              let conversation = model.mailbox.conversations(in: .inbox).first(where: { $0.id == id }) else { return }
+        await model.markRead(conversation)
     }
 }
 #endif

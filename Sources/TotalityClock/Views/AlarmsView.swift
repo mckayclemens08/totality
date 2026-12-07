@@ -7,13 +7,14 @@ import UIKit
 /// Alarms, as the mockup draws them: the next one at the top, then each alarm with its switch.
 struct AlarmsView: View {
     let model: ClockModel
+    let requestedRow: ClockModel.RowRequest?
     @State private var editing: ClockAlarm?
     @State private var bedtime = false
 
     var body: some View {
         let alarms = model.alarms
         TimelineView(.everyMinute) { context in
-            ScrollView {
+            ClockRowScroll(request: requestedRow) {
                 VStack(spacing: Space.s3) {
                     status
                     if let next = model.nextAlarm {
@@ -30,7 +31,8 @@ struct AlarmsView: View {
                         ) { editing = newAlarm }
                     }
                     ForEach(alarms) { alarm in
-                        AlarmRow(model: model, alarm: alarm) { editing = alarm }
+                        AlarmRow(model: model, alarm: alarm, isSelected: requestedRow?.row == alarm.id) { editing = alarm }
+                            .id(alarm.id)
                     }
                     notes
                 }
@@ -126,6 +128,7 @@ private struct NextAlarm: View {
 private struct AlarmRow: View {
     let model: ClockModel
     let alarm: ClockAlarm
+    let isSelected: Bool
     let onEdit: () -> Void
 
     var body: some View {
@@ -162,7 +165,8 @@ private struct AlarmRow: View {
         }
         .padding(.horizontal, Space.s4)
         .padding(.vertical, Space.s3)
-        .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))
+        .modifier(AlarmRowSurface(isSelected: isSelected))
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
         .contextMenu {
             Button("Delete", systemImage: "trash", role: .destructive) { Task { await model.deleteAlarm(alarm.id) } }
         }
@@ -212,5 +216,19 @@ private struct BedtimeCard: View {
         let bed = timeParts(hour: sleep.bedHour, minute: sleep.bedMinute, calendar: model.calendar)
         let wake = timeParts(hour: sleep.wakeHour, minute: sleep.wakeMinute, calendar: model.calendar)
         return "Bed \(bed.time) \(bed.suffix), up \(wake.time) \(wake.suffix), \(ClockMath.repeatText(sleep.weekdays, calendar: model.calendar).lowercased())"
+    }
+}
+
+
+private struct AlarmRowSurface: ViewModifier {
+    let isSelected: Bool
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: Radius.tile, style: .continuous)
+        content
+            .background {
+                if isSelected { shape.fill(Theme.current.highlight.color.opacity(Glass.sheen)) }
+            }
+            .neumorphic(.raised, in: shape)
     }
 }

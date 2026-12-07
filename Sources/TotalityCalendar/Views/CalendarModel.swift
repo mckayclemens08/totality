@@ -1064,10 +1064,28 @@ public final class CalendarModel {
         return refs
     }
 
-    /// Nil means the attached content is gone, so the event shows that instead of a dead link.
+    public enum AttachmentState: Equatable {
+        case available(ContentRef), missing, unavailable, unsupported
+    }
+
+    public func attachmentState(_ ref: ContentRef) async -> AttachmentState {
+        guard ref.module != .calendar, let provider = registry?.handler(for: ref) as? any ContentProvider,
+              ref.keyRef == .crk(objectID: ref.id) else { return .unsupported }
+        do {
+            let found = try await provider.current(ref)
+            guard !Task.isCancelled else { return .unavailable }
+            guard let current = found else { return .missing }
+            guard current.module == ref.module, current.kind == ref.kind, current.id == ref.id,
+                  current.keyRef == ref.keyRef else { return .unsupported }
+            return .available(current)
+        } catch {
+            return .unavailable
+        }
+    }
+
     public func current(_ ref: ContentRef) async -> ContentRef? {
-        let provider = registry?.providers(for: .calendar).first { $0.module == ref.module }
-        return try? await provider?.current(ref)
+        if case .available(let current) = await attachmentState(ref) { return current }
+        return nil
     }
 
     // MARK: Building the days

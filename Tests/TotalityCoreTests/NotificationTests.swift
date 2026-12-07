@@ -78,11 +78,12 @@ private final class FakePoster: AlertPoster {
 
 @MainActor
 private final class FakeSource: NotificationSource {
-    let module = ModuleID.social
+    let module: ModuleID
     let kinds = [like, noisy]
     var next: [AppNotification] = []
     var opened: NotificationTarget?
     var performed: [(NotificationAction, String?)] = []
+    init(module: ModuleID = .social) { self.module = module }
     func newNotifications() async -> [AppNotification] { defer { next = [] }; return next }
     func badgeCount() -> Int { 3 }
     func prepareToOpen(_ target: NotificationTarget) { opened = target }
@@ -91,11 +92,15 @@ private final class FakeSource: NotificationSource {
 
 @MainActor
 struct NotificationHubTests {
-    private func hub() -> (NotificationHub, FakePoster, FakeSource) {
+    private func hub(clearDelivered: @escaping @MainActor () -> Void = {}) -> (NotificationHub, FakePoster, FakeSource) {
         let defaults = UserDefaults(suiteName: "hub." + UUID().uuidString)!
         let poster = FakePoster()
-        let hub = NotificationHub(store: NotificationSettingsStore(defaults: defaults), seen: SeenAlerts(defaults: defaults), poster: poster)
+        let hub = NotificationHub(
+            store: NotificationSettingsStore(defaults: defaults), seen: SeenAlerts(defaults: defaults),
+            poster: poster, clearDelivered: clearDelivered
+        )
         let source = FakeSource()
+        hub.activate(owner: "account-a")
         hub.register(source)
         return (hub, poster, source)
     }
@@ -124,14 +129,14 @@ struct NotificationHubTests {
 
     @Test func tapsOpenAndButtonsAct() async {
         let (hub, _, source) = hub()
-        let target = NotificationTarget(module: .social, kind: "profile", item: "sam")
+        let target = NotificationTarget(module: .social, kind: "profile", item: "sam", owner: "account-a")
         await hub.respond(to: target, action: nil, text: nil)
-        #expect(source.opened == target && hub.requestedModule == .social)
+        #expect(hub.requestedTarget == target && source.opened == nil)
+        #expect(hub.takeOpenRequest() == .social)
+        #expect(source.opened == target && hub.takeOpenRequest() == nil)
         await hub.respond(to: target, action: .approve, text: nil)
         #expect(source.performed.map(\.0) == [.approve])
-        hub.requestedModule = nil
-        await hub.respond(to: NotificationTarget(module: .mail, kind: "conversation", item: "1"), action: nil, text: nil)
-        #expect(hub.requestedModule == .mail)
+        #expect(hub.requestedTarget == nil)
     }
 
     @Test func kindsIncludeReminders() {
@@ -139,20 +144,77 @@ struct NotificationHubTests {
         #expect(hub.kinds.map(\.id) == ["social.like", "social.friendsPost", "tasks.reminder", "calendar.reminder"])
     }
 
-    @Test func coldLaunchTargetDeliversWhenSourceRegisters() async {
+    @Test func coldLaunchWaitsForAccountAndAdapterThenOpensLatestTarget() async {
         let defaults = UserDefaults(suiteName: "hub.cold." + UUID().uuidString)!
         let hub = NotificationHub(store: NotificationSettingsStore(defaults: defaults), seen: SeenAlerts(defaults: defaults), poster: FakePoster())
-        let target = NotificationTarget(module: .messages, kind: "chat", item: "!room:usetotality.com")
-        await hub.respond(to: target, action: nil, text: nil)
-        #expect(hub.requestedModule == .messages)
-
+        let first = NotificationTarget(module: .social, kind: "post", item: "first", owner: "account-a")
+        let latest = NotificationTarget(module: .social, kind: "post", item: "latest", owner: "account-a")
+        await hub.respond(to: first, action: nil, text: nil)
+        await hub.respond(to: latest, action: nil, text: nil)
+        #expect(hub.takeOpenRequest() == nil)
+        hub.activate(owner: "account-a")
+        #expect(hub.requestedTarget == latest && hub.takeOpenRequest() == nil)
         let source = FakeSource()
-        let socialTarget = NotificationTarget(module: .social, kind: "post", item: "p9")
-        let socialHub = NotificationHub(store: NotificationSettingsStore(defaults: defaults), seen: SeenAlerts(defaults: defaults), poster: FakePoster())
-        await socialHub.respond(to: socialTarget, action: nil, text: nil)
-        #expect(socialHub.requestedModule == .social)
+        hub.register(source)
         #expect(source.opened == nil)
-        socialHub.register(source)
-        #expect(source.opened == socialTarget)
+        #expect(hub.takeOpenRequest() == .social)
+        #expect(source.opened == latest)
+    }
+
+    @Test func signOutDiscardsQueuedActionsAndRejectsPreviousAccountAlerts() async {
+        var purges = 0
+        let (hub, _, _) = hub { purges += 1 }
+        let stale = NotificationTarget(module: .social, kind: "profile", item: "sam", owner: "account-a")
+        hub.unregister(.social)
+        await hub.respond(to: stale, action: .approve, text: nil)
+        await hub.respond(to: stale, action: nil, text: nil)
+        hub.resetAccount()
+        #expect(purges == 1)
+        hub.activate(owner: "account-b")
+        let replacement = FakeSource()
+        hub.register(replacement)
+        await hub.respond(to: stale, action: .approve, text: nil)
+        await hub.respond(to: stale, action: nil, text: nil)
+        let legacy = NotificationTarget(module: .tasks, kind: "task", item: UUID().uuidString)
+        await hub.respond(to: legacy, action: nil, text: nil)
+        #expect(hub.takeOpenRequest() == nil && hub.requestedTarget == nil)
+        #expect(replacement.opened == nil && replacement.performed.isEmpty)
+        #expect(NotificationTarget(userInfo: stale.userInfo) == stale)
+    }
+
+    @Test func accountSwitchClearsDeliveredAlertsAndPendingRoute() async {
+        var purges = 0
+        let (hub, _, _) = hub { purges += 1 }
+        let target = NotificationTarget(module: .social, kind: "post", item: "post-a", owner: "account-a")
+        await hub.respond(to: target, action: nil, text: nil)
+        hub.activate(owner: "account-b")
+        #expect(purges == 1)
+        #expect(hub.owner == "account-b" && hub.requestedTarget == nil && hub.sources.isEmpty)
+    }
+
+    @Test func coldMailTapWaitsUntilMailboxRouteRegisters() async {
+        let defaults = UserDefaults(suiteName: "hub.mail." + UUID().uuidString)!
+        let hub = NotificationHub(store: NotificationSettingsStore(defaults: defaults), seen: SeenAlerts(defaults: defaults), poster: FakePoster())
+        let target = NotificationTarget(module: .mail, kind: "conversation", item: UUID().uuidString, owner: "account-a")
+        await hub.respond(to: target, action: nil, text: nil)
+        hub.activate(owner: "account-a")
+        hub.register(FakeSource())
+        #expect(hub.takeOpenRequest() == nil && hub.requestedTarget == target)
+        let mailbox = FakeSource(module: .mail)
+        hub.register(mailbox)
+        #expect(hub.takeOpenRequest() == .mail && mailbox.opened == target)
+        #expect(hub.takeOpenRequest() == nil)
+    }
+
+    @Test func coldLocalActionNeedsAnOwnerAndRejectsOtherActiveAccounts() {
+        let defaults = UserDefaults(suiteName: "hub.localAction." + UUID().uuidString)!
+        let hub = NotificationHub(store: NotificationSettingsStore(defaults: defaults), seen: SeenAlerts(defaults: defaults), poster: FakePoster())
+        let owned = NotificationTarget(module: .tasks, kind: "task", item: UUID().uuidString, owner: "account-a")
+        let legacy = NotificationTarget(module: .tasks, kind: "task", item: owned.item)
+        #expect(hub.ownerForLocalAction(owned) == "account-a")
+        #expect(hub.ownerForLocalAction(legacy) == nil)
+        hub.activate(owner: "account-b")
+        #expect(hub.ownerForLocalAction(owned) == nil)
+        #expect(hub.ownerForLocalAction(legacy) == "account-b")
     }
 }

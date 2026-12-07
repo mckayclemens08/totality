@@ -29,6 +29,8 @@ public struct HealthHomeView: View {
         .task {
             if model.phase == .loading { await model.load() } else { await model.refresh() }
         }
+        .onChange(of: model.requestedWorkout, initial: true) { openRequestedWorkout() }
+        .onChange(of: model.phase) { openRequestedWorkout() }
         .sheet(isPresented: $showsAccess) {
             HealthAccessSheet(model: model) { showsAccess = false }
         }
@@ -50,6 +52,12 @@ public struct HealthHomeView: View {
         .alert(model.notice ?? "", isPresented: Binding(get: { model.notice != nil }, set: { if !$0 { model.notice = nil } })) {
             Button("OK") { model.notice = nil }
         }
+    }
+
+    private func openRequestedWorkout() {
+        guard let workout = model.takeRequestedWorkout() else { return }
+        model.tab = .training
+        viewing = workout
     }
 
     private var header: some View {

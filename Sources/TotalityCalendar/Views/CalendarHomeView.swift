@@ -15,6 +15,7 @@ public struct CalendarHomeView: View {
     @State private var creating: EventDraft?
     @State private var showingSources = false
     @State private var movingForward = true
+    @State private var hasLoaded = false
 
     public init(model: CalendarModel, onClose: (() -> Void)? = nil, onOpen: @escaping (ContentRef) -> Void = { _ in }) {
         self.model = model
@@ -73,8 +74,14 @@ public struct CalendarHomeView: View {
         .task {
             model.showFront()
             await model.load()
+            guard !Task.isCancelled else { return }
             model.takeRequestedDay()
+            hasLoaded = true
             if let entry = model.takeRequestedEntry() { path = [entry] }
+        }
+        .onChange(of: model.requestedHit) {
+            guard hasLoaded, let entry = model.takeRequestedEntry() else { return }
+            path = [entry]
         }
         // The app keeps every source fresh before the Calendar opens. Pulling down asks straight away.
         .pullsToRefresh(with: model.refresher)

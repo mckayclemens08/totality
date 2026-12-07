@@ -33,8 +33,10 @@ public final class NotificationHub: NSObject {
     public var preferences: NotificationPreferences {
         didSet { if preferences != oldValue { store.current = preferences } }
     }
-    /// A module an alert's tap asked for, waiting for the app to bring it up.
-    public var requestedModule: ModuleID?
+    /// The most recent tap waits here until its account and its module's adapter are ready.
+    public private(set) var requestedTarget: NotificationTarget?
+    public private(set) var routingRevision = UUID()
+    public private(set) var owner: String?
     /// Whether Totality is on screen. Then the modules are already showing what's new, so nothing is posted.
     @ObservationIgnored public var isInFront: @MainActor () -> Bool = { false }
     @ObservationIgnored public nonisolated(unsafe) var fallback: (any UNUserNotificationCenterDelegate)?
@@ -43,19 +45,24 @@ public final class NotificationHub: NSObject {
     @ObservationIgnored private let seen: SeenAlerts
     @ObservationIgnored private var poster: (any AlertPoster)?
     @ObservationIgnored private var collecting: Task<Int, Never>?
-    @ObservationIgnored private var pendingTargets: [ModuleID: NotificationTarget] = [:]
     @ObservationIgnored private var pendingActions: [(NotificationTarget, NotificationAction, String?)] = []
+    @ObservationIgnored private var accountRevision = UUID()
+    @ObservationIgnored private var acceptsLegacyResponses = true
+    @ObservationIgnored private var pendingCalendarSnoozes: [(NotificationTarget, NotificationCenterBox)] = []
     @ObservationIgnored private var started = false
     @ObservationIgnored private let clock: @Sendable () -> Date
+    @ObservationIgnored private let clearDelivered: @MainActor () -> Void
 
     public init(
         store: NotificationSettingsStore = .shared, seen: SeenAlerts = SeenAlerts(), poster: (any AlertPoster)? = nil,
-        clock: @escaping @Sendable () -> Date = Date.init
+        clock: @escaping @Sendable () -> Date = Date.init,
+        clearDelivered: @escaping @MainActor () -> Void = { UNUserNotificationCenter.current().removeAllDeliveredNotifications() }
     ) {
         self.store = store
         self.seen = seen
         self.poster = poster
         self.clock = clock
+        self.clearDelivered = clearDelivered
         preferences = store.current
         super.init()
     }
@@ -67,26 +74,84 @@ public final class NotificationHub: NSObject {
         return all.sorted { (order.firstIndex(of: $0.module) ?? 99, $0.module.rawValue) < (order.firstIndex(of: $1.module) ?? 99, $1.module.rawValue) }
     }
 
-    /// A module joins, replacing any adapter it had before (a new account, say).
-    public func register(_ source: any NotificationSource) {
-        sources[source.module] = source
-        if let target = pendingTargets.removeValue(forKey: source.module) {
-            source.prepareToOpen(target)
-        }
-        let queued = pendingActions.filter { $0.0.module == source.module }
-        if !queued.isEmpty {
-            pendingActions.removeAll { $0.0.module == source.module }
-            Task { @MainActor in
-                for (target, action, text) in queued {
-                    await source.perform(action, on: target, text: text)
-                }
-                await updateBadge()
+    /// Binds a cold-start response only after the signed-in account is known.
+    public func activate(owner: String) {
+        guard self.owner != owner else { return }
+        if self.owner != nil { resetAccount() }
+        self.owner = owner
+        if let target = requestedTarget, !accepts(target) { requestedTarget = nil }
+        pendingActions = pendingActions.filter { accepts($0.0) }
+        routingRevision = UUID()
+        for module in Array(sources.keys) { deliverActions(for: module) }
+        let snoozes = pendingCalendarSnoozes
+        pendingCalendarSnoozes.removeAll()
+        let revision = accountRevision
+        guard !snoozes.isEmpty else { return }
+        Task {
+            for (target, box) in snoozes {
+                guard revision == accountRevision else { return }
+                await snoozeCalendar(target, box: box)
             }
         }
     }
 
+    public func resetAccount(clearDeliveredAlerts: Bool = true) {
+        if clearDeliveredAlerts { clearDelivered() }
+        owner = nil
+        requestedTarget = nil
+        pendingActions.removeAll()
+        pendingCalendarSnoozes.removeAll()
+        sources.removeAll()
+        accountRevision = UUID()
+        acceptsLegacyResponses = false
+        routingRevision = UUID()
+    }
+
+    public func register(_ source: any NotificationSource) {
+        sources[source.module] = source
+        routingRevision = UUID()
+        deliverActions(for: source.module)
+    }
+
     public func unregister(_ module: ModuleID) {
         sources[module] = nil
+    }
+
+    private func accepts(_ target: NotificationTarget) -> Bool {
+        guard let owner else { return false }
+        if let targetOwner = target.owner { return targetOwner == owner }
+        return acceptsLegacyResponses
+    }
+
+    /// A device-scheduled action can be saved before its account opens if the alert names its owner.
+    public func ownerForLocalAction(_ target: NotificationTarget) -> String? {
+        if let owner { return accepts(target) ? owner : nil }
+        return acceptsLegacyResponses ? target.owner : nil
+    }
+
+    /// Prepares the exact item and consumes the request in the same main-actor turn.
+    public func takeOpenRequest() -> ModuleID? {
+        guard let target = requestedTarget, accepts(target), let source = sources[target.module] else { return nil }
+        requestedTarget = nil
+        source.prepareToOpen(target)
+        return target.module
+    }
+
+    public func discardOpenRequest() { requestedTarget = nil }
+
+    private func deliverActions(for module: ModuleID) {
+        guard let source = sources[module], owner != nil else { return }
+        let queued = pendingActions.filter { $0.0.module == module && accepts($0.0) }
+        pendingActions.removeAll { $0.0.module == module }
+        guard !queued.isEmpty else { return }
+        let revision = accountRevision
+        Task {
+            for (target, action, text) in queued {
+                guard accountRevision == revision, sources[module] === source else { return }
+                await source.perform(action, on: target, text: text)
+            }
+            await updateBadge()
+        }
     }
 
     /// Whether this kind may ring, for modules that schedule their own reminders.
@@ -107,13 +172,17 @@ public final class NotificationHub: NSObject {
     private func round() async -> Int {
         let poster = poster ?? SystemAlertPoster.shared
         var posted = 0
+        let revision = accountRevision
+        guard let owner else { return 0 }
         let ordered = sources.values.sorted { a, b in
             if a.module == .messages { return b.module != .messages }
             if b.module == .messages { return false }
             return a.module.rawValue < b.module.rawValue
         }
         for source in ordered {
+            guard accountRevision == revision else { return posted }
             let notes = await source.newNotifications()
+            guard accountRevision == revision else { return posted }
             // Fetched even in front, so what's seen there isn't alerted later.
             guard !isInFront() else {
                 seen.add(notes.map(\.id))
@@ -121,7 +190,8 @@ public final class NotificationHub: NSObject {
             }
             for note in notes.sorted(by: { $0.date < $1.date }) where !seen.contains(note.id) {
                 seen.add([note.id])
-                guard let alert = PlannedAlert.plan(note, preferences: preferences, now: clock()) else { continue }
+                guard accountRevision == revision else { return posted }
+                guard let alert = PlannedAlert.plan(note, preferences: preferences, now: clock(), owner: owner) else { continue }
                 await poster.post(alert)
                 posted += 1
             }
@@ -138,24 +208,32 @@ public final class NotificationHub: NSObject {
 
     /// A tap or a button on one of the hub's alerts.
     public func respond(to target: NotificationTarget, action: NotificationAction?, text: String?) async {
-        guard let source = sources[target.module] else {
-            // Content hasn't opened yet: remember the target so the module opens straight to it once registered.
-            if let action {
-                pendingActions.append((target, action, text))
+        guard target.owner != nil || acceptsLegacyResponses, owner == nil || accepts(target) else { return }
+        if let action {
+            // Older Tasks reminders still resolve against the current account's exact task.
+            guard target.owner != nil || target.module == .tasks else { return }
+            if owner != nil, let source = sources[target.module] {
+                await source.perform(action, on: target, text: text)
+                await updateBadge()
             } else {
-                pendingTargets[target.module] = target
-                requestedModule = target.module
+                pendingActions.append((target, action, text))
             }
+        } else {
+            requestedTarget = target
+            routingRevision = UUID()
+        }
+    }
+
+    private func snoozeCalendar(_ target: NotificationTarget, box: NotificationCenterBox) async {
+        guard target.module == .calendar, target.owner != nil || acceptsLegacyResponses else { return }
+        if owner == nil {
+            pendingCalendarSnoozes.append((target, box))
             return
         }
-        if let action {
-            await source.perform(action, on: target, text: text)
-            await updateBadge()
-        } else {
-            pendingTargets[target.module] = nil
-            source.prepareToOpen(target)
-            requestedModule = target.module
-        }
+        guard accepts(target) else { return }
+        let again = Self.snoozed(box.request, minutes: AlertOffset.snoozeMinutes)
+        try? await box.center.add(again)
+        box.center.removeDeliveredNotifications(withIdentifiers: [box.request.identifier])
     }
 
     // MARK: iOS
@@ -248,14 +326,16 @@ extension NotificationHub: UNUserNotificationCenterDelegate {
             // Done right here: the words are already in the alert, so it works with Calendar still sealed.
             let box = NotificationCenterBox(center, response.notification.request)
             Task { @MainActor in
-                let again = Self.snoozed(box.request, minutes: AlertOffset.snoozeMinutes)
-                try? await box.center.add(again)
-                box.center.removeDeliveredNotifications(withIdentifiers: [identifier])
+                await self.snoozeCalendar(target, box: box)
                 completionHandler()
             }
             return
         }
         // The Open button is a tap that was asked for by name.
+        guard action != nil || response.actionIdentifier == UNNotificationDefaultActionIdentifier else {
+            completionHandler()
+            return
+        }
         if action == .open { action = nil }
         let resolvedAction = action
         let text = (response as? UNTextInputNotificationResponse)?.userText

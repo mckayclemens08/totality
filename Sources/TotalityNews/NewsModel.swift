@@ -26,6 +26,8 @@ public final class NewsModel: ModuleSearcher, ModuleRefresher, ArticleLinkProvid
     private var lastRefresh: Date?
     private var lastTopStoriesRequest: Date?
     private var active = true
+    /// Keeps the last query's publisher destinations valid if a feed refresh replaces its articles.
+    private var searchLinks: [UUID: URL] = [:]
 
     public convenience init(library: NewsLibrary) {
         self.init(library: library, network: NewsNetwork())
@@ -48,6 +50,7 @@ public final class NewsModel: ModuleSearcher, ModuleRefresher, ArticleLinkProvid
 
     public func close() async {
         active = false
+        searchLinks = [:]
         record = NewsRecord(sources: [])
         discovered = []
         topStories = []
@@ -258,8 +261,15 @@ public final class NewsModel: ModuleSearcher, ModuleRefresher, ArticleLinkProvid
     }
 
     public func articleURL(for ref: ContentRef) async -> URL? {
-        guard active, ref.module == module, ref.kind == .newsArticle else { return nil }
-        return articles.first(where: { reference($0).id == ref.id })?.url
+        guard active, ref.module == module, ref.kind == .newsArticle, ref.keyRef == .plain else { return nil }
+        let url = searchLinks[ref.id] ?? articles.first(where: { reference($0).id == ref.id })?.url
+        guard let url, Self.isPublisherLink(url) else { return nil }
+        return url
+    }
+
+    private static func isPublisherLink(_ url: URL) -> Bool {
+        guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else { return false }
+        return url.host?.isEmpty == false && url.user == nil && url.password == nil
     }
 
     var todayStories: [NewsArticle] {
@@ -283,12 +293,21 @@ public final class NewsModel: ModuleSearcher, ModuleRefresher, ArticleLinkProvid
     public func search(_ query: String) async throws -> [SearchHit] {
         let terms = SearchText.terms(in: query)
         guard active, !terms.isEmpty else { return [] }
+        try Task.checkCancellation()
         var seen = Set<URL>()
-        return articles.filter { article in
-            terms.allSatisfy { SearchText.find($0, in: article.title + " " + article.source) != nil }
+        let matches = articles.filter { article in
+            Self.isPublisherLink(article.url)
+                && terms.allSatisfy { SearchText.find($0, in: article.title + " " + article.source) != nil }
                 && seen.insert(article.url).inserted
-        }.prefix(30).map { article in
-            SearchHit(module: .news, itemID: reference(article).id.uuidString, title: article.title, detail: article.source)
+        }.prefix(30)
+        var links: [UUID: URL] = [:]
+        let hits = matches.map { article in
+            let id = reference(article).id
+            links[id] = article.url
+            return SearchHit(module: .news, itemID: id.uuidString, title: article.title, detail: article.source)
         }
+        try Task.checkCancellation()
+        searchLinks = links
+        return hits
     }
 }

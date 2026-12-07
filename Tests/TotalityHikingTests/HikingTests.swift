@@ -462,3 +462,32 @@ let overpassAnswer = """
         #expect(registry.handler(for: ref)?.module == .hiking)
     }
 }
+
+
+extension HikingModelTests {
+    @Test func localHikeReferenceOpensOnlyTheSavedHikeOnItsOwnAccount() async throws {
+        let log = HikeLog(store: MemoryBlobStore(), rootKey: try .generate())
+        let model = HikingModel(log: log, location: nil)
+        let date = Date()
+        let hike = Hike(title: "Bonneville Shoreline", startedAt: date, endedAt: date, seconds: 600, segments: [])
+        try await log.save(hike)
+        model.requestHike(hike.ref)
+        #expect(model.takeRequestedHike() == nil && model.requestedHike == hike.id)
+        await model.load()
+        #expect(model.takeRequestedHike() == hike)
+        #expect(model.takeRequestedHike() == nil)
+        let replay = ContentRef(module: .hiking, kind: .hike, id: hike.id, keyRef: .plain, preview: hike.ref.preview)
+        model.requestHike(replay)
+        #expect(model.requestedHike == nil)
+        let other = try self.model()
+        await other.load()
+        other.requestHike(hike.ref)
+        #expect(other.takeRequestedHike() == nil)
+        model.delete(hike)
+        model.requestHike(hike.ref)
+        #expect(model.takeRequestedHike() == nil)
+        model.undoDelete()
+        model.requestHike(hike.ref)
+        #expect(model.takeRequestedHike()?.id == hike.id)
+    }
+}

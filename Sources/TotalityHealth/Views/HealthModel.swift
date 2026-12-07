@@ -51,6 +51,22 @@ public final class HealthModel {
     /// A short line about something that went wrong, shown once.
     public var notice: String?
     public var tab = Tab.today
+    private(set) var requestedWorkout: UUID?
+
+    public func requestWorkout(_ ref: ContentRef) {
+        guard ref.module == .health, ref.kind == .healthItem, ref.keyRef == .crk(objectID: ref.id) else { return }
+        requestedWorkout = ref.id
+    }
+
+    func takeRequestedWorkout() -> Workout? {
+        guard phase == .ready, let id = requestedWorkout else { return nil }
+        requestedWorkout = nil
+        guard let workout = finishedWorkouts.first(where: { $0.id == id }) else {
+            notice = "This workout is no longer here."
+            return nil
+        }
+        return workout
+    }
     /// The diary's day.
     public var foodDate: Date
     /// Hikes and anything else other modules recorded, over the last year.
@@ -233,6 +249,8 @@ public final class HealthModel {
     }
 
     public func stopForKeyChange() async {
+        requestedWorkout = nil
+        phase = .failed
         await book?.close()
         await vault?.close()
     }

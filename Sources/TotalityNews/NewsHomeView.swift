@@ -330,19 +330,28 @@ public struct NewsHomeTile: View {
     let model: NewsModel
     let size: TileSize
 
-    public init(model: NewsModel, size: TileSize) {
+    let onOpen: (@MainActor (ContentRef) -> Void)?
+
+    public init(model: NewsModel, size: TileSize, onOpen: (@MainActor (ContentRef) -> Void)? = nil) {
         self.model = model
         self.size = size
+        self.onOpen = onOpen
+    }
+
+    var headlines: [NewsArticle] {
+        Array(model.record.latest.prefix(size == .small ? 1 : size == .medium ? 2 : 4))
     }
 
     public var body: some View {
         VStack(alignment: .leading, spacing: Space.s2) {
             TileHeader("News", systemImage: "newspaper")
-            if model.record.latest.isEmpty {
+            if headlines.isEmpty {
                 Text("Your headlines").font(Typeface.tileDetail)
             } else {
-                ForEach(model.record.latest.prefix(size == .small ? 1 : size == .medium ? 2 : 4)) { article in
+                ForEach(headlines) { article in
+                    let ref = model.reference(article)
                     Text(article.title).font(Typeface.tileDetail).lineLimit(size == .small ? 2 : 1)
+                        .tileLink(article.title, action: onOpen.map { open in { open(ref) } })
                 }
             }
             Spacer(minLength: 0)

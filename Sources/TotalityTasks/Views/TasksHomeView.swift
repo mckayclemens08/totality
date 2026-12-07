@@ -182,6 +182,7 @@ public struct TasksHomeView: View {
             }
         }
         .onChange(of: model.requestedTask) { takeRequests() }
+        .onChange(of: model.phase) { takeRequests() }
         .onChange(of: model.requestedQuickAdd) { takeRequests() }
         .onChange(of: bucket) { selection.end() }
         .onChange(of: showsLists) { selection.end() }
@@ -236,8 +237,8 @@ public struct TasksHomeView: View {
     /// Opens what home search or the tile asked for: a task, in its list and open, or quick add.
     private func takeRequests() {
         guard model.phase == .ready else { return }
-        if let id = model.requestedTask, let task = model.tasks.first(where: { $0.id == id }) {
-            model.requestedTask = nil
+        if let task = model.takeRequestedTask() {
+            let id = task.id
             bucket = TaskRules.bucket(of: task, today: model.today)
             showsLists = false
             openList = nil

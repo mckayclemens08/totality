@@ -84,10 +84,13 @@ final class FakeLocation: WeatherLocating {
 
 final class FakeNotices: WeatherAlertNotifying, @unchecked Sendable {
     private let lock = NSLock()
-    private var sent: [String] = []
-    var titles: [String] { lock.withLock { sent } }
+    private var sent: [(title: String, target: NotificationTarget)] = []
+    var titles: [String] { lock.withLock { sent.map { $0.title } } }
+    var targets: [NotificationTarget] { lock.withLock { sent.map { $0.target } } }
     func requestPermission() async -> Bool { true }
-    func notify(title: String, body: String, id: String) async { lock.withLock { sent.append(title) } }
+    func notify(title: String, body: String, target: NotificationTarget) async {
+        lock.withLock { sent.append((title, target)) }
+    }
 }
 
 /// A fixed moment: Friday 2026-11-28 14:30 in Denver (21:30 UTC).

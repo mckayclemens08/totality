@@ -37,6 +37,9 @@ struct RootView: View {
     }
     /// A module asked for from search, opened once the search sheet is gone.
     @State private var pendingOpen: ModuleID?
+    @State private var pendingNewsRef: ContentRef?
+    @State private var newsOpenRequest = UUID()
+    @State private var showsUnavailableArticle = false
     @State private var audioFocus = AudioTransportCoordinator()
     #if os(iOS)
     @State private var audioModuleAfterDismiss: ModuleID?
@@ -94,6 +97,7 @@ struct RootView: View {
     // The real mailbox, for whoever owns this device's key. `mailWiring` holds that account's vault.
     @State private var mail: MailAccountModel
     @State private var mailWiring: MailWiring
+    @State private var installedMailVault: MailVault?
     // The photos of whoever owns this device's key, once it has joined the key backup.
     @State private var photos = PhotosModel(library: nil)
     @State private var photosWiring = PhotosWiring()
@@ -175,9 +179,6 @@ struct RootView: View {
             }
         }
         .task {
-            #if os(iOS)
-            NotificationsSetup.connectMessages(messages)
-            #endif
             connectSharedContent()
             contentKeys.willMove = { await closeContent() }
             contentKeys.didMove = { account?.sync?.resume() }
@@ -213,18 +214,31 @@ struct RootView: View {
         }
     }
 
-    /// `body` is split in two so the compiler can type-check each half in reasonable time.
+    /// Split into smaller view expressions to keep type-checking time down.
     var body: some View {
-        watchedBody
+        notificationRoutingBody
         .onChange(of: hiking != nil) { deliverGPX() }
         .onChange(of: isSignedIn) { deliverGPX() }
         .onChange(of: ObjectIdentifier(mail.current)) { Task { await warmMailForHome() } }
         .onOpenURL(perform: openURL)
+        .alert("This article is no longer available.", isPresented: $showsUnavailableArticle) {
+            Button("OK", role: .cancel) {}
+        }
         .alert("Couldn’t open this file", isPresented: gpxNoticeShown) {
             Button("OK", role: .cancel) { gpxNotice = nil }
         } message: {
             Text(gpxNotice ?? "")
         }
+    }
+
+    private var notificationRoutingBody: some View {
+        watchedBody
+        #if os(iOS)
+        // Wait for Launch and sign-in to settle before presenting over Home.
+        .onChange(of: NotificationHub.shared.routingRevision, initial: true) { openRequestedNotificationIfReady() }
+        .onChange(of: launching) { openRequestedNotificationIfReady() }
+        .onChange(of: contentSession) { openRequestedNotificationIfReady() }
+        #endif
     }
 
     private var watchedBody: some View {
@@ -318,18 +332,6 @@ struct RootView: View {
         #if os(iOS)
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { updateKeyboard($0) }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in dockedKeyboard = false }
-        // A tap on an alert asks for its module; wait until Launch and sign-in settle before presenting over Home.
-        .onChange(of: NotificationHub.shared.requestedModule, initial: true) { _, _ in
-            openRequestedNotificationIfReady()
-        }
-        .onChange(of: launching) { _, _ in
-            openRequestedNotificationIfReady()
-        }
-        .onChange(of: account?.showsSignInPage) { _, _ in
-            openRequestedNotificationIfReady()
-        }
-        #endif
-        #if os(iOS)
         // Mail seen, going in or out, is what the icon's badge counts from.
         .onChange(of: open) { old, new in
             guard old == .mail || new == .mail else { return }
@@ -659,7 +661,10 @@ struct RootView: View {
             }
         case .calendar:
             if let calendar {
-                CalendarHomeView(model: calendar, onClose: { open = nil }, onOpen: show)
+                CalendarHomeView(model: calendar, onClose: { open = nil }) { ref in
+                    guard self.calendar === calendar, open == .calendar else { return }
+                    show(ref)
+                }
             } else {
                 contentMessage { open = nil }
             }
@@ -827,7 +832,9 @@ struct RootView: View {
             }
             .sheet(isPresented: gate($showingSearch), onDismiss: openPending) {
                 if let registry {
-                    SearchView(search: UniversalSearch(searchers: homeSearchers(registry)), onOpen: show) { showingSearch = false }
+                    SearchView(search: UniversalSearch(searchers: homeSearchers(registry)), isHitVisible: isHomeSearchHitVisible, onOpen: show) {
+                        showingSearch = false
+                    }
                 } else {
                     contentMessage { showingSearch = false }
                 }
@@ -854,9 +861,14 @@ struct RootView: View {
 
     /// Opens what search asked for, now its sheet is down. A cover can't come up while a sheet leaves.
     private func openPending() {
-        guard let pendingOpen else { return }
-        self.pendingOpen = nil
-        open = pendingOpen
+        if let ref = pendingNewsRef {
+            pendingNewsRef = nil
+            pendingOpen = nil
+            openNewsArticle(ref)
+        } else if let pendingOpen {
+            self.pendingOpen = nil
+            open = pendingOpen
+        }
     }
 
     /// Modules without a screen yet say so. A module that can't open shows no lines at all, because
@@ -907,7 +919,10 @@ struct RootView: View {
             return AnyView(ContactsHomeTile(model: contacts, size: size) { bringUp(.contacts) })
         case .news:
             guard let news else { return nil }
-            return AnyView(NewsHomeTile(model: news, size: size))
+            return AnyView(NewsHomeTile(model: news, size: size) { ref in
+                guard self.news === news else { return }
+                show(ref)
+            })
         case .hiking:
             guard let hiking, hiking.phase == .ready else { return nil }
             return AnyView(HikingHomeTile(model: hiking, size: size) { bringUp(.hiking) })
@@ -1022,6 +1037,10 @@ struct RootView: View {
         contentRevision = UUID()
         clearShareAndAsk()
         pendingGPX = nil
+        pendingOpen = nil
+        pendingNewsRef = nil
+        newsOpenRequest = UUID()
+        showsUnavailableArticle = false
         hiking?.cancelImports()
     }
 
@@ -1046,13 +1065,22 @@ struct RootView: View {
 
     #if os(iOS)
     private func openRequestedNotificationIfReady() {
-        guard !launching, account?.showsSignInPage != true,
-              let module = NotificationHub.shared.requestedModule else { return }
-        NotificationHub.shared.requestedModule = nil
-        if [.reader, .calendar, .web, .mail, .photos, .tasks, .weather, .clock, .contacts, .hiking, .ai, .player, .news, .health].contains(module) {
+        guard !launching, let session = contentSession else { return }
+        let hub = NotificationHub.shared
+        hub.activate(owner: session.owner)
+        guard let target = hub.requestedTarget else { return }
+        switch target.module {
+        case .social:
+            if social == nil { social = makeSocial() }
+        case .mail, .calendar, .tasks, .weather, .clock:
             prepareContent()
+        case .messages:
+            if hub.sources[.messages] == nil { NotificationsSetup.connectMessages(messages) }
+        default:
+            hub.discardOpenRequest()
+            return
         }
-        if module == .social, social == nil { social = makeSocial() }
+        guard let module = hub.takeOpenRequest() else { return }
         bringUp(module)
     }
     #endif
@@ -1153,8 +1181,9 @@ struct RootView: View {
             }
             AppRefresh.shared.extras["gmailPush"] = { await PushSetup.shared.renew() }
             PushSetup.shared.start()
-            NotificationsSetup.connect(messages: messages, mail: mail)
+            NotificationsSetup.connect(messages: messages)
             NotificationsSetup.connect(calendar: content.calendar)
+            NotificationsSetup.connect(tasks: content.tasks, clock: content.clock, weather: content.weather)
             #endif
             // A pull also brings in the person's other devices. The app already syncs with them on
             // opening and on coming back, so the minute-by-minute refresh leaves it out.
@@ -1247,8 +1276,19 @@ struct RootView: View {
         // Drive files open in memory only, and go whenever who's here changes, signing out included.
         let isSignedIn = if case .signedIn = account?.phase { true } else { false }
         await reader?.drive?.use(owner: isSignedIn ? owner : nil)
-        let newVault = await mailWiring.use(account: owner)
-        mail.use(account: owner, restart: newVault)
+        guard turn == photosTurn else { return }
+        await mailWiring.use(account: owner)
+        guard turn == photosTurn else { return }
+        let vault = mailWiring.vault
+        mail.use(account: owner, restart: vault !== installedMailVault)
+        installedMailVault = vault
+        #if os(iOS)
+        if let owner, vault?.account == owner {
+            NotificationsSetup.connect(mail: mail)
+        } else {
+            NotificationHub.shared.unregister(.mail)
+        }
+        #endif
         // Photos go to the server as they're added, so only a device that can sync gets a library.
         let canSync = await account?.backup?.deviceCanSync() ?? false
         if turn == photosTurn, await photosWiring.use(account: canSync ? owner : nil), turn == photosTurn {
@@ -1349,13 +1389,14 @@ struct RootView: View {
     }
 
     /// Closes every module's content, for a key change or an account leaving. Nothing is deleted.
-    private func closeContent() async {
+    private func closeContent(clearDeliveredAlerts: Bool = false) async {
         closingContent = true
         defer { closingContent = false }
         clearContentPresentations()
         #if os(iOS)
-        NotificationsSetup.disconnect()
+        NotificationsSetup.disconnect(clearDeliveredAlerts: clearDeliveredAlerts)
         #endif
+        messages.requestedChat = nil
         // Photos first, before any wait, so the home tile can't show the old key's photos meanwhile.
         photosTurn += 1
         photos = PhotosModel(library: nil)
@@ -1388,6 +1429,7 @@ struct RootView: View {
         sharedLists = nil
         social = nil
         await mailWiring.disconnect()
+        installedMailVault = nil
         mail.keyChanged()
         photosTurn += 1
         await photosWiring.disconnect()
@@ -1408,8 +1450,12 @@ struct RootView: View {
         let now = await AccountSetup.accountID?()
         guard now != followedAccount || (now != nil && SignedInAccount.shared.id == nil) else { return }
         if reader != nil || registry != nil {
-            await closeContent()
+            await closeContent(clearDeliveredAlerts: now != followedAccount)
             account?.sync?.resume()
+        } else {
+            #if os(iOS)
+            if followedAccount != nil, now != followedAccount { NotificationsSetup.disconnect() }
+            #endif
         }
         ContentSetup.follow(account: now)
         followedAccount = now
@@ -1421,6 +1467,12 @@ struct RootView: View {
         homeChoices = HomeChoicesModel(defaults: ContentSetup.defaults())
         accountDefaults = ContentSetup.defaults()
         guard now != nil else { return }
+        #if os(iOS)
+        if let owner = SignedInAccount.shared.id {
+            NotificationHub.shared.activate(owner: owner)
+            NotificationsSetup.connectMessages(messages)
+        }
+        #endif
         await account?.backup?.settleDevice()
         if reader == nil { prepareContent(tellOwner: false) }
         if loadContent { await openContentForHome(loadPhotos: loadPhotos) }
@@ -1431,7 +1483,11 @@ struct RootView: View {
     /// content key and Messages' stores stay on the device, as the standing rules say.
     private func watchAccountChanges() {
         account?.onAccountLeft = { _ in
+            #if os(iOS)
+            NotificationsSetup.disconnect()
+            #endif
             launchGPXURL = nil
+            messages.requestedChat = nil
             clearContentPresentations()
             social = nil
             if sharedLists != nil, let registry { sharedLists = makeSharedLists(directory: registry.profiles) }
@@ -1625,17 +1681,19 @@ struct RootView: View {
         )
     }
 
-    /// A ref opens in its own module: the Reader's items, and Contacts' cards.
+    /// App-local references open in the current account's module. Received chat cards have their own resolver.
     private func show(_ ref: ContentRef) {
+        guard contentSession != nil else { return }
+        if [.reader, .contacts, .hiking, .health].contains(ref.module) {
+            guard registry?.handler(for: ref) != nil, ref.keyRef == .crk(objectID: ref.id) else { return }
+        }
         switch ref.module {
         case .news:
-            guard let provider = registry?.handler(for: ref) as? any ArticleLinkProvider,
-                  let currentNews = news else { return }
-            Task {
-                guard let url = await provider.articleURL(for: ref), news === currentNews, let web else { return }
-                web.newTab(isPrivate: true)
-                web.open(url)
-                bringUp(.web)
+            if showingSearch {
+                pendingNewsRef = ref
+                showingSearch = false
+            } else {
+                openNewsArticle(ref)
             }
         case .social:
             if social == nil { social = makeSocial() }
@@ -1647,8 +1705,33 @@ struct RootView: View {
         case .contacts:
             contacts?.requestedCard = ref.id
             bringUp(.contacts)
+        case .hiking:
+            hiking?.requestHike(ref)
+            bringUp(.hiking)
+        case .health:
+            health?.requestWorkout(ref)
+            bringUp(.health)
         default:
             return
+        }
+    }
+
+    private func openNewsArticle(_ ref: ContentRef) {
+        guard let session = contentSession, let currentNews = news, let currentWeb = web else { return }
+        let provider = registry?.handler(for: ref) as? any ArticleLinkProvider
+        let request = UUID()
+        let presenter = open
+        newsOpenRequest = request
+        Task {
+            let url = await provider?.articleURL(for: ref)
+            guard !Task.isCancelled, newsOpenRequest == request, contentSession == session,
+                  news === currentNews, web === currentWeb, open == presenter, !showingSearch else { return }
+            guard let url else {
+                showsUnavailableArticle = true
+                return
+            }
+            currentWeb.openInPrivateTab(url)
+            bringUp(.web)
         }
     }
 
@@ -1680,15 +1763,23 @@ struct RootView: View {
     private func homeSearchers(_ registry: ModuleRegistry) -> [any ModuleSearcher] {
         var searchers = registry.searchers + [MessagesSearcher(model: messages), MailSearcher(model: mail), PhotosSearcher(model: photos)]
         if let web { searchers.append(WebSearcher(model: web)) }
+        if let social { searchers.append(SocialSearcher(model: social)) }
         // Linked Google Drive folders, in the Reader's group.
         if let drive = reader?.drive { searchers += drive.searchers }
         return searchers.onHome(removed: homeChoices.removed)
+    }
+
+    private func isHomeSearchHitVisible(_ hit: SearchHit) -> Bool {
+        guard hit.module == .social else { return true }
+        guard contentSession != nil, let id = UUID(uuidString: hit.itemID) else { return false }
+        return social?.searchablePost(id) != nil
     }
 
     /// Only the module that found a result knows what its ID means, so it goes back there to open.
     private func show(_ hit: SearchHit) {
         // After bringUp, which waits for the sheet to go when it's still up.
         defer { showingSearch = false }
+        guard contentSession != nil else { return }
         switch hit.module {
         case .reader:
             if DriveSearcher.parse(hit.itemID) != nil {
@@ -1703,7 +1794,7 @@ struct RootView: View {
             mail.current.requestFromSearch(id)
         case .photos: photos.requestedItem = UUID(uuidString: hit.itemID)
         case .tasks: tasks?.requestedTask = UUID(uuidString: hit.itemID)
-        case .clock: clock?.requestedTab = hit.itemID.hasPrefix("city:") ? .world : .alarms
+        case .clock: clock?.requestRow(hit.itemID)
         case .weather: weather?.requestedPlace = UUID(uuidString: hit.itemID)
         case .contacts: contacts?.requestedCard = UUID(uuidString: hit.itemID)
         case .hiking: hiking?.requestedItem = hit.itemID
@@ -1713,8 +1804,8 @@ struct RootView: View {
             show(ContentRef(module: .news, kind: .newsArticle, id: id, keyRef: .plain, preview: .init(title: hit.title)))
             return
         case .social:
-            if social == nil { social = makeSocial() }
-            social?.requestedPost = UUID(uuidString: hit.itemID)
+            guard !homeChoices.removed.contains(.social), let social else { return }
+            social.requestedSearchPost = UUID(uuidString: hit.itemID)
         case .web:
             guard let url = URL(string: hit.itemID) else { return }
             web?.open(url)

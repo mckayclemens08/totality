@@ -92,7 +92,9 @@ enum ReminderPlanner {
 public struct SystemReminders: ReminderScheduler {
     private static let prefix = "calendar."
 
-    public init() {}
+    private let owner: String?
+
+    public init(owner: String? = nil) { self.owner = owner }
 
     public func requestPermission() async -> Bool {
         (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])) ?? false
@@ -117,7 +119,7 @@ public struct SystemReminders: ReminderScheduler {
             content.body = reminder.body
             // The same buttons as every Totality alert: Snooze 10 min and Open, which the hub handles.
             content.categoryIdentifier = PlannedAlert.category(for: [.snoozeTen, .open])
-            content.userInfo = NotificationTarget(module: .calendar, kind: reminder.openItem == nil ? "day" : "event", item: reminder.openItem ?? "").userInfo
+            content.userInfo = NotificationTarget(module: .calendar, kind: reminder.openItem == nil ? "day" : "event", item: reminder.openItem ?? "", owner: owner).userInfo
             content.threadIdentifier = "calendar"
             // Quiet hours still apply: it arrives in Notification Centre with no sound.
             if preferences.isQuiet(at: reminder.fireDate) {

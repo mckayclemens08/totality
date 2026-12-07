@@ -37,10 +37,19 @@ public struct WeatherHomeView: View {
         .edgeSwipeBack(onClose)
         .task {
             if model.phase == .loading { await model.load() }
-            model.openRequested()
-            if model.shouldAskForLocation { await model.useMyLocation() }
+            guard !Task.isCancelled else { return }
+            openRequests()
+            await model.useAutomaticLocation()
         }
-        .onChange(of: model.requestedPlace) { model.openRequested() }
+        .onDisappear { model.endPresentation() }
+        .onChange(of: model.requestedPlace) { openRequests() }
+        .onChange(of: model.requestedAlert) { openRequests() }
+        .onChange(of: model.phase) { openRequests() }
+        .alert("Weather", isPresented: Binding(get: { model.notice != nil }, set: { if !$0 { model.notice = nil } })) {
+            Button("OK", role: .cancel) { model.notice = nil }
+        } message: {
+            Text(model.notice ?? "")
+        }
         .sheet(isPresented: $showsPlaces) {
             PlacesSheet(model: model) { showsPlaces = false }
         }
@@ -55,6 +64,14 @@ public struct WeatherHomeView: View {
         }
         .sheet(item: $openAlert) { alert in
             AlertSheet(alert: alert) { openAlert = nil }
+        }
+    }
+
+    private func openRequests() {
+        model.openRequested()
+        if let alert = model.takeRequestedAlert() {
+            openDay = nil
+            openAlert = alert
         }
     }
 

@@ -40,6 +40,9 @@ public final class WeatherModel {
     public var selected: String?
     /// A saved place asked for from search, opened next time the screen shows.
     public var requestedPlace: UUID?
+    public var requestedAlert: String?
+    var notice: String?
+    private var openedExplicitly = false
     public var units: WeatherUnits {
         didSet { units.store(in: defaults) }
     }
@@ -191,6 +194,8 @@ public final class WeatherModel {
 
     /// Lets go of the sealed stores, for a key change. Nothing is deleted.
     public func stopForKeyChange() async {
+        requestedPlace = nil
+        requestedAlert = nil
         await book?.close()
         await cache?.close()
         book = nil
@@ -259,14 +264,14 @@ public final class WeatherModel {
         }
 
         var failures: [Error] = []
-        var fresh: [(place: String, alert: WeatherAlert)] = []
+        var fresh: [(place: String, key: String, alert: WeatherAlert)] = []
         for target in targets {
             switch results[target.key] {
             case .success(let forecast):
                 let cached = CachedForecast(name: target.name, forecast: forecast)
                 forecasts[target.key] = cached
                 try? await cache?.write(cached, for: target.key)
-                fresh += forecast.activeAlerts(at: date).map { (target.name, $0) }
+                fresh += forecast.activeAlerts(at: date).map { (target.name, target.key, $0) }
             case .failure(let error):
                 failures.append(error)
             case nil:
@@ -281,12 +286,15 @@ public final class WeatherModel {
         return .failed("\(service.source.name) didn't answer. Try again in a minute.")
     }
 
-    private func announce(_ alerts: [(place: String, alert: WeatherAlert)], at date: Date) async {
+    private func announce(_ alerts: [(place: String, key: String, alert: WeatherAlert)], at date: Date) async {
         guard alertsOn, let notices else { return }
         var seen = Set(defaults.stringArray(forKey: AnnouncedAlerts.defaultsKey) ?? [])
-        for item in AnnouncedAlerts.toAnnounce(alerts, seen: seen, at: date) {
-            await notices.notify(title: "\(item.alert.event) for \(item.place)", body: item.alert.headline, id: item.alert.id)
-            seen.insert(AnnouncedAlerts.mark(item.alert.id))
+        for item in alerts {
+            guard !AnnouncedAlerts.toAnnounce([(item.place, item.alert)], seen: seen, at: date).isEmpty else { continue }
+            let mark = AnnouncedAlerts.mark(item.alert.id)
+            let target = AnnouncedAlerts.target(place: item.key, alertID: item.alert.id)
+            await notices.notify(title: "\(item.alert.event) for \(item.place)", body: item.alert.headline, target: target)
+            seen.insert(mark)
         }
         defaults.set(Array(seen.sorted().suffix(200)), forKey: AnnouncedAlerts.defaultsKey)
     }
@@ -294,13 +302,27 @@ public final class WeatherModel {
     // MARK: Changing
 
     /// Asks for the location if it hasn't been asked, then shows the weather where the person is.
+    func useAutomaticLocation() async {
+        guard !Task.isCancelled, !openedExplicitly, requestedPlace == nil, requestedAlert == nil, shouldAskForLocation else { return }
+        await useMyLocation(automatically: true)
+    }
+
+    func endPresentation() {
+        openedExplicitly = false
+    }
+
     public func useMyLocation() async {
+        await useMyLocation(automatically: false)
+    }
+
+    private func useMyLocation(automatically: Bool) async {
         defaults.set(true, forKey: Self.askedKey)
         defaults.set(true, forKey: Self.useLocationKey)
         guard let location else { return }
         _ = await location.roughLocation()
         locationAccess = location.access
-        if usesLocation { selected = ForecastCache.here }
+        if automatically && Task.isCancelled { return }
+        if usesLocation && (!automatically || !openedExplicitly) { selected = ForecastCache.here }
         await pull()
     }
 
@@ -372,8 +394,28 @@ public final class WeatherModel {
 
     /// Opens a place asked for from search.
     public func openRequested() {
-        guard let requestedPlace else { return }
+        guard phase == .ready, let requestedPlace else { return }
         self.requestedPlace = nil
-        if places.contains(where: { $0.id == requestedPlace }) { selected = requestedPlace.uuidString }
+        openedExplicitly = true
+        if places.contains(where: { $0.id == requestedPlace }) {
+            selected = requestedPlace.uuidString
+        } else {
+            notice = "This place is no longer saved."
+        }
+    }
+
+    func takeRequestedAlert() -> WeatherAlert? {
+        guard phase == .ready, let request = requestedAlert else { return nil }
+        requestedAlert = nil
+        openedExplicitly = true
+        let parts = request.split(separator: ":", maxSplits: 1).map(String.init)
+        guard parts.count == 2, shown.contains(where: { $0.key == parts[0] }),
+              let alert = forecasts[parts[0]]?.forecast.activeAlerts(at: now())
+                .first(where: { AnnouncedAlerts.mark($0.id) == parts[1] }) else {
+            notice = "This weather alert has ended or is no longer available."
+            return nil
+        }
+        selected = parts[0]
+        return alert
     }
 }

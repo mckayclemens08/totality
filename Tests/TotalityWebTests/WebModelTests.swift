@@ -368,3 +368,15 @@ import TotalityCore
         #expect(model.searchHits("lisbon").isEmpty)
     }
 }
+
+
+extension WebModelTests {
+    @Test func publisherAddressOpensInItsOwnPrivateTab() async throws {
+        let (model, _) = try await loaded()
+        let prior = model.current.id
+        model.openInPrivateTab(trams)
+        #expect(model.current.id != prior && model.current.isPrivate)
+        #expect(model.current.address == trams)
+        #expect(model.savedTabs.tabs.isEmpty && model.history.isEmpty)
+    }
+}

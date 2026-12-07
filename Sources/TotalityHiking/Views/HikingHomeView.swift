@@ -76,6 +76,8 @@ public struct HikingHomeView: View {
             if scenePhase == .active { monthDate = Date() }
         }
         .onChange(of: model.requestedItem) { openRequested() }
+        .onChange(of: model.requestedHike, initial: true) { openRequested() }
+        .onChange(of: model.phase) { openRequested() }
         .onChange(of: model.pendingImport) { takePendingImport() }
         .onChange(of: model.importsClosed) { _, closed in
             if closed {
@@ -157,6 +159,11 @@ public struct HikingHomeView: View {
     }
 
     private func openRequested() {
+        if let hike = model.takeRequestedHike() {
+            section = .hikes
+            openHike = hike
+            return
+        }
         guard model.phase == .ready, let item = model.requestedItem else { return }
         model.requestedItem = nil
         if let id = UUID(uuidString: item), let hike = model.hikes.first(where: { $0.id == id }) {

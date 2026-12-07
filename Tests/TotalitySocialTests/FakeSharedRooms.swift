@@ -72,6 +72,11 @@ final class FakeRooms: SharedRooms {
         server.rooms.filter { $0.value.joined.contains(me) }.keys.sorted()
     }
 
+    func localMembership(in id: String, for username: String) -> Bool? {
+        guard me == username else { return nil }
+        return server.rooms[id]?.joined.contains(me)
+    }
+
     func invites() async throws -> [SharedRoomInvite] {
         server.rooms.filter { $0.value.invited[me] != nil }.map {
             SharedRoomInvite(room: $0.key, inviter: $0.value.inviters[me], date: nil)

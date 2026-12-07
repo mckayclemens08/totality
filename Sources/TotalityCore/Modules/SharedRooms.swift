@@ -153,6 +153,8 @@ public protocol SharedRooms: AnyObject {
     var ownUsername: String? { get async }
     /// Shared rooms this person has joined.
     func rooms() async throws -> [String]
+    /// Current membership from the device's room state, or nil if that state is unavailable.
+    func localMembership(in room: String, for username: String) -> Bool?
     /// Invitations waiting for an answer.
     func invites() async throws -> [SharedRoomInvite]
     /// Makes a new end-to-end encrypted room with you as its owner, and invites each person with their role.
@@ -181,6 +183,8 @@ public protocol SharedRooms: AnyObject {
 }
 
 public extension SharedRooms {
+    func localMembership(in room: String, for username: String) -> Bool? { nil }
+
     func historyForAccessCheck(of room: String) async throws -> SharedRoomHistory {
         try await history(of: room)
     }

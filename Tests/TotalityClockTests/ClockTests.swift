@@ -341,7 +341,7 @@ let friday = moment(2026, 11, 20, 14, 35)
         await model.resume(id)
         #expect(fake.timers[id] != nil)
         clock.date = friday.addingTimeInterval(1000)
-        model.dropFinishedTimers()
+        await model.dropFinishedTimers()
         #expect(model.timers.isEmpty)
         await model.startTimer(seconds: 60, label: "Laundry")
         let laundry = try #require(model.timers.first?.id)
@@ -405,3 +405,75 @@ let friday = moment(2026, 11, 20, 14, 35)
         #expect(sounds.file(for: .own(UUID()), own: []) == nil)
     }
 }
+
+
+extension ClockModelTests {
+    @Test func coldClockRequestUsesTypedIDsEvenWhenRowsShareNames() async throws {
+        let book = ClockBook(store: MemoryBlobs(), rootKey: try .generate())
+        let first = ClockAlarm(hour: 7, minute: 0, label: "Portland")
+        let second = ClockAlarm(hour: 9, minute: 0, label: "Portland")
+        let city = WorldCity(name: "Portland", timeZoneID: "America/Los_Angeles", order: 0, updatedAt: friday)
+        let otherCity = WorldCity(name: "Portland", timeZoneID: "America/New_York", order: 1, updatedAt: friday)
+        _ = try await book.save(ClockItems(cities: [city, otherCity]))
+        try await book.save(ClockDevice(alarms: [first, second]))
+        let clock = ClockModel(book: book, scheduler: FakeAlarms())
+        clock.requestRow("alarm:\(second.id)")
+        #expect(clock.takeRequestedRow() == nil && clock.requestedRow != nil)
+        await clock.load()
+        let alarm = clock.takeRequestedRow()
+        #expect(alarm?.tab == .alarms && alarm?.row == second.id)
+        clock.requestRow("city:\(otherCity.id)")
+        let chosenCity = clock.takeRequestedRow()
+        #expect(chosenCity?.tab == .world && chosenCity?.row == otherCity.id)
+        clock.requestRow("city:\(second.id)")
+        #expect(clock.takeRequestedRow() == nil)
+        await clock.deleteAlarm(second.id)
+        clock.requestRow("alarm:\(second.id)")
+        #expect(clock.takeRequestedRow() == nil && clock.notice != nil)
+    }
+
+    @Test func ringPayloadFindsTheJustFinishedTimerAfterRelaunch() async throws {
+        let time = TestClock(friday)
+        let (clock, book) = try await model(at: time)
+        await clock.startTimer(seconds: 60, label: "Tea")
+        let timer = try #require(clock.timers.first)
+        let target = NotificationAlarms.target(kind: "timer", id: timer.id, owner: "account-a")
+        let content = NotificationAlarms.content(title: "Tea", body: "Your timer is done.", sound: nil, target: target)
+        #expect(NotificationTarget(userInfo: content.userInfo) == target)
+        #expect(content.categoryIdentifier == PlannedAlert.category(for: []))
+        clock.requestRow(target.kind + ":" + target.item)
+        #expect(clock.takeRequestedRow()?.row == timer.id)
+        time.date = friday.addingTimeInterval(61)
+        let relaunched = ClockModel(book: book, scheduler: FakeAlarms(), now: { time.date })
+        relaunched.requestRow(target.kind + ":" + target.item)
+        await relaunched.load()
+        #expect(relaunched.takeRequestedRow()?.row == timer.id)
+        #expect(relaunched.timers.isEmpty)
+        #expect(relaunched.recentlyFinishedTimer(timer.id, at: time.date) == timer)
+
+        time.date = friday.addingTimeInterval(361)
+        relaunched.requestRow(target.kind + ":" + target.item)
+        #expect(relaunched.takeRequestedRow() == nil && relaunched.notice?.contains("ended") == true)
+        await relaunched.dropFinishedTimers()
+        #expect(try await book.loadDevice()?.timers.isEmpty == true)
+
+        let alarm = NotificationAlarms.target(kind: "alarm", id: UUID(), owner: "account-a")
+        #expect(alarm.module == .clock && alarm.kind == "alarm")
+    }
+}
+
+
+#if canImport(AlarmKit) && os(iOS) && !targetEnvironment(macCatalyst)
+extension ClockModelTests {
+    @Test func alarmKitUsesOpenOnlyWhenSnoozeIsOff() {
+        guard #available(iOS 26, *) else { return }
+        let scheduler = AlarmKitAlarms(owner: "account-a")
+        var alarm = ClockAlarm(hour: 7, minute: 0, label: "Morning")
+        #expect(scheduler.alarmOpenIntent(for: alarm) == nil)
+        alarm.snoozes = false
+        let intent = scheduler.alarmOpenIntent(for: alarm)
+        #expect(intent?.destination == NotificationAlarms.target(kind: "alarm", id: alarm.id, owner: "account-a"))
+        #expect(OpenClockRing(kind: "stopwatch", id: alarm.id, owner: "account-a").destination == nil)
+    }
+}
+#endif

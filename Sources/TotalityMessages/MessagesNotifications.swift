@@ -19,9 +19,14 @@ public final class MessagesNotifications: NotificationSource {
     private let cursor: NotificationCursor
     private let defaults: UserDefaults
     private let clock: @Sendable () -> Date
+    private let expectedAccount: String?
 
-    public init(model: MessagesModel, defaults: UserDefaults = .standard, clock: @escaping @Sendable () -> Date = Date.init) {
+    public init(
+        model: MessagesModel, defaults: UserDefaults = .standard,
+        clock: @escaping @Sendable () -> Date = Date.init, expectedAccount: String? = nil
+    ) {
         self.model = model
+        self.expectedAccount = expectedAccount
         self.defaults = defaults
         cursor = NotificationCursor("messages", defaults: defaults)
         self.clock = clock
@@ -39,12 +44,13 @@ public final class MessagesNotifications: NotificationSource {
             return []
         }
         if model.phase != .ready { await model.connect() } else { await model.wakeSync() }
-        guard model.phase == .ready else { return [] }
+        guard model.phase == .ready, expectedAccount == nil || model.connectedService?.account == expectedAccount else { return [] }
         // The sync that just started may take a moment to bring in what woke the phone.
         let deadline = ContinuousClock.now + Self.settle
         while Self.newest(model.chats + model.requests) <= since, ContinuousClock.now < deadline {
             try? await Task.sleep(for: .milliseconds(300))
         }
+        guard expectedAccount == nil || model.connectedService?.account == expectedAccount else { return [] }
         let notes = Self.notes(chats: model.chats, requests: model.requests, since: since, muted: MutedChats.all(defaults))
         cursor.date = max(since, Self.newest(model.chats + model.requests))
         return notes
@@ -82,15 +88,18 @@ public final class MessagesNotifications: NotificationSource {
     public func badgeCount() -> Int { model.chats.reduce(0) { $0 + $1.unread } }
 
     public func prepareToOpen(_ target: NotificationTarget) {
-        guard target.kind == "chat" else { return }
+        guard target.kind == "chat", !target.item.isEmpty else { return }
         model.requestedChat = target.item
     }
 
     public func perform(_ action: NotificationAction, on target: NotificationTarget, text: String?) async {
-        guard target.kind == "chat", action == .reply || action == .markRead else { return }
+        guard target.kind == "chat", action == .reply || action == .markRead,
+              let owner = target.owner, NotificationHub.shared.owner == owner else { return }
         if model.phase != .ready { await model.connect() }
-        guard let service = model.connectedService, let channel = try? await service.openChat(target.item) else { return }
+        guard NotificationHub.shared.owner == owner, let service = model.connectedService, service.account == owner,
+              let channel = try? await service.openChat(target.item) else { return }
         defer { channel.close() }
+        guard NotificationHub.shared.owner == owner else { return }
         if action == .reply, let text = text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
             // Sent the same way as from the chat, so it's encrypted on the phone like any message.
             try? await channel.send(text, replyingTo: nil)

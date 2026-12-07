@@ -387,3 +387,39 @@ private final class TestClock: @unchecked Sendable {
         #expect(capturedRequest?.messageText == model.summary(of: done))
     }
 }
+
+
+extension HealthModelFoodAndTrainingTests {
+    @Test func localWorkoutReferenceRejectsOtherHealthItemsAndOtherAccounts() async throws {
+        let date = Date()
+        let workout = Workout(title: "Evening Lift", startedAt: date, endedAt: date)
+        let vault = HealthVault(store: MemoryBlobStore(), rootKey: try .generate())
+        try await vault.save(.workout(workout))
+        let routine = Routine(name: "Morning Strength", exerciseIDs: [])
+        try await vault.save(.routine(routine))
+        let model = HealthModel(vault: vault, book: nil, source: nil, defaults: isolatedDefaults())
+        let ref = model.ref(for: workout)
+        let registry = try ModuleRegistry(handlers: [HealthModule()])
+        #expect(registry.handler(for: ref)?.module == .health)
+        model.requestWorkout(ref)
+        #expect(model.takeRequestedWorkout() == nil && model.requestedWorkout == workout.id)
+        await model.load()
+        #expect(model.takeRequestedWorkout() == workout)
+        let wrongSubtype = ContentRef(module: .health, kind: .healthItem, id: routine.id,
+                                      keyRef: .crk(objectID: routine.id), preview: .init(title: routine.name))
+        model.requestWorkout(wrongSubtype)
+        #expect(model.takeRequestedWorkout() == nil)
+        let replay = ContentRef(module: .health, kind: .healthItem, id: workout.id, keyRef: .plain, preview: ref.preview)
+        model.requestWorkout(replay)
+        #expect(model.requestedWorkout == nil)
+
+        let otherVault = HealthVault(store: MemoryBlobStore(), rootKey: try .generate())
+        let other = HealthModel(vault: otherVault, book: nil, source: nil, defaults: isolatedDefaults())
+        await other.load()
+        other.requestWorkout(ref)
+        #expect(other.takeRequestedWorkout() == nil)
+        await model.delete(workout)
+        model.requestWorkout(ref)
+        #expect(model.takeRequestedWorkout() == nil)
+    }
+}

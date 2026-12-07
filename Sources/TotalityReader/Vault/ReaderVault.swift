@@ -149,7 +149,7 @@ public actor ReaderVault {
     /// Puts a finished piece file in place as an item's body.
     private func placePieces(_ url: URL, id: UUID) throws {
         guard !isClosed else { throw ReaderError.closed }
-        guard held[id] == nil, let files else { throw ReaderError.notFound }
+        guard let files else { throw ReaderError.notFound }
         let target = try files.location(of: piecesName(id))
         if url.standardizedFileURL != target.standardizedFileURL {
             if FileManager.default.fileExists(atPath: target.path) {
@@ -179,6 +179,12 @@ public actor ReaderVault {
 
     public func item(_ id: UUID) throws -> ReaderItem {
         if let outside = held[id] { return outside.item }
+        return try storedItem(id)
+    }
+
+    /// Reads the active library record without consulting temporary Drive files.
+    func storedItem(_ id: UUID) throws -> ReaderItem {
+        guard !isClosed else { throw ReaderError.closed }
         guard let sealed = try store.read(metaName(id)) else { throw ReaderError.notFound }
         let key = rootKey.objectKey(for: id, purpose: .metadata)
         return try JSONDecoder().decode(ReaderItem.self, from: ContentCipher.open(sealed, key: key, objectID: id))
@@ -201,7 +207,7 @@ public actor ReaderVault {
         for name in try store.names() where name.hasSuffix(".meta") {
             guard let id = UUID(uuidString: String(name.dropLast(".meta".count))) else { continue }
             do {
-                items.append(try item(id))
+                items.append(try storedItem(id))
             } catch is CryptoError, is DecodingError {
                 unreadable.insert(id)
             }
@@ -702,6 +708,7 @@ public actor ReaderVault {
                 try store.write(body, as: bodyName(id))
             }
             try store.write(meta, as: metaName(id))
+            releaseHeld(id)
             try store.delete(deletionName(id))
             hashes[id] = nil
         }
@@ -855,6 +862,8 @@ extension ReaderVault: SyncArea {
             digests[object.id] = nil
         }
         try store.write(object.meta, as: metaName(object.id))
+        // A synced library record takes precedence over a temporary file with the same ID.
+        releaseHeld(object.id)
         textCache[object.id] = nil
         hashes[object.id] = nil
     }
@@ -1146,6 +1155,12 @@ extension ReaderVault: SyncArea {
             held[gone] = nil
             textCache[gone] = nil
         }
+    }
+
+    private func releaseHeld(_ id: UUID) {
+        guard held.removeValue(forKey: id) != nil else { return }
+        heldOrder.removeAll { $0 == id }
+        textCache[id] = nil
     }
 
     /// Forgets every held file, like after unlinking its folder.

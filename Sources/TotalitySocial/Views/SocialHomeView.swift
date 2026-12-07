@@ -26,6 +26,7 @@ public struct SocialHomeView: View {
 
     enum Route: Hashable {
         case post(UUID)
+        case searchPost(UUID)
         case sharedPost(SharedContentLink.Shared)
         case profile(String)
         /// Someone's Followers (or Following) list.
@@ -46,6 +47,8 @@ public struct SocialHomeView: View {
             .navigationDestination(for: Route.self) { route in
                 switch route {
                 case .post(let id): PostDetailView(model: model, id: id, open: open)
+                        .edgeSwipeBack(back)
+                case .searchPost(let id): PostDetailView(model: model, id: id, open: open, loadedOnly: true)
                         .edgeSwipeBack(back)
                 case .sharedPost(let shared):
                     PostDetailView(model: model, id: shared.ref.id, open: open, shared: shared, sharedRevision: sharedRevision)
@@ -106,6 +109,15 @@ public struct SocialHomeView: View {
             guard let id else { return }
             model.requestedPost = nil
             open(.post(id))
+        }
+        .onChange(of: model.requestedSearchPost, initial: true) { _, id in
+            guard let id else { return }
+            model.requestedSearchPost = nil
+            guard model.searchablePost(id) != nil else {
+                model.notice = "This post is no longer available."
+                return
+            }
+            open(.searchPost(id))
         }
         .onChange(of: model.requestedSharedPost, initial: true) { _, shared in
             guard let shared else { return }

@@ -1,5 +1,14 @@
 import SwiftUI
 import TotalityCore
+#if canImport(AlarmKit) && os(iOS) && !targetEnvironment(macCatalyst)
+import AppIntents
+import TotalityClock
+
+@available(iOS 26, *)
+struct TotalityIntentPackage: AppIntentsPackage {
+    static let includedPackages: [any AppIntentsPackage.Type] = [ClockIntentPackage.self]
+}
+#endif
 import TotalityPhotos
 import TotalityTasks
 import TotalityUI

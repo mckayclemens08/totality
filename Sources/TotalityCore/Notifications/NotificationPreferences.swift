@@ -125,7 +125,8 @@ public struct PlannedAlert: Equatable, Sendable {
 
     /// Nil when the person turned this kind off.
     public static func plan(
-        _ note: AppNotification, preferences: NotificationPreferences, now: Date, calendar: Calendar = .autoupdatingCurrent
+        _ note: AppNotification, preferences: NotificationPreferences, now: Date, calendar: Calendar = .autoupdatingCurrent,
+        owner: String? = nil
     ) -> PlannedAlert? {
         guard preferences.isOn(note.kind) else { return nil }
         let quiet = preferences.isQuiet(at: now, in: calendar) && !(note.fromCloseFriend && preferences.closeFriendsBreakThrough)
@@ -137,10 +138,12 @@ public struct PlannedAlert: Equatable, Sendable {
         case .off: ""
         }
         let body = note.isPrivate && !preferences.showsPrivateText ? "" : note.body
+        var userInfo = note.target.userInfo
+        if let owner { userInfo["totality.owner"] = owner }
         return PlannedAlert(
             identifier: "totality." + note.id, title: note.title,
             subtitle: note.subtitle ?? NotificationWording.subtitle(for: note.target.module), body: body, isQuiet: quiet, thread: thread,
-            category: category(for: note.actions), userInfo: note.target.userInfo
+            category: category(for: note.actions), userInfo: userInfo
         )
     }
 

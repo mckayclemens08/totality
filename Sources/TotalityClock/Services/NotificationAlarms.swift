@@ -1,4 +1,5 @@
 import Foundation
+import TotalityCore
 import UserNotifications
 
 /// Alarms and timers as local notifications, for iOS 17 to 25, which have no AlarmKit. They obey the
@@ -11,7 +12,13 @@ import UserNotifications
 public struct NotificationAlarms: AlarmScheduling {
     public static let prefix = "clock."
 
-    public init() {}
+    let owner: String?
+
+    public init(owner: String? = nil) { self.owner = owner }
+
+    static func target(kind: String, id: UUID, owner: String?) -> NotificationTarget {
+        NotificationTarget(module: .clock, kind: kind, item: id.uuidString, owner: owner)
+    }
 
     public var ringsAsAlarm: Bool { false }
 
@@ -35,7 +42,8 @@ public struct NotificationAlarms: AlarmScheduling {
         let center = UNUserNotificationCenter.current()
         for (suffix, trigger) in Self.triggers(for: alarm) {
             let request = UNNotificationRequest(
-                identifier: Self.alarmID(alarm.id, suffix), content: Self.content(title: alarm.label.isEmpty ? "Alarm" : alarm.label, body: Self.time(of: alarm), sound: sound),
+                identifier: Self.alarmID(alarm.id, suffix), content: Self.content(title: alarm.label.isEmpty ? "Alarm" : alarm.label, body: Self.time(of: alarm), sound: sound,
+                    target: Self.target(kind: "alarm", id: alarm.id, owner: owner)),
                 trigger: trigger
             )
             do { try await center.add(request) } catch { throw AlarmSchedulingError.failed }
@@ -52,7 +60,8 @@ public struct NotificationAlarms: AlarmScheduling {
         let left = timer.remaining(at: now)
         guard left > 0 else { return }
         let request = UNNotificationRequest(
-            identifier: Self.timerID(timer.id), content: Self.content(title: timer.label.isEmpty ? "Timer" : timer.label, body: "Your timer is done.", sound: sound),
+            identifier: Self.timerID(timer.id), content: Self.content(title: timer.label.isEmpty ? "Timer" : timer.label, body: "Your timer is done.", sound: sound,
+                target: Self.target(kind: "timer", id: timer.id, owner: owner)),
             trigger: UNTimeIntervalNotificationTrigger(timeInterval: left, repeats: false)
         )
         do { try await UNUserNotificationCenter.current().add(request) } catch { throw AlarmSchedulingError.failed }
@@ -154,10 +163,14 @@ public struct NotificationAlarms: AlarmScheduling {
         }
     }
 
-    private static func content(title: String, body: String, sound: String?) -> UNNotificationContent {
+    static func content(title: String, body: String, sound: String?, target: NotificationTarget? = nil) -> UNNotificationContent {
         let content = UNMutableNotificationContent()
         content.title = title
         content.body = body
+        if let target {
+            content.categoryIdentifier = PlannedAlert.category(for: [])
+            content.userInfo = target.userInfo
+        }
         content.sound = sound.map { UNNotificationSound(named: UNNotificationSoundName($0)) } ?? .default
         return content
     }

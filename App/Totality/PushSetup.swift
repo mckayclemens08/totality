@@ -81,7 +81,8 @@ final class PushSetup {
     func woke() async -> UIBackgroundFetchResult {
         let hub = NotificationHub.shared
         let deadline = ContinuousClock.now + .seconds(2)
-        while hub.sources[.messages] == nil, ContinuousClock.now < deadline, !Task.isCancelled {
+        while hub.owner == nil || hub.sources[.messages] == nil {
+            guard ContinuousClock.now < deadline, !Task.isCancelled else { break }
             try? await Task.sleep(for: .milliseconds(100))
         }
         let posted = await hub.collect()

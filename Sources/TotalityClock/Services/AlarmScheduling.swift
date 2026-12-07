@@ -37,11 +37,11 @@ public enum AlarmSchedulingError: Error, Equatable {
 
 /// The scheduler this device should use: AlarmKit when iOS has it, notifications otherwise.
 public enum SystemAlarms {
-    public static func make() -> any AlarmScheduling {
+    public static func make(owner: String? = nil) -> any AlarmScheduling {
         #if canImport(AlarmKit) && os(iOS) && !targetEnvironment(macCatalyst)
-        if #available(iOS 26, *), !ProcessInfo.processInfo.isiOSAppOnMac { return AlarmKitAlarms() }
+        if #available(iOS 26, *), !ProcessInfo.processInfo.isiOSAppOnMac { return AlarmKitAlarms(owner: owner) }
         #endif
-        return NotificationAlarms()
+        return NotificationAlarms(owner: owner)
     }
 
     /// "iOS 25", for the line that says why alarms come as notifications.

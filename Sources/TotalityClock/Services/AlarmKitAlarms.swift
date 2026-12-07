@@ -1,8 +1,10 @@
 #if canImport(AlarmKit) && os(iOS) && !targetEnvironment(macCatalyst)
 import ActivityKit
 import AlarmKit
+import AppIntents
 import Foundation
 import SwiftUI
+import TotalityCore
 import TotalityUI
 
 /// Nothing extra rides along with an alarm: its label is in the presentation, and everything else stays
@@ -21,9 +23,17 @@ public struct AlarmKitAlarms: AlarmScheduling {
     /// Snooze is 9 minutes, fixed, like Tasks' fixed snooze (question 3).
     static let snooze: TimeInterval = 9 * 60
 
-    private let notifications = NotificationAlarms()
+    private let notifications: NotificationAlarms
+    private let owner: String?
 
-    public init() {}
+    public init(owner: String? = nil) {
+        self.owner = owner
+        notifications = NotificationAlarms(owner: owner)
+    }
+
+    private var openButton: AlarmButton {
+        AlarmButton(text: "Open", textColor: Theme.current.accent.color, systemImageName: "arrow.up.forward.app")
+    }
 
     public var ringsAsAlarm: Bool { true }
 
@@ -53,11 +63,12 @@ public struct AlarmKitAlarms: AlarmScheduling {
         guard await ready() else { throw AlarmSchedulingError.notAllowed }
         let stop = AlarmButton(text: "Stop", textColor: .white, systemImageName: "stop.circle")
         let snooze = AlarmButton(text: "Snooze", textColor: .white, systemImageName: "zzz")
+        let openIntent = alarmOpenIntent(for: alarm)
         let alert = AlarmPresentation.Alert(
             title: LocalizedStringResource(stringLiteral: alarm.label.isEmpty ? "Alarm" : alarm.label),
             stopButton: stop,
-            secondaryButton: alarm.snoozes ? snooze : nil,
-            secondaryButtonBehavior: alarm.snoozes ? .countdown : nil
+            secondaryButton: openIntent == nil ? snooze : openButton,
+            secondaryButtonBehavior: openIntent == nil ? .countdown : .custom
         )
         let attributes = AlarmAttributes<ClockAlarmMetadata>(presentation: AlarmPresentation(alert: alert), tintColor: Theme.current.accent.color)
         let schedule: Alarm.Schedule
@@ -70,9 +81,17 @@ public struct AlarmKitAlarms: AlarmScheduling {
         }
         let configuration = AlarmManager.AlarmConfiguration<ClockAlarmMetadata>(
             countdownDuration: alarm.snoozes ? Alarm.CountdownDuration(preAlert: nil, postAlert: Self.snooze) : nil,
-            schedule: schedule, attributes: attributes, sound: Self.sound(sound)
+            schedule: schedule, attributes: attributes,
+            secondaryIntent: openIntent,
+            sound: Self.sound(sound)
         )
         try await place(alarm.id, configuration)
+    }
+
+    func alarmOpenIntent(for alarm: ClockAlarm) -> OpenClockRing? {
+        // AlarmKit has one secondary slot. Open uses it only when Snooze is off.
+        guard !alarm.snoozes else { return nil }
+        return OpenClockRing(kind: "alarm", id: alarm.id, owner: owner)
     }
 
     public func cancelAlarm(_ id: UUID) async {
@@ -90,12 +109,18 @@ public struct AlarmKitAlarms: AlarmScheduling {
         guard await ready() else { throw AlarmSchedulingError.notAllowed }
         let title = LocalizedStringResource(stringLiteral: timer.label.isEmpty ? "Timer" : timer.label)
         let presentation = AlarmPresentation(
-            alert: AlarmPresentation.Alert(title: title, stopButton: AlarmButton(text: "Stop", textColor: .white, systemImageName: "stop.circle")),
+            alert: AlarmPresentation.Alert(
+                title: title, stopButton: AlarmButton(text: "Stop", textColor: .white, systemImageName: "stop.circle"),
+                secondaryButton: openButton, secondaryButtonBehavior: .custom
+            ),
             countdown: AlarmPresentation.Countdown(title: title, pauseButton: AlarmButton(text: "Pause", textColor: .white, systemImageName: "pause.fill")),
             paused: AlarmPresentation.Paused(title: title, resumeButton: AlarmButton(text: "Resume", textColor: .white, systemImageName: "play.fill"))
         )
         let attributes = AlarmAttributes<ClockAlarmMetadata>(presentation: presentation, tintColor: Theme.current.accent.color)
-        try await place(timer.id, .timer(duration: left, attributes: attributes, sound: Self.sound(sound)))
+        try await place(timer.id, .timer(
+            duration: left, attributes: attributes,
+            secondaryIntent: OpenClockRing(kind: "timer", id: timer.id, owner: owner), sound: Self.sound(sound)
+        ))
     }
 
     public func pause(_ timer: RunningTimer) async {
@@ -147,6 +172,39 @@ public struct AlarmKitAlarms: AlarmScheduling {
         case 7: .saturday
         default: nil
         }
+    }
+}
+
+@available(iOS 26, *)
+public struct ClockIntentPackage: AppIntentsPackage {}
+
+@available(iOS 26, *)
+struct OpenClockRing: LiveActivityIntent {
+    static let title: LocalizedStringResource = "Open Clock"
+    static let supportedModes: IntentModes = .foreground
+    static let isDiscoverable = false
+
+    @Parameter(title: "Kind") var kind: String
+    @Parameter(title: "Item ID") var itemID: String
+    @Parameter(title: "Account ID") var owner: String?
+
+    init() {}
+
+    init(kind: String, id: UUID, owner: String?) {
+        self.kind = kind
+        itemID = id.uuidString
+        self.owner = owner
+    }
+
+    var destination: NotificationTarget? {
+        guard let id = UUID(uuidString: itemID), kind == "alarm" || kind == "timer" else { return nil }
+        return NotificationAlarms.target(kind: kind, id: id, owner: owner)
+    }
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        if let destination { await NotificationHub.shared.respond(to: destination, action: nil, text: nil) }
+        return .result()
     }
 }
 #endif

@@ -134,7 +134,10 @@ public struct MailHomeView: View {
         model.requestedConversation = nil
         let reply = model.requestedReply == id
         model.requestedReply = nil
-        guard let conversation = model.mailbox.conversation(id, in: model.place) else { return }
+        guard let conversation = model.mailbox.conversation(id, in: model.place) else {
+            model.notice = "This conversation is no longer here."
+            return
+        }
         opened = id
         // Reply on the home page starts the reply here. It goes only when the person presses Send.
         if reply { composing = .reply(to: conversation.latest, all: false, in: model) }

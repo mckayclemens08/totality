@@ -15,6 +15,7 @@ public final class SystemTaskReminders: NSObject, TaskReminderScheduling, @unche
     private let manager: CLLocationManager
     private let lock = NSLock()
     private var authorizationWaiters: [CheckedContinuation<Void, Never>] = []
+    private var started = false
     /// The words each watched place rings with. iOS may wake the app for a region with Tasks still sealed,
     /// so these are kept on the device, like a pending notification is, and never synced.
     private let placesFile: URL?
@@ -29,6 +30,12 @@ public final class SystemTaskReminders: NSObject, TaskReminderScheduling, @unche
 
     /// Call once at launch, so a notification action or a region event that wakes the app is handled.
     public func start() {
+        let shouldStart = lock.withLock {
+            guard !started else { return false }
+            started = true
+            return true
+        }
+        guard shouldStart else { return }
         let center = UNUserNotificationCenter.current()
         center.delegate = self
         let complete = UNNotificationAction(identifier: ReminderAction.completeID, title: "Complete", options: [])
@@ -41,6 +48,10 @@ public final class SystemTaskReminders: NSObject, TaskReminderScheduling, @unche
     // MARK: - TaskReminderScheduling
 
     public func replace(with notifications: [PlannedTaskNotification], places: [PlannedPlace]) async {
+        await replace(with: notifications, places: places, owner: nil)
+    }
+
+    public func replace(with notifications: [PlannedTaskNotification], places: [PlannedPlace], owner: String?) async {
         let center = UNUserNotificationCenter.current()
         let pending = await center.pendingNotificationRequests()
         let ours = pending.map(\.identifier).filter { $0.hasPrefix(TaskReminderPlanner.prefix) }
@@ -50,7 +61,7 @@ public final class SystemTaskReminders: NSObject, TaskReminderScheduling, @unche
         let allowed = await MainActor.run { NotificationHub.shared.allows(NotificationHub.reminderKinds[0]) }
         let room = allowed ? max(0, Self.systemLimit - (pending.count - ours.count)) : 0
         for planned in notifications.prefix(room) {
-            try? await center.add(Self.request(id: planned.id, taskID: planned.taskID, title: planned.title, body: planned.body, at: planned.fireDate))
+            try? await center.add(Self.request(id: planned.id, taskID: planned.taskID, title: planned.title, body: planned.body, at: planned.fireDate, owner: owner))
         }
         // A finished or edited task's notification shouldn't stay on the lock screen.
         let live = Set(notifications.map(\.taskID))
@@ -59,7 +70,7 @@ public final class SystemTaskReminders: NSObject, TaskReminderScheduling, @unche
             guard let id = TaskReminderPlanner.taskID(in: $0) else { return false }
             return !live.contains(id) && !places.contains { $0.taskID == id } && $0.hasPrefix(TaskReminderPlanner.prefix)
         })
-        watch(places)
+        watch(places, owner: owner)
     }
 
     public func access() async -> ReminderAccess {
@@ -104,13 +115,13 @@ public final class SystemTaskReminders: NSObject, TaskReminderScheduling, @unche
 
     // MARK: - Places
 
-    private func watch(_ places: [PlannedPlace]) {
+    private func watch(_ places: [PlannedPlace], owner: String?) {
         let wanted = Dictionary(places.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         for region in manager.monitoredRegions where region.identifier.hasPrefix(TaskReminderPlanner.prefix) {
             if let place = wanted[region.identifier], let circle = region as? CLCircularRegion, Self.matches(circle, place.place) { continue }
             manager.stopMonitoring(for: region)
         }
-        saveWords(places)
+        saveWords(places, owner: owner)
         guard CLLocationManager.isMonitoringAvailable(for: CLCircularRegion.self) else { return }
         let watched = Set(manager.monitoredRegions.map(\.identifier))
         for place in places where !watched.contains(place.id) {
@@ -133,11 +144,12 @@ public final class SystemTaskReminders: NSObject, TaskReminderScheduling, @unche
         let taskID: UUID
         let title: String
         let body: String
+        let owner: String?
     }
 
-    private func saveWords(_ places: [PlannedPlace]) {
+    private func saveWords(_ places: [PlannedPlace], owner: String?) {
         guard let placesFile else { return }
-        let words = Dictionary(places.map { ($0.id, Words(taskID: $0.taskID, title: $0.title, body: $0.body)) }, uniquingKeysWith: { a, _ in a })
+        let words = Dictionary(places.map { ($0.id, Words(taskID: $0.taskID, title: $0.title, body: $0.body, owner: owner)) }, uniquingKeysWith: { a, _ in a })
         if words.isEmpty {
             try? FileManager.default.removeItem(at: placesFile)
             return
@@ -159,7 +171,7 @@ public final class SystemTaskReminders: NSObject, TaskReminderScheduling, @unche
         guard region.identifier.hasPrefix(TaskReminderPlanner.prefix), let words = words(for: region.identifier) else { return }
         let request = Self.request(
             id: TaskReminderPlanner.notificationID(words.taskID, Date()), taskID: words.taskID,
-            title: words.title, body: words.body, at: nil
+            title: words.title, body: words.body, at: nil, owner: words.owner
         )
         Task { @MainActor in
             guard NotificationHub.shared.allows(NotificationHub.reminderKinds[0]) else { return }
@@ -169,7 +181,9 @@ public final class SystemTaskReminders: NSObject, TaskReminderScheduling, @unche
 
     // MARK: - Notifications
 
-    static func request(id: String, taskID: UUID, title: String, body: String, at date: Date?) -> UNNotificationRequest {
+    static func request(
+        id: String, taskID: UUID, title: String, body: String, at date: Date?, owner: String? = nil
+    ) -> UNNotificationRequest {
         let content = UNMutableNotificationContent()
         content.title = title
         content.subtitle = NotificationWording.subtitle(for: .tasks)
@@ -177,7 +191,9 @@ public final class SystemTaskReminders: NSObject, TaskReminderScheduling, @unche
         content.sound = .default
         content.categoryIdentifier = ReminderAction.category
         content.threadIdentifier = "tasks"
-        content.userInfo = ["task": taskID.uuidString]
+        var info = NotificationTarget(module: .tasks, kind: "task", item: taskID.uuidString, owner: owner).userInfo
+        info["task"] = taskID.uuidString
+        content.userInfo = info
         let trigger = date.map {
             UNCalendarNotificationTrigger(
                 dateMatching: Calendar.current.dateComponents([.year, .month, .day, .hour, .minute, .second], from: $0), repeats: false
@@ -186,18 +202,33 @@ public final class SystemTaskReminders: NSObject, TaskReminderScheduling, @unche
         return UNNotificationRequest(identifier: id, content: content, trigger: trigger)
     }
 
-    /// Takes every notification of one task off the iPhone, waiting and shown.
-    private static func clear(_ taskID: UUID) async {
-        let center = UNUserNotificationCenter.current()
-        let prefix = TaskReminderPlanner.prefix + taskID.uuidString.lowercased() + "."
-        let pending = await center.pendingNotificationRequests().map(\.identifier).filter { $0.hasPrefix(prefix) }
-        center.removePendingNotificationRequests(withIdentifiers: pending)
-        let shown = await center.deliveredNotifications().map(\.request.identifier).filter { $0.hasPrefix(prefix) }
-        center.removeDeliveredNotifications(withIdentifiers: shown)
+    static func target(from userInfo: [AnyHashable: Any]) -> NotificationTarget? {
+        guard let raw = userInfo["task"] as? String, let id = UUID(uuidString: raw) else { return nil }
+        return NotificationTarget(module: .tasks, kind: "task", item: id.uuidString, owner: userInfo["totality.owner"] as? String)
     }
 
-    /// Called with each action as it happens, once Tasks is open. Until then actions wait in the queue.
-    @MainActor public var onAction: (@Sendable @MainActor (ReminderAction) async -> Void)?
+    /// Adjusts the system schedule after the tap is saved, even while the Tasks vault is sealed.
+    @MainActor
+    private static func updatePending(for action: ReminderAction, target: NotificationTarget, owner: String, title: String, body: String) async {
+        let center = UNUserNotificationCenter.current()
+        let prefix = TaskReminderPlanner.prefix + action.taskID.uuidString.lowercased() + "."
+        let pending = await center.pendingNotificationRequests().filter {
+            $0.identifier.hasPrefix(prefix) && Self.target(from: $0.content.userInfo)?.owner == target.owner
+        }
+        guard NotificationHub.shared.ownerForLocalAction(target) == owner,
+              let queued = try? ReminderActionQueue.shared.pending(for: owner),
+              queued.last(where: { $0.taskID == action.taskID }) == action else { return }
+        center.removePendingNotificationRequests(withIdentifiers: pending.map(\.identifier))
+        if case .snooze(let until) = action.kind, until > Date() {
+            try? await center.add(Self.request(
+                id: TaskReminderPlanner.notificationID(action.taskID, until), taskID: action.taskID,
+                title: title, body: body, at: until, owner: owner
+            ))
+        }
+    }
+
+    /// Lets the open Tasks model know an action is waiting in its queue.
+    @MainActor public var onAction: (@Sendable @MainActor () async -> Void)?
 }
 
 extension SystemTaskReminders: UNUserNotificationCenterDelegate {
@@ -214,37 +245,42 @@ extension SystemTaskReminders: UNUserNotificationCenterDelegate {
         didReceive response: UNNotificationResponse,
         withCompletionHandler completionHandler: @escaping @Sendable () -> Void
     ) {
-        let info = response.notification.request.content
-        guard info.categoryIdentifier == ReminderAction.category,
-              let raw = info.userInfo["task"] as? String, let taskID = UUID(uuidString: raw)
-        else {
+        let tappedAt = Date()
+        let request = response.notification.request
+        let info = request.content
+        guard info.categoryIdentifier == ReminderAction.category, let target = Self.target(from: info.userInfo) else {
             completionHandler()
             return
         }
-        let actionIdentifier = response.actionIdentifier
+        let responseID = response.actionIdentifier
+        #if os(iOS)
+        if responseID == UNNotificationDefaultActionIdentifier {
+            Task { @MainActor in
+                await NotificationHub.shared.respond(to: target, action: nil, text: nil)
+                completionHandler()
+            }
+            return
+        }
+        #endif
+        guard let taskID = UUID(uuidString: target.item),
+              let action = ReminderAction(taskID: taskID, response: responseID, at: tappedAt, calendar: .autoupdatingCurrent) else {
+            completionHandler()
+            return
+        }
+        let identifier = request.identifier
         let title = info.title
         let body = info.body
-        Task {
-            let now = Date()
-            let action: ReminderAction
-            if actionIdentifier == ReminderAction.completeID {
-                // Nagging stops the moment it's ticked off, before Tasks has even opened.
-                await Self.clear(taskID)
-                action = ReminderAction(taskID: taskID, kind: .complete, at: now)
-            } else if let snooze = ReminderAction.Snooze(rawValue: actionIdentifier) {
-                let until = snooze.until(from: now, in: .autoupdatingCurrent)
-                await Self.clear(taskID)
-                try? await UNUserNotificationCenter.current().add(Self.request(
-                    id: TaskReminderPlanner.notificationID(taskID, until), taskID: taskID, title: title, body: body, at: until
-                ))
-                action = ReminderAction(taskID: taskID, kind: .snooze(until: until), at: now)
-            } else {
-                await MainActor.run { completionHandler() }
+        Task { @MainActor in
+            defer { completionHandler() }
+            guard let owner = NotificationHub.shared.ownerForLocalAction(target) else { return }
+            do {
+                try ReminderActionQueue.shared.add(action, owner: owner)
+            } catch {
                 return
             }
-            ReminderActionQueue.shared.add(action)
-            if let handle = await MainActor.run(body: { onAction }) { await handle(action) }
-            await MainActor.run { completionHandler() }
+            UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [identifier])
+            await Self.updatePending(for: action, target: target, owner: owner, title: title, body: body)
+            await onAction?()
         }
     }
 }
