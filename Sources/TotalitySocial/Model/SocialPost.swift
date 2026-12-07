@@ -78,6 +78,8 @@ public struct SocialPost: Identifiable, Hashable, Sendable {
     public let room: String?
     /// Its photos or audio clip, if any. A sealed item carries its key, which only an encrypted room holds.
     public var media: [PostMedia] = []
+    /// Set for a public Bluesky post shown in Totality (issue 303). Its like, reply and repost go to Bluesky.
+    public var bluesky: BlueskyRef?
 
     public init(
         id: UUID, author: String, authorName: String? = nil, audience: Audience, title: String? = nil, body: String,
@@ -119,8 +121,8 @@ public struct SocialPost: Identifiable, Hashable, Sendable {
 
     public var feedDate: Date { repostedBy?.date ?? date }
 
-    /// Whether this person may repost it: a public post that isn't theirs.
-    public func canRepost(by me: String?) -> Bool { audience == .everyone && me != nil && author != me }
+    /// Whether this person may repost it: a public post that isn't theirs. A Bluesky post reposts on Bluesky.
+    public func canRepost(by me: String?) -> Bool { audience == .everyone && me != nil && (author != me || bluesky != nil) }
 
     /// A post's photos. For a video post, that's its one cover photo.
     public var photos: [PostMedia] { media.filter { $0.kind == .photo } }
@@ -169,6 +171,8 @@ public struct SocialComment: Identifiable, Hashable, Sendable {
     public let authorName: String?
     public let body: String
     public let date: Date
+
+    var blueskyParent: BlueskyPostLink?
 
     public init(id: UUID, parent: UUID?, author: String, authorName: String? = nil, body: String, date: Date) {
         self.id = id

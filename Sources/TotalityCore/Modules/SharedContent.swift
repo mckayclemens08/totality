@@ -128,11 +128,13 @@ public struct ShareRequest: Identifiable, Equatable, Sendable {
     /// Context under the exact payload, when the source provides a reviewed share.
     public let disclosure: String?
     public let roomLink: SharedRoomLink?
+    /// Sends `link` itself as the message, for something that lives outside Totality (a Bluesky post).
+    public let sendsLinkOnly: Bool
 
     public var id: UUID { ref.id }
 
     public init(ref: ContentRef, author: String, authorName: String, snippet: String, link: URL?, linkReason: String?, text: String? = nil,
-                disclosure: String? = nil, roomLink: SharedRoomLink? = nil) {
+                disclosure: String? = nil, roomLink: SharedRoomLink? = nil, sendsLinkOnly: Bool = false) {
         self.ref = ref
         self.author = author
         self.authorName = authorName
@@ -142,6 +144,7 @@ public struct ShareRequest: Identifiable, Equatable, Sendable {
         self.text = text
         self.disclosure = disclosure
         self.roomLink = roomLink
+        self.sendsLinkOnly = sendsLinkOnly && link != nil
     }
 
     public init(roomLink: SharedRoomLink, title: String) {
@@ -178,7 +181,10 @@ public struct ShareRequest: Identifiable, Equatable, Sendable {
     public static func sentNote(_ note: String) -> String { note.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     /// The text that goes in the message.
-    public var messageText: String { roomLink?.messageText ?? text ?? SharedContentLink.text(for: ref, author: author) }
+    public var messageText: String {
+        if sendsLinkOnly, let link { return link.absoluteString }
+        return roomLink?.messageText ?? text ?? SharedContentLink.text(for: ref, author: author)
+    }
 }
 
 /// The account and content lifetime during which a selection can be used.

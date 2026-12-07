@@ -12,7 +12,7 @@ test('the schema passes the invariant check', async () => {
 
 test('the check catches a bad table', async () => {
   const db = await newDatabase()
-  await db.exec(`create table public.bad (id uuid primary key, filename text)`)
+  await db.exec(`create table public.bad (id uuid primary key, filename text, uri text, did text)`)
   const problems = (await db.query(check)).rows.map((r) => r.problem)
   for (const p of ['RLS is off', 'RLS is on but no policy exists', 'missing column: owner_id',
                    'missing column: visibility', 'plaintext content column: filename']) {

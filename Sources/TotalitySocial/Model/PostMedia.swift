@@ -17,6 +17,8 @@ public struct PostMedia: Codable, Hashable, Sendable {
         case totality
         /// Totality's own server's story shelf, where every file is deleted a day after it went up.
         case stories
+        /// A Bluesky post's photo, on Bluesky's own image server. `path` is its https address there.
+        case bluesky
     }
 
     public let kind: Kind

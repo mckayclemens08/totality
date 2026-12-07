@@ -94,6 +94,11 @@ public protocol SocialServer: Sendable {
     func viewStory(_ id: UUID, author: String) async throws
     /// Who opened one of your stories, newest first.
     func storyViewers(_ id: UUID) async throws -> [String]
+
+    // Bluesky (issue 303): only what you saved and whom you hid, both private to you.
+    func blueskyActivity(_ list: BlueskyActivity.List, owner: UUID) async throws -> [BlueskyActivity.Row]
+    func addBlueskyActivity(_ row: BlueskyActivity.Row, to list: BlueskyActivity.List, owner: UUID) async throws
+    func removeBlueskyActivity(_ digest: UUID, from list: BlueskyActivity.List, owner: UUID) async throws
 }
 
 /// `SocialServer` over Supabase's REST interface. Everything is a call to one of the `social_*` functions
@@ -113,6 +118,10 @@ public extension SocialServer {
     func uploadMedia(_ data: Data, contentType: String) async throws -> String {
         try await uploadMedia(data, contentType: contentType, store: .totality)
     }
+
+    func blueskyActivity(_ list: BlueskyActivity.List, owner: UUID) async throws -> [BlueskyActivity.Row] { [] }
+    func addBlueskyActivity(_ row: BlueskyActivity.Row, to list: BlueskyActivity.List, owner: UUID) async throws {}
+    func removeBlueskyActivity(_ digest: UUID, from list: BlueskyActivity.List, owner: UUID) async throws {}
 }
 
 public struct RestSocialServer: SocialServer {
@@ -466,6 +475,8 @@ public struct RestSocialServer: SocialServer {
             // Signed in, so a file can't be hotlinked from elsewhere on the web.
             data = try await send(URLRequest(url: shelf(item.store ?? .totality).appendingPathComponent(item.path)), signedIn: true,
                                   timeout: item.kind == .video ? 600 : 60, toSupabase: false)
+        case .bluesky:
+            throw SocialError.failed("That photo is on Bluesky.")
         case nil:
             data = try await send(URLRequest(url: base.appendingPathComponent("storage/v1/object/public/\(Self.bucket)/" + item.path)),
                                   signedIn: false, timeout: 60)
@@ -654,6 +665,40 @@ public struct RestSocialServer: SocialServer {
 
     public func saved() async throws -> [SocialPost] {
         await withRepostCounts(try await rpc("social_saved", as: PostRow.self).map(\.post))
+    }
+
+    // MARK: Bluesky (issue 303)
+
+    public func blueskyActivity(_ list: BlueskyActivity.List, owner: UUID) async throws -> [BlueskyActivity.Row] {
+        var rows: [BlueskyActivity.Row] = []
+        let pageSize = 500
+        while true {
+            let data = try await request(list.table, method: "GET", query: [
+                URLQueryItem(name: "select", value: "digest,ciphertext"),
+                URLQueryItem(name: "owner_id", value: "eq.\(owner.uuidString)"),
+                URLQueryItem(name: "order", value: "created_at.desc,id.desc"),
+                URLQueryItem(name: "limit", value: String(pageSize)),
+                URLQueryItem(name: "offset", value: String(rows.count)),
+            ])
+            let page = try JSONDecoder().decode([BlueskyActivity.Row].self, from: data)
+            rows.append(contentsOf: page)
+            if page.count < pageSize { return rows }
+        }
+    }
+
+    public func addBlueskyActivity(_ row: BlueskyActivity.Row, to list: BlueskyActivity.List, owner: UUID) async throws {
+        do {
+            _ = try await request(list.table, body: [
+                "owner_id": owner.uuidString, "digest": row.digest.uuidString, "ciphertext": row.ciphertext,
+            ])
+        } catch SocialError.refused("Already done.") {}
+    }
+
+    public func removeBlueskyActivity(_ digest: UUID, from list: BlueskyActivity.List, owner: UUID) async throws {
+        _ = try await request(list.table, method: "DELETE", query: [
+            URLQueryItem(name: "owner_id", value: "eq.\(owner.uuidString)"),
+            URLQueryItem(name: "digest", value: "eq.\(digest.uuidString)"),
+        ])
     }
 
     // MARK: Reposts

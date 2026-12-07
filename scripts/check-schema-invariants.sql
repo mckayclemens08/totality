@@ -27,7 +27,7 @@ select t.relname, 'plaintext content column: ' || a.attname
 from tables t
 join pg_attribute a on a.attrelid = t.oid and a.attnum > 0 and not a.attisdropped
 where t.relname not in (select name from allowlist)
-  and a.attname in ('title', 'filename', 'file_name', 'name', 'body', 'content', 'caption', 'text')
+  and a.attname in ('title', 'filename', 'file_name', 'name', 'body', 'content', 'caption', 'text', 'uri', 'did')
   -- A table that can only ever hold public rows may hold readable text: Social's public posts and
   -- comments (owner, 2026-11-17, issue 149). It must say so with a check pinning visibility to 'public'.
   and not exists (

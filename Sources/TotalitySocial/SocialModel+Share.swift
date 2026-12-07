@@ -41,11 +41,13 @@ extension SocialModel {
     }
 
     public func canShare(_ post: SocialPost) -> Bool {
-        SharePolicy.canShare(post, me: me, blocked: blockedAuthors)
+        if post.bluesky != nil { return onShare != nil }
+        return SharePolicy.canShare(post, me: me, blocked: blockedAuthors)
     }
 
     /// Opens the share sheet. Nothing is sent until the person picks chats and presses Send.
     public func share(_ post: SocialPost) {
+        if let ref = post.bluesky { return shareBluesky(post, ref: ref) }
         guard canShare(post) else {
             notice = post.audience == .closeFriends ? "Only the author can share a Close-friends post." : "You can't share this post."
             return
