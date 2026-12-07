@@ -2,15 +2,29 @@ import SwiftUI
 import TotalityCore
 import TotalityUI
 
-/// A shared post inside a chat, as on the approved share-to-chat canvas (2026-11-26). The message holds only the
-/// post's ID; this device asks the owning module what to show, with this person's own access. A post they can't
-/// open shows a placeholder with nothing from the post in it.
+/// A result belongs only to the access check that loaded it.
+struct SharedCardPresentation<Key: Equatable> {
+    private var loaded: (key: Key, state: SharedCardState)?
+
+    func visible(for key: Key) -> SharedCardState? {
+        guard loaded?.key == key else { return nil }
+        return loaded?.state
+    }
+
+    mutating func clear() { loaded = nil }
+
+    mutating func show(_ state: SharedCardState, for key: Key, current: Key) {
+        guard key == current else { return }
+        loaded = (key, state)
+    }
+}
+
+/// The message carries IDs. The owning module supplies the live preview under this person's current access.
 struct SharedContentBubble: View {
     let shared: SharedContentLink.Shared
     let hooks: SharedContentHooks?
-    @State private var state: SharedCardState?
+    @State private var presentation = SharedCardPresentation<LoadID>()
     @State private var attempt = 0
-    @State private var loadedRevision: [UUID]?
     @State private var opening: Task<Void, Never>?
     @Environment(\.scenePhase) private var scenePhase
 
@@ -23,58 +37,110 @@ struct SharedContentBubble: View {
 
     var body: some View {
         let theme = Theme.current
-        let revision = hooks?.revision() ?? []
-        let loadID = LoadID(shared: shared, attempt: attempt, revision: revision, active: scenePhase == .active)
-        Group {
-            switch loadedRevision == revision && loadID.active ? state : nil {
+        let loadID = currentLoadID
+        return Group {
+            switch loadID.active ? presentation.visible(for: loadID) : nil {
             case nil:
-                skeleton
+                if let link = shared.roomLink { ProgressView("Loading shared \(link.kind.noun)…") }
+                else { skeleton }
             case .card(let content)?:
-                Button { open(revision: revision) } label: { card(content) }
+                Button { open(loadID) } label: { card(content) }
                     .disabled(opening != nil)
                     .buttonStyle(SoftPress())
                     .accessibilityHint("Opens the post")
+            case .live(let content)?:
+                if let link = shared.roomLink {
+                    Button { open(loadID) } label: { liveCard(link, content) }
+                        .buttonStyle(SoftPress())
+                        .disabled(opening != nil)
+                        .accessibilityHint("Opens the shared \(link.kind.noun)")
+                }
             case .unavailable(let author)?:
-                placeholder(
-                    systemImage: "lock", title: "You can't see this post",
-                    detail: author.map { "It may be limited to @\($0)'s friends or approved followers, or it was deleted." }
-                        ?? "It may be limited to its author's friends or approved followers, or it was deleted.",
-                    button: author.map { name in ("View profile", { hooks?.openAuthor(name) }) }
-                )
+                if let link = shared.roomLink {
+                    placeholder(
+                        systemImage: "lock", title: "You can’t open this \(link.kind.noun)",
+                        detail: "Only members of the shared \(link.kind.noun) can see it, or sharing was stopped.",
+                        button: nil
+                    )
+                } else {
+                    placeholder(
+                        systemImage: "lock", title: "You can't see this post",
+                        detail: author.map { "It may be limited to @\($0)'s friends or approved followers, or it was deleted." }
+                            ?? "It may be limited to its author's friends or approved followers, or it was deleted.",
+                        button: author.map { name in ("View profile", { hooks?.openAuthor(name) }) }
+                    )
+                }
             case .failed?:
                 placeholder(
-                    systemImage: "exclamationmark.circle", title: "Couldn't load this post", detail: "Check your connection.",
+                    systemImage: "exclamationmark.circle", title: "Couldn’t load this \(shared.roomLink?.kind.noun ?? "post")", detail: "Check your connection.",
                     button: ("Try again", { attempt += 1 })
                 )
             }
         }
         .frame(maxWidth: Space.s8 * 4)
         .task(id: loadID) {
-            state = nil
-            loadedRevision = nil
+            opening?.cancel()
+            opening = nil
+            presentation.clear()
             guard loadID.active else { return }
-            let result = await hooks?.resolve(shared.ref, shared.author) ?? .unavailable(author: shared.author)
-            guard !Task.isCancelled, revision == (hooks?.revision() ?? []) else { return }
-            loadedRevision = revision
-            state = result
+            let result: SharedCardState
+            if let link = shared.roomLink {
+                result = await hooks?.resolveRoom(link) ?? .unavailable(author: nil)
+            } else {
+                result = await hooks?.resolve(shared.ref, shared.author) ?? .unavailable(author: shared.author)
+            }
+            guard !Task.isCancelled else { return }
+            presentation.show(result, for: loadID, current: currentLoadID)
         }
         .onDisappear {
             opening?.cancel()
             opening = nil
-            state = nil
-            loadedRevision = nil
+            presentation.clear()
         }
         .foregroundStyle(theme.textPrimary.color)
     }
 
-    private func open(revision: [UUID]) {
+    private var currentLoadID: LoadID {
+        LoadID(shared: shared, attempt: attempt, revision: hooks?.revision() ?? [], active: scenePhase == .active)
+    }
+
+    private func open(_ loadID: LoadID) {
         guard let hooks, opening == nil else { return }
         opening = Task {
-            let failure = await hooks.open(shared.ref, shared.author)
+            let failure: SharedCardState?
+            if let link = shared.roomLink {
+                failure = await hooks.openRoom(link)
+            } else {
+                failure = await hooks.open(shared.ref, shared.author)
+            }
             guard !Task.isCancelled else { return }
             opening = nil
-            if let failure, loadedRevision == revision { state = failure }
+            if let failure { presentation.show(failure, for: loadID, current: currentLoadID) }
         }
+    }
+
+    private func liveCard(_ link: SharedRoomLink, _ content: SharedRoomCard) -> some View {
+        let theme = Theme.current
+        return VStack(alignment: .leading, spacing: Space.s1) {
+            Label(link.kind.cardLabel, systemImage: link.kind == .doc ? "doc.text" : "checklist")
+                .font(Typeface.tileLabel)
+                .tracking(Typeface.tileLabelTracking)
+                .textCase(.uppercase)
+                .foregroundStyle(theme.textSecondary.color)
+            Text(content.title).font(Typeface.headline).lineLimit(2)
+            if let excerpt = content.excerpt {
+                Text(excerpt).font(Typeface.caption).lineLimit(2)
+            }
+            Text("\(content.status) · Tap to open")
+                .font(Typeface.micro)
+                .foregroundStyle(theme.textSecondary.color)
+        }
+        .foregroundStyle(theme.textPrimary.color)
+        .multilineTextAlignment(.leading)
+        .padding(Space.s3)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.card))
+        .accessibilityElement(children: .combine)
     }
 
     private func card(_ content: SharedCardContent) -> some View {

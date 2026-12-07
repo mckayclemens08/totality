@@ -12,6 +12,8 @@ struct MailMessageView: View {
     let onOpenLink: (URL) -> Void
 
     @State private var showingDetails = false
+    @State private var addingContact: ContactSeed?
+    @Environment(\.contactEditor) private var contactEditor
 
     var body: some View {
         let theme = Theme.current
@@ -32,6 +34,7 @@ struct MailMessageView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .sheet(item: $addingContact) { seed in contactEditor?(seed) }
     }
 
     private var senderCard: some View {
@@ -103,6 +106,13 @@ struct MailMessageView: View {
             Text(message.date.formatted(date: .complete, time: .shortened))
                 .font(Typeface.tileDetail)
                 .foregroundStyle(theme.textSecondary.color)
+            if contactEditor != nil, !message.isUnreadable, message.from.isWellFormed,
+               model.people?.person(email: message.from.address) == nil {
+                TileButton("Add to Contacts", systemImage: "person.badge.plus") {
+                    let name = message.from.name.caseInsensitiveCompare(message.from.address) == .orderedSame ? "" : message.from.name
+                    addingContact = ContactSeed(name: name, email: message.from.address)
+                }
+            }
         }
         .textSelection(.enabled)
     }

@@ -24,6 +24,12 @@ A new contract is recorded here before it is implemented.
 | Social | Tasks | a post becomes a task through `TaskMaker`; the task links back to the post | built |
 | Social | Reader | a post is saved as a Reader note through `ContentReceiver` | built |
 | Social | Messages | Message on a profile opens your chat, when their Who can message me allows | built; server enforcement waits |
+| Reader | Mail | `ReaderAttachmentSource` lists eligible library metadata and copies one selected file or note PDF into a Mail draft in memory | B34 |
+| Mail, Messages | Contacts | `ContactSeed` opens a prefilled Contacts editor with a local duplicate check | B22 |
+| Contacts | Messages, Mail, Reader | Selected contact fields stage a draft or save a sealed Reader note | B31 |
+| Reader, Web, News, Calendar, Tasks, Hiking | Messages | `ShareRequest` carries a reviewed summary, approved public link, or an existing shared room ID | B07 |
+| Reader, Tasks | Messages | Shared-room cards resolve and open through current encrypted room membership | B28 |
+| Messages, Social | Photos | `PhotoCopySaver` imports an explicitly selected eligible photo as a sanitized sealed copy | B32 |
 
 ## Reader
 
@@ -655,7 +661,7 @@ Issue 37, steps 4 and 5. The screens are in `Sources/TotalityMail`, and the app 
 
 - **Where it starts.** New Message in the mailbox list's toolbar. Reply, Reply All, and Forward under a conversation's newest message, with Reply All only when it reaches more people than Reply. Forward reads the original's files first, and leaves off any that won't read. A draft in Drafts, listed above anything else there, resumes as it was left, and swipes or right-clicks to Discard with a confirm.
 - **Addresses.** To, Cc, and Bcc as chips. Typing a comma, semicolon, or Return makes a chip, and `Name <address>` keeps the name. A chip that isn't an address shows in the warning colour and stops Send. Suggestions come only from the mail in this `Mailbox`, outside Spam and never the person themselves, most frequent first. Nothing typed leaves the device. At most ten people, as issue 37 agreed.
-- **Files and signature.** Attachments from Files, and on iPhone from Photos, up to 25 MB written out. The signature is `MailSettings.signature`, edited from Signature in the Mailboxes list, sealed and synced like other settings. It goes under a new message, reply, or forward, above anything quoted.
+- **Files and signature.** Attachments from Files, Reader, and on iPhone from Photos, up to 25 MB written out. Reader lists saved library docs and files. It copies one selected file or renders a note PDF in memory after checking the whole message budget. Journal and held Drive previews are outside this picker. The signature is `MailSettings.signature`, edited from Signature in the Mailboxes list, sealed and synced like other settings. It goes under a new message, reply, or forward, above anything quoted.
 - **Drafts.** The sheet saves through `MailModel.save` two seconds (`MailTiming.autosave`) after writing pauses, and again on close. A new message's signature alone isn't saved, and an empty draft is deleted. Discard asks first, then deletes it everywhere.
 - **Send takes a press**, then waits `MailTiming.undo`, the same six seconds as Mail's other Undo, with Undo on screen. The draft is saved at the press, so a quit inside the window can't lose it. Only after the window does `MailModel.send` run. No one at all, or something that isn't an address, is caught before the window, and says why.
 - **The outcome**, from `MailSendResult`, is shown per person in plain words (`MailWording.outcome`). Whoever didn't get it stays on the draft with everything written, and Back to the Draft returns to it. If nobody got it, there's no Sent copy and the draft is whole. A failed start (`MailWording.notSent`) keeps the draft and says why.
@@ -672,7 +678,7 @@ Issue 37, steps 4 and 5. The screens are in `Sources/TotalityMail`, and the app 
 
 **Home tiles.** The small tile shows `MailModel.glance`: the Inbox's unread count, then who wrote last, and its second line opens that conversation. The big tile, `MailHomeTile`, shows the count under a plain envelope, then the Inbox's newest conversations (1, 3, or 5 by size), each marked unread with the one accent dot and each opening itself through `requestFromHome`, which moves Mail to the Inbox. Only the Inbox reaches the home page, never Spam or Trash. Until Mail has opened with its key, both say only "Open to check your mail", because the home page is no place to report a key problem.
 
-**Not built yet.** There's no outbox: a send that finds the device offline fails at once and stays a draft that says so, and nothing sends later on its own. Attachments from the Reader aren't offered yet, only Files and Photos. Downloads run one at a time, and Mail fetches only when it appears, since there's no push. Search stays inside Mail, and the home page's magnifying glass doesn't reach it. The Mac's selecting uses the same check marks as iPhone, not Shift or Command clicks.
+**Not built yet.** There's no outbox: a send that finds the device offline fails at once and stays a draft that says so, and nothing sends later on its own. Downloads run one at a time, and Mail fetches only when it appears, since there's no push. Search stays inside Mail, and the home page's magnifying glass doesn't reach it. The Mac's selecting uses the same check marks as iPhone, not Shift or Command clicks.
 
 ## Tasks
 

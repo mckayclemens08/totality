@@ -105,6 +105,20 @@ import TotalityCore
 }
 
 @Suite struct MergeAndVCardTests {
+    @Test func selectedFieldsAreTheSameForTextAndVCard() {
+        let card = sam()
+        let share = ContactShare(card)
+        let initial = share.text(selected: share.defaults)
+        #expect(initial.contains("Sam Okafor"))
+        #expect(!initial.contains("Climbing") && !initial.contains("has the 70 m rope"))
+        let selected: Set<ContactShareField> = [.labels]
+        #expect(share.text(selected: selected) == "Labels: Climbing")
+        let export = String(decoding: share.vCard(selected: selected), as: UTF8.self)
+        #expect(export.contains("CATEGORIES:Climbing"))
+        for omitted in ["Sam", "TEL;", "EMAIL;", "BDAY:", "PHOTO;", "NOTE:", "URL:"] {
+            #expect(!export.contains(omitted))
+        }
+    }
     @Test func mergeKeepsEverythingOnce() {
         var other = ContactCard(
             givenName: "Samuel", phones: [.init(label: "Mobile", value: "801-555-0142"), .init(label: "Work", value: "801 555 0100")],
@@ -144,6 +158,27 @@ import TotalityCore
 }
 
 @Suite struct VaultTests {
+    @MainActor
+    @Test func suggestedContactOnlyWritesAfterDuplicateChoiceAndMatchesBothIdentifiers() async throws {
+        let vault = ContactVault(store: MemoryBlobStore(), rootKey: try ContentRootKey.generate())
+        let existing = ContactCard(
+            givenName: "Dr. Elena", familyName: "Ortiz", emails: [.init(label: "Work", value: "ELENA@redrockguides.org")],
+            username: "elena", createdAt: friday
+        )
+        try await vault.save(existing)
+        let sender = ContactEditor.prefilled(ContactSeed(name: "Elena Ortiz", email: "elena@redrockguides.org"), at: friday)
+        #expect(sender.givenName == "Elena" && sender.familyName == "Ortiz")
+        #expect(sender.origin == nil)
+        let profile = ContactEditor.prefilled(ContactSeed(name: "Elena Ortiz", username: "@Elena"), at: friday)
+        #expect(profile.username == "elena")
+        #expect(try await vault.possibleMatches(ContactIdentity(sender)).map(\.id) == [existing.id])
+        #expect(try await vault.possibleMatches(ContactIdentity(profile)).map(\.id) == [existing.id])
+        #expect(try await vault.everything().cards.count == 1)
+        await #expect(throws: ContactVaultError.possibleDuplicates) { try await vault.saveSuggested(sender, acknowledged: []) }
+        #expect(try await vault.everything().cards.count == 1)
+        try await vault.saveSuggested(sender, acknowledged: [existing.id])
+        #expect(try await vault.card(sender.id).emails.first?.value == "elena@redrockguides.org")
+    }
     @Test func cardsAreSealedAndNamedByIDOnly() async throws {
         let store = MemoryBlobStore()
         let vault = ContactVault(store: store, rootKey: try ContentRootKey.generate())

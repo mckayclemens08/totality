@@ -12,6 +12,8 @@ struct SharedListScreen: View {
     @State private var sheet: Sheet?
     @State private var adding = false
     @State private var newTitle = ""
+    @Environment(\.chatSharePresenter) private var chatSharePresenter
+    @State private var chatShare: ShareRequest?
 
     enum Sheet: String, Identifiable {
         case people, share
@@ -81,6 +83,7 @@ struct SharedListScreen: View {
             }
         }
         .motion(Motion.smooth, value: openTask)
+        .chatShareSheet(item: $chatShare)
         .sheet(item: $sheet) { sheet in
             switch sheet {
             case .people: PeopleSheet(shared: shared, room: room, onShare: { self.sheet = .share }, onLeft: onBack) { self.sheet = nil }
@@ -112,6 +115,13 @@ struct SharedListScreen: View {
             ScreenTitle(list.displayName)
             FaceStack(shared: shared, people: people, diameter: Space.s6)
             if list.isEncrypted { EncryptedLabel() }
+            if chatSharePresenter != nil, list.isEncrypted, !list.isClosed,
+               let id = list.list?.id, let own = shared.own, list.member(own)?.isInvited == false,
+               let link = SharedRoomLink(kind: .list, room: room, item: id) {
+                TileButton("Share to Messages…", systemImage: "bubble.left") {
+                    chatShare = ShareRequest(roomLink: link, title: list.displayName)
+                }
+            }
         }
         .padding(.horizontal, Space.s4)
         .padding(.top, Space.s2)
@@ -171,6 +181,8 @@ struct SharedTaskScreen: View {
     @State private var commenting = false
     @State private var draft = ""
     @State private var assigning = false
+    @Environment(\.chatSharePresenter) private var chatSharePresenter
+    @State private var chatShare: ShareRequest?
 
     var body: some View {
         let theme = Theme.current
@@ -178,12 +190,20 @@ struct SharedTaskScreen: View {
             HStack {
                 HeaderButton("Back", systemImage: "chevron.left", action: onBack)
                 Spacer()
-                if shared.canEdit(room), let task = shared.list(room)?.tasks[taskID], !task.removed {
+                if let list = shared.list(room), !list.isClosed, let task = list.tasks[taskID], !task.removed,
+                   shared.canEdit(room) || chatSharePresenter != nil {
                     HeaderMenu("More", systemImage: "ellipsis") {
-                        Button("Assign", systemImage: "person.crop.circle.badge.plus") { assigning = true }
-                        Button("Remove from the list", systemImage: "trash", role: .destructive) {
-                            onBack()
-                            Task { await shared.remove(task: taskID, from: room) }
+                        if chatSharePresenter != nil, let own = shared.own, list.member(own)?.isInvited == false {
+                            Button("Share to Messages…", systemImage: "bubble.left") {
+                                chatShare = task.task.messageShare(in: model.calendar)
+                            }
+                        }
+                        if shared.canEdit(room) {
+                            Button("Assign", systemImage: "person.crop.circle.badge.plus") { assigning = true }
+                            Button("Remove from the list", systemImage: "trash", role: .destructive) {
+                                onBack()
+                                Task { await shared.remove(task: taskID, from: room) }
+                            }
                         }
                     }
                 }
@@ -224,6 +244,7 @@ struct SharedTaskScreen: View {
         .sheet(isPresented: $assigning) {
             AssignSheet(shared: shared, room: room, taskID: taskID) { assigning = false }
         }
+        .chatShareSheet(item: $chatShare)
     }
 
     private func content(_ list: SharedListState, _ task: SharedTask) -> some View {

@@ -148,6 +148,8 @@ final class FakeChannel: ChatChannel, @unchecked Sendable {
     var sharedSend: (@Sendable (String) async throws -> Void)?
     var failReactions = false
     var failOnceEvents = false
+    var failPhotoCopyFetch = false
+    private(set) var photoCopyFetches: [String] = []
     var startingSetting = DisappearingState.off
     var startingMessages: [ChatMessage] = []
     var appointmentResults: [String: AppointmentMessageLookup] = [:]
@@ -213,6 +215,17 @@ final class FakeChannel: ChatChannel, @unchecked Sendable {
     }
     func delete(_ message: String) async throws { lock.withLock { deleted.append(message) } }
     func photo(_ message: String, thumbnail: Bool) async throws -> Data { Data("\(message)|\(thumbnail)".utf8) }
+    func photoForLibraryCopy(_ message: String) async throws -> Data {
+        lock.withLock { photoCopyFetches.append(message) }
+        if failPhotoCopyFetch { throw MessagesError.offline }
+        return try await photo(message, thumbnail: false)
+    }
+    func validatePhotoCopy(_ message: String, event: String) async throws {
+        guard photoCopyIsCurrent(message, event: event) else { throw PhotoCopyError.unavailable }
+    }
+    func photoCopyIsCurrent(_ message: String, event: String) -> Bool {
+        lock.withLock { !deleted.contains(message) }
+    }
     func markRead(share: Bool) async { lock.withLock { receipts.append(share) } }
     func setTyping(_ typing: Bool) async { lock.withLock { self.typing.append(typing) } }
     func close() {}
@@ -227,6 +240,93 @@ private let jan1 = Date(timeIntervalSince1970: 1_798_761_600)
 private func settle() async {
     for _ in 0..<5 { await Task.yield() }
     try? await Task.sleep(for: .milliseconds(20))
+}
+
+@MainActor
+private final class RecordingPhotoSaver: PhotoCopySaver {
+    var copies: [Data] = []
+    var source: PhotoCopySource?
+    var beforeCommit: (() async throws -> Void)?
+
+    func savePhotoCopy(_ data: Data, from source: PhotoCopySource, access: PhotoCopyAccess) async throws {
+        try await beforeCommit?()
+        try await access.recheck()
+        guard access.isCurrent() else { throw PhotoCopyError.unavailable }
+        self.source = source
+        copies.append(data)
+    }
+}
+
+@MainActor
+@Test func photoCopiesRequireAnExplicitSaveAndNeverReadRestrictedMessages() async {
+    let regular = ChatMessage(id: "trailhead", sender: "@rowan:usetotality.com", body: "", isOwn: false, time: jan1,
+                              kind: .photo(width: 800, height: 600), eventID: "$trailhead", sentWithoutPhotoRestriction: true)
+    let once = ChatMessage(id: "one-look", sender: regular.sender, body: "", isOwn: false, time: jan1, kind: .photo(width: 800, height: 600), viewOnce: true, savedBy: regular.sender)
+    let gone = ChatMessage(id: "removed", sender: regular.sender, body: "", isOwn: false, time: jan1, kind: .deleted)
+    let channel = FakeChannel()
+    channel.startingMessages = [regular, once, gone]
+    let chat = ChatModel(channel: channel)
+    let saver = RecordingPhotoSaver()
+    await chat.start()
+    await settle()
+    defer { chat.close() }
+    #expect(saver.copies.isEmpty && channel.photoCopyFetches.isEmpty)
+    #expect(chat.canSavePhotoCopy(regular) && !chat.canSavePhotoCopy(once) && !chat.canSavePhotoCopy(gone))
+    #expect(!regular.allowsPhotoCopy(in: DisappearingState(setting: .afterViewing, since: jan1)))
+    await chat.savePhotoCopy(once, using: saver)
+    await chat.savePhotoCopy(gone, using: saver)
+    #expect(saver.copies.isEmpty && channel.photoCopyFetches.isEmpty)
+    channel.failPhotoCopyFetch = true
+    await chat.savePhotoCopy(regular, using: saver)
+    #expect(chat.photoCopyStates[regular.id] == .failed && saver.copies.isEmpty)
+    channel.failPhotoCopyFetch = false
+    await chat.savePhotoCopy(regular, using: saver)
+    await chat.savePhotoCopy(regular, using: saver)
+    #expect(saver.copies == [Data("trailhead|false".utf8)])
+    #expect(channel.photoCopyFetches == ["trailhead", "trailhead"])
+    #expect(chat.photoCopyStates[regular.id] == .saved)
+    #expect(saver.source == .message(room: channel.id, event: "$trailhead"))
+}
+
+@MainActor
+@Test func anExpiredPhotoAndAnUnmarkedPhotoStayRestrictedAfterTheTimerTurnsOff() async {
+    let timed = ChatMessage(id: "timed", sender: "@rowan:usetotality.com", body: "", isOwn: false, time: jan1,
+                            kind: .photo(width: 800, height: 600), eventID: "$timed", sentWithoutPhotoRestriction: false)
+    let legacy = ChatMessage(id: "legacy", sender: timed.sender, body: "", isOwn: false, time: jan1,
+                              kind: timed.kind, eventID: "$legacy")
+    let setting = DisappearingState(setting: .hour, since: jan1)
+    #expect(DisappearingRule.visible([timed], state: setting, now: jan1.addingTimeInterval(7_200), viewedUpTo: nil).isEmpty)
+    let channel = FakeChannel()
+    channel.startingSetting = setting
+    channel.startingMessages = [timed, legacy]
+    let chat = ChatModel(channel: channel)
+    await chat.start()
+    await settle()
+    defer { chat.close() }
+    await chat.setDisappearing(.off)
+    #expect(!chat.canSavePhotoCopy(timed) && !chat.canSavePhotoCopy(legacy))
+    let saver = RecordingPhotoSaver()
+    await chat.savePhotoCopy(timed, using: saver)
+    await chat.savePhotoCopy(legacy, using: saver)
+    #expect(saver.copies.isEmpty && channel.photoCopyFetches.isEmpty)
+}
+
+@MainActor
+@Test func deletionAfterThePhotoFetchPreventsCommitAndConfirmation() async {
+    let photo = ChatMessage(id: "switchbacks", sender: "@rowan:usetotality.com", body: "", isOwn: true, time: jan1,
+                             kind: .photo(width: 800, height: 600), eventID: "$switchbacks", sentWithoutPhotoRestriction: true)
+    let channel = FakeChannel()
+    channel.startingMessages = [photo]
+    let chat = ChatModel(channel: channel)
+    await chat.start()
+    await settle()
+    defer { chat.close() }
+    let saver = RecordingPhotoSaver()
+    saver.beforeCommit = { await chat.delete(photo) }
+    await chat.savePhotoCopy(photo, using: saver, report: true)
+    #expect(channel.photoCopyFetches == ["switchbacks"])
+    #expect(saver.copies.isEmpty && chat.photoCopyStates[photo.id] == .failed)
+    #expect(chat.notice != "Saved to Totality Photos")
 }
 
 // MARK: Usernames
@@ -1678,6 +1778,9 @@ private func privacyModel(_ privacy: FakePrivacy, chats: [ChatSummary] = []) asy
     #expect(channel.photos.map(\.viewOnce) == [true, false])
     #expect(channel.photos.first?.onceSeconds == 10)
     #expect(channel.photos.first?.caption == "At the pass")
+    await chat.setDisappearing(.hour)
+    await chat.sendPhoto(try phonePhoto())
+    #expect(channel.photos.map(\.disappearingAtSend) == [false, false, true])
     chat.close()
 }
 

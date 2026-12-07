@@ -19,6 +19,7 @@ public final class SharedDocsModel {
     public private(set) var own: String?
     public private(set) var profiles: [String: PublicProfile] = [:]
     public var notice: String?
+    public var requestedLinkedRoom: String?
 
     @ObservationIgnored private let rooms: (any SharedRooms)?
     @ObservationIgnored public var directory: (any ProfileDirectory)?
@@ -101,6 +102,26 @@ public final class SharedDocsModel {
     public func isOwner(_ room: String) -> Bool { role(in: room) == .owner }
 
     // MARK: Loading
+
+    public func linkedCard(_ link: SharedRoomLink, opening: Bool = false) async throws -> SharedRoomCard {
+        guard link.kind == .doc, let rooms else { throw SharedRoomError.notAllowed }
+        let (history, member) = try await rooms.historyForLinkedItem(in: link.room)
+        let doc = SharedDocState.build(room: link.room, history: history, seed: own == member.username ? seeded[link.room] : nil)
+        guard !doc.isClosed, doc.docID == nil || doc.docID == link.item else { throw SharedRoomError.notAllowed }
+        guard doc.isComplete, doc.docID == link.item else {
+            throw SharedRoomError.failed("The shared doc hasn’t arrived yet.")
+        }
+        if opening {
+            own = member.username
+            if let index = docs.firstIndex(where: { $0.room == link.room }) { docs[index] = doc }
+            else { docs.append(doc) }
+        }
+        let words = String(doc.visibleBlocks.prefix(2).map(\.text).joined(separator: "\n").prefix(350))
+        let excerpt = String(MarkdownText.plainText(words).prefix(160))
+        let count = history.members.filter { !$0.isInvited }.count
+        let status = "\(member.role.canEdit ? "Can edit" : "Can view") · \(count) \(count == 1 ? "person" : "people")"
+        return SharedRoomCard(title: doc.displayTitle, excerpt: excerpt.isEmpty ? nil : excerpt, status: status)
+    }
 
     public func refresh() async {
         guard let rooms, !refreshing else { return }

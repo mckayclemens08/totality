@@ -961,6 +961,7 @@ struct RootView: View {
                 }
             )
                 .id(ObjectIdentifier(mail.current))
+                .environment(\.contactEditor, suggestedContactEditor)
         #if os(iOS) && canImport(MatrixRustSDK) && canImport(WebRTC)
         case .calls:
             VoiceCallsHome(calls: voiceCalls, people: messages.people, chats: voiceChats, ready: voiceService != nil) { open = nil }
@@ -968,6 +969,7 @@ struct RootView: View {
         case .messages:
             MessagesHomeView(model: messages, onClose: { open = nil }, onOpenAccount: { showingAccount = true })
                 .environment(\.openURL, contentLinkAction)
+                .environment(\.contactEditor, suggestedContactEditor)
         case .photos:
             PhotosHomeView(model: photos, onClose: { open = nil }, onOpenAccount: { showingAccount = true })
                 .id(ObjectIdentifier(photos))
@@ -996,13 +998,11 @@ struct RootView: View {
     /// cover can't. Search opens only from Home.
     private func rootSheets(_ content: some View, presenter: ModuleID?) -> some View {
         let isTop = open == presenter
-        let revision = contentRevision
-        let stagedShareID = shareRequest?.id
-        let stagedAskID = askTarget?.id
         func gate(_ value: Binding<Bool>) -> Binding<Bool> {
             Binding(get: { isTop && value.wrappedValue }, set: { value.wrappedValue = $0 })
         }
         return content
+            .modifier(ModuleSharingEnvironment(chatPresenter: chatSharePresenter(from: presenter), photoSaver: photoCopySaver))
             .sheet(isPresented: gate($showingAccount), onDismiss: {
                 guard let module = moduleAfterAccount else { return }
                 moduleAfterAccount = nil
@@ -1036,14 +1036,6 @@ struct RootView: View {
                    onDismiss: { social?.profileChanged() }) { mode in
                 if let account { ProfileEditorSheet(model: account, mode: mode) { profileEditor = nil } }
             }
-            .sheet(item: shareBinding(presenter: presenter, revision: revision, stagedID: stagedShareID)) { staged in
-                ShareToChatSheet(model: messages, request: staged.request, owner: staged.session.owner, canDeliver: {
-                    shareRequest?.id == staged.id && staged.canPresent(session: contentSession, presenter: open)
-                }) {
-                    if shareRequest?.id == staged.id { shareRequest = nil }
-                }
-                .presentationDetents([.large])
-            }
             .sheet(isPresented: gate($quickAddingTask)) {
                 if let tasks {
                     QuickAddView(model: tasks, bucket: .today) { quickAddingTask = false }
@@ -1058,23 +1050,42 @@ struct RootView: View {
                     contentMessage { showingSearch = false }
                 }
             }
-            .sheet(item: askBinding(presenter: presenter, revision: revision, stagedID: stagedAskID)) { target in
-                if let ai {
-                    AIHomeView(
-                        model: ai, about: target.context, autoSummarize: target.summarizes,
-                        canUse: { askTarget?.id == target.id && open == presenter && contentRevision == revision && contentSession != nil },
-                        onClose: { if askTarget?.id == target.id { clearAsk() } }
-                    )
-                    .presentationBackground { Backdrop() }
-                } else {
-                    contentMessage { if askTarget?.id == target.id { clearAsk() } }
-                }
-            }
-            .environment(\.askTotality, AskTotalityAction { context in
+            .modifier(contentSheets(presenter: presenter))
+    }
+
+    private func contentSheets(presenter: ModuleID?) -> some ViewModifier {
+        let revision = contentRevision
+        return ContentSheets(
+            share: shareBinding(presenter: presenter, revision: revision, stagedID: shareRequest?.id),
+            ask: askBinding(presenter: presenter, revision: revision, stagedID: askTarget?.id),
+            askAction: AskTotalityAction { context in
                 guard open == presenter, contentRevision == revision, contentSession != nil else { return }
                 if reader == nil { prepareContent() }
                 askTarget = AskTotalityTarget(context: context)
-            })
+            },
+            shareSheet: { staged in
+                ShareToChatSheet(
+                    model: messages, request: staged.request, owner: staged.session.owner,
+                    canDeliver: { shareRequest?.id == staged.id && staged.canPresent(session: contentSession, presenter: open) },
+                    onDone: { if shareRequest?.id == staged.id { shareRequest = nil } }
+                )
+                .presentationDetents([.large])
+            },
+            askSheet: { target in askSheet(target, presenter: presenter, revision: revision) }
+        )
+    }
+
+    @ViewBuilder private func askSheet(_ target: AskTotalityTarget, presenter: ModuleID?, revision: UUID) -> some View {
+        if let ai {
+            AIHomeView(
+                model: ai, about: target.context, autoSummarize: target.summarizes,
+                canUse: { askTarget?.id == target.id && open == presenter && contentRevision == revision && contentSession != nil },
+                onClose: { if askTarget?.id == target.id { clearAsk() } }
+            )
+            .presentationBackground { Backdrop() }
+        } else {
+            contentMessage { if askTarget?.id == target.id { clearAsk() } }
+        }
     }
 
     /// Opens what search asked for, now its sheet is down. A cover can't come up while a sheet leaves.
@@ -1264,6 +1275,8 @@ struct RootView: View {
         pendingNewsRef = nil
         newsOpenRequest = UUID()
         taskSourceRequest = UUID()
+        messages.clearContactDraft()
+        mail.current.requestedContactCopy = nil
         showsUnavailableArticle = false
         homeChatNotice = nil
         #if os(iOS)
@@ -1432,6 +1445,7 @@ struct RootView: View {
             mailWiring.connect(content.mail)
             photosWiring.connect(content.photos)
             mail.receiver = content.registry.receiver(for: .mail)
+            mail.readerAttachments = content.registry.readerAttachments
             mail.onSentToReader = { Task { await reader?.load() } }
             mail.onOpenInReader = { ref in
                 if open == .mail { show(ref) }
@@ -1659,6 +1673,7 @@ struct RootView: View {
         #endif
         messages.requestedChat = nil
         mail.people = nil
+        mail.readerAttachments = nil
         // Photos first, before any wait, so the home tile can't show the old key's photos meanwhile.
         photosTurn += 1
         photos = PhotosModel(library: nil)
@@ -2040,8 +2055,37 @@ struct RootView: View {
                 if social == nil { social = makeSocial() }
                 social?.requestedProfile = name
                 bringUp(.social)
-            }
+            },
+            resolveRoom: { link in await linkedRoomCard(link, opening: false) ?? .failed },
+            openRoom: { link in await linkedRoomCard(link, opening: true) }
         )
+    }
+
+    private func linkedRoomCard(_ link: SharedRoomLink, opening: Bool) async -> SharedCardState? {
+        guard let session = contentSession, !opening || open == .messages else { return .unavailable(author: nil) }
+        let membership = messages.sharedContentRevision
+        let docs = reader?.shared
+        let lists = sharedLists
+        do {
+            let card = switch link.kind {
+            case .doc: try await docs?.linkedCard(link, opening: opening)
+            case .list: try await lists?.linkedCard(link, opening: opening)
+            }
+            guard !Task.isCancelled, session == contentSession, membership == messages.sharedContentRevision,
+                  docs === reader?.shared, lists === sharedLists,
+                  let card, !opening || open == .messages else { return .unavailable(author: nil) }
+            guard opening else { return .live(card) }
+            switch link.kind {
+            case .doc: docs?.requestedLinkedRoom = link.room
+            case .list: lists?.requestedLinkedRoom = link.room
+            }
+            bringUp(link.kind.module)
+            return nil
+        } catch SharedRoomError.notAllowed, SharedRoomError.notEncrypted {
+            return .unavailable(author: nil)
+        } catch {
+            return .failed
+        }
     }
 
     /// App-local references open in the current account's module. Received chat cards have their own resolver.
@@ -2123,6 +2167,12 @@ struct RootView: View {
     /// through the registry or the app. Nothing is sent without the person's press in that module.
     private func connectContacts(_ model: ContactsModel, registry: ModuleRegistry) {
         messages.people.lookup = registry.people
+        model.contactCopyReceiver = registry.receiver(for: .contacts)
+        model.onMailContactCopy = { [weak model] text in
+            guard let model, contacts === model, contentSession != nil else { return }
+            mail.current.requestedContactCopy = text
+            bringUp(.mail)
+        }
         model.onMessage = { [weak model] name in
             startLinkedChat(name) { [weak model] message in
                 guard let model, contacts === model else { return }
@@ -2139,6 +2189,39 @@ struct RootView: View {
             social?.requestedProfile = name
             bringUp(.social)
         }
+    }
+
+    private var suggestedContactEditor: (@MainActor @Sendable (ContactSeed) -> AnyView)? {
+        guard contentSession != nil, let contacts else { return nil }
+        return { seed in AnyView(SuggestedContactEditor(model: contacts, seed: seed)) }
+    }
+
+    private func chatSharePresenter(from presenter: ModuleID?) -> ChatSharePresenter? {
+        guard let session = contentSession else { return nil }
+        return { request, asDraft in
+            let stageDraft: (@MainActor (String) -> Bool)?
+            if asDraft, let text = request.text {
+                stageDraft = { chat in
+                    guard messages.stageContactDraft(text, in: chat, owner: session.owner) else { return false }
+                    bringUp(.messages)
+                    return true
+                }
+            } else {
+                stageDraft = nil
+            }
+            return AnyView(ModuleChatShareSheet(
+                messages: messages, request: request, session: session,
+                isCurrent: { contentSession == session && open == presenter }, openDraft: stageDraft
+            ))
+        }
+    }
+
+    private var photoCopySaver: (any PhotoCopySaver)? {
+        guard let session = contentSession, photos.account == session.owner else { return nil }
+        let destination = photos
+        return SessionPhotoCopySaver(photos: destination, isCurrent: {
+            contentSession == session && photos === destination
+        })
     }
 
     private func startLinkedChat(_ name: String, feedback: @escaping @MainActor (String?) -> Void) {
@@ -2290,6 +2373,21 @@ private struct LinkedProfile: Identifiable {
 /// The open module, as a cover's item.
 private struct OpenModule: Identifiable {
     let id: ModuleID
+}
+
+private struct ContentSheets<ShareSheet: View, AskSheet: View>: ViewModifier {
+    let share: Binding<PendingChatShare?>
+    let ask: Binding<AskTotalityTarget?>
+    let askAction: AskTotalityAction
+    let shareSheet: (PendingChatShare) -> ShareSheet
+    let askSheet: (AskTotalityTarget) -> AskSheet
+
+    func body(content: Content) -> some View {
+        content
+            .sheet(item: share, content: shareSheet)
+            .sheet(item: ask, content: askSheet)
+            .environment(\.askTotality, askAction)
+    }
 }
 
 private struct AskTotalityTarget: Identifiable {

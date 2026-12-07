@@ -4,6 +4,11 @@ import UniformTypeIdentifiers
 
 /// A photo ready to send: re-encoded on this device, with its small version for the chat.
 public struct OutgoingPhoto: Sendable, Equatable {
+    /// Kept in the encrypted image event so a later retention change can't make an old photo copyable.
+    public static let copyableFilename = "totality-keep-photo.jpg"
+    public static let restrictedFilename = "totality-disappearing-photo.jpg"
+    public var disappearingAtSend = false
+
     public let data: Data
     public let thumbnail: Data
     public let width: Int

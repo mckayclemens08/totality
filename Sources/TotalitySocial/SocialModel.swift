@@ -85,6 +85,7 @@ public final class SocialModel {
     var stagedSharedPost: (post: SocialPost, revision: [UUID])?
     var openedSharedPost: SocialPost?
     public private(set) var sharedAudienceRevision = UUID()
+    var photoCopyStates: [UUID: [String: PhotoCopyState]] = [:]
 
     func invalidateSharedAudience() {
         sharedAudienceRevision = UUID()
@@ -165,6 +166,7 @@ public final class SocialModel {
     private var shown: Set<UUID> = []
     private var seenThisSession: Set<UUID> = []
     var deletedPostIDs: Set<UUID> = []
+    var deletingPostIDs: Set<UUID> = []
     /// Opened photos and clips by path, a few at a time, so scrolling back doesn't fetch them again. Kept
     /// only in memory and dropped when the account changes.
     @ObservationIgnored private var mediaCache: [String: Data] = [:]
@@ -239,6 +241,7 @@ public final class SocialModel {
     /// friends and follows, its settings and what For You has shown it.
     func forgetAccount() {
         mediaCache = [:]
+        photoCopyStates = [:]
         mediaOrder = []
         videoFiles.clear()
         stories = []
@@ -251,6 +254,7 @@ public final class SocialModel {
         shown = []
         seenThisSession = []
         deletedPostIDs = []
+        deletingPostIDs = []
         friends = []
         closeFriends = []
         readerReceipts = [:]
@@ -565,6 +569,8 @@ public final class SocialModel {
     }
 
     public func delete(_ post: SocialPost) async {
+        guard deletingPostIDs.insert(post.id).inserted else { return }
+        defer { deletingPostIDs.remove(post.id) }
         do {
             if post.audience == .everyone {
                 try await server.delete(post.id)
@@ -935,6 +941,7 @@ public final class SocialModel {
     public func save(_ new: SocialSettings) async -> Bool {
         do {
             try await server.save(new)
+            if new.privateAccount != settings.privateAccount { invalidateSharedAudience() }
             settings = new
             followRequests = new.privateAccount ? ((try? await server.followRequests()) ?? []) : []
             return true

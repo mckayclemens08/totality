@@ -1,4 +1,5 @@
 import Foundation
+import TotalityCore
 
 struct NewsSource: Codable, Hashable, Identifiable, Sendable {
     let name: String
@@ -43,6 +44,14 @@ public struct NewsArticle: Codable, Hashable, Identifiable, Sendable {
     var throughGDELT: Bool? = nil
     var imageURL: URL? = nil
     var weatherSeverity: String? = nil
+
+    var messageShare: ShareRequest? {
+        guard let link = ShareRequest.shareableWebLink(url), NewsNetwork.allows(link) else { return nil }
+        return ShareRequest(
+            module: .news, kind: .newsArticle, title: title, publicLink: link,
+            disclosure: "Article headline and publisher link only."
+        )
+    }
 }
 
 enum NewsError: Error {

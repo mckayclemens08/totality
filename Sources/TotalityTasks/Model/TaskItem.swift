@@ -1,6 +1,27 @@
 import Foundation
 import TotalityCore
 
+extension TaskItem {
+    func messageShare(in calendar: Calendar) -> ShareRequest {
+        let style = Date.FormatStyle(date: .abbreviated, time: .omitted, calendar: calendar, timeZone: calendar.timeZone)
+        var summary = [isCompleted ? "Completed" : "Open"]
+        if let when {
+            let day = when.start(in: calendar).formatted(style)
+            let time = self.time.map { " · " + TaskText.time($0, in: calendar) } ?? ""
+            summary.append("Scheduled: \(day)\(time)")
+        }
+        if let deadline {
+            let day = deadline.start(in: calendar).formatted(style)
+            let time = deadlineTime.map { " · " + TaskText.time($0, in: calendar) } ?? ""
+            summary.append("Due: \(day)\(time)")
+        }
+        return ShareRequest(
+            module: .tasks, kind: .task, title: displayTitle, summary: summary.joined(separator: "\n"),
+            disclosure: "Fixed task summary. Notes, checklist, and reminders stay in Tasks."
+        )
+    }
+}
+
 /// One task. All of it is sealed before it leaves the device: the server sees one ciphertext row.
 public struct TaskItem: Identifiable, Codable, Sendable, Hashable {
     /// Where a task without a date lives.

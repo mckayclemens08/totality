@@ -7,6 +7,7 @@ struct ContactEditor: View {
     let model: ContactsModel
     let original: ContactCard?
     let onDone: (ContactCard?) -> Void
+    private let isSuggested: Bool
     @State private var card: ContactCard
     @State private var hasBirthday: Bool
     @State private var birthdayDate: Date
@@ -14,12 +15,24 @@ struct ContactEditor: View {
     @State private var newLabel = ""
     @State private var choosingPhoto = false
     @State private var isSaving = false
+    @State private var matchedIdentity: ContactIdentity?
+    @State private var matches: [ContactCard] = []
+    @State private var acknowledged: Set<UUID> = []
+    @State private var matchError = false
+    @State private var saveError: String?
+    @State private var retry = 0
+    @State private var openMatch: ContactCard?
 
-    init(model: ContactsModel, original: ContactCard?, onDone: @escaping (ContactCard?) -> Void) {
+    init(model: ContactsModel, original: ContactCard?, seed: ContactSeed? = nil, onDone: @escaping (ContactCard?) -> Void) {
         self.model = model
         self.original = original
         self.onDone = onDone
-        let start = original ?? ContactCard(phones: [.init(label: "Mobile", value: "")], emails: [.init(label: "Email", value: "")], createdAt: model.now)
+        isSuggested = seed != nil
+        let start = if let seed {
+            Self.prefilled(seed, at: model.now)
+        } else {
+            original ?? ContactCard(phones: [.init(label: "Mobile", value: "")], emails: [.init(label: "Email", value: "")], createdAt: model.now)
+        }
         _card = State(initialValue: start)
         _hasBirthday = State(initialValue: start.birthday != nil)
         _knowsYear = State(initialValue: start.birthday?.year != nil)
@@ -29,24 +42,23 @@ struct ContactEditor: View {
 
     var body: some View {
         let theme = Theme.current
-        NavigationStack {
+        return NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.s4) {
-                    photo
+                    if isSuggested { duplicateCheck }
+                    else { photo }
                     section("Name") {
                         field("First name", text: $card.givenName)
                         field("Last name", text: $card.familyName)
                         field("Nickname", text: $card.nickname)
                         field("Company", text: $card.company)
                     }
-                    section("Phone") {
-                        ForEach($card.phones) { $phone in
-                            labelled($phone.label, value: $phone.value, prompt: "Phone number", kind: .phone) {
-                                card.phones.removeAll { $0.id == phone.id }
-                            }
-                        }
-                        TileButton("Add phone", systemImage: "plus") { card.phones.append(.init(label: card.phones.isEmpty ? "Mobile" : "Home", value: "")) }
+                    if isSuggested, let handle = card.handle {
+                        Label(handle, systemImage: "at")
+                            .font(Typeface.caption)
+                            .foregroundStyle(theme.textSecondary.color)
                     }
+                    if !isSuggested { phoneFields }
                     section("Email") {
                         ForEach($card.emails) { $email in
                             labelled($email.label, value: $email.value, prompt: "Email address", kind: .email) {
@@ -54,6 +66,12 @@ struct ContactEditor: View {
                             }
                         }
                         TileButton("Add email", systemImage: "plus") { card.emails.append(.init(label: "Email", value: "")) }
+                    }
+                    if isSuggested {
+                        Text("Saved in Totality’s encrypted Contacts. Never written to iPhone Contacts.")
+                            .font(Typeface.caption)
+                            .foregroundStyle(theme.textSecondary.color)
+                        phoneFields
                     }
                     section("Address") {
                         ForEach($card.addresses) { $place in
@@ -133,7 +151,7 @@ struct ContactEditor: View {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { onDone(nil) } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") { Task { await save() } }
-                        .disabled(isSaving || isBlank)
+                        .disabled(isSaving || isBlank || !duplicateCheckPassed)
                 }
             }
             .photoChooser(isPresented: $choosingPhoto) { media in
@@ -145,6 +163,101 @@ struct ContactEditor: View {
             }
         }
         .tint(theme.accent.color)
+        .task(id: MatchLookup(identity: identity, retry: retry)) { if isSuggested { await checkMatches() } }
+        .sheet(item: $openMatch) { card in
+            ContactCardView(model: model, id: card.id) { openMatch = nil }
+        }
+    }
+
+    private struct MatchLookup: Equatable {
+        let identity: ContactIdentity
+        let retry: Int
+    }
+
+    private var identity: ContactIdentity { ContactIdentity(card) }
+
+    private var duplicateCheckPassed: Bool {
+        !isSuggested || (matchedIdentity == identity && Set(matches.map(\.id)).isSubset(of: acknowledged))
+    }
+
+    static func prefilled(_ seed: ContactSeed, at date: Date) -> ContactCard {
+        let words = seed.name.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: " ", maxSplits: 1)
+        return ContactCard(
+            givenName: words.first.map(String.init) ?? "", familyName: words.dropFirst().first.map(String.init) ?? "",
+            emails: seed.email.map { [.init(label: "Email", value: $0)] } ?? [],
+            username: seed.username.flatMap(ContactCard.normalizedHandle), createdAt: date
+        )
+    }
+
+    @ViewBuilder private var duplicateCheck: some View {
+        if let saveError {
+            Text(saveError).font(Typeface.caption).foregroundStyle(Theme.current.danger.color)
+        }
+        if matchError {
+            Text("Couldn’t check Contacts for matches.").font(Typeface.caption)
+            TileButton("Try again", systemImage: "arrow.clockwise") { retry += 1 }
+        } else if matchedIdentity != identity {
+            ProgressView("Checking Contacts…")
+        } else if !matches.isEmpty {
+            VStack(alignment: .leading, spacing: Space.s2) {
+                Text("Possible match in Contacts").font(Typeface.headline)
+                ForEach(matches) { match in
+                    let detail = identity.matchingDetail(ContactIdentity(match)).map { " already has \($0)." } ?? " may be the same person."
+                    Text("“\(match.shownName)”\(detail)").font(Typeface.caption)
+                    if match.id == matches.last?.id {
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: Space.s2) { duplicateActions(match) }
+                            VStack(alignment: .leading, spacing: Space.s2) { duplicateActions(match) }
+                        }
+                    } else {
+                        openExistingAction(match)
+                    }
+                }
+            }
+            .foregroundStyle(Theme.current.textPrimary.color)
+            .padding(Space.s3)
+            .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.card))
+        }
+    }
+
+    @ViewBuilder private func duplicateActions(_ match: ContactCard) -> some View {
+        openExistingAction(match)
+        HeaderPill("Create separate") {
+            acknowledged = Set(matches.map(\.id))
+        }
+        .disabled(duplicateCheckPassed)
+    }
+
+    private func openExistingAction(_ match: ContactCard) -> some View {
+        HeaderPill("Open existing", isProminent: true) {
+            Task { await openExisting(match) }
+        }
+        .accessibilityLabel("Open existing contact \(match.shownName)")
+    }
+
+    private func checkMatches() async {
+        let checked = identity
+        matchedIdentity = nil
+        matchError = false
+        acknowledged = []
+        do {
+            let found = try await model.possibleMatches(checked)
+            guard !Task.isCancelled, identity == checked else { return }
+            matches = found
+            matchedIdentity = checked
+        } catch {
+            if !Task.isCancelled { matchError = true }
+        }
+    }
+
+    private func openExisting(_ match: ContactCard) async {
+        do {
+            try await model.refreshSuggestedMatch(match.id)
+            openMatch = match
+        } catch {
+            saveError = "That contact is no longer available."
+            retry += 1
+        }
     }
 
     private var isBlank: Bool {
@@ -167,6 +280,17 @@ struct ContactEditor: View {
             }
         }
         .frame(maxWidth: .infinity)
+    }
+
+    private var phoneFields: some View {
+        section("Phone") {
+            ForEach($card.phones) { $phone in
+                labelled($phone.label, value: $phone.value, prompt: "Phone number", kind: .phone) {
+                    card.phones.removeAll { $0.id == phone.id }
+                }
+            }
+            TileButton("Add phone", systemImage: "plus") { card.phones.append(.init(label: card.phones.isEmpty ? "Mobile" : "Home", value: "")) }
+        }
     }
 
     private func section<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
@@ -234,6 +358,7 @@ struct ContactEditor: View {
     }
 
     private func save() async {
+        guard !isSaving, duplicateCheckPassed else { return }
         isSaving = true
         defer { isSaving = false }
         var edited = card
@@ -245,6 +370,32 @@ struct ContactEditor: View {
         } else {
             edited.birthday = nil
         }
-        if let saved = await model.save(edited, over: original) { onDone(saved) }
+        if isSuggested {
+            do {
+                let saved = try await model.saveSuggested(edited, acknowledged: acknowledged)
+                onDone(saved)
+            } catch ContactVaultError.possibleDuplicates {
+                retry += 1
+            } catch {
+                saveError = "That card couldn’t be saved. Try again."
+            }
+        } else if let saved = await model.save(edited, over: original) {
+            onDone(saved)
+        }
+    }
+}
+
+public struct SuggestedContactEditor: View {
+    let model: ContactsModel
+    let seed: ContactSeed
+    @Environment(\.dismiss) private var dismiss
+
+    public init(model: ContactsModel, seed: ContactSeed) {
+        self.model = model
+        self.seed = seed
+    }
+
+    public var body: some View {
+        ContactEditor(model: model, original: nil, seed: seed) { _ in dismiss() }
     }
 }

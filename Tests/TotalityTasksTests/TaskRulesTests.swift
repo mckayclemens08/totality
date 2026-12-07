@@ -4,6 +4,13 @@ import TotalityCore
 @testable import TotalityTasks
 
 @Suite struct TaskRulesTests {
+    @Test func aSharedTaskSendsFixedFieldsWithoutItsPrivateNotesOrList() {
+        let item = TaskItem(title: "Pack the rack", notes: "Private locker combination", deadline: day(2026, 11, 20), listID: UUID(), createdAt: agreed)
+        let copy = item.messageShare(in: Calendar(identifier: .gregorian))
+        #expect(copy.messageText.hasPrefix("Pack the rack\nOpen\nDue:"))
+        #expect(!copy.messageText.contains(item.notes))
+        #expect(copy.link == nil && SharedContentLink.parse(copy.messageText) == nil)
+    }
     private let today = day(2026, 11, 15)
 
     private func task(_ title: String, place: TaskItem.Place = .anytime, when: TaskDay? = nil, deadline: TaskDay? = nil, done: Bool = false) -> TaskItem {

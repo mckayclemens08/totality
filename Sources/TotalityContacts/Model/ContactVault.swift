@@ -10,6 +10,7 @@ public struct ContactListing: Sendable, Equatable {
 
 public enum ContactVaultError: Error, Equatable {
     case notFound, mismatched, closed
+    case possibleDuplicates
 }
 
 /// The person's own cards. Each is one sealed blob (kind `contact`, purpose `contact`) whose name holds
@@ -56,6 +57,18 @@ public actor ContactVault {
         guard !isClosed else { throw ContactVaultError.closed }
         hashes[card.id] = nil
         try store.write(try seal(card), as: name(card.id))
+    }
+
+    func possibleMatches(_ identity: ContactIdentity) throws -> [ContactCard] {
+        guard !isClosed else { throw ContactVaultError.closed }
+        return try everything().cards.filter(identity.matches).sorted { $0.sortKey < $1.sortKey }
+    }
+
+    func saveSuggested(_ card: ContactCard, acknowledged: Set<UUID>) throws {
+        try Task.checkCancellation()
+        let matches = try possibleMatches(ContactIdentity(card))
+        guard Set(matches.map(\.id)).isSubset(of: acknowledged) else { throw ContactVaultError.possibleDuplicates }
+        try save(card)
     }
 
     /// Saves `card` over `original` only if nothing else changed it meanwhile. If a sync landed meanwhile,

@@ -538,6 +538,7 @@ public struct RestSocialServer: SocialServer {
             p.id = $0.id
             p.requested = $0.requested ?? false
             p.privateAccount = $0.private_account ?? false
+            p.confirmedPublicAccount = $0.private_account.map { !$0 }
             p.muted = $0.muted ?? false
             p.links = $0.links ?? []
             p.backgroundKey = $0.background_key

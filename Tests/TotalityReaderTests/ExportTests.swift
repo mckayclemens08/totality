@@ -172,6 +172,44 @@ private func pngImage() throws -> Data {
 }
 
 @Suite struct PDFExportTests {
+    @Test func mailReaderAttachmentUsesAnInMemoryPDFAndChecksTheActualSize() async throws {
+        let store = MemoryBlobStore()
+        let vault = try newVault(store: store)
+        let inline = try pngImage().base64EncodedString()
+        let doc = try await vault.createNote(title: "Moab trail log", body: """
+            Leave the **trailhead** before dawn. Read the [park map](https://www.nps.gov/arch/planyourvisit/maps.htm).
+
+            ![Switchbacks](data:image/png;base64,\(inline))
+            """)
+        let module = ReaderModule(vault: vault)
+        let assetsBefore = try store.names()
+        let selection = try #require(try await module.mailAttachments().first)
+        #expect(selection.id == doc.id && selection.filename == "Moab trail log.pdf")
+        let bytes = try await module.mailAttachment(selection, maxBytes: 100_000)
+        let opened = try #require(PDFDocument(data: bytes))
+        #expect(opened.string?.contains("Leave the trailhead before dawn.") == true)
+        #expect(opened.string?.contains("Switchbacks") == true)
+        #expect(opened.page(at: 0)?.annotations.compactMap(\.url) == [URL(string: "https://www.nps.gov/arch/planyourvisit/maps.htm")!])
+        let page = try #require(opened.page(at: 0)?.pageRef?.dictionary)
+        var resources = Optional.some(page)
+        let hasResources = CGPDFDictionaryGetDictionary(page, "Resources", &resources)
+        #expect(hasResources)
+        let pageResources = try #require(resources)
+        var images = Optional.some(pageResources)
+        let hasImages = CGPDFDictionaryGetDictionary(pageResources, "XObject", &images)
+        #expect(hasImages)
+        #expect(Set(try store.names()) == Set(assetsBefore))
+        await #expect(throws: ReaderAttachmentError.tooLarge) { try await module.mailAttachment(selection, maxBytes: 20) }
+        _ = try await vault.delete(doc.id)
+        await #expect(throws: ReaderAttachmentError.missing) { try await module.mailAttachment(selection, maxBytes: 100_000) }
+        #expect(try await module.mailAttachments().isEmpty)
+    }
+
+    @Test func boundedPDFRejectsAnOutputThatDoesNotFit() {
+        let document = essay(paragraphs: 8)
+        #expect(PDFExporter.pdf(document, template: .doc, paper: .letter, maxBytes: 1_024) == nil)
+        #expect(PDFExporter.pdf(document, template: .doc, paper: .letter, maxBytes: 100_000) != nil)
+    }
     @Test("Page breaks make pages, and long double-spaced text runs on to more")
     func pageCount() throws {
         var short = ExportDocument()

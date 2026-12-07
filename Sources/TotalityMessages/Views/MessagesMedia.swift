@@ -80,6 +80,7 @@ struct PhotoViewer: View {
     let onClose: () -> Void
     @State private var data: Data?
     @State private var failed = false
+    @Environment(\.photoCopySaver) private var photoCopySaver
 
     var body: some View {
         let theme = Theme.current
@@ -92,6 +93,13 @@ struct PhotoViewer: View {
                     MessagesStateView(systemImage: "photo", title: "This photo didn't open", detail: "Check your connection and try again.")
                 } else {
                     ProgressView()
+                }
+            }
+            .overlay(alignment: .bottom) {
+                if data != nil, let photoCopySaver, model.canSavePhotoCopy(message) {
+                    PhotoCopyControls(state: model.photoCopyStates[message.id]) {
+                        Task { await model.savePhotoCopy(message, using: photoCopySaver) }
+                    }
                 }
             }
             .navigationTitle(message.isOwn ? "Your photo" : MessagesUsername.display(message.sender))

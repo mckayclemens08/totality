@@ -41,7 +41,13 @@ struct ChatScreen: View {
         .task(id: chatID) {
             appointmentMessageID = messages.takeAppointmentMessage(in: chatID)
             do {
-                chat = try await messages.open(chatID)
+                let opened = try await messages.open(chatID)
+                if let copy = await messages.takeContactDraft(in: chatID) { opened.draft = copy }
+                guard !Task.isCancelled else {
+                    opened.close()
+                    return
+                }
+                chat = opened
             } catch {
                 problem = MessagesModel.describe(error)
             }
@@ -489,7 +495,7 @@ struct ChatView: View {
                 addToCalendar(message)
             },
             onAskTotality: askTotality == nil || message.kind == .deleted || message.isOnceNotice
-                || message.viewOnce || message.onceGone ? nil : {
+                || message.viewOnce || message.onceGone || SharedContentLink.parse(message.body)?.roomLink != nil ? nil : {
                 guard messages.selectForAsk(in: model) else { return }
                 askTotality?(AIAskContext(
                     id: model.askID(for: message), module: .messages
@@ -942,6 +948,7 @@ struct Bubble: View {
     var keys: MessageKeys = .checking
     var onRestore: (() -> Void)? = nil
     var resolveName: ((String) -> String)? = nil
+    @Environment(\.photoCopySaver) private var photoCopySaver
 
     var body: some View {
         let theme = Theme.current
@@ -1101,6 +1108,13 @@ struct Bubble: View {
         }
         if let text = message.copyableText {
             Button("Copy", systemImage: "doc.on.doc") { Pasteboard.copy(text) }
+        }
+        if let photoCopySaver, model.canSavePhotoCopy(message) {
+            let state = model.photoCopyStates[message.id]
+            Button(state == .saved ? "Saved to Totality Photos" : "Save to Totality Photos", systemImage: "arrow.down.to.line") {
+                Task { await model.savePhotoCopy(message, using: photoCopySaver, report: true) }
+            }
+            .disabled(state == .saving || state == .saved)
         }
         if message.canDelete {
             Button("Delete", systemImage: "trash", role: .destructive, action: onDelete)
@@ -1286,18 +1300,39 @@ struct PersonSheet: View {
     let matrixID: String
     let people: MessagesPeople
     let onMessage: () -> Void
+    @State private var addingContact: ContactSeed?
+    @Environment(\.contactEditor) private var contactEditor
 
     var body: some View {
         let username = MessagesPeople.handle(of: matrixID) ?? MessagesUsername.display(matrixID)
-        ScrollView {
+        let phase = people.phase(of: username)
+        return ScrollView {
             PersonProfileView(
-                username: username, phase: people.phase(of: username), onMessage: onMessage,
+                username: username, phase: phase, onMessage: onMessage,
                 onRetry: { Task { await people.reload(username) } }
             )
+            Group {
+                if contactEditor != nil, let handle = MessagesPeople.handle(of: matrixID),
+                   people.lookup?.person(username: handle) == nil {
+                    switch phase {
+                    case .found(let profile): addContact(name: profile.name, handle: handle)
+                    case .missing: addContact(name: handle, handle: handle)
+                    default: EmptyView()
+                    }
+                }
+            }
+            .padding(.horizontal, Space.s5)
         }
         .background(Backdrop())
         .presentationDetents([.medium, .large])
         .task { await people.want(matrixIDs: [matrixID]) }
+        .sheet(item: $addingContact) { seed in contactEditor?(seed) }
+    }
+
+    private func addContact(name: String, handle: String) -> some View {
+        HeaderPill("Add to Contacts", systemImage: "person.badge.plus", expands: true) {
+            addingContact = ContactSeed(name: name, username: handle)
+        }
     }
 }
 

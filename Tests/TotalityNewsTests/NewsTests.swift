@@ -4,6 +4,12 @@ import TotalityCore
 @testable import TotalityNews
 
 struct NewsTests {
+    @Test func aNewsShareIncludesOnlyTheHeadlineAndPublisherURL() throws {
+        let url = try #require(URL(string: "https://www.nasa.gov/mission/artemis-ii/"))
+        let article = NewsArticle(title: "NASA’s Artemis II mission", summary: "Four astronauts will fly around the Moon.", source: "NASA", url: url, date: nil)
+        let request = try #require(article.messageShare)
+        #expect(request.messageText == "NASA’s Artemis II mission\n\(url.absoluteString)")
+    }
     @Test func readsRSSAndAtom() throws {
         let source = NewsSource.defaults[0]
         let rss = #"<rss version="2.0"><channel><item><title>NASA’s Artemis II mission</title><description><![CDATA[<p>Four astronauts will fly around the Moon.</p>]]></description><link>https://www.nasa.gov/mission/artemis-ii/</link><pubDate>Fri, 27 Nov 2026 12:00:00 +0000</pubDate></item></channel></rss>"#

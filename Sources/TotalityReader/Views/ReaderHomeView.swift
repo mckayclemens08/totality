@@ -119,6 +119,11 @@ public struct ReaderHomeView: View {
             guard let id = path.last?.opens else { return }
             Task { await model.markOpened(id) }
         }
+        .task(id: model.shared?.requestedLinkedRoom) {
+            guard let room = model.shared?.requestedLinkedRoom else { return }
+            model.shared?.requestedLinkedRoom = nil
+            path = [.sharedDoc(room)]
+        }
         .task(id: model.requestedItem) {
             guard let id = model.requestedItem else { return }
             defer {

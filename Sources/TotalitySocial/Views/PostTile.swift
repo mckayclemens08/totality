@@ -184,6 +184,7 @@ struct TileMedia: View {
     let post: SocialPost
     /// How far above the bottom the page dots sit, clear of the footer.
     var dotsInset: CGFloat = Space.s8 + Space.s5
+    var allowsPhotoActions = false
     @State private var page: Int? = 0
 
     var body: some View {
@@ -203,13 +204,13 @@ struct TileMedia: View {
                     .accessibilityHidden(true)
             }
         } else if post.photos.count == 1, let photo = post.photos.first {
-            PostPhoto(model: model, item: photo, side: 1200)
+            postPhoto(photo)
                 .accessibilityLabel("Photo")
         } else {
             ScrollView(.horizontal) {
                 LazyHStack(spacing: 0) {
                     ForEach(Array(post.photos.enumerated()), id: \.offset) { index, item in
-                        PostPhoto(model: model, item: item, side: 1200)
+                        postPhoto(item)
                             .containerRelativeFrame([.horizontal, .vertical])
                             .id(index)
                             .accessibilityLabel("Photo \(index + 1) of \(post.photos.count)")
@@ -233,6 +234,11 @@ struct TileMedia: View {
                 .accessibilityLabel("Photo \((page ?? 0) + 1) of \(post.photos.count)")
             }
         }
+    }
+
+    @ViewBuilder private func postPhoto(_ item: PostMedia) -> some View {
+        if allowsPhotoActions { ViewablePostPhoto(model: model, post: post, item: item, likesOnDoubleTap: true) }
+        else { PostPhoto(model: model, item: item) }
     }
 }
 

@@ -252,8 +252,7 @@ struct NoteEditor<ReaderActions: View>: View {
             ExportSheet(
                 item: item, model: model,
                 read: { text in
-                    guard let reply = await editor.call("exportDoc", text) else { return nil }
-                    return ExportDocument(page: reply, title: title)
+                    await editor.exportDocument(text, title: title)
                 },
                 currentText: {
                     await editor.flush()

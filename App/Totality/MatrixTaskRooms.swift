@@ -241,18 +241,23 @@ final class MatrixTaskRooms: SharedRooms {
     }
 
     private func history(of id: String, requireFresh: Bool) async throws -> SharedRoomHistory {
-        let room = try await room(id)
+        let matrixService = try await service()
+        let isSocial = marker.messageType == SharedRoomMarker.social.messageType
+        if requireFresh, !isSocial { try await requireCurrentMembership(in: id, service: matrixService) }
+        guard let room = try matrixService.client.getRoom(roomId: id) else {
+            throw SharedRoomError.failed("That shared item isn’t on this device yet. Try again.")
+        }
         guard room.membership() == .joined else { throw SharedRoomError.notAllowed }
         guard await room.isEncrypted() else { throw SharedRoomError.notEncrypted }
         do {
-            let matrixService = try await service()
             await matrixService.client.encryption().waitForE2eeInitializationTasks()
             let info = try await room.roomInfo()
+            if requireFresh, !marker.matches(name: info.rawName, topic: info.topic) { throw SharedRoomError.notAllowed }
             let (members, unlimited) = try await Self.members(of: room)
             let listed = (info.creators ?? []).compactMap { Self.handle($0) }
             let creators = listed.isEmpty ? unlimited : listed
 
-            if marker.messageType == SharedRoomMarker.social.messageType {
+            if isSocial {
                 do {
                     let (events, reachedStart) = try await socialHistory(of: room, service: matrixService)
                     guard room.membership() == .joined else { throw SharedRoomError.notAllowed }
@@ -307,6 +312,10 @@ final class MatrixTaskRooms: SharedRooms {
             }
             // The creators are added to every set of roles, and the oldest part, if it didn't load, counts
             // under today's roles rather than being dropped.
+            if requireFresh {
+                guard room.membership() == .joined else { throw SharedRoomError.notAllowed }
+                try await requireCurrentMembership(in: id, service: matrixService)
+            }
             return SharedRoomHistory.reading(timeline: events, creators: creators, members: members, reachedStart: reachedStart)
         } catch let error as SharedRoomError {
             throw error
@@ -340,28 +349,10 @@ final class MatrixTaskRooms: SharedRooms {
         }
     }
 
-    private struct JoinedRooms: Decodable {
-        var joined_rooms: [String]
-    }
-
     private func requireCurrentMembership(in room: String, service: MatrixMessagesService) async throws {
-        guard let url = URL(string: MatrixMessagesService.homeserver + "/_matrix/client/v3/joined_rooms") else {
-            throw SharedRoomError.failed("Friends posts couldn’t be loaded.")
-        }
-        let (data, response) = try await URLSession.shared.data(for: socialRead(url, service: service))
-        guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
-        if http.statusCode == 401 || http.statusCode == 403 { throw SharedRoomError.notAllowed }
-        guard http.statusCode == 200 else { throw SharedRoomError.failed("Friends posts couldn’t be loaded.") }
-        guard try JSONDecoder().decode(JoinedRooms.self, from: data).joined_rooms.contains(room) else {
+        guard try await MatrixMessagesService.isJoined(room, client: service.client) else {
             throw SharedRoomError.notAllowed
         }
-    }
-
-    private func socialRead(_ url: URL, service: MatrixMessagesService) throws -> URLRequest {
-        let session = try service.client.session()
-        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
-        request.setValue("Bearer \(session.accessToken)", forHTTPHeaderField: "Authorization")
-        return request
     }
 
     /// The live timeline can omit encrypted Social events that are already in room history.
@@ -385,7 +376,7 @@ final class MatrixTaskRooms: SharedRooms {
             if let cursor { query.append(URLQueryItem(name: "from", value: cursor)) }
             url?.queryItems = query
             guard let pageURL = url?.url else { throw SharedRoomError.failed("Friends posts couldn't load. Try again.") }
-            let (data, response) = try await URLSession.shared.data(for: socialRead(pageURL, service: service))
+            let (data, response) = try await URLSession.shared.data(for: MatrixMessagesService.freshRead(pageURL, client: service.client))
             guard let response = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
             if [401, 403, 404].contains(response.statusCode) { throw SharedRoomError.notAllowed }
             guard response.statusCode == 200 else { throw SharedRoomError.failed("Friends posts couldn't load. Try again.") }

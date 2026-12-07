@@ -22,7 +22,7 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
     private var roomListResult: RoomListEntriesWithDynamicAdaptersResult?
     private var rooms: [Room] = []
     private var summaryRound = 0
-    private var joinedSocialRooms: Set<String> = []
+    private var joinedSharedRooms: Set<String> = []
     private var sharedRoomMembershipChanged: (@Sendable () -> Void)?
     private var pusherRegistration: (key: String, at: Date)?
     private var registeringPusher = false
@@ -195,25 +195,62 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
         }
         let me = userID
         Task {
+            // Clear a card for a departed room before awaiting room info or chat summaries.
+            let joined = client.rooms().filter { $0.membership() == .joined }
+            let joinedIDs = Set(joined.map { $0.id() })
+            let left = lock.withLock { () -> (@Sendable () -> Void)? in
+                guard round == summaryRound, !joinedSharedRooms.isSubset(of: joinedIDs) else { return nil }
+                joinedSharedRooms.formIntersection(joinedIDs)
+                return sharedRoomMembershipChanged
+            }
+            left?()
+
+            // Membership protects live cards even when their rooms aren't on this page of chat summaries.
+            var sharedRooms: Set<String> = []
+            for room in joined {
+                guard let info = try? await room.roomInfo(),
+                      info.membership == .joined,
+                      SharedRoomMarker.isSharedRoom(name: info.rawName, topic: info.topic) else { continue }
+                sharedRooms.insert(info.id)
+            }
+            let membershipChanged = lock.withLock { () -> (@Sendable () -> Void)? in
+                guard round == summaryRound, joinedSharedRooms != sharedRooms else { return nil }
+                joinedSharedRooms = sharedRooms
+                return sharedRoomMembershipChanged
+            }
+            membershipChanged?()
+
             var summaries: [ChatSummary] = []
-            var socialRooms: Set<String> = []
             for room in snapshot {
                 guard let info = try? await room.roomInfo(), !info.isSpace else { continue }
-                if info.membership == .joined, SharedRoomMarker.social.matches(name: info.rawName, topic: info.topic) {
-                    socialRooms.insert(info.id)
-                }
                 if let summary = await Self.summary(of: room, info: info, ownUserID: me) { summaries.append(summary) }
             }
             // Only the newest round is shown, so a slow older one can't put back a stale list.
-            let (current, membershipChanged) = lock.withLock { () -> (Bool, (@Sendable () -> Void)?) in
-                guard round == summaryRound else { return (false, nil) }
-                guard joinedSocialRooms != socialRooms else { return (true, nil) }
-                joinedSocialRooms = socialRooms
-                return (true, sharedRoomMembershipChanged)
-            }
-            membershipChanged?()
-            if current { onChange(summaries) }
+            if lock.withLock({ round == summaryRound }) { onChange(summaries) }
         }
+    }
+
+    static func clientURL(path: String) -> URL? {
+        var components = URLComponents(string: homeserver)
+        components?.path = "/_matrix/client/v3" + path
+        return components?.url
+    }
+
+    static func freshRead(_ url: URL, client: Client) throws -> URLRequest {
+        let session = try client.session()
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
+        request.setValue("Bearer \(session.accessToken)", forHTTPHeaderField: "Authorization")
+        return request
+    }
+
+    static func isJoined(_ room: String, client: Client) async throws -> Bool {
+        struct JoinedRooms: Decodable { var joined_rooms: [String] }
+        guard let url = clientURL(path: "/joined_rooms") else { throw URLError(.badURL) }
+        let (data, response) = try await URLSession.shared.data(for: freshRead(url, client: client))
+        guard let status = (response as? HTTPURLResponse)?.statusCode else { throw URLError(.badServerResponse) }
+        if [401, 403].contains(status) { return false }
+        guard status == 200 else { throw URLError(.badServerResponse) }
+        return try JSONDecoder().decode(JoinedRooms.self, from: data).joined_rooms.contains(room)
     }
 
     private static func summary(of room: Room, info: RoomInfo, ownUserID: String) async -> ChatSummary? {
@@ -648,6 +685,8 @@ final class MatrixChat: ChatChannel, @unchecked Sendable {
     /// What each shown message is to the SDK, so actions on it reach the right event.
     private var sendIDs: [String: EventOrTransactionId] = [:]
     private var photoSources: [String: (full: MediaSource, thumbnail: MediaSource?)] = [:]
+    private var copyablePhotoEvents: [String: String] = [:]
+    private var redacting: Set<String> = []
     private var videoSources: [String: MediaSource] = [:]
     private var handles: [TaskHandle] = []
     let isGroup: Bool
@@ -842,6 +881,7 @@ final class MatrixChat: ChatChannel, @unchecked Sendable {
             }
 
             var result: [ChatMessage] = []
+            copyablePhotoEvents.removeAll(keepingCapacity: true)
             var readUpTo: Int?
             for item in items {
                 guard let event = item.asEvent() else { continue }
@@ -871,6 +911,10 @@ final class MatrixChat: ChatChannel, @unchecked Sendable {
                     onceRemovedFromChat: onceRemovedFromChat
                 ) else { continue }
                 result.append(message)
+                if message.sentWithoutPhotoRestriction && !message.viewOnce && !message.onceGone
+                    && !message.onceRemovedFromChat && message.savedBy == nil {
+                    copyablePhotoEvents[message.id] = serverEventID
+                }
                 sendIDs[message.id] = event.eventOrTransactionId
                 if !message.isOnceNotice, event.readReceipts.keys.contains(where: { $0 != ownUserID }) {
                     readUpTo = result.count - 1
@@ -894,6 +938,7 @@ final class MatrixChat: ChatChannel, @unchecked Sendable {
         var decrypted = true
         var kind = ChatMessage.Kind.text
         var viewOnce = false
+        var sentWithoutPhotoRestriction = false
         var onceGone = false
         var onceSeconds = ViewOnce.defaultDurationSeconds
         var caption: String? = nil
@@ -924,6 +969,7 @@ final class MatrixChat: ChatChannel, @unchecked Sendable {
                     caption = image.caption
                     photoSources[id] = (image.source, nil)
                 } else {
+                    sentWithoutPhotoRestriction = image.filename == OutgoingPhoto.copyableFilename
                     photoSources[id] = (image.source, image.info?.thumbnailSource)
                 }
             } else if case .video(let video) = content.msgType {
@@ -985,7 +1031,12 @@ final class MatrixChat: ChatChannel, @unchecked Sendable {
             viewOnce: viewOnce, opened: opened,
             onceSeconds: onceSeconds, caption: caption,
             openedBy: openedBy, replayedBy: replayedEvents, savedBy: savedBy,
-            onceGone: onceGone, onceRemovedFromChat: onceRemovedFromChat, matrixEventID: matrixEventID
+            onceGone: onceGone, onceRemovedFromChat: onceRemovedFromChat, matrixEventID: matrixEventID,
+            eventID: {
+                if case .eventId(let eventID) = event.eventOrTransactionId { return eventID }
+                return nil
+            }(),
+            sentWithoutPhotoRestriction: sentWithoutPhotoRestriction
         )
     }
 
@@ -1086,7 +1137,17 @@ final class MatrixChat: ChatChannel, @unchecked Sendable {
                 ),
                 thumbnailSource: nil, blurhash: nil, isAnimated: false
             )
-            let filename = photo.viewOnce ? ViewOnce.filename(for: .photo, seconds: photo.onceSeconds) : "photo.jpg"
+            let filename: String
+            if photo.viewOnce {
+                filename = ViewOnce.filename(for: .photo, seconds: photo.onceSeconds)
+            } else {
+                let retention = try? await room.stateEvents(eventType: .roomRetention)
+                let off = retention.map { events in
+                    events.first(where: { $0.stateKey.isEmpty }).map { Disappearing(stateJSON: $0.contentJson) == .off } ?? true
+                } == true
+                filename = !photo.disappearingAtSend && off
+                    ? OutgoingPhoto.copyableFilename : OutgoingPhoto.restrictedFilename
+            }
             let params = UploadParameters(
                 source: .data(bytes: photo.data, filename: filename),
                 caption: photo.caption, formattedCaption: nil,
@@ -1168,9 +1229,14 @@ final class MatrixChat: ChatChannel, @unchecked Sendable {
     }
 
     func delete(_ message: String) async throws {
+        lock.withLock {
+            if copyablePhotoEvents[message] != nil { redacting.insert(message) }
+        }
         do {
             try await timeline.redactEvent(eventOrTransactionId: try itemID(message), reason: nil)
+            _ = lock.withLock { copyablePhotoEvents.removeValue(forKey: message) }
         } catch {
+            _ = lock.withLock { redacting.remove(message) }
             throw MatrixMessagesService.translate(error)
         }
     }
@@ -1184,6 +1250,45 @@ final class MatrixChat: ChatChannel, @unchecked Sendable {
         } catch {
             throw MatrixMessagesService.translate(error)
         }
+    }
+
+    func photoForLibraryCopy(_ message: String) async throws -> Data {
+        guard let event = eventID(message), photoCopyIsCurrent(message, event: event),
+              await room.isEncrypted() else { throw PhotoCopyError.unavailable }
+        let data = try await photo(message, thumbnail: false)
+        guard photoCopyIsCurrent(message, event: event) else { throw PhotoCopyError.unavailable }
+        return data
+    }
+
+    func photoCopyIsCurrent(_ message: String, event: String) -> Bool {
+        room.membership() == .joined && lock.withLock {
+            copyablePhotoEvents[message] == event && !redacting.contains(message)
+        }
+    }
+
+    func validatePhotoCopy(_ message: String, event: String) async throws {
+        guard photoCopyIsCurrent(message, event: event),
+              try await MatrixMessagesService.isJoined(id, client: client),
+              let url = MatrixMessagesService.clientURL(path: "/rooms/\(id)/event/\(event)") else {
+            throw PhotoCopyError.unavailable
+        }
+        let (data, response) = try await URLSession.shared.data(for: MatrixMessagesService.freshRead(url, client: client))
+        guard (response as? HTTPURLResponse)?.statusCode == 200,
+              let original = try? JSONDecoder().decode(CopyEvent.self, from: data),
+              original.type == "m.room.encrypted", original.unsigned?.redacted_because == nil,
+              original.content.ciphertext?.isEmpty == false,
+              photoCopyIsCurrent(message, event: event) else { throw PhotoCopyError.unavailable }
+    }
+
+    private struct CopyEvent: Decodable {
+        struct Unsigned: Decodable {
+            struct Redaction: Decodable {}
+            var redacted_because: Redaction?
+        }
+        struct Content: Decodable { var ciphertext: String? }
+        var type: String
+        var unsigned: Unsigned?
+        var content: Content
     }
 
     func retry(_ message: String) async throws {

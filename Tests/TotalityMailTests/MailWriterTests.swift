@@ -74,6 +74,22 @@ import Testing
         #expect(bytes == draft.attachments.map(\.data))
     }
 
+    @Test func readerAttachmentBudgetMatchesActualMIMEBytes() {
+        let existing = MailDraftAttachment(name: "Øvre mapa.txt", mimeType: "text/plain", data: Data(repeating: 32, count: 61))
+        let draft = MailDraft(to: [dana], bcc: [priya], subject: "Permit", body: String(repeating: "Cañón → ", count: 60), attachments: [existing])
+        let name = "Park permit 2027.pdf"
+        let limit = 4_096
+        let budget = MailWriter.attachmentBudget(in: draft, fromAddress: "mckay@usetotality.com", name: name, mimeType: "application/pdf", limit: limit)
+        func size(with bytes: Int) -> Int {
+            var whole = draft
+            whole.attachments.append(.init(name: name, mimeType: "application/pdf", data: Data(repeating: 32, count: bytes)))
+            return MailWriter.write(whole, from: "mckay", message: message, date: date, keepingBcc: true).count
+        }
+        #expect(budget > 0)
+        #expect(size(with: max(0, budget)) <= limit)
+        #expect(size(with: max(0, budget + 1)) > limit)
+    }
+
     @Test func aReplyNamesWhatItAnswersAndJoinsItsThread() throws {
         let original = parsed(Data("""
         From: Dana Whitfield <dana@usetotality.com>\r

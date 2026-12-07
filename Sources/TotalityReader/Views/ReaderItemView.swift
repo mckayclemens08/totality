@@ -34,6 +34,9 @@ struct ReaderItemView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var showingTypography = false
     @State private var readingSection: String?
+    @State private var chatShare: ShareRequest?
+    @State private var preparingShare = false
+    @Environment(\.chatSharePresenter) private var chatSharePresenter
 
     private var isBook: Bool { item.kind == .file && BookPage.opens(item.mime) }
 
@@ -65,6 +68,18 @@ struct ReaderItemView: View {
             await model.startListening(to: item.id)
         }
         .sheet(isPresented: $showingTypography) { ReadingTypographySheet() }
+        .chatShareSheet(item: $chatShare)
+        .task(id: preparingShare) {
+            guard preparingShare else { return }
+            do {
+                let request = try await model.vault.messageShare(of: item.id)
+                guard !Task.isCancelled else { return }
+                chatShare = request
+            } catch {
+                if !Task.isCancelled { model.notice = "This item couldn’t be read for sharing. Try again." }
+            }
+            if !Task.isCancelled { preparingShare = false }
+        }
         .addToTasksSheet(Bindable(model).taskDraft, maker: model.taskMaker) { made in model.notice = made.line }
         .onPreferenceChange(ReaderSectionTitle.self) { readingSection = $0 }
         .toolbar {
@@ -115,6 +130,13 @@ struct ReaderItemView: View {
         }
         Button("Listen", systemImage: "headphones") {
             Task { await model.startListening(to: item.id) }
+        }
+        if chatSharePresenter != nil, item.journal == nil, item.kind == .note || item.kind == .file,
+           model.items.contains(where: { $0.id == item.id }) {
+            Button(preparingShare ? "Preparing preview…" : "Share to Messages…", systemImage: "bubble.left") {
+                preparingShare = true
+            }
+            .disabled(preparingShare)
         }
         if let askTotality {
             Button("Ask Totality", systemImage: "sparkles") {

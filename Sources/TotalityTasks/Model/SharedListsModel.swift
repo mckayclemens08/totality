@@ -20,6 +20,7 @@ public final class SharedListsModel {
     /// Names and photos of people in your lists, from their public profiles.
     public private(set) var profiles: [String: PublicProfile] = [:]
     public var notice: String?
+    public var requestedLinkedRoom: String?
 
     @ObservationIgnored private let rooms: (any SharedRooms)?
     @ObservationIgnored public var directory: (any ProfileDirectory)?
@@ -63,6 +64,22 @@ public final class SharedListsModel {
     }
 
     // MARK: Loading
+
+    public func linkedCard(_ link: SharedRoomLink, opening: Bool = false) async throws -> SharedRoomCard {
+        guard link.kind == .list, let rooms else { throw SharedRoomError.notAllowed }
+        let (history, member) = try await rooms.historyForLinkedItem(in: link.room)
+        let state = SharedListState.build(room: link.room, history: history)
+        guard !state.isClosed, state.list == nil || state.list?.id == link.item else { throw SharedRoomError.notAllowed }
+        guard state.list != nil else { throw SharedRoomError.failed("The shared list hasn’t arrived yet.") }
+        if opening {
+            own = member.username
+            if let index = lists.firstIndex(where: { $0.room == link.room }) { lists[index] = state }
+            else { lists.append(state) }
+        }
+        let live = state.liveTasks
+        let done = live.filter(\.task.isCompleted).count
+        return SharedRoomCard(title: state.displayName, status: "\(done) of \(live.count) items done")
+    }
 
     /// Reads invites and every shared list's room again.
     public func refresh() async {

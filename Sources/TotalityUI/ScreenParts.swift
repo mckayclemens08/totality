@@ -99,14 +99,14 @@ public struct HeaderPill: View {
             .padding(.horizontal, Space.s4)
             .frame(maxWidth: expands ? .infinity : nil, minHeight: Metric.headerButton)
             .background {
-                if expands {
+                if expands && isEnabled {
                     Capsule().fill(prominent ? theme.accent.color : theme.surface.color)
                         .shadow(color: ProfileBackgroundStyle.glass.color, radius: Space.s2, y: Space.s1)
-                } else if isProminent {
-                    Capsule().fill(prominent ? theme.accent.color : theme.surfaceSunken.color)
+                } else if prominent {
+                    Capsule().fill(theme.accent.color)
                 }
             }
-            .modifier(RaisedUnless(isFlat: isProminent || expands, shape: Capsule()))
+            .modifier(RaisedUnless(isFlat: isEnabled && (isProminent || expands), shape: Capsule()))
             .contentShape(Capsule())
         }
         .buttonStyle(SoftPress())

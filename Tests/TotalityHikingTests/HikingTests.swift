@@ -171,6 +171,16 @@ let overpassAnswer = """
 }
 
 @Suite struct SourceTests {
+    @Test func aTrailShareUsesOnlyTheVettedOSMPageOrTheTrailName() throws {
+        var trail = Trail(id: "relation/1084152", name: "Timpanogos via Aspen Grove", lines: [
+            [GeoPoint(latitude: 40.24486, longitude: -111.63704)],
+        ])
+        #expect(trail.messageShare.messageText == "Timpanogos via Aspen Grove\nhttps://www.openstreetmap.org/relation/1084152")
+        trail.id = "gpx/permit-route"
+        #expect(trail.messageShare.messageText == trail.name && trail.messageShare.link == nil)
+        trail.id = "relation/1084152?track=private"
+        #expect(trail.messageShare.link == nil)
+    }
     @Test("Overpass is asked with a rough location, a named User-Agent and nothing else")
     func overpassRequest() async throws {
         let http = FakeHTTP()

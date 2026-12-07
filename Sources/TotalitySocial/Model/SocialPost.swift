@@ -196,6 +196,8 @@ public struct SocialProfile: Hashable, Sendable {
     /// You asked to follow their private account and they haven't answered.
     public var requested = false
     public var privateAccount = false
+    /// The account visibility is unknown until the server includes it in a profile response.
+    var confirmedPublicAccount: Bool?
     public var muted = false
     /// Whether their settings let you comment on their posts, or message them.
     public var canComment = true

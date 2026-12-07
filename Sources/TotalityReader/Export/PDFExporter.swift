@@ -14,25 +14,48 @@ import AppKit
 enum PDFExporter {
     static func pdf(
         _ document: ExportDocument, template: ExportTemplate, paper: PaperSize,
-        images: [String: ExportImage] = [:], serif: Bool = false
+        images: [String: ExportImage] = [:], serif: Bool = false, palette: Theme = .current,
+        maxBytes: Int? = nil
     ) -> Data? {
-        let output = NSMutableData()
+        let output = Output(limit: maxBytes ?? .max)
         var box = CGRect(x: 0, y: 0, width: paper.size.width, height: paper.size.height)
         let info: [CFString: Any] = [
             kCGPDFContextTitle: document.meta.title,
             kCGPDFContextAuthor: document.meta.author,
             kCGPDFContextCreator: "Totality",
         ]
-        guard let consumer = CGDataConsumer(data: output as CFMutableData),
+        var callbacks = CGDataConsumerCallbacks(putBytes: { info, bytes, count in
+            guard let info else { return 0 }
+            return Unmanaged<Output>.fromOpaque(info).takeUnretainedValue().append(bytes, count: count)
+        }, releaseConsumer: nil)
+        guard let consumer = CGDataConsumer(info: Unmanaged.passUnretained(output).toOpaque(), cbks: &callbacks),
               let context = CGContext(consumer: consumer, mediaBox: &box, info as CFDictionary)
         else { return nil }
         var layout = PDFLayout(
-            context: context, page: box, template: template, style: PDFStyle(template: template, serif: serif),
-            meta: document.meta, images: images
+            context: context, page: box, template: template, style: PDFStyle(template: template, serif: serif, palette: palette),
+            meta: document.meta, images: images, canRender: { !output.exceedsLimit && !Task.isCancelled }
         )
         layout.render(document)
         context.closePDF()
-        return output as Data
+        return output.exceedsLimit || Task.isCancelled ? nil : output.data
+    }
+
+    /// Core Graphics writes directly to this consumer as it closes pages and the document.
+    private final class Output {
+        let limit: Int
+        var data = Data()
+        var exceedsLimit = false
+
+        init(limit: Int) { self.limit = limit }
+
+        func append(_ bytes: UnsafeRawPointer, count: Int) -> Int {
+            guard !exceedsLimit, count <= limit - data.count else {
+                exceedsLimit = true
+                return 0
+            }
+            data.append(bytes.assumingMemoryBound(to: UInt8.self), count: count)
+            return count
+        }
     }
 }
 
@@ -46,7 +69,7 @@ struct PDFStyle {
     let secondary: CGColor
     let accent: CGColor
 
-    init(template: ExportTemplate, serif: Bool) {
+    init(template: ExportTemplate, serif: Bool, palette: Theme = .current) {
         self.template = template
         if template == .doc {
             size = WritingType.printSize
@@ -57,10 +80,9 @@ struct PDFStyle {
             lineHeight = template.lineSpacing
             regular = CTFontCreateWithName("TimesNewRomanPSMT" as CFString, template.fontSize, nil)
         }
-        let theme = Theme.current
-        text = Self.color(theme.textPrimary.hex)
-        secondary = Self.color(theme.textSecondary.hex)
-        accent = Self.color(theme.accent.hex)
+        text = Self.color(palette.textPrimary.hex)
+        secondary = Self.color(palette.textSecondary.hex)
+        accent = Self.color(palette.accent.hex)
     }
 
     /// The face the writing page shows: the system's, or its serif when the person chose serif.
@@ -123,6 +145,7 @@ private struct PDFLayout {
     let style: PDFStyle
     let meta: ExportDocument.Meta
     let images: [String: ExportImage]
+    let canRender: () -> Bool
 
     /// Where text goes on every page, in PDF space (origin at the bottom left).
     private let content: CGRect
@@ -132,13 +155,17 @@ private struct PDFLayout {
     private var used: CGFloat = 0
     private var isFirstBlock = true
 
-    init(context: CGContext, page: CGRect, template: ExportTemplate, style: PDFStyle, meta: ExportDocument.Meta, images: [String: ExportImage]) {
+    init(
+        context: CGContext, page: CGRect, template: ExportTemplate, style: PDFStyle,
+        meta: ExportDocument.Meta, images: [String: ExportImage], canRender: @escaping () -> Bool
+    ) {
         self.context = context
         self.page = page
         self.template = template
         self.style = style
         self.meta = meta
         self.images = images
+        self.canRender = canRender
         let margins = template.margins
         content = CGRect(
             x: margins.left, y: margins.bottom,
@@ -197,13 +224,19 @@ private struct PDFLayout {
     // MARK: The whole doc
 
     mutating func render(_ document: ExportDocument) {
+        guard canRender() else { return }
         newPage()
+        defer { endPage() }
         opening()
-        for block in document.blocks { place(block, indent: 0) }
+        for block in document.blocks {
+            guard canRender() else { return }
+            place(block, indent: 0)
+        }
         if !document.notes.isEmpty {
             heading("Notes", level: 1, breakBefore: template != .doc)
             // Notes come at the end as endnotes: CoreText has no footnote area to flow them into.
             for note in document.notes {
+                guard canRender() else { return }
                 let runs = note.blocks.flatMap { block -> [ExportDocument.Run] in
                     if case .paragraph(let runs) = block { return runs }
                     return []
@@ -216,10 +249,10 @@ private struct PDFLayout {
             let title = document.bibliographyHeading.isEmpty ? "References" : document.bibliographyHeading
             heading(title, level: 1, breakBefore: template != .doc, centred: template != .doc)
             for entry in document.bibliography {
+                guard canRender() else { return }
                 text([ExportDocument.Run(entry)], paragraph: Paragraph(first: 0, head: 36, spacing: style.lineHeight, gap: style.paragraphGap))
             }
         }
-        endPage()
     }
 
     /// The title, and the lines a template puts with it.
@@ -261,6 +294,7 @@ private struct PDFLayout {
     // MARK: Blocks
 
     private mutating func place(_ block: ExportDocument.Block, indent: CGFloat) {
+        guard canRender() else { return }
         defer { isFirstBlock = false }
         let body = Paragraph(
             first: template.indentsParagraphs ? 36 : 0, head: indent, spacing: style.lineHeight, gap: style.paragraphGap
@@ -342,7 +376,7 @@ private struct PDFLayout {
     }
 
     private mutating func text(_ runs: [ExportDocument.Run], paragraph: Paragraph, size: CGFloat? = nil) {
-        guard !runs.isEmpty else { return }
+        guard canRender(), !runs.isEmpty else { return }
         flow(attributed(runs, paragraph: paragraph, size: size), gap: paragraph.gap)
     }
 
@@ -350,7 +384,7 @@ private struct PDFLayout {
     private mutating func flow(_ string: NSAttributedString, gap: CGFloat) {
         let setter = CTFramesetterCreateWithAttributedString(string)
         var start = 0
-        while start < string.length {
+        while start < string.length, canRender() {
             if !isPageOpen { newPage() }
             let rect = CGRect(x: content.minX, y: content.minY, width: content.width, height: max(0, remaining))
             let frame = CTFramesetterCreateFrame(setter, CFRange(location: start, length: 0), CGPath(rect: rect, transform: nil), nil)
@@ -445,6 +479,7 @@ private struct PDFLayout {
         let all = [header.map { $0.map { run -> ExportDocument.Run in var bold = run; bold.bold = true; return bold } }] + rows
         used += Space.s2
         for row in all {
+            guard canRender() else { return }
             let cells = (0..<columns).map { index in attributed(index < row.count ? row[index] : [], paragraph: cellStyle, size: size) }
             let heights = cells.map { cell -> CGFloat in
                 let setter = CTFramesetterCreateWithAttributedString(cell)

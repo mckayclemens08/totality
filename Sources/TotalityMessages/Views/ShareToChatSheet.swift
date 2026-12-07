@@ -1,9 +1,6 @@
 import SwiftUI
 import TotalityCore
 import TotalityUI
-#if canImport(UIKit)
-import UIKit
-#endif
 
 /// Send something from another module to chats, as on the approved share-to-chat canvas (2026-11-26): people, groups
 /// and channels you can post to in one grid, pick up to ten, add a note, send. It goes as an end-to-end encrypted
@@ -14,6 +11,7 @@ public struct ShareToChatSheet: View {
     let request: ShareRequest
     let canDeliver: @MainActor () -> Bool
     let onDone: () -> Void
+    let onDraft: (@MainActor (String) -> Void)?
     @State private var query = ""
     @State private var selected: [String] = []
     @State private var note = ""
@@ -26,11 +24,12 @@ public struct ShareToChatSheet: View {
     @State private var blockedRetries: Set<String> = []
 
     public init(model: MessagesModel, request: ShareRequest, owner: String, canDeliver: @escaping @MainActor () -> Bool,
-                onDone: @escaping () -> Void) {
+                onDraft: (@MainActor (String) -> Void)? = nil, onDone: @escaping () -> Void) {
         self.model = model
         self.request = request
         self.canDeliver = canDeliver
         self.onDone = onDone
+        self.onDraft = onDraft
         _delivery = State(initialValue: ShareDelivery(request: request, owner: owner))
     }
 
@@ -43,7 +42,7 @@ public struct ShareToChatSheet: View {
         return ScrollView {
             VStack(alignment: .leading, spacing: Space.s3) {
                 HStack {
-                    Text("Send to").font(Typeface.title).foregroundStyle(theme.textPrimary.color)
+                    Text(onDraft == nil ? "Send to" : "Choose a chat").font(Typeface.title).foregroundStyle(theme.textPrimary.color)
                     Spacer()
                     Text(selected.isEmpty ? "" : "\(selected.count) selected")
                         .font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
@@ -58,12 +57,18 @@ public struct ShareToChatSheet: View {
                         ForEach(targets) { chat in cell(chat) }
                     }
                 }
-                preview
-                TextField("Add a note (optional)", text: $note, axis: .vertical)
-                    .lineLimit(1...3)
-                    .raisedField()
-                    .disabled(sending)
-                if selected.count >= ShareLimits.maxTargets {
+                if let disclosure = request.disclosure {
+                    reviewedPreview(disclosure)
+                } else {
+                    preview
+                }
+                if onDraft == nil {
+                    TextField("Add a note (optional)", text: $note, axis: .vertical)
+                        .lineLimit(1...3)
+                        .raisedField()
+                        .disabled(sending)
+                }
+                if onDraft == nil, selected.count >= ShareLimits.maxTargets {
                     Text("You can send to \(ShareLimits.maxTargets) chats at a time.")
                         .font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
                 }
@@ -73,7 +78,7 @@ public struct ShareToChatSheet: View {
                 }
                 Button(action: send) {
                     HStack(spacing: Space.s2) {
-                        if sending { ProgressView() } else { Image(systemName: "paperplane") }
+                        if sending { ProgressView() } else { Image(systemName: onDraft == nil ? "paperplane" : "square.and.pencil") }
                         Text(sendLabel)
                     }
                     .font(Typeface.headline)
@@ -84,16 +89,57 @@ public struct ShareToChatSheet: View {
                 }
                 .buttonStyle(SoftPress())
                 .disabled(!canSend)
-                links
+                if onDraft == nil { links }
             }
             .padding(Space.s4)
         }
         .background(Backdrop().ignoresSafeArea())
-        .task { postable = await model.postableChannels() }
+        .task {
+            guard canDeliver() else { return }
+            await model.connect()
+            guard !Task.isCancelled, canDeliver() else { return }
+            postable = await model.postableChannels()
+        }
         .onDisappear { sendTask?.cancel() }
     }
 
     // MARK: Parts
+
+    private func reviewedPreview(_ disclosure: String) -> some View {
+        let theme = Theme.current
+        let label = if onDraft != nil { "Draft" }
+            else if let id = selected.first, selected.count == 1 { "What \(name(of: id)) receives" }
+            else { "What recipients receive" }
+        let sentNote = ShareRequest.sentNote(note)
+        let title = request.ref.preview.title
+        let remainder = request.text.flatMap { text -> String? in
+            if text == title { return nil }
+            return !title.isEmpty && text.hasPrefix(title + "\n") ? String(text.dropFirst(title.count + 1)) : text
+        }
+        return VStack(alignment: .leading, spacing: Space.s1) {
+            Text(label).font(Typeface.tileLabel).tracking(Typeface.tileLabelTracking).textCase(.uppercase)
+                .foregroundStyle(theme.textSecondary.color)
+            if !title.isEmpty {
+                Text(title).font(Typeface.headline)
+                    .foregroundStyle(theme.textPrimary.color)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let remainder {
+                Text(remainder).font(Typeface.caption)
+                    .foregroundStyle(theme.textPrimary.color)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if !sentNote.isEmpty {
+                Text("Note included: “\(sentNote)”")
+                    .font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Text(disclosure).font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
+        }
+        .padding(Space.s3)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.card))
+    }
 
     private var preview: some View {
         let theme = Theme.current
@@ -126,7 +172,7 @@ public struct ShareToChatSheet: View {
                 .disabled(request.link == nil)
                 if let link = request.link {
                     ShareLink(item: link) {
-                        Label("More...", systemImage: "square.and.arrow.up")
+                        Label("More…", systemImage: "square.and.arrow.up")
                             .font(Typeface.callout)
                             .foregroundStyle(theme.textPrimary.color)
                             .frame(maxWidth: .infinity, minHeight: Space.s7)
@@ -203,15 +249,20 @@ public struct ShareToChatSheet: View {
         model.shareTargets.first { $0.id == id }.map(name(of:)) ?? "A chat"
     }
 
-    private var canSend: Bool { ShareLimits.canSend(selected: selected.count) && !sending }
+    private var canSend: Bool {
+        !sending && ShareLimits.canSend(selected: selected.count)
+    }
 
     private var sendLabel: String {
-        selected.isEmpty ? "Choose who to send to" : failures.isEmpty ? "Send to \(selected.count)" : "Try again"
+        if onDraft != nil { return "Open draft" }
+        return selected.isEmpty ? "Choose who to send to" : failures.isEmpty ? "Send to \(selected.count)" : "Try again"
     }
 
     private func toggle(_ id: String) {
         if let index = selected.firstIndex(of: id) {
             selected.remove(at: index)
+        } else if onDraft != nil {
+            selected = [id]
         } else if selected.count < ShareLimits.maxTargets {
             selected.append(id)
         }
@@ -220,6 +271,10 @@ public struct ShareToChatSheet: View {
 
     private func send() {
         guard canSend, canDeliver() else { return }
+        if let onDraft, let chat = selected.first {
+            onDraft(chat)
+            return
+        }
         sending = true
         let chats = selected
         let note = note
@@ -242,9 +297,7 @@ public struct ShareToChatSheet: View {
 
     private func copyLink() {
         guard let link = request.link else { return }
-        #if canImport(UIKit)
-        UIPasteboard.general.string = link.absoluteString
-        #endif
+        Pasteboard.copy(link.absoluteString)
         copied = true
     }
 }

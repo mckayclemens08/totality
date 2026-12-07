@@ -71,8 +71,24 @@ extension MessagesModel {
             for chat in targets { result.failed[chat] = MessagesError.notSignedIn.message }
             return result
         }
+        guard canDeliver(), !Task.isCancelled else { return result }
+        let blocked: Set<String>
+        do {
+            let ignored = if delivery.request.disclosure != nil { try await service.blocked() } else { [String]() }
+            blocked = Set(ignored.map { $0.lowercased() })
+        } catch {
+            for chat in targets { result.failed[chat] = Self.describe(error) }
+            return result
+        }
+        if let link = delivery.request.roomLink, targets.contains(where: { delivery.progress[$0, default: .item] == .item }) {
+            let state = await sharedContent?.resolveRoom(link)
+            guard case .live? = state else {
+                for chat in targets { result.failed[chat] = "The shared \(link.kind.noun) couldn’t be opened." }
+                return result
+            }
+        }
 
-        let note = note.trimmingCharacters(in: .whitespacesAndNewlines)
+        let note = ShareRequest.sentNote(note)
         for chat in targets {
             var part = delivery.progress[chat, default: .item]
             switch part {
@@ -91,6 +107,9 @@ extension MessagesModel {
                 }
                 let channel = try await service.openChat(chat)
                 defer { channel.close() }
+                if let other = channel.otherPerson, blocked.contains(other.lowercased()) {
+                    throw MessagesError.failed("This chat is blocked.")
+                }
                 if let access = channel.channelAccess, !access.canPost { throw MessagesError.failed(ChannelLabels.followerNote) }
                 if part == .item {
                     guard canShare(using: service, owner: await currentAccountForShare(), canDeliver: canDeliver) else {

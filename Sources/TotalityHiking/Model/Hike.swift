@@ -41,6 +41,14 @@ public struct Hike: Codable, Hashable, Sendable, Identifiable {
     public func postBody(units: HikeUnits) -> String {
         "\(units.distance(metres)) · \(units.climb(climb)) · \(HikeUnits.shortDuration(seconds)). #hiking"
     }
+
+    func messageShare(units: HikeUnits) -> ShareRequest {
+        let summary = "\(units.distance(metres)) · \(units.climb(climb)) climb · \(HikeUnits.shortDuration(seconds)) moving"
+        return ShareRequest(
+            module: .hiking, kind: .hike, title: title, summary: summary,
+            disclosure: "Hike summary only. Your GPS track and saved hikes stay private."
+        )
+    }
 }
 
 /// Builds a hike from the iPhone's location fixes while recording. Fixes vaguer than 30 m are dropped, and a

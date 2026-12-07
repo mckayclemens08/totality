@@ -259,3 +259,24 @@ public struct ContactCard: Codable, Identifiable, Hashable, Sendable {
         return KnownPerson(id: id, name: name, nickname: nick.isEmpty ? nil : nick, emails: addresses, username: username, photo: photo)
     }
 }
+
+struct ContactIdentity: Hashable, Sendable {
+    let emails: Set<String>
+    let username: String?
+
+    init(_ card: ContactCard) {
+        emails = Set(card.known.emails)
+        username = card.username.flatMap(ContactCard.normalizedHandle)
+    }
+
+    func matches(_ card: ContactCard) -> Bool {
+        guard !card.isDeleted else { return false }
+        let other = ContactIdentity(card)
+        return (username != nil && username == other.username) || !emails.isDisjoint(with: other.emails)
+    }
+
+    func matchingDetail(_ other: Self) -> String? {
+        if let username, username == other.username { return "@\(username)" }
+        return emails.intersection(other.emails).sorted().first
+    }
+}

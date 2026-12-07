@@ -140,8 +140,7 @@ struct JournalView: View {
                 ExportSheet(
                     item: today, model: model,
                     read: { text in
-                        guard let reply = await editor.call("exportDoc", text) else { return nil }
-                        return ExportDocument(page: reply, title: "Journal")
+                        await editor.exportDocument(text, title: "Journal")
                     },
                     currentText: {
                         await editor.flush()

@@ -18,6 +18,8 @@ struct EventDetailView: View {
     @State private var taskDraft: TaskDraft?
     @State private var connectionNotice: String?
     @Environment(\.calendarHandoffs) private var calendarHandoffs
+    @State private var chatShare: ShareRequest?
+    @Environment(\.chatSharePresenter) private var chatSharePresenter
     @Environment(\.dismiss) private var dismiss
     @Environment(\.askTotality) private var askTotality
     @Environment(\.webAuthenticationSession) private var webAuthenticationSession
@@ -127,6 +129,11 @@ struct EventDetailView: View {
                         }
                     }
                     actions
+                    if chatSharePresenter != nil, calendarName != nil {
+                        HeaderPill("Share to Messages…", systemImage: "bubble.left", expands: true) {
+                            chatShare = entry.messageShare(date: dateLine, time: timeLine, zone: model.display.timeZone)
+                        }
+                    }
                 }
                 .font(Typeface.tileRow)
                 .foregroundStyle(Theme.current.textPrimary.color)
@@ -147,6 +154,7 @@ struct EventDetailView: View {
             Text(connectionNotice ?? "")
         }
         .setAlarmSheet($alarmDraft, maker: model.alarmMaker) { made in alarmSet = made.line }
+        .chatShareSheet(item: $chatShare)
         .sheet(isPresented: $editingGoogle) {
             if let google {
                 NavigationStack {
