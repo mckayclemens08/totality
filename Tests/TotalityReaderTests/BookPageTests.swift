@@ -173,6 +173,17 @@ enum SavedArticle {
         #expect(other.chapters.allSatisfy { $0.listen == nil })
     }
 
+    @Test func bookWebLinksRequireATapAndSystemLinksKeepTheirHandler() throws {
+        let web = try #require(URL(string: "http://www.gutenberg.org/ebooks/1342"))
+        let maps = try #require(URL(string: "maps:?q=Bath"))
+        let forged = URL(string: "https://person@www.gutenberg.org/ebooks/1342")
+        #expect(ContentLink.destination(for: web) == .web)
+        #expect(BookPage.decide(url: web, isMainFrame: true, isLinkTap: false) == .cancel)
+        #expect(ContentLink.destination(for: maps) == .system)
+        #expect(BookPage.decide(url: maps, isMainFrame: true, isLinkTap: true) == .open(maps))
+        #expect(BookPage.decide(url: forged, isMainFrame: true, isLinkTap: true) == .cancel)
+    }
+
     @Test("Only the book's own parts are served, and nothing outside it")
     func parts() throws {
         let source = try #require(BookSource(data: GutenbergBook.epub(), mime: ReadableText.epubMime, text: nil))

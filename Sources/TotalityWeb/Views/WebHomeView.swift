@@ -213,22 +213,12 @@ public struct WebHomeView: View {
     }
 
     private var currentAskContext: AIAskContext {
-        if let page, let url = page.url {
-            return pageAskContext(page, url: url)
-        }
-        return AIAskContext(id: "web.home", module: .web, title: "Web")
+        if let page { return pageAskContext(page) }
+        return AIAskContext(module: .web)
     }
 
-    private func pageAskContext(_ page: WebPage, url: URL) -> AIAskContext {
-        let cleaned = page.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        let title = cleaned.isEmpty ? (url.host() ?? url.absoluteString) : cleaned
-        return AIAskContext(
-            id: url.absoluteString,
-            module: .web,
-            title: title,
-            detail: url.absoluteString,
-            metadata: ["url": url.absoluteString]
-        )
+    private func pageAskContext(_ page: WebPage) -> AIAskContext {
+        AIAskContext(id: page.askID.uuidString, module: .web, isEphemeral: tab.isPrivate)
     }
 
     private static let prompt = "Search or enter a URL"
@@ -416,13 +406,19 @@ public struct WebHomeView: View {
                 Task { await model.addBookmark(title: page.title, url: url) }
             }
         }
-        AskTotalityMenuButton(context: pageAskContext(page, url: url))
+        AskTotalityMenuButton(context: pageAskContext(page))
         if model.taskMaker != nil, !model.current.isPrivate {
             Button("Add to Tasks", systemImage: "checkmark.circle") {
                 Task { await model.addPageToTasks(title: page.title, url: url) }
             }
         }
-        Button("Save to Reader", systemImage: "text.book.closed") { Task { await model.saveToReader() } }
+        if model.canSaveToReader {
+            let tabID = tab.id
+            let document = page.askID
+            Button("Save to Reader", systemImage: "text.book.closed") {
+                Task { await model.saveToReader(in: tabID, document: document) }
+            }
+        }
         Button("Find on Page", systemImage: "magnifyingglass") { startFinding() }
         Menu("Text Size", systemImage: "textformat.size") {
             Button("Larger", systemImage: "plus") { page.zoom(in: true) }

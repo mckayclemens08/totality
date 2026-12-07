@@ -260,7 +260,7 @@ public struct TasksHomeView: View {
             ModuleHeader("Tasks", onBack: onClose) {
                 if ready, !selection.isOn {
                     HeaderMenu("More", systemImage: "ellipsis") {
-                        AskTotalityMenuButton(context: AIAskContext(id: "tasks.home", module: .tasks, title: bucket.name))
+                        AskTotalityMenuButton(context: AIAskContext(module: .tasks))
                         if bucket == .today, !showsLists {
                             Toggle("Split into morning, afternoon and evening", isOn: $splitToday)
                         }

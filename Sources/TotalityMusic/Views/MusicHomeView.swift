@@ -214,7 +214,7 @@ public struct MusicHomeView: View {
 
     private var header: some View {
         ModuleHeader("Music", onBack: onClose) {
-            AskTotalityButton(context: AIAskContext(id: "music.home", module: .player, title: "Music"))
+            AskTotalityButton(context: AIAskContext(module: .player))
             HeaderButton("Add audio files", systemImage: "plus") {
                 showingImporter = true
             }
@@ -493,10 +493,7 @@ public struct MusicHomeView: View {
 
             Menu {
                 AskTotalityMenuButton(context: AIAskContext(
-                    id: track.id.uuidString,
-                    module: .player,
-                    title: track.title,
-                    detail: track.subtitle
+                    id: track.id.uuidString, module: .player
                 ))
                 Button("Play Next", systemImage: "text.insert") { model.playNext(track) }
                 Button("Add to Queue", systemImage: "text.append") { model.enqueue(track) }

@@ -10,6 +10,7 @@ struct PostDetailView: View {
     var loadedOnly = false
     var shared: SharedContentLink.Shared? = nil
     var sharedRevision: @MainActor () -> [UUID]? = { [] }
+    var publicLinkOnly = false
     @Environment(\.scenePhase) private var scenePhase
     @State private var loadedShared: SharedLoad?
     @State private var sharedLoadFailed = false
@@ -104,11 +105,15 @@ struct PostDetailView: View {
             var failed = false
             let staged = model.stagedSharedPost
             model.stagedSharedPost = nil
-            if let staged, staged.post.id == shared.ref.id, staged.revision == load.revision {
+            if !publicLinkOnly, let staged, staged.post.id == shared.ref.id, staged.revision == load.revision {
                 found = staged.post
             } else {
                 do {
-                    found = try await model.resolveSharedPost(shared.ref, author: shared.author)
+                    if publicLinkOnly {
+                        found = try await model.resolvePublicPostLink(id)
+                    } else {
+                        found = try await model.resolveSharedPost(shared.ref, author: shared.author)
+                    }
                 } catch SocialError.signedOut {
                     found = nil
                 } catch {
@@ -231,11 +236,7 @@ struct PostDetailView: View {
     @ViewBuilder
     private func postControls(_ post: SocialPost) -> some View {
         AskTotalityButton(context: AIAskContext(
-            id: post.id.uuidString, module: .social,
-            title: String(post.headline.prefix(120)),
-            detail: post.displayName,
-            body: String(post.body.prefix(1_400)),
-            date: post.date
+            id: post.id.uuidString, module: .social
         ))
         PostTopIcons(model: model, post: post) { dismiss() }
     }

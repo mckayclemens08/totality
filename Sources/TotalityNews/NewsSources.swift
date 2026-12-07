@@ -32,13 +32,13 @@ struct NewsSource: Codable, Hashable, Identifiable, Sendable {
     ]
 }
 
-struct NewsArticle: Codable, Hashable, Identifiable, Sendable {
-    let title: String
-    let summary: String
-    let source: String
-    let url: URL
-    let date: Date?
-    var id: URL { url }
+public struct NewsArticle: Codable, Hashable, Identifiable, Sendable {
+    public let title: String
+    public let summary: String
+    public let source: String
+    public let url: URL
+    public let date: Date?
+    public var id: URL { url }
     var feedURL: URL? = nil
     var throughGDELT: Bool? = nil
     var imageURL: URL? = nil

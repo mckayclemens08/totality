@@ -36,12 +36,15 @@ import WebKit
         #expect(!MailHTML.hasRemoteImages(#"<img src="data:image/png;base64,AAAA">"#))
     }
 
-    @Test func onlyTheFirstLoadAndWebLinkTapsGoAnywhere() {
+    @Test func onlyTheFirstLoadAndSupportedLinkTapsGoAnywhere() {
         let web = URL(string: "https://a.example/page")!
         #expect(MailHTML.navigation(to: URL(string: "about:blank"), isLinkTap: false) == .stay)
         #expect(MailHTML.navigation(to: web, isLinkTap: true) == .open(web))
         #expect(MailHTML.navigation(to: web, isLinkTap: false) == .refuse)
-        #expect(MailHTML.navigation(to: URL(string: "mailto:a@b.example"), isLinkTap: true) == .refuse)
+        let mail = URL(string: "mailto:a@b.example")!
+        #expect(MailHTML.navigation(to: mail, isLinkTap: true) == .open(mail))
+        #expect(MailHTML.navigation(to: mail, isLinkTap: false) == .refuse)
+        #expect(MailHTML.navigation(to: URL(string: "https://name@a.example"), isLinkTap: true) == .refuse)
         #expect(MailHTML.navigation(to: URL(string: "javascript:alert(1)"), isLinkTap: true) == .refuse)
         #expect(MailHTML.navigation(to: URL(string: "file:///etc/passwd"), isLinkTap: true) == .refuse)
         #expect(MailHTML.navigation(to: nil, isLinkTap: true) == .refuse)

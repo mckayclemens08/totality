@@ -99,6 +99,24 @@ private final class NewsTestClock: @unchecked Sendable {
 
 extension NewsTests {
     @MainActor
+    @Test func askLooksUpTheExactCachedHeadlineAndDropsItOnClose() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let model = NewsModel(library: NewsLibrary(store: try FileBlobStore(directory: directory), rootKey: try .generate()),
+                              network: TestNewsNetwork())
+        #expect(model.headlinesForAsk(limit: 1).isEmpty)
+        await model.refreshHomeTopStories()
+        let articles = model.headlinesForAsk(limit: 1)
+        let article = try #require(articles.first)
+        let id = model.reference(article).id
+        #expect(articles.count == 1)
+        #expect(model.articleForAsk(id) == article)
+        #expect(model.articleForAsk(UUID()) == nil)
+        await model.close()
+        #expect(model.articleForAsk(id) == nil)
+    }
+
+    @MainActor
     @Test func homeLeadHasItsOwnCadenceAndSurvivesDiscoveryFailure() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }

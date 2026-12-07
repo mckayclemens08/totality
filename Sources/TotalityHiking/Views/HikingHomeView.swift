@@ -177,7 +177,7 @@ public struct HikingHomeView: View {
 
     private var header: some View {
         ModuleHeader("Hiking", onBack: onClose) {
-            AskTotalityButton(context: AIAskContext(id: "hiking.home", module: .hiking, title: "Hiking"))
+            AskTotalityButton(context: AIAskContext(module: .hiking))
             if model.phase == .ready {
                 HeaderButton("Statistics", systemImage: "chart.bar.fill") { showsStatistics = true }
             }

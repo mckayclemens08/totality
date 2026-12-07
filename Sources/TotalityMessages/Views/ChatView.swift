@@ -425,16 +425,11 @@ struct ChatView: View {
             },
             onDelete: { deleting = message },
             onAddToTasks: messages.taskMaker == nil || message.kind == .deleted || message.isOnceNotice ? nil : { taskDraft = draft(for: message) },
-            onAskTotality: askTotality == nil || message.kind == .deleted || message.isOnceNotice ? nil : {
-                let who = message.isOwn ? "You" : people.name(ofMatrixID: message.sender)
-                let when = message.time.formatted(date: .abbreviated, time: .shortened)
+            onAskTotality: askTotality == nil || message.kind == .deleted || message.isOnceNotice
+                || message.viewOnce || message.onceGone ? nil : {
                 guard messages.selectForAsk(in: model) else { return }
                 askTotality?(AIAskContext(
-                    id: model.askID(for: message),
-                    module: .messages,
-                    title: model.title,
-                    detail: "\(who) · \(when)",
-                    date: message.time
+                    id: model.askID(for: message), module: .messages
                 ))
             },
             keys: messages.keys,
@@ -986,7 +981,8 @@ struct Bubble: View {
             }
         case .text:
             let isAccent = message.isOwn && message.decrypted
-            let text = Text(message.decrypted ? message.body : LockedMessage.placeholder(isOwn: message.isOwn))
+            let text = Text(message.decrypted ? MessageLinks.linked(message.body) : AttributedString(LockedMessage.placeholder(isOwn: message.isOwn)))
+                .tint(isAccent ? theme.accentOn.color : theme.textPrimary.color)
                 .font(message.decrypted ? Typeface.tileRow : Typeface.caption)
                 .italic(!message.decrypted)
                 .foregroundStyle(isAccent ? theme.accentOn.color : message.decrypted ? theme.textPrimary.color : theme.textSecondary.color)
@@ -1223,5 +1219,19 @@ struct PersonSheet: View {
         .background(Backdrop())
         .presentationDetents([.medium, .large])
         .task { await people.want(matrixIDs: [matrixID]) }
+    }
+}
+
+/// Adds tap targets to plain message text without interpreting it as Markdown.
+enum MessageLinks {
+    static func linked(_ body: String) -> AttributedString {
+        var text = AttributedString(body)
+        guard let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) else { return text }
+        for match in detector.matches(in: body, range: NSRange(body.startIndex..., in: body)) {
+            guard let url = match.url, ContentLink.destination(for: url) != nil,
+                  let range = Range(match.range, in: body), let attributedRange = Range(range, in: text) else { continue }
+            text[attributedRange].link = url
+        }
+        return text
     }
 }

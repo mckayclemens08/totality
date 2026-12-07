@@ -180,17 +180,18 @@ public struct LocalOpenModelEngine: AIInferenceEngine {
         now: Date
     ) async throws -> AIEngineReply {
         let lower = question.lowercased()
-        let focusedItem = about.flatMap { $0.id.hasSuffix(".home") ? nil : $0 }
+        if let about, !grantedRead.contains(about.module) {
+            let name = AIAccessGrant.defaultOrder.first { $0.module == about.module }?.name ?? about.module.rawValue
+            return AIEngineReply(answer: "Allow Ask Totality to read \(name) to use its content here.",
+                                 missingPermission: about.module)
+        }
+        let focusedItem = about
         let grantableModules = Set(AIAccessGrant.defaultOrder.map(\.module))
-        let requestedModules = Self.modulesMatching(lower, about: focusedItem == nil ? about : nil)
-            .filter { grantableModules.contains($0) }
+        let requestedModules = focusedItem == nil
+            ? Self.modulesMatching(lower).filter { grantableModules.contains($0) }
+            : []
 
-        // Check if the user asked specifically about a module that isn't granted Read access yet.
-        // An explicitly selected single item (e.g. tapping "Ask Totality" on one email or post)
-        // can be discussed on its own without granting broad module-wide reads, though questions
-        // that reach into other ungranted modules still require permission.
-        if let firstMissing = requestedModules.first(where: { !grantedRead.contains($0) && $0 != focusedItem?.module }),
-           context[firstMissing] == nil {
+        if let firstMissing = requestedModules.first(where: { !grantedRead.contains($0) }) {
             let name = AIAccessGrant.defaultOrder.first { $0.module == firstMissing }?.name ?? firstMissing.rawValue.capitalized
             return AIEngineReply(
                 answer: "To answer that, Ask Totality needs permission to read your \(name.lowercased()). Nothing was read.",
@@ -198,21 +199,19 @@ public struct LocalOpenModelEngine: AIInferenceEngine {
             )
         }
 
-        let candidateOrder: [ModuleID] = requestedModules.isEmpty ? Array(grantedRead) : requestedModules
+        let authorizedContext = focusedItem == nil ? context.filter { grantedRead.contains($0.key) } : [:]
         var usages: [AIToolUsage] = []
         var lines: [String] = []
         var contextBlocks: [String] = []
 
         if let focusedItem {
-            if grantedRead.contains(focusedItem.module) {
-                usages.append(Self.usage(module: focusedItem.module, items: [focusedItem]))
-            }
+            usages.append(Self.usage(module: focusedItem.module, items: [focusedItem]))
             lines.append(Self.summarizeFocusedItem(focusedItem))
             contextBlocks.append(Self.formatContextBlock(title: "Focused item (\(focusedItem.module.rawValue))", items: [focusedItem], maxItems: 1, maxBodyChars: 1400))
         }
 
-        for module in AIAccessGrant.defaultOrder.map(\.module) where grantedRead.contains(module) && (requestedModules.isEmpty || candidateOrder.contains(module)) {
-            let items = context[module] ?? []
+        for module in AIAccessGrant.defaultOrder.map(\.module) where requestedModules.isEmpty || requestedModules.contains(module) {
+            let items = authorizedContext[module] ?? []
             if !items.isEmpty {
                 let usage = Self.usage(module: module, items: items)
                 usages.append(usage)
@@ -238,16 +237,17 @@ public struct LocalOpenModelEngine: AIInferenceEngine {
         let proposal = Self.buildProposal(
             question: question,
             lower: lower,
-            about: about,
-            grantedPropose: grantedPropose,
-            context: context,
+            about: focusedItem,
+            grantedPropose: grantedPropose.intersection(grantedRead),
+            context: authorizedContext,
             llmAnswer: llmAnswer,
             now: now
         )
+        let draftLine = proposal.map { $0.isValid(body: $0.body) } == true
+            ? "\n\nHere's what I drafted for your review:" : ""
 
         if let llmAnswer, !llmAnswer.isEmpty {
-            let finalText = proposal != nil ? "\(llmAnswer)\n\nHere's what I drafted for your review:" : llmAnswer
-            return AIEngineReply(answer: finalText, readSummary: usages, proposal: proposal)
+            return AIEngineReply(answer: llmAnswer + draftLine, readSummary: usages, proposal: proposal)
         }
 
         if lines.isEmpty && proposal == nil {
@@ -257,7 +257,7 @@ public struct LocalOpenModelEngine: AIInferenceEngine {
             return AIEngineReply(answer: answer, readSummary: usages)
         }
 
-        let body = lines.joined(separator: "\n\n") + (proposal != nil ? "\n\nHere's what I drafted for your review:" : "")
+        let body = lines.joined(separator: "\n\n") + draftLine
         return AIEngineReply(answer: body.trimmingCharacters(in: .whitespacesAndNewlines), readSummary: usages, proposal: proposal)
     }
 
@@ -303,10 +303,9 @@ public struct LocalOpenModelEngine: AIInferenceEngine {
         return "\(title):\n" + lines.joined(separator: "\n")
     }
 
-    static func modulesMatching(_ lower: String, about: AIContextItem?) -> [ModuleID] {
+    static func modulesMatching(_ lower: String) -> [ModuleID] {
         var result: [ModuleID] = []
         func add(_ m: ModuleID) { if !result.contains(m) { result.append(m) } }
-        if let about { add(about.module) }
         let keywords: [(ModuleID, [String])] = [
             (.calendar, ["calendar", "schedule", "event", "meeting", "free", "dinner", "tomorrow", "today", "saturday", "sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "week", "plan"]),
             (.mail, ["mail", "email", "inbox", "reply", "draft", "newsletter", "sender"]),
@@ -316,6 +315,12 @@ public struct LocalOpenModelEngine: AIInferenceEngine {
             (.messages, ["message", "messages", "chat", "group", "text", "dm", "missed"]),
             (.contacts, ["contact", "contacts", "phone", "address", "number"]),
             (.hiking, ["hike", "hiking", "trail", "trails", "climb", "elevation"]),
+            (.web, ["browser", "bookmark", "web page"]),
+            (.clock, ["clock", "alarm", "timer"]),
+            (.photos, ["photo library", "photos"]),
+            (.calls, ["calls", "call history"]),
+            (.news, ["headlines", "news stories"]),
+            (.social, ["social feed", "social posts"]),
             (.player, ["music", "song", "songs", "playlist", "playlists", "track", "tracks", "album", "spotify", "youtube music", "apple music"]),
         ]
         for (module, words) in keywords where words.contains(where: { lower.contains($0) }) {

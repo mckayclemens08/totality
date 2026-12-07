@@ -88,7 +88,7 @@ public struct NewsHomeView: View {
                 HeaderButton("Saved", systemImage: "bookmark") { section = .saved }
                 HeaderButton("Following", systemImage: "list.bullet") { section = .following }
             }
-            AskTotalityButton(context: AIAskContext(id: "news.home", module: .news, title: "News"))
+            AskTotalityButton(context: AIAskContext(module: .news))
         }
     }
 
@@ -263,12 +263,7 @@ public struct NewsHomeView: View {
         }
         .contextMenu {
             AskTotalityMenuButton(context: AIAskContext(
-                id: "news.\(article.url.absoluteString)",
-                module: .news,
-                title: article.title,
-                detail: article.source,
-                body: article.summary,
-                date: article.date
+                id: model.reference(article).id.uuidString, module: .news
             ))
             if let source = model.source(for: article) {
                 let followed = model.record.sources.contains { $0.url == source.url }

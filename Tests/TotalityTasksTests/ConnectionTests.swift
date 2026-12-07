@@ -51,6 +51,28 @@ private struct FakeMail: ReplyWatcher {
         #expect(await registry.agenda(from: moment(2026, 11, 15, 0), to: moment(2026, 11, 16, 0), except: .tasks).isEmpty)
     }
 
+    @Test func calendarSeesOnlyLiveTasksAndGetsTheCurrentTitle() async throws {
+        let blobs = MemoryBlobs()
+        let (tasks, vault) = module(blobs, key: try .generate())
+        let made = try await tasks.makeTask(waitingDraft())
+        let ref = try #require(try await tasks.attachable().first)
+        #expect(ref.id == made.id && ref.kind == .task && ref.keyRef == .crk(objectID: made.id))
+
+        var renamed = try await vault.task(ref.id)
+        renamed.title = "Review the conference abstract"
+        try await vault.save(renamed)
+        #expect(try await tasks.current(ref)?.preview.title == renamed.title)
+        let wrongKind = ContentRef(module: .tasks, kind: .taskList, id: ref.id, keyRef: ref.keyRef, preview: ref.preview)
+        #expect(try await tasks.current(wrongKind) == nil)
+
+        try blobs.write(Data(), as: ref.id.uuidString.lowercased() + ".deleted")
+        #expect(try await tasks.attachable().isEmpty)
+        #expect(try await tasks.current(ref) == nil)
+        await vault.close()
+        await #expect(throws: TaskVaultError.closed) { try await tasks.current(ref) }
+        #expect(try await vault.task(ref.id) == renamed)
+    }
+
     @Test("A task from another module lands in the Inbox with its link and quote, sealed")
     func makeTask() async throws {
         let blobs = MemoryBlobs()

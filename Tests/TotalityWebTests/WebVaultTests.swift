@@ -21,6 +21,25 @@ import WebKit
         #expect(try await vault.bookmarks().isEmpty)
     }
 
+    @Test func calendarCanAttachSavedBookmarksButNotHistoryOrRemovedBookmarks() async throws {
+        let vault = try vault()
+        let module = WebModule(vault: vault)
+        let saved = WebBookmark(title: "Tram 28", url: site)
+        try await vault.save(saved)
+        try await vault.saveHistory([WebVisit(title: "Alfama", url: site, date: Date())], for: account)
+        try await vault.save(WebBookmark(title: "Unsupported link", url: URL(string: "file:///map.pdf")!))
+        let refs = try await module.attachable()
+        #expect(refs.map(\.id) == [saved.id])
+        let ref = try #require(refs.first)
+        #expect(ref.kind == .bookmark && ref.keyRef == .crk(objectID: saved.id))
+        #expect(try await module.bookmark(for: ref) == saved)
+        try await vault.delete(saved.id)
+        #expect(try await module.current(ref) == nil)
+        #expect(try await module.attachable().isEmpty)
+        await vault.close()
+        await #expect(throws: WebVaultError.closed) { try await module.current(ref) }
+    }
+
     @Test("Addresses and titles never reach storage readable")
     func sealed() async throws {
         let store = MemoryBlobStore()

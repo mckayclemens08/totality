@@ -37,6 +37,19 @@ public struct HikingModule: ContentHandler, ModuleSearcher {
     }
 }
 
+extension HikingModule: ContentProvider {
+    public func attachable() async throws -> [ContentRef] {
+        guard let log else { throw HikingError.closed }
+        let visible = await loadedHikes().map { Set($0.map(\.id)) }
+        return try await log.attachableHikes().filter { visible?.contains($0.id) ?? true }.map(\.ref)
+    }
+
+    public func current(_ ref: ContentRef) async throws -> ContentRef? {
+        guard ref.module == module, ref.kind == .hike, ref.keyRef == .crk(objectID: ref.id) else { return nil }
+        return try await attachable().first { $0.id == ref.id }
+    }
+}
+
 /// Hikes count as workouts in Health (issue 304, answer 10). Health gets times, distance and climb only,
 /// never the route.
 extension HikingModule: ActivityProvider {

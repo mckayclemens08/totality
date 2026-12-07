@@ -342,7 +342,7 @@ struct ReaderFolderView: View {
                     }
                     Button("Quick Switcher", systemImage: "bolt") { switching = true }
                         .disabled(!path.isEmpty)
-                    AskTotalityMenuButton(context: AIAskContext(id: "reader.home", module: .reader, title: "Reader"))
+                    AskTotalityMenuButton(context: AIAskContext(module: .reader))
                     Divider()
                     sortChoices
                 }

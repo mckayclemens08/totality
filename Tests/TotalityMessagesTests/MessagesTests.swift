@@ -1728,3 +1728,12 @@ private func privacyModel(_ privacy: FakePrivacy, chats: [ChatSummary] = []) asy
     let group = ChatSummary(id: "!c:usetotality.com", title: "Test Group", isGroup: true, otherPerson: "@ana_ruiz:usetotality.com")
     #expect(people.title(of: group) == "Test Group")
 }
+
+@Test func chatWebLinksBecomeTapTargetsWithoutInterpretingMarkdown() {
+    let url = URL(string: "https://usetotality.com/post/1a8adcf1-e71e-4846-ae48-38caf0de718f")!
+    let body = "From *Maya*: \(url.absoluteString)"
+    let linked = MessageLinks.linked(body)
+    #expect(String(linked.characters) == body)
+    #expect(linked.runs.compactMap(\.link) == [url])
+    #expect(MessageLinks.linked("javascript:alert(1)").runs.compactMap(\.link).isEmpty)
+}

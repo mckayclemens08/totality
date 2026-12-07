@@ -76,6 +76,24 @@ private actor HikingActivities {
 }
 
 @Suite struct HealthVaultAndMergeTests {
+    @Test func calendarOnlyOffersFinishedOwnedWorkouts() async throws {
+        let vault = HealthVault(store: MemoryBlobStore(), rootKey: try .generate())
+        let finished = Workout(title: "Push day", startedAt: Date(), endedAt: Date())
+        let unfinished = Workout(title: "Training in progress", startedAt: Date())
+        try await vault.save(.workout(finished))
+        try await vault.save(.workout(unfinished))
+        try await vault.save(.routine(Routine(name: "Push routine", exerciseIDs: [])))
+        let health = HealthModule(vault: vault)
+        let refs = try await health.attachable()
+        #expect(refs.map(\.id) == [finished.id])
+        let ref = try #require(refs.first)
+        #expect(ref.kind == .healthItem && ref.keyRef == .crk(objectID: finished.id))
+        try await vault.delete(finished.id)
+        #expect(try await health.current(ref) == nil)
+        await vault.close()
+        await #expect(throws: HealthVaultError.closed) { try await health.attachable() }
+    }
+
     @Test func vaultRoundTripAndDeletion() async throws {
         let store = MemoryBlobStore()
         let key = try ContentRootKey.generate()

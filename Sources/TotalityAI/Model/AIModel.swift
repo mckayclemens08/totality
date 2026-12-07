@@ -16,8 +16,21 @@ public final class AIModel {
     public private(set) var activity: [AIActivityEntry] = []
     public private(set) var messages: [AIMessage] = []
     public private(set) var localModelStatus: LocalModelStatus
-    public private(set) var missingGrant: ModuleID?
     public var notice: String?
+    public var missingGrant: ModuleID? {
+        guard let request = permissionRequest, grants[request.module]?.read == false else { return nil }
+        return request.module
+    }
+    private var permissionRequest: PermissionRequest?
+
+    private struct PermissionRequest {
+        let id = UUID()
+        let module: ModuleID
+        let question: String
+        let about: AIAskContext?
+        let summaryOnly: Bool
+        let conversationID: UUID?
+    }
 
     @ObservationIgnored public var bridge: (any AISourceBridge)?
     @ObservationIgnored private let vault: AIVault
@@ -28,6 +41,8 @@ public final class AIModel {
     @ObservationIgnored private var downloadTask: Task<Void, Never>?
     @ObservationIgnored private var downloadID: UUID?
     @ObservationIgnored private var turnID: UUID?
+    @ObservationIgnored private var activeReadModules: Set<ModuleID> = []
+    @ObservationIgnored private var ephemeralMessageIDs: Set<UUID> = []
     @ObservationIgnored private var approving: Set<UUID> = []
     @ObservationIgnored private var closed = false
 
@@ -60,7 +75,7 @@ public final class AIModel {
     }
 
     public var grantedProposeModules: Set<ModuleID> {
-        Set(grants.values.filter(\.propose).map(\.module))
+        Set(grants.values.filter { $0.read && $0.supportsPropose && $0.propose }.map(\.module))
     }
 
     public var glance: ModuleGlance? {
@@ -81,16 +96,17 @@ public final class AIModel {
         let savedGrants = await vault.grants()
         let savedActivity = await vault.activity()
         let savedMessages = await vault.messages()
-        guard !closed else { return }
+        guard !closed, phase == .loading else { return }
         if let savedGrants {
             var merged = AIAccessGrant.emptyGrants
             for item in savedGrants {
+                guard let supported = merged[item.module] else { continue }
                 merged[item.module] = AIAccessGrant(
                     module: item.module,
-                    name: merged[item.module]?.name ?? item.name,
-                    supportsPropose: merged[item.module]?.supportsPropose ?? item.supportsPropose,
+                    name: supported.name,
+                    supportsPropose: supported.supportsPropose,
                     read: item.read,
-                    propose: item.propose,
+                    propose: item.read && item.propose,
                     lastUsed: item.lastUsed
                 )
             }
@@ -99,7 +115,11 @@ public final class AIModel {
             grants = AIAccessGrant.emptyGrants
         }
         activity = (savedActivity ?? []).sorted { $0.date > $1.date }
-        messages = savedMessages ?? []
+        messages = (savedMessages ?? []).map { saved in
+            var message = saved
+            if let proposal = message.proposal, !proposal.isValid(body: proposal.body) { message.proposal = nil }
+            return message
+        }
         localModelStatus = modelStore.status()
         phase = .ready
         if await modelStore.hasActiveDownload(), !closed { startDownload() }
@@ -108,6 +128,7 @@ public final class AIModel {
     public func close() async {
         closed = true
         stopThinking()
+        discardEphemeralAnswers()
         cancelModelDownload()
         if let localEngine = engine as? LocalOpenModelEngine {
             await localEngine.unload()
@@ -130,7 +151,7 @@ public final class AIModel {
             if enabled { current.read = true }
         }
         grants[module] = current
-        if scope == .read, enabled, missingGrant == module { missingGrant = nil }
+        if scope == .read, !enabled, activeReadModules.contains(module) { stopThinking() }
         let scopeName = scope == .read ? "Read" : "Propose"
         let actionWord = enabled ? "turned on" : "turned off"
         await appendActivity(AIActivityEntry(
@@ -146,6 +167,7 @@ public final class AIModel {
     }
 
     public func turnEverythingOff() async {
+        stopThinking()
         let now = clock()
         for key in grants.keys {
             grants[key]?.read = false
@@ -218,168 +240,198 @@ public final class AIModel {
 
     // MARK: Asking and approving
 
-    public func ask(_ rawQuestion: String, about: AIContextItem? = nil, conversationID: UUID? = nil) async {
-        await ask(rawQuestion, about: about, summaryOnly: false, conversationID: conversationID)
+    public func ask(_ question: String, about: AIAskContext? = nil, conversationID: UUID? = nil) async {
+        await ask(question, about: about, summaryOnly: false, conversationID: conversationID)
     }
 
-    public func summarize(_ item: AIContextItem?, conversationID: UUID? = nil) async {
-        await ask(item == nil ? "Summarize the information I can see." : "Summarize this.",
-                  about: item, summaryOnly: true, conversationID: conversationID)
+    public func summarize(_ about: AIAskContext?, conversationID: UUID? = nil) async {
+        let question = about?.isItem == true ? "Summarize this." : "Summarize the information I can see."
+        await ask(question, about: about, summaryOnly: true, conversationID: conversationID)
     }
 
-    private func ask(_ rawQuestion: String, about: AIContextItem?, summaryOnly: Bool, conversationID: UUID?) async {
+    public func missingGrant(in conversationID: UUID?) -> ModuleID? {
+        guard permissionRequest?.conversationID == conversationID else { return nil }
+        return missingGrant
+    }
+
+    public func canAllowOnce(for module: ModuleID, in conversationID: UUID?) -> Bool {
+        guard missingGrant(in: conversationID) == module, let about = permissionRequest?.about else { return false }
+        return about.module == module && about.isItem && about.allowsOneTimeRead
+    }
+
+    public func retryWithAccess(to module: ModuleID, once: Bool, conversationID: UUID?,
+                                canUse: @MainActor () -> Bool = { true }) async {
+        guard !closed, canUse(), phase == .ready, missingGrant(in: conversationID) == module,
+              let request = permissionRequest else { return }
+        if once {
+            guard canAllowOnce(for: module, in: conversationID) else { return }
+        } else {
+            await setGrant(module, scope: .read, to: true)
+            guard canUse(), permissionRequest?.id == request.id, grants[module]?.read == true else { return }
+        }
+        await ask(request.question, about: request.about, summaryOnly: request.summaryOnly,
+                  conversationID: conversationID, readOnce: once, retrying: true)
+    }
+
+    private func ask(_ rawQuestion: String, about: AIAskContext?, summaryOnly: Bool,
+                     conversationID: UUID?, readOnce: Bool = false, retrying: Bool = false) async {
         let question = rawQuestion.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !closed, !Task.isCancelled, !question.isEmpty else { return }
-        if phase == .idle { await load() }
-        guard !closed, !Task.isCancelled else { return }
+        guard !closed, !Task.isCancelled, !question.isEmpty,
+              about?.isEphemeral != true || conversationID != nil else { return }
+        if phase == .idle || phase == .loading { await load() }
+        guard !closed, !Task.isCancelled, phase == .ready || phase == .thinking else { return }
         stopThinking()
         let id = UUID()
         turnID = id
-        missingGrant = nil
         let now = clock()
-        let aboutLabel = about.map { "\($0.title)\($0.detail.isEmpty ? "" : " · \($0.detail)")" }
-        messages.append(AIMessage(role: .user, text: question, date: now, aboutLabel: aboutLabel, conversationID: conversationID))
+        let selected = about.flatMap { $0.isItem ? $0 : nil }
+        let granted = grantedReadModules
+        let readSet = about.map { granted.intersection([$0.module]) } ?? granted
+        let proposeSet = summaryOnly || selected != nil ? [] : grantedProposeModules
+        activeReadModules = readSet
+        if readOnce, let selected { activeReadModules.insert(selected.module) }
         phase = .thinking
-        try? await vault.saveMessages(messages)
+        if !retrying {
+            await appendMessage(AIMessage(role: .user, text: question, date: now, conversationID: conversationID),
+                                ephemeral: about?.isEphemeral == true)
+        }
         guard turnID == id else { return }
+        guard !Task.isCancelled else { finishThinking(); return }
 
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
-            await self.runTurn(question: question, about: about, summaryOnly: summaryOnly, id: id, conversationID: conversationID)
+            defer { if self.turnID == id { self.finishThinking() } }
+            await self.runTurn(question: question, about: about, selected: selected, summaryOnly: summaryOnly,
+                               readSet: readSet, proposeSet: proposeSet, readOnce: readOnce, id: id,
+                               now: now, conversationID: conversationID)
         }
         currentTask = task
-        await task.value
+        await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            task.cancel()
+        }
     }
 
     public func stopThinking() {
+        finishThinking()
+        permissionRequest = nil
+    }
+
+    private func finishThinking() {
         turnID = nil
+        activeReadModules = []
         currentTask?.cancel()
         currentTask = nil
         if phase == .thinking { phase = .ready }
     }
 
-    private func runTurn(question: String, about: AIContextItem?, summaryOnly: Bool, id: UUID, conversationID: UUID?) async {
-        defer {
-            if turnID == id {
-                turnID = nil
-                currentTask = nil
-                if phase == .thinking { phase = .ready }
-            }
-        }
-        let now = clock()
-        let selectedItem = about.flatMap { $0.id.hasSuffix(".home") ? nil : $0 }
-        let scope = summaryOnly ? about.map { Set([$0.module]) } : nil
-        let granted = grantedReadModules
-        let readSet = scope.map { granted.intersection($0) } ?? granted
-        let proposeSet = summaryOnly ? [] : grantedProposeModules
-        var context: [ModuleID: [AIContextItem]] = [:]
-        let unavailable = "This item is no longer available to Ask Totality."
-        var selectionNotice: String?
-        var resolvedSelection: AIContextItem?
-        if let selectedItem, selectedItem.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-           readSet.contains(selectedItem.module) {
-            do {
-                if let fetched = try await bridge?.fetchItem(for: selectedItem.module, id: selectedItem.id),
-                   fetched.id == selectedItem.id, fetched.module == selectedItem.module {
-                    resolvedSelection = fetched
-                } else {
-                    selectionNotice = unavailable
-                }
-            } catch AISourceBridgeError.notSupported {
-                selectionNotice = AISourceBridgeError.notSupported.errorDescription
-            } catch AISourceBridgeError.unreadable {
-                selectionNotice = AISourceBridgeError.unreadable.errorDescription
-            } catch AISourceBridgeError.unavailable(let message) {
-                selectionNotice = message
-            } catch {
-                selectionNotice = unavailable
-            }
-        }
-        guard !Task.isCancelled, turnID == id else { return }
-
-        var engineReadSet: Set<ModuleID> = selectedItem == nil ? readSet : []
-        if let resolvedSelection {
-            let module = resolvedSelection.module
-            guard grantedReadModules.contains(module) else { return }
-            engineReadSet = [module]
-            await recordRead(for: module, items: [resolvedSelection], at: now)
-        } else if let bridge, selectedItem == nil {
-            for module in AIAccessGrant.defaultOrder.map(\.module) where readSet.contains(module) {
-                guard !Task.isCancelled else { return }
-                if let items = try? await bridge.fetchItems(for: module, limit: 25), !items.isEmpty {
-                    context[module] = items
-                    await recordRead(for: module, items: items, at: now)
-                }
-            }
-        }
-        try? await vault.saveGrants(orderedGrants)
-        guard !Task.isCancelled, turnID == id else { return }
-        if let resolvedSelection, !grantedReadModules.contains(resolvedSelection.module) { return }
-
+    private func runTurn(question: String, about: AIAskContext?, selected: AIAskContext?, summaryOnly: Bool,
+                         readSet: Set<ModuleID>, proposeSet: Set<ModuleID>, readOnce: Bool, id: UUID,
+                         now: Date, conversationID: UUID?) async {
         do {
             let reply: AIEngineReply
-            let focused = resolvedSelection ?? about
-            let selectedTextMissing = selectedItem != nil
-                && (focused?.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
-            let summaryContextMissing = summaryOnly && context.isEmpty && selectedItem == nil
-            if selectedTextMissing || summaryContextMissing,
-               let module = about?.module, let grant = grants[module], !readSet.contains(module) {
-                reply = AIEngineReply(
-                    answer: "Allow Ask Totality to read \(grant.name) to use its content here.",
-                    missingPermission: module
-                )
-            } else if selectedTextMissing {
-                reply = AIEngineReply(answer: selectionNotice ?? "There’s no readable text available for this item.")
-            } else if summaryContextMissing {
-                reply = AIEngineReply(answer: "There’s no readable content available to summarize here.")
+            if let about, let grant = grants[about.module], !readSet.contains(about.module), !readOnce {
+                reply = AIEngineReply(answer: "Allow Ask Totality to read \(grant.name) to use its content here.",
+                                      missingPermission: about.module)
+            } else if let about, grants[about.module] == nil {
+                reply = AIEngineReply(answer: "Ask Totality isn’t available for this module.")
+            } else if let selected {
+                reply = try await answerAboutItem(selected, question: question, readOnce: readOnce, id: id, now: now)
             } else {
-                reply = try await engine.answer(
-                    question: question,
-                    about: focused,
-                    grantedRead: engineReadSet,
-                    grantedPropose: selectedItem == nil ? proposeSet : [],
-                    context: context,
-                    now: now
-                )
+                var context: [ModuleID: [AIContextItem]] = [:]
+                if let bridge {
+                    for (module, _, _) in AIAccessGrant.defaultOrder where readSet.contains(module) {
+                        guard turnID == id, !Task.isCancelled, grants[module]?.read == true else { return }
+                        let items = (try? await bridge.fetchItems(for: module, limit: 25))?.filter { $0.module == module } ?? []
+                        guard turnID == id, !Task.isCancelled, grants[module]?.read == true else { return }
+                        if !items.isEmpty {
+                            context[module] = items
+                            await recordRead(for: module, items: items, at: now)
+                        }
+                    }
+                }
+                if !context.isEmpty { try? await vault.saveGrants(orderedGrants) }
+                guard turnID == id, !Task.isCancelled else { return }
+                if summaryOnly || about != nil, context.isEmpty {
+                    reply = AIEngineReply(answer: "There’s no readable content available to summarize here.")
+                } else {
+                    reply = try await engine.answer(question: question, about: nil, grantedRead: readSet,
+                                                    grantedPropose: proposeSet, context: context, now: now)
+                }
             }
-            guard !Task.isCancelled, turnID == id else { return }
-            if let resolvedSelection, !grantedReadModules.contains(resolvedSelection.module) { return }
-            missingGrant = reply.missingPermission
-            let allowedProposal = reply.proposal.flatMap { proposeSet.contains($0.module) ? $0 : nil }
+            guard turnID == id, !Task.isCancelled else { return }
+            let allowedProposal = reply.proposal.flatMap { proposal in
+                proposal.status == .pending && proposal.isValid(body: proposal.body)
+                    && proposeSet.contains(proposal.kind.module)
+                    && grantedProposeModules.contains(proposal.kind.module) ? proposal : nil
+            }
             if let proposal = allowedProposal {
-                let moduleName = grants[proposal.module]?.name ?? proposal.module.rawValue.capitalized
                 await appendActivity(AIActivityEntry(
-                    id: proposal.id,
-                    date: now,
-                    moduleName: moduleName,
-                    module: proposal.module,
-                    kind: .proposed,
-                    what: "\(proposal.title) \(proposal.body.prefix(80))",
-                    result: "Waiting for you",
-                    outcome: .info
+                    id: proposal.id, date: now, moduleName: grants[proposal.module]?.name ?? proposal.module.rawValue,
+                    module: proposal.module, kind: .proposed, what: "\(proposal.title) \(proposal.body.prefix(80))",
+                    result: "Waiting for you", outcome: .info
                 ))
             }
-            guard turnID == id else { return }
-            messages.append(AIMessage(
-                role: .assistant,
-                text: reply.answer,
-                date: now,
-                conversationID: conversationID,
-                sourcesRead: reply.readSummary,
-                proposal: allowedProposal
-            ))
-            try? await vault.saveMessages(messages)
+            guard turnID == id, !Task.isCancelled else { return }
+            if let missing = reply.missingPermission, grants[missing]?.read == false {
+                permissionRequest = PermissionRequest(module: missing, question: question, about: about,
+                                                      summaryOnly: summaryOnly, conversationID: conversationID)
+            }
+            await appendMessage(AIMessage(
+                role: .assistant, text: reply.answer, date: now, conversationID: conversationID,
+                sourcesRead: reply.readSummary, proposal: allowedProposal
+            ), ephemeral: about?.isEphemeral == true)
         } catch {
-            guard !Task.isCancelled else { return }
+            guard turnID == id, !Task.isCancelled else { return }
             notice = "Ask Totality couldn't finish answering on this iPhone. Nothing was sent or changed."
         }
+    }
+
+    private func answerAboutItem(_ selection: AIAskContext, question: String, readOnce: Bool,
+                                 id: UUID, now: Date) async throws -> AIEngineReply {
+        let module = selection.module
+        guard turnID == id, !Task.isCancelled, readOnce || grants[module]?.read == true else {
+            throw CancellationError()
+        }
+        let unavailable = "This item is no longer available to Ask Totality."
+        let item: AIContextItem
+        do {
+            guard let fetched = try await bridge?.fetchItem(selection),
+                  fetched.id == selection.id, fetched.module == module else {
+                return AIEngineReply(answer: unavailable)
+            }
+            guard !fetched.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw AISourceBridgeError.unreadable
+            }
+            item = fetched
+        } catch let error as AISourceBridgeError {
+            return AIEngineReply(answer: error.localizedDescription)
+        } catch {
+            return AIEngineReply(answer: unavailable)
+        }
+        guard turnID == id, !Task.isCancelled, readOnce || grants[module]?.read == true else {
+            throw CancellationError()
+        }
+        if readOnce {
+            await appendActivity(AIActivityEntry(
+                date: now, moduleName: grants[module]?.name ?? module.rawValue, module: module,
+                kind: .read, what: "Read one item with your approval", outcome: .info
+            ))
+        } else if !selection.isEphemeral {
+            await recordRead(for: module, items: [item], at: now)
+            try? await vault.saveGrants(orderedGrants)
+        }
+        guard turnID == id, !Task.isCancelled else { throw CancellationError() }
+        return try await engine.answer(question: question, about: item, grantedRead: [module],
+                                       grantedPropose: [], context: [:], now: now)
     }
 
     public func approve(messageID: UUID, editedBody: String? = nil) async {
         guard !closed, let index = messages.firstIndex(where: { $0.id == messageID }),
               var proposal = messages[index].proposal,
               proposal.status == .pending, !approving.contains(proposal.id) else { return }
-        guard grantedProposeModules.contains(proposal.module) else {
+        guard grantedProposeModules.contains(proposal.kind.module) else {
             notice = "Allow proposals for this module before approving this action."
             return
         }
@@ -388,6 +440,10 @@ public final class AIModel {
             return
         }
         let body = (editedBody ?? proposal.body).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard proposal.isValid(body: body) else {
+            notice = "This draft is incomplete or has an invalid destination."
+            return
+        }
         proposal.body = body
         approving.insert(proposal.id)
         defer { approving.remove(proposal.id) }
@@ -396,7 +452,7 @@ public final class AIModel {
             proposal.status = .approved
             if let currentIndex = messages.firstIndex(where: { $0.id == messageID }) {
                 messages[currentIndex].proposal = proposal
-                try? await vault.saveMessages(messages)
+                await persistMessages()
             }
             updateActivity(id: proposal.id, result: resultText, outcome: .ok)
             try? await vault.saveActivity(activity)
@@ -411,7 +467,7 @@ public final class AIModel {
               proposal.status == .pending, !approving.contains(proposal.id) else { return }
         proposal.status = .declined
         messages[index].proposal = proposal
-        try? await vault.saveMessages(messages)
+        await persistMessages()
         updateActivity(id: proposal.id, result: "Declined", outcome: .declined)
         try? await vault.saveActivity(activity)
     }
@@ -423,9 +479,25 @@ public final class AIModel {
     }
 
     public func clearConversation() async {
+        stopThinking()
         messages = []
-        missingGrant = nil
-        try? await vault.saveMessages(messages)
+        ephemeralMessageIDs = []
+        await persistMessages()
+    }
+
+    public func discardEphemeralAnswers() {
+        messages.removeAll { ephemeralMessageIDs.contains($0.id) }
+        ephemeralMessageIDs = []
+    }
+
+    private func appendMessage(_ message: AIMessage, ephemeral: Bool) async {
+        if ephemeral { ephemeralMessageIDs.insert(message.id) }
+        messages.append(message)
+        if !ephemeral { await persistMessages() }
+    }
+
+    private func persistMessages() async {
+        try? await vault.saveMessages(messages.filter { !ephemeralMessageIDs.contains($0.id) })
     }
 
     private func recordRead(for module: ModuleID, items: [AIContextItem], at date: Date) async {

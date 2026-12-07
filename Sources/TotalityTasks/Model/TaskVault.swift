@@ -112,6 +112,17 @@ public actor TaskVault {
         return TaskListing(tasks: tasks, lists: lists, unreadable: unreadable)
     }
 
+    func attachableTasks() throws -> [TaskItem] {
+        guard !isClosed else { throw TaskVaultError.closed }
+        return try everything().tasks.filter { try !store.exists(deletionName($0.id)) }
+    }
+
+    func attachedTask(_ id: UUID) throws -> TaskItem? {
+        guard !isClosed else { throw TaskVaultError.closed }
+        guard try !store.exists(deletionName(id)) else { return nil }
+        do { return try task(id) } catch TaskVaultError.notFound { return nil }
+    }
+
     public func delete(_ id: UUID) throws {
         guard !isClosed else { throw TaskVaultError.closed }
         // The record goes first, so a crash can't lose the fact that this was deleted on purpose.

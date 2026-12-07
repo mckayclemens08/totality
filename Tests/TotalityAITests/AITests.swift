@@ -20,6 +20,9 @@ private final class FakeAIBridge: AISourceBridge {
     private(set) var fetchedModules: [ModuleID] = []
     private(set) var listedModules: [ModuleID] = []
     var selectionError: AISourceBridgeError?
+    var beforeSelection: (@MainActor () async -> Void)?
+    var beforeExecution: (@MainActor () async -> Void)?
+    var executionError: AISourceBridgeError?
     private(set) var executedActions: [(AIProposedAction, String?)] = []
 
     func fetchItems(for module: ModuleID, limit: Int) async throws -> [AIContextItem] {
@@ -28,15 +31,37 @@ private final class FakeAIBridge: AISourceBridge {
         return Array((itemsByModule[module] ?? []).prefix(limit))
     }
 
-    func fetchItem(for module: ModuleID, id: String) async throws -> AIContextItem? {
-        fetchedModules.append(module)
+    func fetchItem(_ selection: AIAskContext) async throws -> AIContextItem? {
+        fetchedModules.append(selection.module)
+        await beforeSelection?()
         if let selectionError { throw selectionError }
-        return itemsByModule[module]?.first { $0.id == id }
+        return itemsByModule[selection.module]?.first { $0.id == selection.id }
     }
 
     func execute(_ action: AIProposedAction, editedBody: String?) async throws -> String {
         executedActions.append((action, editedBody))
+        await beforeExecution?()
+        if let executionError { throw executionError }
         return action.kind == .replyEmail ? "Approved · sent" : "Approved · done"
+    }
+}
+
+private actor RecordingAIEngine: AIInferenceEngine {
+    private(set) var answerCount = 0
+    private(set) var selected: [AIContextItem] = []
+    private(set) var broadReads: [ModuleID] = []
+    private(set) var proposalModules: Set<ModuleID> = []
+    private let reply: AIEngineReply
+
+    init(reply: AIEngineReply = AIEngineReply(answer: "Done")) { self.reply = reply }
+
+    func answer(question: String, about: AIContextItem?, grantedRead: Set<ModuleID>, grantedPropose: Set<ModuleID>,
+                context: [ModuleID: [AIContextItem]], now: Date) async throws -> AIEngineReply {
+        answerCount += 1
+        if let about { selected.append(about) }
+        broadReads += context.keys
+        proposalModules = grantedPropose
+        return reply
     }
 }
 
@@ -47,11 +72,12 @@ struct AITests {
         store: AIMemoryStore = AIMemoryStore(),
         key: ContentRootKey? = nil,
         bridge: FakeAIBridge = FakeAIBridge(),
+        engine: (any AIInferenceEngine)? = nil,
         clock: @escaping @Sendable () -> Date = { Date(timeIntervalSince1970: 1_795_000_000) }
     ) throws -> (AIModel, AIMemoryStore, ContentRootKey, FakeAIBridge) {
         let rootKey = try key ?? ContentRootKey.generate()
         let vault = AIVault(store: store, rootKey: rootKey)
-        let model = AIModel(vault: vault, modelStore: LocalOpenModelStore(directory: nil), bridge: bridge, clock: clock)
+        let model = AIModel(vault: vault, engine: engine, modelStore: LocalOpenModelStore(directory: nil), bridge: bridge, clock: clock)
         return (model, store, rootKey, bridge)
     }
 
@@ -146,6 +172,9 @@ struct AITests {
         #expect(model.messages.last?.proposal?.status == .approved)
         #expect(model.activity.contains { $0.id == proposal.id && $0.outcome == .ok })
 
+        await model.approve(messageID: replyMessage.id)
+        #expect(bridge.executedActions.count == 1)
+
         // Declining a second proposal never executes it.
         await model.ask("Draft another reply to Marco")
         let second = try #require(model.messages.last)
@@ -209,9 +238,9 @@ struct AITests {
 
     @Test func summaryCanRetryTheSameItemAfterReadIsGranted() async throws {
         let bridge = FakeAIBridge()
-        let selected = AIContextItem(id: "selected", module: .mail, title: "Timetable", detail: "")
+        let selected = AIAskContext(id: "selected", module: .mail)
         bridge.itemsByModule[.mail] = [
-            AIContextItem(id: selected.id, module: .mail, title: selected.title, detail: "", body: "The train leaves at noon."),
+            AIContextItem(id: selected.id, module: .mail, title: "Timetable", detail: "", body: "The train leaves at noon."),
         ]
         let (model, _, _, _) = try makeModel(bridge: bridge)
         await model.load()
@@ -220,8 +249,8 @@ struct AITests {
         #expect(model.missingGrant == .mail)
         #expect(bridge.fetchedModules.isEmpty)
 
-        await model.setGrant(.mail, scope: .read, to: true)
-        await model.summarize(selected, conversationID: conversationID)
+        await model.retryWithAccess(to: .mail, once: false, conversationID: conversationID)
+        #expect(model.grants[.mail]?.read == true)
         #expect(model.missingGrant == nil)
         #expect(bridge.fetchedModules == [.mail])
         #expect(model.messages.last?.conversationID == conversationID)
@@ -238,7 +267,7 @@ struct AITests {
         await model.load()
         await model.setGrant(.mail, scope: .read, to: true)
         let conversationID = UUID()
-        await model.summarize(AIContextItem(id: "selected", module: .mail, title: "Rail timetable", detail: ""),
+        await model.summarize(AIAskContext(id: "selected", module: .mail),
                               conversationID: conversationID)
 
         #expect(bridge.fetchedModules == [.mail])
@@ -255,7 +284,7 @@ struct AITests {
         await model.load()
         await model.setGrant(.mail, scope: .read, to: true)
         await model.close()
-        await model.summarize(AIContextItem(id: "message:late", module: .mail, title: "Old inbox"))
+        await model.summarize(AIAskContext(id: "message:late", module: .mail))
         #expect(model.messages.isEmpty)
         #expect(bridge.fetchedModules.isEmpty)
     }
@@ -268,7 +297,7 @@ struct AITests {
         let (model, _, _, _) = try makeModel(bridge: bridge)
         await model.load()
         await model.setGrant(.tasks, scope: .read, to: true)
-        await model.summarize(AIContextItem(id: "selected", module: .tasks, title: "Old name"))
+        await model.summarize(AIAskContext(id: "selected", module: .tasks))
 
         #expect(model.messages.last?.text.contains("repaired stove") == true)
         #expect(model.messages.last?.text.contains("poles") == false)
@@ -285,7 +314,7 @@ struct AITests {
         await model.load()
         await model.setGrant(.tasks, scope: .read, to: true)
         await model.setGrant(.mail, scope: .read, to: true)
-        await model.summarize(AIContextItem(id: "selected", module: .tasks, title: "Trail supplies"))
+        await model.summarize(AIAskContext(id: "selected", module: .tasks))
 
         #expect(bridge.fetchedModules == [.tasks])
         #expect(bridge.listedModules.isEmpty)
@@ -308,7 +337,7 @@ struct AITests {
         let (model, _, _, _) = try makeModel(bridge: bridge)
         await model.load()
         await model.setGrant(.mail, scope: .read, to: true)
-        let selected = AIContextItem(id: "message:selected", module: .mail, title: "Train tickets")
+        let selected = AIAskContext(id: "message:selected", module: .mail)
         await model.summarize(selected)
         #expect(model.messages.last?.text.contains("no longer available") == true)
 
@@ -329,7 +358,7 @@ struct AITests {
         let (model, _, _, _) = try makeModel(bridge: bridge)
         await model.load()
         await model.setGrant(.weather, scope: .read, to: true)
-        await model.summarize(AIContextItem(id: "provo", module: .weather, title: "Provo"))
+        await model.summarize(AIAskContext(id: "provo", module: .weather))
 
         #expect(bridge.fetchedModules == [.weather])
         #expect(model.messages.last?.text == message)
@@ -338,51 +367,236 @@ struct AITests {
         #expect(!model.activity.contains { $0.kind == .read })
     }
 
-    @Test func askAboutItemContextFocusesTurnWithoutOpeningUngrantedModules() async throws {
-        let now = Date(timeIntervalSince1970: 1_795_000_000)
+    @Test func itemConsentKeepsContentOutOfInferenceAndTheVaultUntilTheTap() async throws {
         let bridge = FakeAIBridge()
-        bridge.itemsByModule[.tasks] = [
-            AIContextItem(id: "t1", module: .tasks, title: "Unrelated task", detail: "Tomorrow"),
+        let selected = AIContextItem(id: "mail-42", module: .mail, title: "Project launch", detail: "Elena Vance",
+                                     body: "Confirm the rollout window.", metadata: ["filename": "launch-plan.pdf"])
+        bridge.itemsByModule[.mail] = [
+            AIContextItem(id: "other", module: .mail, title: "Other message", body: "Other context"), selected
         ]
-        let askContext = AIAskContext(
-            id: "mail-42",
-            module: .mail,
-            title: "Project Launch Checklist",
-            detail: "Elena Vance",
-            body: "Please confirm the rollout window and sign off on release notes.",
-            date: now,
-            metadata: ["sender": "elena@usetotality.com"]
-        )
-        let aboutItem = AIContextItem(askContext)
-        #expect(aboutItem.id == "mail-42")
-        #expect(aboutItem.module == .mail)
-        #expect(aboutItem.title == "Project Launch Checklist")
-        #expect(aboutItem.detail == "Elena Vance")
-        #expect(aboutItem.metadata["sender"] == "elena@usetotality.com")
+        let engine = RecordingAIEngine()
+        let (model, store, key, _) = try makeModel(bridge: bridge, engine: engine)
+        let vault = AIVault(store: store, rootKey: key)
+        let about = AIAskContext(id: selected.id, module: .mail)
+        let conversationID = UUID()
+        await model.ask("Summarize what she needs", about: about, conversationID: conversationID)
 
-        let (model, _, _, _) = try makeModel(bridge: bridge, clock: { now })
-        await model.load()
-        await model.ask("Summarize what she needs", about: aboutItem)
-
+        #expect(model.missingGrant(in: conversationID) == .mail)
+        #expect(model.canAllowOnce(for: .mail, in: conversationID))
+        #expect(!model.canAllowOnce(for: .mail, in: UUID()))
+        #expect(await engine.answerCount == 0)
         #expect(bridge.fetchedModules.isEmpty)
-        #expect(model.messages.count == 2)
-        #expect(model.messages[0].role == .user)
-        #expect(model.messages[0].aboutLabel == "Project Launch Checklist · Elena Vance")
-        let reply = try #require(model.messages.last)
-        #expect(reply.role == .assistant)
-        #expect(reply.text.contains("Project Launch Checklist"))
-        #expect(reply.text.contains("rollout window"))
+        #expect(model.activity.isEmpty)
+        #expect(await vault.activity() == nil)
+        let saved = try #require(await vault.messages())
+        for message in saved {
+            #expect(message.aboutLabel == nil)
+            #expect(!message.text.contains(selected.title))
+            #expect(!message.text.contains(selected.detail))
+            #expect(!message.text.contains("launch-plan.pdf"))
+        }
 
-        // Questions reaching into another ungranted module still ask for that module's Read permission.
-        await model.ask("Am I free on my calendar?", about: aboutItem)
-        #expect(model.missingGrant == .calendar)
-        #expect(bridge.fetchedModules.isEmpty)
+        await model.retryWithAccess(to: .mail, once: true, conversationID: conversationID)
+        await model.retryWithAccess(to: .mail, once: true, conversationID: conversationID)
+        #expect(bridge.fetchedModules == [.mail])
+        #expect(bridge.listedModules.isEmpty)
+        #expect(await engine.selected == [selected])
+        #expect(await engine.answerCount == 1)
+        #expect(await engine.broadReads.isEmpty)
+        #expect(await engine.proposalModules.isEmpty)
+        #expect(model.grants[.mail] == AIAccessGrant.emptyGrants[.mail])
+        #expect(await vault.grants() == nil)
 
-        // Opening Ask Totality from a module's header button ("mail.home") still requires Inbox Read access.
-        let homeItem = AIContextItem(AIAskContext(id: "mail.home", module: .mail, title: "Inbox"))
-        await model.ask("Summarize what's in there", about: homeItem)
+        await model.ask("What else does she need?", about: about, conversationID: conversationID)
         #expect(model.missingGrant == .mail)
+        #expect(await engine.selected == [selected])
+    }
+
+    @Test func revokingReadWhileTheItemIsLoadingDiscardsTheResult() async throws {
+        let bridge = FakeAIBridge()
+        bridge.itemsByModule[.mail] = [AIContextItem(id: "selected", module: .mail, title: "Timetable", body: "Noon")]
+        let engine = RecordingAIEngine()
+        let (model, _, _, _) = try makeModel(bridge: bridge, engine: engine)
+        await model.load()
+        await model.setGrant(.mail, scope: .read, to: true)
+        bridge.beforeSelection = { await model.setGrant(.mail, scope: .read, to: false) }
+        await model.summarize(AIAskContext(id: "selected", module: .mail))
+        #expect(bridge.fetchedModules == [.mail])
+        #expect(await engine.selected.isEmpty)
+        #expect(model.messages.allSatisfy { $0.role == .user })
+        #expect(!model.activity.contains { $0.kind == .read })
+    }
+
+    @Test func engineRejectsFocusedContentWithoutAuthorization() async throws {
+        let item = AIContextItem(id: "reader-1", module: .reader, title: "Private filename", body: "Private text")
+        let reply = try await LocalOpenModelEngine().answer(
+            question: "Summarize this", about: item, grantedRead: [], grantedPropose: [], context: [:], now: Date()
+        )
+        #expect(reply.missingPermission == .reader)
+        #expect(reply.readSummary.isEmpty)
+        #expect(!reply.answer.contains(item.title))
+        #expect(!reply.answer.contains(item.body))
+    }
+
+    @Test(arguments: [true, false])
+    func focusedEmailOnlyAnnouncesAValidReplyDraft(_ hasSenderAddress: Bool) async throws {
+        let address = "elena@example.com"
+        let metadata = hasSenderAddress ? ["sender": "Elena Vance", "email": address] : [:]
+        let item = AIContextItem(id: "mail-42", module: .mail, title: "Rollout window", detail: "From Elena Vance",
+                                 body: "Can we start the rollout on Thursday?", metadata: metadata)
+        let reply = try await LocalOpenModelEngine().answer(
+            question: "Draft a reply to this email", about: item, grantedRead: [.mail], grantedPropose: [.mail],
+            context: [:], now: Date()
+        )
+
+        #expect(reply.answer.contains("Here's what I drafted for your review:") == hasSenderAddress)
+        if hasSenderAddress {
+            let proposal = try #require(reply.proposal)
+            #expect(proposal.isValid(body: proposal.body))
+            #expect(proposal.recipientEmail == address)
+            #expect(proposal.body.hasPrefix("Hi Elena Vance,"))
+        }
+    }
+
+    @Test func appBridgePassesSenderMetadataForFocusedMessagesAndThreads() throws {
+        // The app bridge lives outside the package test targets.
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let source = try String(contentsOf: root.appendingPathComponent("App/Totality/AppAIToolBridge.swift"), encoding: .utf8)
+        let fetch = try #require(source.components(separatedBy: "func fetchItem(").dropFirst().first)
+        let mail = try #require(fetch.components(separatedBy: "case .mail:").dropFirst().first?.components(separatedBy: "case .tasks:").first)
+        #expect(mail.contains("metadata: [\"sender\": message.from.displayName, \"email\": message.from.address]"))
+        #expect(mail.contains("let latest = thread.latest"))
+        #expect(mail.contains("metadata: [\"sender\": latest.from.displayName, \"email\": latest.from.address]"))
+    }
+
+    @Test(arguments: [ModuleID.web, .clock, .photos, .calls, .news, .social])
+    func newAskSourcesOnlyReadAfterOptInAndExplainEmptySources(_ module: ModuleID) async throws {
+        let bridge = FakeAIBridge()
+        let (model, _, _, _) = try makeModel(bridge: bridge)
+        let header = AIAskContext(module: module)
+        await model.summarize(header)
+        #expect(model.missingGrant == module)
+        #expect(!model.canAllowOnce(for: module, in: nil))
         #expect(bridge.fetchedModules.isEmpty)
+
+        await model.retryWithAccess(to: module, once: false, conversationID: nil)
+        #expect(model.messages.last?.text.contains("no readable content") == true)
+        #expect(bridge.fetchedModules == [module])
+        bridge.itemsByModule[module] = [AIContextItem(id: "local", module: module, title: "Loaded summary", detail: "Available")]
+        await model.summarize(header)
+        #expect(model.grants[module]?.supportsPropose == false)
+        #expect(model.messages.last?.text.contains("Loaded summary") == true)
+        #expect(model.messages.last?.sourcesRead.map(\.module) == [module])
+    }
+
+    @Test func excludedItemsNeedAReadGrantAndCannotBeAllowedOnce() async throws {
+        let (model, _, _, bridge) = try makeModel()
+        for selection in [AIAskContext(id: "private", module: .web, allowsOneTimeRead: false),
+                          AIAskContext(id: "journal", module: .reader, allowsOneTimeRead: false),
+                          AIAskContext(id: "call", module: .calls)] {
+            await model.summarize(selection)
+            await model.retryWithAccess(to: selection.module, once: true, conversationID: nil)
+            #expect(!model.canAllowOnce(for: selection.module, in: nil))
+            #expect(bridge.fetchedModules.isEmpty)
+        }
+    }
+
+    @Test func privatePageRequiresPersistentReadAndLeavesNoHistoryOrActivityContent() async throws {
+        let bridge = FakeAIBridge()
+        bridge.itemsByModule[.web] = [AIContextItem(id: "private", module: .web, title: "Private page", body: "Page words")]
+        let (model, store, key, _) = try makeModel(bridge: bridge)
+        let selection = AIAskContext(id: "private", module: .web, isEphemeral: true)
+        let conversationID = UUID()
+        await model.summarize(selection, conversationID: conversationID)
+        #expect(!model.canAllowOnce(for: .web, in: conversationID))
+        #expect(bridge.fetchedModules.isEmpty)
+        await model.retryWithAccess(to: .web, once: false, conversationID: conversationID)
+        #expect(model.messages.last?.text.contains("Page words") == true)
+        #expect(bridge.fetchedModules == [.web])
+        #expect(model.activity.allSatisfy { $0.kind == .grant })
+
+        let vault = AIVault(store: store, rootKey: key)
+        #expect(await vault.messages() == nil)
+        model.discardEphemeralAnswers()
+        #expect(model.messages.isEmpty)
+    }
+
+    @Test func wrongReceiverAndMalformedDraftsNeverReachTheProposalCard() async throws {
+        let bad = [
+            AIProposedAction(kind: .replyEmail, module: .tasks, title: "Send?", recipientOrTarget: "elena@example.com", body: "Yes"),
+            AIProposedAction(kind: .replyEmail, module: .mail, title: "Send?", recipientOrTarget: "elena@example.com",
+                             body: "Yes", metadata: ["to": "other@example.com"]),
+            AIProposedAction(kind: .createCalendarEvent, module: .calendar, title: "Schedule?", body: "Train",
+                             metadata: ["when": "nan"]),
+            AIProposedAction(kind: .createTask, module: .tasks, title: "Add?", body: "  "),
+        ]
+        for proposal in bad {
+            let engine = RecordingAIEngine(reply: AIEngineReply(answer: "Draft", proposal: proposal))
+            let (model, _, _, bridge) = try makeModel(engine: engine)
+            await model.load()
+            for module in [ModuleID.tasks, .mail, .calendar] { await model.setGrant(module, scope: .propose, to: true) }
+            await model.ask("Draft this")
+            let message = try #require(model.messages.last)
+            #expect(message.proposal == nil)
+            #expect(!model.activity.contains { $0.kind == .proposed })
+            await model.approve(messageID: message.id)
+            #expect(bridge.executedActions.isEmpty)
+        }
+    }
+
+    @Test func approvalRechecksAccessAndRejectsBlankEditsAndDuplicateTaps() async throws {
+        let proposal = AIProposedAction(kind: .createTask, module: .tasks, title: "Add task?", body: "Pack the stove")
+        let (model, _, _, bridge) = try makeModel(engine: RecordingAIEngine(reply: .init(answer: "Draft", proposal: proposal)))
+        await model.load()
+        await model.setGrant(.tasks, scope: .propose, to: true)
+        await model.ask("Draft this")
+        let message = try #require(model.messages.last)
+        await model.setGrant(.tasks, scope: .read, to: false)
+        await model.approve(messageID: message.id)
+        await model.setGrant(.tasks, scope: .propose, to: true)
+        await model.approve(messageID: message.id, editedBody: "\n  ")
+        #expect(bridge.executedActions.isEmpty)
+        bridge.beforeExecution = { await model.approve(messageID: message.id) }
+        await model.approve(messageID: message.id)
+        await model.approve(messageID: message.id)
+        #expect(bridge.executedActions.count == 1)
+        #expect(model.messages.last?.proposal?.status == .approved)
+    }
+
+    @Test func aFailedDraftStaysPendingUntilAnotherExplicitApproval() async throws {
+        let proposal = AIProposedAction(kind: .createTask, module: .tasks, title: "Add task?", body: "Pack the stove")
+        let (model, _, _, bridge) = try makeModel(engine: RecordingAIEngine(reply: .init(answer: "Draft", proposal: proposal)))
+        await model.load()
+        await model.setGrant(.tasks, scope: .propose, to: true)
+        await model.ask("Draft this")
+        let message = try #require(model.messages.last)
+        bridge.executionError = .failed("Tasks couldn't add that right now.")
+        await model.approve(messageID: message.id)
+        #expect(model.messages.last?.proposal?.status == .pending)
+        #expect(bridge.executedActions.count == 1)
+        bridge.executionError = nil
+        await model.approve(messageID: message.id)
+        #expect(model.messages.last?.proposal?.status == .approved)
+        #expect(bridge.executedActions.count == 2)
+    }
+
+    @Test func staleUnsupportedGrantsAndMisroutedSavedActionsAreDropped() async throws {
+        let store = AIMemoryStore()
+        let key = try ContentRootKey.generate()
+        let vault = AIVault(store: store, rootKey: key)
+        try await vault.saveGrants([AIAccessGrant(module: .messages, name: "Messages", read: true, propose: true)])
+        let saved = AIMessage(role: .assistant, text: "Draft", proposal: .init(
+            kind: .replyEmail, module: .messages, title: "Send?", recipientOrTarget: "elena@example.com", body: "Yes"
+        ))
+        try await vault.saveMessages([saved])
+        let (model, _, _, bridge) = try makeModel(store: store, key: key)
+        await model.load()
+        #expect(model.grants[.messages]?.read == true)
+        #expect(model.grants[.messages]?.supportsPropose == false)
+        #expect(model.grantedProposeModules.isEmpty)
+        #expect(model.messages.last?.proposal == nil)
+        await model.approve(messageID: saved.id)
+        #expect(bridge.executedActions.isEmpty)
     }
 }
 

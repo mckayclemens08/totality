@@ -79,6 +79,7 @@ public final class SocialModel {
     public var requestsStoryComposer = false
     /// A post asked for from outside Social, such as a task's link back to where it came from.
     public var requestedPost: UUID?
+    public var requestedPublicPost: UUID?
     public var requestedSearchPost: UUID?
     var requestedSharedPost: SharedContentLink.Shared?
     var stagedSharedPost: (post: SocialPost, revision: [UUID])?
@@ -269,6 +270,7 @@ public final class SocialModel {
         photos = [:]
         requestedProfile = nil
         requestedPost = nil
+        requestedPublicPost = nil
         requestedSearchPost = nil
         requestedSharedPost = nil
         stagedSharedPost = nil
@@ -690,6 +692,24 @@ public final class SocialModel {
         if post.audience == .everyone { return post }
         guard let me, canShowPrivatePost(post, to: me) else { return nil }
         return post
+    }
+
+    /// Ask can use the selected post only while the current viewer can still see it locally.
+    public func postForAsk(_ id: UUID) -> SocialPost? {
+        guard let me, !deletedPostIDs.contains(id) else { return nil }
+        if let post = postForDetail(id) { return post }
+        guard let post = openedSharedPost, post.id == id, !blockedAuthors.contains(post.author.lowercased()),
+              post.audience == .everyone || canShowPrivatePost(post, to: me) else { return nil }
+        return post
+    }
+
+    /// Home Ask uses only public posts already in the visible feed.
+    public func headlinesForAsk(limit: Int) -> [SocialPost] {
+        guard me != nil else { return [] }
+        return Array(posts.lazy.filter { [self] post in
+            post.audience == .everyone && !blockedAuthors.contains(post.author.lowercased())
+                && !deletedPostIDs.contains(post.id)
+        }.prefix(limit))
     }
 
     /// A local check for a task's chip. Opening a post still requires current access.

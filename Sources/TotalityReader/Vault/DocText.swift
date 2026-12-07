@@ -1,4 +1,5 @@
 import Foundation
+import TotalityCore
 
 /// A doc's contents: paragraphs of styled text. It's stored as a small subset of Markdown, so it stays
 /// readable, comes out the same on every device, and carries no fonts or colours.
@@ -113,9 +114,9 @@ public struct DocText: Sendable, Equatable {
     /// Longer than this isn't kept as a link, which also keeps a hostile line from being slow to read.
     public static let maxLinkLength = 2048
 
-    /// Only these open from a doc, so a link can't start anything but a browser or a mail app.
+    /// Only these open from a doc, so a link can't start anything but a browser or a supported system handler.
     public static func isOpenable(_ url: URL) -> Bool {
-        ["http", "https", "mailto"].contains(url.scheme?.lowercased() ?? "")
+        ContentLink.destination(for: url) != nil
     }
 
     private static func lines(_ text: String) -> [String] {

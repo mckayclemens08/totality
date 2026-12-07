@@ -48,6 +48,7 @@ struct DriveFileView: View {
                         .navigationTitle(item.displayTitle)
                 } else {
                     ReaderItemView(item: item, model: model, extraActions: AnyView(driveActions(file)))
+                        .environment(\.askTotality, nil)
                         // A saved change is a new version, so the viewer reads it again.
                         .id(file.version ?? "")
                 }

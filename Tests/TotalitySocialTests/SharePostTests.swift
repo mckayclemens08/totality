@@ -34,6 +34,20 @@ private func post(_ audience: Audience, by author: String = "maya") -> SocialPos
         #expect(SharePolicy.linkReason(for: post(.friends)) != nil)
     }
 
+    @Test func publicPostURLRequiresTheExactHTTPSHostPathAndUUID() throws {
+        let open = post(.everyone)
+        let link = try #require(SharePolicy.link(for: open))
+        #expect(SharePolicy.publicPostID(in: link) == open.id)
+        for address in [
+            "https://example.org/post/\(open.id)", "http://usetotality.com/post/\(open.id)",
+            "https://usetotality.com/post/invalid", "https://usetotality.com/post/\(open.id)/comments",
+            "https://usetotality.com/article/\(open.id)", "https://name@usetotality.com/post/\(open.id)",
+            "https://usetotality.com/post/\(open.id)?preview=1", "https://usetotality.com/post/\(open.id)#text"
+        ] {
+            #expect(SharePolicy.publicPostID(in: try #require(URL(string: address))) == nil)
+        }
+    }
+
     @Test func theRefNamesThePostAndNoKey() {
         let p = post(.friends)
         let ref = SocialModel.ref(for: p)
@@ -72,6 +86,32 @@ private func post(_ audience: Audience, by author: String = "maya") -> SocialPos
         let ref = ContentRef(module: .social, kind: .post, id: result.id, keyRef: .plain,
                              preview: .init(title: "I am an untrusted sender preview"))
         return (ref, result.room)
+    }
+
+    @Test func publicLinksRecheckAvailabilityAndCannotOpenCachedPrivatePosts() async throws {
+        let pair = try await pair()
+        // A cached private post never opens from a public link. Checked before blocking, which ends the follow.
+        let (privateRef, _) = try await sharedPost(pair, audience: .friends)
+        let privatePost = try #require(try await pair.model.resolveSharedPost(privateRef, author: "maya"))
+        pair.model.remember([privatePost])
+        #expect(try await pair.model.resolvePublicPostLink(privateRef.id) == nil)
+
+        let id = try await pair.owner.publish(title: nil, body: "The trail is open.", tags: [], media: [])
+        let found = try #require(try await pair.model.resolvePublicPostLink(id))
+        #expect(found.id == id)
+        pair.model.remember([found])
+        let profile = try await pair.model.profile("maya")
+        #expect(await pair.model.setBlocked(true, profile))
+        #expect(try await pair.model.resolvePublicPostLink(id) == nil)
+        #expect(await pair.model.setBlocked(false, profile))
+        try await pair.owner.delete(id)
+        #expect(try await pair.model.resolvePublicPostLink(id) == nil)
+
+        let signedOut = SocialModel(server: RestSocialServer(
+            base: URL(string: "https://example.org")!, publishableKey: "",
+            token: { throw SocialError.signedOut }, username: { nil }
+        ))
+        await #expect(throws: SocialError.signedOut) { try await signedOut.resolvePublicPostLink(id) }
     }
 
     @Test(arguments: [Audience.friends, .closeFriends])

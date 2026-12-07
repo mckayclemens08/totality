@@ -97,7 +97,7 @@ public struct ClockHomeView: View {
         VStack(spacing: Space.s3) {
             ModuleHeader("Clock", backTitle: tab == nil ? "Home" : "Clock", onBack: backAction) {
                 if tab != nil {
-                    AskTotalityButton(context: AIAskContext(id: "clock.home", module: .clock, title: "Clock"))
+                    AskTotalityButton(context: AIAskContext(module: .clock))
                 } else if model.phase == .ready {
                     HeaderButton("New timer", systemImage: "plus") { newTimer = true }
                 }

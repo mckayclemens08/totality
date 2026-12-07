@@ -5,6 +5,7 @@ import TotalityUI
 /// Where Social opens: For You shows public posts, and Following shows posts from people you follow,
 /// newest first, with Friends and Close-friends posts mixed in (the approved canvas, issue 149).
 public struct SocialHomeView: View {
+    @Environment(\.openURL) private var openURL
     @Bindable var model: SocialModel
     let onClose: () -> Void
     let sharedRevision: @MainActor () -> [UUID]?
@@ -27,6 +28,7 @@ public struct SocialHomeView: View {
     enum Route: Hashable {
         case post(UUID)
         case searchPost(UUID)
+        case publicPost(UUID)
         case sharedPost(SharedContentLink.Shared)
         case profile(String)
         /// Someone's Followers (or Following) list.
@@ -50,6 +52,11 @@ public struct SocialHomeView: View {
                         .edgeSwipeBack(back)
                 case .searchPost(let id): PostDetailView(model: model, id: id, open: open, loadedOnly: true)
                         .edgeSwipeBack(back)
+                case .publicPost(let id):
+                    let ref = ContentRef(module: .social, kind: .post, id: id, keyRef: .plain, preview: .init(title: ""))
+                    PostDetailView(model: model, id: id, open: open, shared: .init(ref: ref, author: nil),
+                                   sharedRevision: sharedRevision, publicLinkOnly: true)
+                        .edgeSwipeBack(back)
                 case .sharedPost(let shared):
                     PostDetailView(model: model, id: shared.ref.id, open: open, shared: shared, sharedRevision: sharedRevision)
                         .edgeSwipeBack(back)
@@ -65,7 +72,10 @@ public struct SocialHomeView: View {
         }
         // Any #tag link, in a post's text or on a card, opens that tag's posts.
         .environment(\.openURL, OpenURLAction { url in
-            guard let name = PostTags.tag(from: url) else { return .systemAction }
+            guard let name = PostTags.tag(from: url) else {
+                openURL(url)
+                return .handled
+            }
             model.showTag(name)
             return .handled
         })
@@ -109,6 +119,11 @@ public struct SocialHomeView: View {
             guard let id else { return }
             model.requestedPost = nil
             open(.post(id))
+        }
+        .onChange(of: model.requestedPublicPost, initial: true) { _, id in
+            guard let id else { return }
+            model.requestedPublicPost = nil
+            open(.publicPost(id))
         }
         .onChange(of: model.requestedSearchPost, initial: true) { _, id in
             guard let id else { return }
@@ -187,7 +202,7 @@ public struct SocialHomeView: View {
                 ScrollView(.horizontal, showsIndicators: false) { feedWords(spacing: Space.s3) }
             }
             Spacer(minLength: 0)
-            AskTotalityButton(context: AIAskContext(id: "social.home", module: .social, title: "Social"))
+            AskTotalityButton(context: AIAskContext(module: .social))
         }
         .padding(.horizontal, Space.s4)
         .padding(.top, Space.s2)

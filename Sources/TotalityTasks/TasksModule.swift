@@ -10,19 +10,43 @@ public struct TasksModule: ContentHandler {
     private let now: @Sendable () -> Date
     private let refresh: @Sendable () async -> Void
     private let changed: @Sendable () async -> Void
+    private let pendingAttachmentDeletes: @Sendable () async -> Set<UUID>
 
     /// `refresh` brings Tasks up to date, quietly. `changed` tells Tasks' screens that another module
     /// made or planned a task, so they read it in.
     public init(
         vault: TaskVault?, calendar: @escaping @Sendable () -> Calendar = { .autoupdatingCurrent },
         now: @escaping @Sendable () -> Date = { Date() }, refresh: @escaping @Sendable () async -> Void = {},
-        changed: @escaping @Sendable () async -> Void = {}
+        changed: @escaping @Sendable () async -> Void = {},
+        pendingAttachmentDeletes: @escaping @Sendable () async -> Set<UUID> = { [] }
     ) {
         self.vault = vault
         self.calendar = calendar
         self.now = now
         self.refresh = refresh
         self.changed = changed
+        self.pendingAttachmentDeletes = pendingAttachmentDeletes
+    }
+}
+
+extension TasksModule: ContentProvider {
+    public func attachable() async throws -> [ContentRef] {
+        let tasks = try await vault?.attachableTasks() ?? []
+        let pending = await pendingAttachmentDeletes()
+        return tasks.filter { !pending.contains($0.id) }.map(Self.attachment)
+    }
+
+    public func current(_ ref: ContentRef) async throws -> ContentRef? {
+        guard ref.module == module, ref.kind == .task, ref.keyRef == .crk(objectID: ref.id) else { return nil }
+        guard let vault else { throw TasksModuleError.unavailable }
+        let task = try await vault.attachedTask(ref.id)
+        guard !(await pendingAttachmentDeletes()).contains(ref.id) else { return nil }
+        return task.map(Self.attachment)
+    }
+
+    private static func attachment(_ task: TaskItem) -> ContentRef {
+        ContentRef(module: .tasks, kind: .task, id: task.id, keyRef: .crk(objectID: task.id),
+                   preview: .init(title: task.displayTitle))
     }
 }
 

@@ -18,6 +18,16 @@ public enum SharePolicy {
         post.audience == .everyone ? URL(string: "https://usetotality.com/post/\(post.id.uuidString.lowercased())") : nil
     }
 
+    /// Accept only the exact public post URL written by Copy Link.
+    public static func publicPostID(in url: URL) -> UUID? {
+        guard let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              parts.scheme?.lowercased() == "https", parts.host?.lowercased() == MailDomain.name,
+              parts.user == nil, parts.password == nil, parts.port == nil,
+              parts.query == nil, parts.fragment == nil,
+              parts.percentEncodedPath.hasPrefix("/post/") else { return nil }
+        return UUID(uuidString: String(parts.percentEncodedPath.dropFirst("/post/".count)))
+    }
+
     public static func linkReason(for post: SocialPost) -> String? {
         post.audience == .everyone ? nil : "Copy link is off: only \(post.audience == .friends ? "friends" : "close friends") can open this post."
     }
@@ -75,6 +85,18 @@ extension SocialModel {
               author == nil || author == found.author.lowercased(),
               !blockedAuthors.contains(found.author.lowercased()) else { return nil }
         return found
+    }
+
+    /// The public URL can resolve only the current public row. Private room copies and cached feed
+    /// rows cannot authorize opening a public link.
+    func resolvePublicPostLink(_ id: UUID) async throws -> SocialPost? {
+        let revision = sharedAudienceRevision
+        _ = try await server.me()
+        let post = try await server.post(id)
+        try Task.checkCancellation()
+        guard revision == sharedAudienceRevision, let post, post.id == id, post.audience == .everyone,
+              !deletedPostIDs.contains(id), !blockedAuthors.contains(post.author.lowercased()) else { return nil }
+        return post
     }
 
     public func sharedCard(_ ref: ContentRef, author: String?) async -> SharedCardState {

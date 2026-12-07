@@ -213,7 +213,7 @@ extension HealthModel {
     }
 
     func ref(for workout: Workout) -> ContentRef {
-        ContentRef(module: .health, kind: .healthItem, id: workout.id, keyRef: .crk(objectID: workout.id), preview: .init(title: workout.title))
+        HealthModule.ref(workout)
     }
 
     // MARK: Hikes (issue 304, answer 10)

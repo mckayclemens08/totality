@@ -258,10 +258,7 @@ struct NowPlayingSheet: View {
             .buttonStyle(.plain)
             .neumorphic(.raised, in: Capsule())
             AskTotalityButton(context: AIAskContext(
-                id: track.id.uuidString,
-                module: .player,
-                title: track.title,
-                detail: track.subtitle
+                id: track.id.uuidString, module: .player
             ))
         }
         .frame(maxWidth: .infinity)

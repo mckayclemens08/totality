@@ -140,7 +140,7 @@ public struct PhotosHomeView: View {
                     HeaderButton("Home", systemImage: "chevron.left", action: onClose)
                 }
                 Spacer(minLength: 0)
-                AskTotalityButton(context: AIAskContext(id: "photos.home", module: .photos, title: "Photos"))
+                AskTotalityButton(context: AIAskContext(module: .photos))
                 if ready {
                     if model.canImportFromGoogle {
                         HeaderButton("Add from Google Photos", systemImage: "square.and.arrow.down.on.square.fill") { showingGoogle = true }

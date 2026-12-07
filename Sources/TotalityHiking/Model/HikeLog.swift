@@ -39,6 +39,11 @@ public actor HikeLog {
         .sorted { $0.startedAt > $1.startedAt }
     }
 
+    func attachableHikes() throws -> [Hike] {
+        guard !isClosed else { throw HikingError.closed }
+        return hikes()
+    }
+
     public func save(_ hike: Hike) throws {
         try write(hike, id: hike.id, purpose: .hike, suffix: Self.hikeSuffix)
     }

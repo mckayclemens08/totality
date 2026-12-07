@@ -50,11 +50,7 @@ struct MailMessageView: View {
 
     private var askContext: AIAskContext {
         AIAskContext(
-            id: MailModel.askMessagePrefix + message.id.uuidString,
-            module: .mail,
-            title: message.subject.isEmpty ? "Email from \(message.from.displayName)" : message.subject,
-            detail: "From \(message.from.displayName)",
-            date: message.date
+            id: MailModel.askMessagePrefix + message.id.uuidString, module: .mail
         )
     }
 

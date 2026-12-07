@@ -1024,7 +1024,8 @@ enum Dates {
     func attachments() async throws {
         let id = UUID()
         let note = ContentRef(module: .reader, kind: .note, id: id, keyRef: .crk(objectID: id), preview: .init(title: "Lease"))
-        let registry = try ModuleRegistry(handlers: [FakeProvider(items: [note]), CalendarModule()])
+        let plain = ContentRef(module: .reader, kind: .note, id: UUID(), keyRef: .plain, preview: .init(title: "Unverified"))
+        let registry = try ModuleRegistry(handlers: [FakeProvider(items: [plain, note, note]), CalendarModule()])
         let model = try model(registry: registry)
         #expect(await model.attachableContent() == [note])
         #expect(await model.current(note) == note)
