@@ -72,7 +72,7 @@ public struct ContactsHomeView: View {
     /// The canvas header: back, "People" centred, and two actions (Ask joins the More menu once
     /// there are contacts, so the title stays centred).
     private var header: some View {
-        let ask = AIAskContext(id: "contacts.home", module: .contacts, title: "People")
+        let ask = AIAskContext(module: .contacts)
         return ModuleHeader("People", onBack: onClose) {
             if model.phase == .ready, !model.isEmpty {
                 HeaderMenu("More", systemImage: "ellipsis") {

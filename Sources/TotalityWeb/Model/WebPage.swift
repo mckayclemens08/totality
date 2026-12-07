@@ -72,6 +72,9 @@ public final class WebPage: NSObject {
     public let isPrivate: Bool
 
     public private(set) var title = ""
+    /// A different document always gets a new opaque selection ID.
+    public private(set) var askID = UUID()
+    var canReadDisplayedPage: Bool { !isLoading && failure == nil && committedURL != nil && committedURL == webView.url }
     /// What the address box shows: the page on screen, or where the person just asked to go.
     public private(set) var url: URL?
     public private(set) var progress = 0.0
@@ -174,12 +177,14 @@ public final class WebPage: NSObject {
     }
 
     public func load(_ url: URL) {
+        askID = UUID()
         failure = nil
         self.url = url
         webView.load(URLRequest(url: url))
     }
 
     public func reload() {
+        askID = UUID()
         failure = nil
         if webView.url == nil, let url { load(url) } else { webView.reload() }
     }
@@ -236,7 +241,7 @@ public final class WebPage: NSObject {
         #endif
     }
 
-    /// Runs only when the person presses Save to Reader, in a script world pages can't see or change.
+    /// Reads only on a Save tap or an authorized Ask turn, in a script world pages can't see or change.
     /// It takes text the page shows and never form fields or editable areas, so nothing typed into a page is read.
     func readableText() async throws -> (title: String, body: String) {
         let text = try await withCheckedThrowingContinuation { (done: CheckedContinuation<String, any Error>) in
@@ -328,10 +333,12 @@ extension WebPage: WKNavigationDelegate {
     }
 
     public func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        askID = UUID()
         failure = nil
     }
 
     public func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        askID = UUID()
         commit()
     }
 

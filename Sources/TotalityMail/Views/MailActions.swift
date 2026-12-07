@@ -67,14 +67,8 @@ struct MailActionButtons: View {
         let anyUnread = conversations.contains(where: \.isUnread)
         let anyStarred = conversations.contains(where: \.isStarred)
         if conversations.count == 1, let conversation = conversations.first, !conversation.isUnreadable {
-            let from = conversation.sender(me: model.mailbox.address)
             AskTotalityMenuButton(context: AIAskContext(
-                id: conversation.id.uuidString,
-                module: .mail,
-                title: conversation.subject,
-                detail: from.displayName,
-                date: conversation.latest.date,
-                metadata: ["sender": from.address]
+                id: conversation.id.uuidString, module: .mail
             ))
         }
         if model.canAddToTasks, conversations.count == 1, let conversation = conversations.first, !conversation.isUnreadable {

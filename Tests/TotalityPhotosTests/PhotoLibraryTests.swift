@@ -198,6 +198,24 @@ final class Clock: @unchecked Sendable {
     let key = try! ContentRootKey.generate()
     let mckay = UUID().uuidString.lowercased()
 
+    @Test func calendarPhotoRefsExcludeWaitingTrashedAndLockedItems() async throws {
+        let (library, _) = try newLibrary(account: mckay, key: key, store: FakeStore(), rows: FakeRows())
+        let module = PhotosModule(library: { library })
+        let added = try await library.add(samplePhoto())
+        #expect(try await module.attachable().isEmpty)
+        _ = await library.upload()
+        let saved = try #require(try await library.list().items.first)
+        let ref = try #require(try await module.attachable().first)
+        #expect(ref.id == added.id && ref.keyRef == .crk(objectID: added.id))
+        _ = try await library.change(saved) { $0.caption = "Alfama tram" }
+        #expect(try await module.current(ref)?.preview.title == "Alfama tram")
+        let renamed = try #require(try await library.list().items.first)
+        _ = try await library.change(renamed) { $0.trashed = Date() }
+        #expect(try await module.current(ref) == nil)
+        await library.close()
+        await #expect(throws: PhotoError.closed) { try await module.attachable() }
+    }
+
     @Test func aPhotoIsSealedOnTheDeviceUploadedAndOpensOnAnotherDevice() async throws {
         let store = FakeStore()
         let rows = FakeRows()

@@ -78,8 +78,8 @@ public struct WeatherHomeView: View {
     /// The canvas header: back, "Weather" centred, Places, and a More menu holding Ask, the map and
     /// settings, so the title stays centred.
     private var header: some View {
-        let ask = model.current.map { AIAskContext(id: $0.key, module: .weather, title: $0.name) }
-            ?? AIAskContext(id: "weather.home", module: .weather, title: "Weather")
+        let ask = model.current.map { AIAskContext(id: $0.key, module: .weather) }
+            ?? AIAskContext(module: .weather)
         return ModuleHeader("Weather", onBack: onClose) {
             if model.phase == .ready {
                 HeaderMenu("More", systemImage: "ellipsis") {

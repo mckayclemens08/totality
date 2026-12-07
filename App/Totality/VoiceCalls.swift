@@ -438,7 +438,7 @@ struct VoiceCallsHome: View {
                     HeaderButton("Back", systemImage: "chevron.left", action: close)
                     ScreenTitle("Calls")
                     Spacer()
-                    AskTotalityButton(context: AIAskContext(id: "calls.home", module: .calls, title: "Calls"))
+                    AskTotalityButton(context: AIAskContext(module: .calls))
                 }
                 if let notice = calls.notice {
                     Label(notice, systemImage: "info.circle")

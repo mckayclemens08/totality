@@ -23,6 +23,15 @@ private func openedFolder(_ fake: FakeDrive, cache: MemoryBlobStore = MemoryBlob
 }
 
 @Suite struct DriveFileTests {
+    @Test func driveFileViewerClearsTheAskActionForItsReaderItemView() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let path = root.appendingPathComponent("Sources/TotalityReader/Views/Drive/DriveFileView.swift")
+        let source = try String(contentsOf: path, encoding: .utf8)
+        let readerView = try #require(source.range(of: "ReaderItemView("))
+        let modifiers = source[readerView.upperBound...].split(separator: "\n").dropFirst()
+        #expect(modifiers.first?.trimmingCharacters(in: .whitespaces) == ".environment(\\.askTotality, nil)")
+    }
+
     @Test func opensAFileAndKeepsItSealed() async throws {
         let fake = FakeDrive()
         let setup = try await openedFolder(fake)

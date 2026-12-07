@@ -40,10 +40,16 @@ public struct AIAccessGrant: Codable, Sendable, Equatable, Identifiable {
         (.tasks, "Tasks", true),
         (.reader, "Reader", true),
         (.weather, "Weather", false),
-        (.messages, "Messages", true),
-        (.contacts, "Contacts", true),
-        (.hiking, "Hiking", true),
+        (.messages, "Messages", false),
+        (.contacts, "Contacts", false),
+        (.hiking, "Hiking", false),
         (.player, "Music", false),
+        (.web, "Web", false),
+        (.clock, "Clock", false),
+        (.photos, "Photos", false),
+        (.calls, "Calls", false),
+        (.news, "News", false),
+        (.social, "Social", false),
     ]
 
     public static var emptyGrants: [ModuleID: AIAccessGrant] {
@@ -82,18 +88,6 @@ public struct AIContextItem: Codable, Sendable, Equatable, Identifiable {
         self.date = date
         self.metadata = metadata
     }
-
-    public init(_ context: AIAskContext) {
-        self.init(
-            id: context.id,
-            module: context.module,
-            title: context.title,
-            detail: context.detail,
-            body: context.body,
-            date: context.date,
-            metadata: context.metadata
-        )
-    }
 }
 
 /// Summary chip shown under a turn to make every tool read visible.
@@ -117,6 +111,15 @@ public enum AIProposedActionKind: String, Codable, Sendable {
     case createCalendarEvent
     case saveReaderNote
 
+    public var module: ModuleID {
+        switch self {
+        case .replyEmail: .mail
+        case .createTask: .tasks
+        case .createCalendarEvent: .calendar
+        case .saveReaderNote: .reader
+        }
+    }
+
     /// Outward-facing sends/posts/deletes always carry explicit warning labels.
     public var requiresExplicitSendWarning: Bool {
         self == .replyEmail
@@ -138,6 +141,33 @@ public struct AIProposedAction: Codable, Sendable, Equatable, Identifiable {
     public var body: String
     public var metadata: [String: String]
     public var status: Status
+
+    public var recipientEmail: String {
+        (metadata["to"] ?? recipientOrTarget ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    public func isValid(body: String) -> Bool {
+        guard module == kind.module, !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        switch kind {
+        case .replyEmail:
+            let parts = recipientEmail.split(separator: "@", omittingEmptySubsequences: false)
+            return parts.count == 2 && parts.allSatisfy { !$0.isEmpty }
+                && recipientEmail.rangeOfCharacter(from: .whitespacesAndNewlines.union(.controlCharacters)) == nil
+                && recipientEmail.rangeOfCharacter(from: CharacterSet(charactersIn: ",;<>")) == nil
+                && (recipientOrTarget == nil || recipientOrTarget == recipientEmail)
+                && (metadata["subject"] ?? subtitle ?? "").rangeOfCharacter(from: .newlines) == nil
+                && (subtitle == nil || metadata["subject"] == nil || subtitle == metadata["subject"])
+        case .createCalendarEvent:
+            guard let when = metadata["when"] else { return true }
+            guard let time = TimeInterval(when) else { return false }
+            return (Date.distantPast.timeIntervalSince1970...Date.distantFuture.timeIntervalSince1970).contains(time)
+        case .saveReaderNote:
+            return metadata["title"].map { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } ?? true
+        case .createTask:
+            return true
+        }
+    }
 
     public init(
         id: UUID = UUID(),

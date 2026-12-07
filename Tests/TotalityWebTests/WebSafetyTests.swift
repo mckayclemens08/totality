@@ -301,6 +301,51 @@ private actor FakeReader: ContentReceiver {
         #expect(model.notice == "This page wasn't saved.")
     }
 
+    @Test func saveIsUnavailableWithoutAReceiverAndPrivateTabsKeepNothing() async throws {
+        let missing = WebModel(client: nil)
+        #expect(!missing.canSaveToReader)
+        await missing.saveToReader()
+        #expect(missing.notice == "The Reader isn't available right now.")
+
+        let reader = FakeReader()
+        let vault = WebVault(store: MemoryBlobStore(), rootKey: try .generate())
+        let model = WebModel(client: nil, vault: vault, receiver: reader)
+        await model.use(account: "user-1")
+        model.openInPrivateTab(URL(string: "about:blank")!)
+        let page = try #require(model.current.page)
+        page.webView.loadHTMLString(html, baseURL: nil)
+        try await until { !page.webView.isLoading && page.title == "Tram 28" }
+        #expect(!model.canSaveToReader)
+        await model.saveToReader()
+        #expect(await reader.notes.isEmpty)
+        #expect(model.history.isEmpty)
+        #expect(model.savedTabs.tabs.isEmpty)
+        #expect(try await model.pageForAsk(page.askID) == nil)
+        #expect(try await model.pageForAsk(page.askID, inPrivateTab: true)?.body.contains("yellow tram") == true)
+    }
+
+    @Test func aSelectionCannotSaveOrReadANewDocumentInTheSameTab() async throws {
+        let reader = FakeReader()
+        let model = WebModel(client: nil, receiver: reader)
+        model.open(URL(string: "about:blank")!)
+        let tab = model.current
+        let page = try #require(tab.page)
+        page.webView.loadHTMLString(html, baseURL: nil)
+        try await until { !page.webView.isLoading && page.title == "Tram 28" }
+        let picked = page.askID
+        #expect(try await model.pageForAsk(picked)?.body.contains("yellow tram") == true)
+        model.newTab()
+        await model.saveToReader(in: tab.id, document: picked)
+        #expect(await reader.notes.isEmpty)
+        #expect(try await model.pageForAsk(picked) == nil)
+        model.select(tab)
+        page.webView.loadHTMLString("<html><head><title>Changed</title></head><body><p>Other text.</p></body></html>", baseURL: nil)
+        try await until { !page.webView.isLoading && page.title == "Changed" }
+        await model.saveToReader(in: tab.id, document: picked)
+        #expect(await reader.notes.isEmpty)
+        #expect(try await model.pageForAsk(picked) == nil)
+    }
+
     @Test("Find says whether the page has the words, and text size moves in steps")
     func tools() async throws {
         let page = try await loaded(html)

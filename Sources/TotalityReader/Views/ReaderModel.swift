@@ -232,9 +232,9 @@ public final class ReaderModel {
         await load()
     }
 
-    public func newNote(in folder: UUID? = nil) async -> ReaderItem? {
+    public func newNote(in folder: UUID? = nil, title: String = "", body: String = "") async -> ReaderItem? {
         do {
-            let item = try await vault.createNote(folder: folder)
+            let item = try await vault.createNote(title: title, folder: folder, body: body)
             await load()
             return item
         } catch {

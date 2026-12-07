@@ -404,12 +404,42 @@ public final class WebModel {
         downloads.removeAll { $0.id == download.id }
     }
 
+    /// Resolves the exact document shown when Ask was tapped. Private tab text is returned only for
+    /// a private selection so Ask can keep its conversation in memory.
+    public func pageForAsk(_ id: UUID, inPrivateTab: Bool = false) async throws -> (title: String, body: String)? {
+        let tab = current
+        guard tab.showing == .page, tab.isPrivate == inPrivateTab, let page = tab.page,
+              page.askID == id, page.canReadDisplayedPage else { return nil }
+        let text = try await page.readableText()
+        guard !Task.isCancelled, current === tab, tab.showing == .page,
+              page.askID == id, page.canReadDisplayedPage else { return nil }
+        return text
+    }
+
+    var canSaveToReader: Bool { !current.isPrivate && receiver != nil }
+
     /// Goes through the registry, so Web hands over a note and never learns how the Reader keeps it.
     public func saveToReader() async {
-        guard let page = current.page, let receiver else { return }
+        await saveToReader(in: current.id, document: current.page?.askID)
+    }
+
+    func saveToReader(in tabID: UUID, document: UUID?) async {
+        let tab = current
+        guard !tab.isPrivate else { return }
+        guard let receiver else {
+            notice = "The Reader isn't available right now."
+            return
+        }
+        guard tab.id == tabID, tab.showing == .page, let page = tab.page,
+              page.askID == document, page.canReadDisplayedPage else {
+            notice = "This page has no text to save."
+            return
+        }
         do {
             let text = try await page.readableText()
-            guard !text.body.isEmpty else {
+            guard !Task.isCancelled, tabs.contains(where: { $0 === tab }), tab.showing == .page,
+                  page.askID == document, page.canReadDisplayedPage else { return }
+            guard !text.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 notice = "This page has no text to save."
                 return
             }

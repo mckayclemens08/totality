@@ -1065,10 +1065,16 @@ public final class CalendarModel {
 
     public func attachableContent() async -> [ContentRef] {
         var refs: [ContentRef] = []
+        var seen = Set<UUID>()
         for provider in registry?.providers(for: .calendar) ?? [] {
-            refs += (try? await provider.attachable()) ?? []
+            guard !Task.isCancelled else { return [] }
+            let offered = (try? await provider.attachable()) ?? []
+            refs += offered.filter {
+                $0.module == provider.module && provider.kinds.contains($0.kind)
+                    && $0.keyRef == .crk(objectID: $0.id) && seen.insert($0.id).inserted
+            }
         }
-        return refs
+        return Task.isCancelled ? [] : refs
     }
 
     public enum AttachmentState: Equatable {

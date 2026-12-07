@@ -194,12 +194,7 @@ struct TaskRows: View {
             .contextMenu {
                 if let selection, !selection.isOn {
                     AskTotalityMenuButton(context: AIAskContext(
-                        id: task.id.uuidString,
-                        module: .tasks,
-                        title: task.title,
-                        detail: task.deadline.map { "Due \($0.month)/\($0.day)" }
-                            ?? task.when.map { "\($0.month)/\($0.day)" }
-                            ?? "Open"
+                        id: task.id.uuidString, module: .tasks
                     ))
                     Button("Select several", systemImage: "checkmark.circle") {
                         withMotion(Motion.snappy) { selection.start(with: task.id) }

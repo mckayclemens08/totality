@@ -115,7 +115,7 @@ public struct CalendarHomeView: View {
                     }
                     Divider()
                     Button("Calendars", systemImage: "calendar.badge.checkmark") { showingSources = true }
-                    AskTotalityMenuButton(context: AIAskContext(id: "calendar.home", module: .calendar, title: "Calendar"))
+                    AskTotalityMenuButton(context: AIAskContext(module: .calendar))
                 }
                 HeaderButton("New event", systemImage: "plus") { creating = model.newDraft() }
                     .keyboardShortcut("n", modifiers: .command)

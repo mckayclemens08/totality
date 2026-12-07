@@ -265,11 +265,22 @@ public final class NewsModel: ModuleSearcher, ModuleRefresher, ArticleLinkProvid
         return Array(ordered.filter { seen.insert($0.url).inserted }.prefix(500))
     }
 
-    func reference(_ article: NewsArticle) -> ContentRef {
+    public func reference(_ article: NewsArticle) -> ContentRef {
         let hash = Array(SHA256.hash(data: Data(article.url.absoluteString.utf8)).prefix(16))
         let id = UUID(uuid: (hash[0], hash[1], hash[2], hash[3], hash[4], hash[5], hash[6], hash[7],
                              hash[8], hash[9], hash[10], hash[11], hash[12], hash[13], hash[14], hash[15]))
         return ContentRef(module: .news, kind: .newsArticle, id: id, keyRef: .plain, preview: .init(title: article.title))
+    }
+
+    /// Ask uses only the articles already loaded on this device.
+    public func articleForAsk(_ id: UUID) -> NewsArticle? {
+        guard active else { return nil }
+        return articles.first { reference($0).id == id }
+    }
+
+    public func headlinesForAsk(limit: Int) -> [NewsArticle] {
+        guard active else { return [] }
+        return Array(todayStories.prefix(limit))
     }
 
     public func articleURL(for ref: ContentRef) async -> URL? {

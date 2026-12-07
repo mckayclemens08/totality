@@ -129,6 +129,17 @@ public actor WebVault {
         return found.sorted { $0.updatedAt > $1.updatedAt }
     }
 
+    func attachableBookmarks() throws -> [WebBookmark] {
+        guard !isClosed else { throw WebVaultError.closed }
+        return try bookmarks().filter { try !store.exists(deletionName($0.id)) }
+    }
+
+    func attachedBookmark(_ id: UUID) throws -> WebBookmark? {
+        guard !isClosed else { throw WebVaultError.closed }
+        guard try !store.exists(deletionName(id)) else { return nil }
+        do { return try bookmark(id) } catch WebVaultError.notFound { return nil }
+    }
+
     public func delete(_ id: UUID) throws {
         guard !isClosed else { throw WebVaultError.closed }
         // The record goes first, so a crash can't lose the fact that this was deleted on purpose.

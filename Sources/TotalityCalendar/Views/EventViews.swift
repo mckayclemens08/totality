@@ -193,8 +193,7 @@ struct EventDetailView: View {
             if askTotality != nil || canSetAlarm {
                 HeaderMenu("More", systemImage: "ellipsis") {
                     AskTotalityMenuButton(context: AIAskContext(
-                        id: entry.id, module: .calendar, title: entry.title, detail: "\(dateLine), \(timeLine)",
-                        date: entry.start
+                        id: entry.id, module: .calendar
                     ))
                     if canSetAlarm {
                         Button("Set an alarm", systemImage: "alarm") { alarmDraft = alarmOffer }
@@ -671,6 +670,8 @@ private struct AttachmentPicker: View {
     let onPick: (ContentRef) -> Void
     let onCancel: () -> Void
     @State private var available: [ContentRef]?
+    @State private var lookup: Task<Void, Never>?
+    @State private var problem: String?
 
     var body: some View {
         let theme = Theme.current
@@ -678,16 +679,17 @@ private struct AttachmentPicker: View {
             if let available {
                 let options = available.filter { option in !chosen.contains { $0.id == option.id } }
                 if options.isEmpty {
-                    CalendarMessage(systemImage: "book", title: "Nothing to attach", detail: "Notes and files from your Reader show up here.")
+                    CalendarMessage(systemImage: "book", title: "Nothing to attach", detail: "Items available on this device show up here.")
                 } else {
                     List(options, id: \.id) { ref in
                         Button {
-                            onPick(ref)
+                            pick(ref)
                         } label: {
                             Label(ref.preview.title, systemImage: ref.kind == .note ? "note.text" : "doc")
                                 .foregroundStyle(theme.textPrimary.color)
                         }
                         .listRowBackground(Color.clear)
+                        .disabled(lookup != nil)
                     }
                     .listStyle(.plain)
                     .scrollContentBackground(.hidden)
@@ -705,6 +707,28 @@ private struct AttachmentPicker: View {
             }
         }
         .task { available = await model.attachableContent() }
+        .onDisappear { lookup?.cancel() }
+        .alert("Attach", isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {
+            Button("OK", role: .cancel) { problem = nil }
+        } message: {
+            Text(problem ?? "")
+        }
+    }
+
+    private func pick(_ ref: ContentRef) {
+        guard lookup == nil else { return }
+        lookup = Task {
+            defer { lookup = nil }
+            let state = await model.attachmentState(ref)
+            guard !Task.isCancelled else { return }
+            switch state {
+            case .available(let current): onPick(current)
+            case .unavailable: problem = "\(ref.preview.title) couldn’t open. Unlock and try again."
+            case .missing, .unsupported:
+                available?.removeAll { $0.id == ref.id }
+                problem = "\(ref.preview.title) is no longer here."
+            }
+        }
     }
 }
 

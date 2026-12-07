@@ -251,7 +251,7 @@ public struct MailHomeView: View {
                             if !model.conversations.isEmpty {
                                 Button("Select", systemImage: "checkmark.circle") { model.beginSelecting() }
                             }
-                            AskTotalityMenuButton(context: AIAskContext(id: "mail.home", module: .mail, title: model.placeName))
+                            AskTotalityMenuButton(context: AIAskContext(module: .mail))
                         }
                         HeaderButton("New Message", systemImage: "square.and.pencil") { composing = .new(in: model) }
                     }

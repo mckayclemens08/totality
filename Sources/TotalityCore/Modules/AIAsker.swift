@@ -1,31 +1,26 @@
 import Foundation
 
-/// A specific module item or screen context handed to Ask Totality from another module,
-/// without requiring any cross-module imports.
+/// An opaque selection handed to Ask Totality. The owning module resolves it after access is allowed.
 public struct AIAskContext: Identifiable, Hashable, Sendable {
     public let id: String
     public let module: ModuleID
-    public let title: String
-    public let detail: String
-    public let body: String
-    public let date: Date?
-    public let metadata: [String: String]
+    public let isItem: Bool
+    public let allowsOneTimeRead: Bool
+    public let isEphemeral: Bool
 
-    public init(
-        id: String,
-        module: ModuleID,
-        title: String,
-        detail: String = "",
-        body: String = "",
-        date: Date? = nil,
-        metadata: [String: String] = [:]
-    ) {
+    public init(id: String, module: ModuleID, allowsOneTimeRead: Bool = true, isEphemeral: Bool = false) {
         self.id = id
         self.module = module
-        self.title = title
-        self.detail = detail
-        self.body = body
-        self.date = date
-        self.metadata = metadata
+        isItem = true
+        self.isEphemeral = isEphemeral
+        self.allowsOneTimeRead = allowsOneTimeRead && !isEphemeral && module != .health && module != .calls
+    }
+
+    public init(module: ModuleID) {
+        id = module.rawValue + ".home"
+        self.module = module
+        isItem = false
+        allowsOneTimeRead = false
+        isEphemeral = false
     }
 }

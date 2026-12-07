@@ -12,6 +12,15 @@ import TotalityCore
         SocialModel(server: world.person(name), privateRooms: matrix.device(for: name))
     }
 
+    @Test func appRoutesNonPostSocialLinksThroughContentLink() throws {
+        // RootView belongs to the app target and supplies Social's openURL environment.
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let source = try String(contentsOf: root.appendingPathComponent("App/Totality/RootView.swift"), encoding: .utf8)
+        let action = try #require(source.components(separatedBy: "private var socialLinkAction:").dropFirst().first)
+        #expect(action.prefix(while: { $0 != "}" }).contains("openPublicPostLink(url) ? .handled : routeContentLink(url)"))
+        #expect(source.contains("switch ContentLink.destination(for: url)"))
+    }
+
     @Test func aPrivateAccountTurnsFollowsIntoRequests() async throws {
         let ana = device("ana"), eli = device("eli")
         await ana.load()

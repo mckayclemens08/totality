@@ -371,6 +371,14 @@ public actor PhotoLibrary {
             .sorted { $0.date != $1.date ? $0.date > $1.date : $0.id.uuidString < $1.id.uuidString }
     }
 
+    func attachedPhoto(_ id: UUID) throws -> PhotoItem? {
+        try checkOpen()
+        let name = id.uuidString.lowercased()
+        guard try !cache.exists(name + ".deleting"), try !cache.exists(name + ".waiting-details"),
+              let details = cachedDetails(of: id), details.trashed == nil else { return nil }
+        return PhotoItem(details: details, isWaiting: false)
+    }
+
     /// Every photo, newest first: the server's, and what's waiting here. Without the server, it's what
     /// this device saw last, plus what's waiting.
     public func list() async throws -> PhotoListing {

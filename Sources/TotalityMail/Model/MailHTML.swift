@@ -1,4 +1,5 @@
 import Foundation
+import TotalityCore
 import Network
 import TotalityUI
 import WebKit
@@ -70,8 +71,7 @@ enum MailHTML {
     static func navigation(to url: URL?, isLinkTap: Bool) -> Navigation {
         guard let url else { return .refuse }
         if isLinkTap {
-            let scheme = url.scheme?.lowercased()
-            return scheme == "https" || scheme == "http" ? .open(url) : .refuse
+            return ContentLink.destination(for: url) != nil ? .open(url) : .refuse
         }
         return url.absoluteString == "about:blank" ? .stay : .refuse
     }

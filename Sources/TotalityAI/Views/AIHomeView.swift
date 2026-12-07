@@ -5,7 +5,7 @@ import TotalityUI
 /// The Ask Totality sheet / module view (issue 252).
 public struct AIHomeView: View {
     @Bindable private var model: AIModel
-    private let initialAbout: AIContextItem?
+    private let initialAbout: AIAskContext?
     private let onClose: (() -> Void)?
     private let autoSummarize: Bool
     private let canUse: @MainActor () -> Bool
@@ -23,7 +23,7 @@ public struct AIHomeView: View {
     @State private var atBottom = true
     @State private var startedAtBottom = false
 
-    public init(model: AIModel, about: AIContextItem? = nil, autoSummarize: Bool = false,
+    public init(model: AIModel, about: AIAskContext? = nil, autoSummarize: Bool = false,
                 canUse: @escaping @MainActor () -> Bool = { true }, onClose: (() -> Void)? = nil) {
         self.model = model
         self.initialAbout = about
@@ -73,7 +73,7 @@ public struct AIHomeView: View {
                                     if model.phase == .thinking {
                                         thinkingCard
                                     }
-                                    if let missing = model.missingGrant {
+                                    if let missing = model.missingGrant(in: scopedConversation) {
                                         missingPermissionCard(for: missing)
                                     }
                                     if !model.localModelStatus.isReady {
@@ -199,10 +199,10 @@ public struct AIHomeView: View {
         .itemCard()
     }
 
-    private func aboutChip(_ item: AIContextItem) -> some View {
+    private func aboutChip(_ item: AIAskContext) -> some View {
         let theme = Theme.current
         return Label {
-            Text(item.title)
+            Text(model.grants[item.module]?.name ?? item.module.rawValue.capitalized)
                 .font(Typeface.callout.weight(.semibold))
                 .multilineTextAlignment(.leading)
         } icon: {
@@ -215,10 +215,9 @@ public struct AIHomeView: View {
         .padding(.horizontal, Space.s3)
         .padding(.vertical, Space.s3)
         .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.sm, style: .continuous))
-        .accessibilityLabel(item.detail.isEmpty ? item.title : item.title + ", " + item.detail)
     }
 
-    private func quickPromptsRow(for item: AIContextItem) -> some View {
+    private func quickPromptsRow(for item: AIAskContext) -> some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: Space.s2) {
                 ForEach(Self.quickPrompts(for: item.module), id: \.self) { text in
@@ -377,7 +376,10 @@ public struct AIHomeView: View {
             HStack(spacing: Space.s2) {
                 VStack(alignment: .leading, spacing: Space.s1) {
                     Text(proposal.title)
-                    if let recipient = proposal.recipientOrTarget {
+                    if proposal.kind == .replyEmail {
+                        let subject = proposal.metadata["subject"] ?? proposal.subtitle ?? "Reply"
+                        Text("To \(proposal.recipientEmail) · \(subject)")
+                    } else if let recipient = proposal.recipientOrTarget {
                         Text("To \(recipient)" + (proposal.subtitle.map { " · \($0)" } ?? ""))
                     } else if let subtitle = proposal.subtitle {
                         Text(subtitle)
@@ -464,23 +466,22 @@ public struct AIHomeView: View {
                 .font(Typeface.body)
                 .foregroundStyle(theme.textSecondary.color)
                 .fixedSize(horizontal: false, vertical: true)
-            let retrySummary = autoSummarize && initialAbout?.module == module
-                && visibleMessages.filter { $0.role == .user }.count == 1
-            HeaderPill(retrySummary ? "Allow Read and retry summary" : "Allow Read on \(name)", isProminent: true) {
-                grantingRead = true
-                Task {
-                    defer { grantingRead = false }
-                    guard canUse() else { return }
-                    await model.setGrant(module, scope: .read, to: true)
-                    if canUse(), retrySummary, model.grantedReadModules.contains(module), model.phase != .thinking,
-                       visibleMessages.filter({ $0.role == .user }).count == 1 {
-                        await model.summarize(initialAbout, conversationID: scopedConversation)
-                    }
-                }
+            if model.canAllowOnce(for: module, in: scopedConversation) {
+                HeaderPill("Allow this once", isProminent: true) { retry(for: module, once: true) }
+                    .disabled(grantingRead || model.phase == .thinking)
             }
-            .disabled(grantingRead || model.phase == .thinking)
+            HeaderPill("Turn on for \(name)", isProminent: true) { retry(for: module, once: false) }
+                .disabled(grantingRead || model.phase == .thinking)
         }
         .itemCard()
+    }
+
+    private func retry(for module: ModuleID, once: Bool) {
+        grantingRead = true
+        Task {
+            defer { grantingRead = false }
+            await model.retryWithAccess(to: module, once: once, conversationID: scopedConversation, canUse: canUse)
+        }
     }
 
     @ViewBuilder

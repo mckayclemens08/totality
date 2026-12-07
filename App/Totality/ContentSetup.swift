@@ -193,6 +193,7 @@ enum ContentSetup {
     /// `refresh` brings any other module up to date through its own `Refresher`.
     static func makeModels(
         audioFocus: AudioTransportCoordinator,
+        photoLibrary: @escaping @MainActor @Sendable () -> PhotoLibrary?,
         mailRefresh: @escaping @Sendable () async -> Void, refresh: @escaping @Sendable (ModuleID) async -> Void
     ) throws -> (
         reader: ReaderModel, calendar: CalendarModel, web: WebModel, tasks: TasksModel, areas: [any SyncArea],
@@ -294,12 +295,15 @@ enum ContentSetup {
                 vault: calendarVault, devices: devices, google: google, hidden: { [suite = defaultsName()] in CalendarModel.hiddenCalendars(in: UserDefaults(suiteName: suite) ?? .standard) },
                 refresh: { await refresh(.calendar) }
             ),
-            WebModule(refresh: { await refresh(.web) }),
+            WebModule(vault: webVault, refresh: { await refresh(.web) }),
             MailModule(refresh: mailRefresh),
-            PhotosModule(refresh: { await refresh(.photos) }),
+            PhotosModule(library: photoLibrary, refresh: { await refresh(.photos) }),
             MessagesRefresher(refresh: { await refresh(.messages) }),
             // A task made or planned from another module is read in at once (step 4).
-            TasksModule(vault: taskVault, refresh: { await refresh(.tasks) }, changed: { @MainActor [weak tasks] in await tasks?.load() }),
+            TasksModule(
+                vault: taskVault, refresh: { await refresh(.tasks) }, changed: { @MainActor [weak tasks] in await tasks?.load() },
+                pendingAttachmentDeletes: { @MainActor [weak tasks] in Set(tasks?.pendingDelete?.tasks.map(\.id) ?? []) }
+            ),
             WeatherModule(
                 book: weatherBook, cache: weatherCache,
                 units: { [suite = defaultsName()] in WeatherUnits.stored(in: UserDefaults(suiteName: suite) ?? .standard) },
@@ -323,7 +327,7 @@ enum ContentSetup {
             AIModule(),
             MusicModule(vault: musicVault),
             news,
-            HealthModule(),
+            HealthModule(vault: healthVault),
         ], profiles: AccountSetup.profiles)
         #if canImport(HealthKit)
         let healthSource: (any HealthReading)? = HealthKitSource()

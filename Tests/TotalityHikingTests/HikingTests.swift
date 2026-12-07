@@ -478,6 +478,21 @@ let overpassAnswer = """
         #expect(module.kinds == [.hike])
     }
 
+    @Test func calendarAttachmentsIncludeRecordedHikesOnly() async throws {
+        let log = HikeLog(store: MemoryBlobStore(), rootKey: try .generate())
+        let hike = Hike(title: "Y Mountain at dawn", startedAt: Date(), endedAt: Date(), seconds: 60, segments: [])
+        try await log.save(hike)
+        try await log.save(Trail(id: "relation/7", name: "Stewart Falls", lines: [walk(points: 3)], savedAt: Date()))
+        let module = HikingModule(log: log)
+        #expect(try await module.attachable() == [hike.ref])
+        let duringUndo = HikingModule(log: log, loadedHikes: { [] })
+        #expect(try await duringUndo.current(hike.ref) == nil)
+        try await log.delete(hike: hike.id)
+        #expect(try await module.current(hike.ref) == nil)
+        await log.close()
+        await #expect(throws: HikingError.closed) { try await module.attachable() }
+    }
+
     @Test func registersWithoutClashing() throws {
         let registry = try ModuleRegistry(handlers: [HikingModule(log: nil)])
         let ref = ContentRef(module: .hiking, kind: .hike, id: UUID(), keyRef: .plain, preview: .init(title: "A"))

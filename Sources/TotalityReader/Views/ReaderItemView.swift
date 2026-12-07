@@ -119,11 +119,7 @@ struct ReaderItemView: View {
         if let askTotality {
             Button("Ask Totality", systemImage: "sparkles") {
                 askTotality(AIAskContext(
-                    id: item.id.uuidString,
-                    module: .reader,
-                    title: item.displayTitle,
-                    detail: item.typeName,
-                    date: item.updatedAt
+                    id: item.id.uuidString, module: .reader, allowsOneTimeRead: item.kind == .note || item.kind == .file
                 ))
             }
         }

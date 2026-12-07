@@ -64,6 +64,7 @@ struct RootView: View {
     @State private var news: NewsModel?
     /// A file opened during launch, before the restored session can take it.
     @State private var launchGPXURL: URL?
+    @State private var launchPostURL: URL?
     /// A .gpx file opened in Totality, waiting for Hiking to be ready to take it.
     @State private var pendingGPX: PendingGPXImport?
     @State private var gpxNotice: String?
@@ -130,6 +131,7 @@ struct RootView: View {
     @State private var askTarget: AskTotalityTarget?
     // What the home page's button chose, until the app restarts or the default changes.
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.openURL) private var systemOpenURL
     /// The branded screen while the session is restored and each module opens what it has saved.
     @State private var launching = true
     /// Counts each launch screen, so a later launch overrides an earlier one.
@@ -347,8 +349,16 @@ struct RootView: View {
         Binding(get: { gpxNotice != nil }, set: { if !$0 { gpxNotice = nil } })
     }
 
-    /// A GPX file goes to Hiking; a profile link opens that profile.
+    /// Routes incoming files and links to the module that opens them.
     private func openURL(_ url: URL) {
+        if SharePolicy.publicPostID(in: url) != nil {
+            if launching {
+                launchPostURL = url
+                return
+            }
+            if !openPublicPostLink(url) { systemOpenURL(url) }
+            return
+        }
         if url.isFileURL {
             guard url.pathExtension.lowercased() == "gpx" else {
                 gpxNotice = GPXError.notGPX.detail
@@ -439,6 +449,10 @@ struct RootView: View {
         if let launchGPXURL {
             self.launchGPXURL = nil
             openURL(launchGPXURL)
+        }
+        if let launchPostURL {
+            self.launchPostURL = nil
+            openURL(launchPostURL)
         }
     }
 
@@ -708,6 +722,7 @@ struct RootView: View {
         case .reader:
             if let reader {
                 ReaderHomeView(model: reader, showsPlaybackControls: showsMiniPlayer) { open = nil }
+                    .environment(\.openURL, contentLinkAction)
             } else {
                 contentMessage { open = nil }
             }
@@ -780,7 +795,7 @@ struct RootView: View {
             }
         case .mail:
             MailHomeView(
-                model: mail.current, onClose: { open = nil }, onOpenLink: openInWeb,
+                model: mail.current, onClose: { open = nil }, onOpenLink: openMailLink,
                 loadArticles: {
                     guard let server = makeArticleServer() else { return [] }
                     return try await server.articleMail()
@@ -802,12 +817,14 @@ struct RootView: View {
         #endif
         case .messages:
             MessagesHomeView(model: messages, onClose: { open = nil }, onOpenAccount: { showingAccount = true })
+                .environment(\.openURL, contentLinkAction)
         case .photos:
             PhotosHomeView(model: photos, onClose: { open = nil }, onOpenAccount: { showingAccount = true })
                 .id(ObjectIdentifier(photos))
         case .social:
             if let social = social ?? makeSocial() {
-                SocialHomeView(model: social, sharedRevision: { contentSession == nil ? nil : sharedAccessRevision }) { open = nil }
+                SocialHomeView(model: social, sharedRevision: { contentSession == nil ? nil : sharedAccessRevision }, onClose: { open = nil })
+                    .environment(\.openURL, socialLinkAction)
                     .onAppear { if self.social == nil { self.social = social } }
             } else {
                 ModuleMessage(
@@ -894,11 +911,10 @@ struct RootView: View {
             .sheet(item: askBinding(presenter: presenter, revision: revision, stagedID: stagedAskID)) { target in
                 if let ai {
                     AIHomeView(
-                        model: ai, about: target.context.map(AIContextItem.init), autoSummarize: target.summarizes,
-                        canUse: { askTarget?.id == target.id && open == presenter && contentRevision == revision && contentSession != nil }
-                    ) {
-                        if askTarget?.id == target.id { clearAsk() }
-                    }
+                        model: ai, about: target.context, autoSummarize: target.summarizes,
+                        canUse: { askTarget?.id == target.id && open == presenter && contentRevision == revision && contentSession != nil },
+                        onClose: { if askTarget?.id == target.id { clearAsk() } }
+                    )
                     .presentationBackground { Backdrop() }
                 } else {
                     contentMessage { if askTarget?.id == target.id { clearAsk() } }
@@ -1081,7 +1097,10 @@ struct RootView: View {
     }
 
     private func clearAsk() {
-        if askTarget != nil { ai?.stopThinking() }
+        if askTarget != nil {
+            ai?.stopThinking()
+            ai?.discardEphemeralAnswers()
+        }
         askTarget = nil
     }
 
@@ -1168,7 +1187,7 @@ struct RootView: View {
         }
         do {
             let content = try ContentSetup.makeModels(
-                audioFocus: audioFocus,
+                audioFocus: audioFocus, photoLibrary: { [photosWiring] in photosWiring.library },
                 mailRefresh: { @MainActor [mail] in await mail.current.refresh() },
                 refresh: { [refreshers] module in await refreshers.refresh(module) }
             )
@@ -1214,7 +1233,8 @@ struct RootView: View {
             content.ai.bridge = AppAIToolBridge(
                 calendar: content.calendar, mail: mail, tasks: content.tasks, reader: content.reader,
                 weather: content.weather, messages: messages, contacts: content.contacts, hiking: content.hiking,
-                music: content.music
+                music: content.music, web: content.web, clock: content.clock, news: content.news,
+                photos: { photos }, social: { social }
             )
             ai = content.ai
             music = content.music
@@ -1577,6 +1597,7 @@ struct RootView: View {
             NotificationsSetup.disconnect()
             #endif
             launchGPXURL = nil
+            launchPostURL = nil
             mail.people = nil
             messages.requestedChat = nil
             clearContentPresentations()
@@ -1695,12 +1716,43 @@ struct RootView: View {
         backup.onOwnerChanged = { await tellWhoIsHere() }
     }
 
-    /// Mail's links leave for Web, which opens them like any other address. If Web can't open, that's
-    /// where the person hears why.
-    private func openInWeb(_ url: URL) {
-        prepareContent()
-        web?.open(url)
-        bringUp(.web)
+    private var contentLinkAction: OpenURLAction {
+        OpenURLAction { url in routeContentLink(url) }
+    }
+
+    private var socialLinkAction: OpenURLAction {
+        OpenURLAction { url in openPublicPostLink(url) ? .handled : routeContentLink(url) }
+    }
+
+    private func openPublicPostLink(_ url: URL) -> Bool {
+        guard let id = SharePolicy.publicPostID(in: url), contentSession != nil,
+              let model = social ?? makeSocial() else { return false }
+        social = model
+        model.requestedPublicPost = id
+        bringUp(.social)
+        return true
+    }
+
+    private func routeContentLink(_ url: URL) -> OpenURLAction.Result {
+        switch ContentLink.destination(for: url) {
+        case .web:
+            if SharePolicy.publicPostID(in: url) != nil {
+                return openPublicPostLink(url) ? .handled : .systemAction
+            }
+            prepareContent()
+            web?.open(url)
+            bringUp(.web)
+            return .handled
+        case .system:
+            return .systemAction
+        case nil:
+            return .discarded
+        }
+    }
+
+    private func openMailLink(_ url: URL) {
+        // Mail's isolated WKWebView and its text view both use this callback on a tap.
+        contentLinkAction(url)
     }
 
     /// Step 4 of issue 123: every module can hand Tasks a task through the registry, Mail tells it about
@@ -1833,7 +1885,7 @@ struct RootView: View {
     /// App-local references open in the current account's module. Received chat cards have their own resolver.
     private func show(_ ref: ContentRef) {
         guard contentSession != nil else { return }
-        if [.reader, .contacts, .hiking, .health].contains(ref.module) {
+        if [.reader, .contacts, .hiking, .health, .tasks, .photos, .web].contains(ref.module) {
             guard registry?.handler(for: ref) != nil, ref.keyRef == .crk(objectID: ref.id) else { return }
         }
         switch ref.module {
@@ -1854,6 +1906,27 @@ struct RootView: View {
         case .contacts:
             contacts?.requestedCard = ref.id
             bringUp(.contacts)
+        case .tasks:
+            guard ref.kind == .task else { return }
+            tasks?.requestedTask = ref.id
+            bringUp(.tasks)
+        case .photos:
+            photos.requestedItem = ref.id
+            bringUp(.photos)
+        case .web:
+            guard let provider = registry?.handler(for: ref) as? WebModule,
+                  let session = contentSession, let model = web else { return }
+            let presenter = open
+            Task {
+                let bookmark = try? await provider.bookmark(for: ref)
+                guard !Task.isCancelled, contentSession == session, web === model, open == presenter else { return }
+                guard let bookmark else {
+                    calendar?.notice = "This attachment is no longer available."
+                    return
+                }
+                model.openFromHome(bookmark)
+                bringUp(.web)
+            }
         case .hiking:
             hiking?.requestHike(ref)
             bringUp(.hiking)

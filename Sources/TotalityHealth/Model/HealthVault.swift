@@ -79,6 +79,11 @@ public actor HealthVault {
         }.sorted { $0.uuidString < $1.uuidString }
     }
 
+    func attachableWorkouts() throws -> [Workout] {
+        guard !isClosed else { throw HealthVaultError.closed }
+        return try everything().workouts.filter { try $0.isFinished && !store.exists(deletionName($0.id)) }
+    }
+
     /// Everything that opens, with copies of the same day, library or goals merged.
     public func everything() throws -> HealthContents {
         var contents = HealthContents()

@@ -311,7 +311,7 @@ public struct MessagesHomeView: View {
                 Button("Camera", systemImage: "camera") { startCapture(to: []) }
             }
             #endif
-            AskTotalityMenuButton(context: AIAskContext(id: "messages.home", module: .messages, title: "Messages"))
+            AskTotalityMenuButton(context: AIAskContext(module: .messages))
             Divider()
             Button("Who can message me", systemImage: "person.crop.circle.badge.checkmark") { showingPrivacy = true }
             Button("Blocked people", systemImage: "hand.raised") { showingBlocked = true }

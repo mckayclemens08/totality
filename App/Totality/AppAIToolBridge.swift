@@ -3,6 +3,11 @@ import TotalityAI
 import TotalityCalendar
 import TotalityContacts
 import TotalityCore
+import TotalityWeb
+import TotalitySocial
+import TotalityPhotos
+import TotalityNews
+import TotalityClock
 import TotalityHiking
 import TotalityMail
 import TotalityMessages
@@ -12,7 +17,7 @@ import TotalityTasks
 import TotalityWeather
 
 /// App-level bridge handed to `TotalityAI` so modules remain strictly isolated from each other.
-/// Only invoked for modules whose grant has `read == true` or for proposals explicitly approved by the user.
+/// Only invoked for modules with Read access, for one explicitly allowed item, or for proposals explicitly approved by the user.
 @MainActor
 final class AppAIToolBridge: AISourceBridge {
     private let calendar: CalendarModel
@@ -24,6 +29,11 @@ final class AppAIToolBridge: AISourceBridge {
     private let contacts: ContactsModel
     private let hiking: HikingModel
     private let music: MusicModel
+    private let web: WebModel
+    private let clock: ClockModel
+    private let news: NewsModel
+    private let photos: @MainActor () -> PhotosModel
+    private let social: @MainActor () -> SocialModel?
 
     init(
         calendar: CalendarModel,
@@ -34,7 +44,9 @@ final class AppAIToolBridge: AISourceBridge {
         messages: MessagesModel,
         contacts: ContactsModel,
         hiking: HikingModel,
-        music: MusicModel
+        music: MusicModel,
+        web: WebModel, clock: ClockModel, news: NewsModel,
+        photos: @escaping @MainActor () -> PhotosModel, social: @escaping @MainActor () -> SocialModel?
     ) {
         self.calendar = calendar
         self.mail = mail
@@ -45,9 +57,16 @@ final class AppAIToolBridge: AISourceBridge {
         self.contacts = contacts
         self.hiking = hiking
         self.music = music
+        self.web = web
+        self.clock = clock
+        self.news = news
+        self.photos = photos
+        self.social = social
     }
 
-    func fetchItem(for module: ModuleID, id: String) async throws -> AIContextItem? {
+    func fetchItem(_ target: AIAskContext) async throws -> AIContextItem? {
+        let module = target.module
+        let id = target.id
         let uuid = UUID(uuidString: id)
         switch module {
         case .calendar:
@@ -63,13 +82,16 @@ final class AppAIToolBridge: AISourceBridge {
                 guard let message = mailbox.messageForAsk(id) else { return nil }
                 guard !message.isUnreadable else { throw AISourceBridgeError.unreadable }
                 return selection(id, module, message.subject, detail: "From \(message.from.displayName)",
-                                 body: message.body.text, date: message.date)
+                                 body: message.body.text, date: message.date,
+                                 metadata: ["sender": message.from.displayName, "email": message.from.address])
             }
             guard let uuid, let thread = mailbox.mailbox.conversation(uuid, in: mailbox.place) else { return nil }
+            let latest = thread.latest
             let body = thread.messages.lazy.reversed().filter { !$0.isUnreadable }.prefix(8).map { message in
                 "From \(message.from.displayName): \(message.body.text.prefix(500))"
             }.joined(separator: "\n\n")
-            return selection(id, module, thread.subject, body: body, date: thread.latest.date)
+            return selection(id, module, thread.subject, body: body, date: latest.date,
+                             metadata: ["sender": latest.from.displayName, "email": latest.from.address])
         case .tasks:
             guard let uuid, let task = tasks.tasks.first(where: { $0.id == uuid }) else { return nil }
             let details = [
@@ -109,15 +131,25 @@ final class AppAIToolBridge: AISourceBridge {
             guard let uuid, let track = music.catalog.tracks.first(where: { $0.id == uuid })
                 ?? music.player.currentTrack.flatMap({ $0.id == uuid ? $0 : nil }) else { return nil }
             return trackSelection(track)
+        case .news:
+            guard let uuid, let article = news.articleForAsk(uuid) else { return nil }
+            return newsSelection(article, id: id)
+        case .social:
+            guard let uuid, let post = social()?.postForAsk(uuid) else { return nil }
+            return postSelection(post)
+        case .web:
+            guard let uuid, let page = try await web.pageForAsk(uuid, inPrivateTab: target.isEphemeral) else { return nil }
+            return selection(id, module, page.title.isEmpty ? "Web page" : page.title, body: page.body)
         default:
             throw AISourceBridgeError.notSupported
         }
     }
 
     private func selection(_ id: String, _ module: ModuleID, _ title: String, detail: String = "",
-                           body: String, date: Date? = nil) -> AIContextItem {
+                           body: String, date: Date? = nil, metadata: [String: String] = [:]) -> AIContextItem {
         AIContextItem(id: id, module: module, title: title, detail: detail,
-                      body: String(body.trimmingCharacters(in: .whitespacesAndNewlines).prefix(1_400)), date: date)
+                      body: String(body.trimmingCharacters(in: .whitespacesAndNewlines).prefix(1_400)),
+                      date: date, metadata: metadata)
     }
 
     private func forecastSelection(_ shown: WeatherModel.Shown) -> AIContextItem? {
@@ -141,6 +173,16 @@ final class AppAIToolBridge: AISourceBridge {
         let duration = track.duration > 0 ? "Duration \(track.formattedDuration)" : ""
         let body = [track.title, track.artist, track.album, duration].filter { !$0.isEmpty }.joined(separator: " · ")
         return selection(track.id.uuidString, .player, track.title, body: body, date: track.addedAt)
+    }
+
+    private func newsSelection(_ article: NewsArticle, id: String) -> AIContextItem {
+        selection(id, .news, article.title, detail: article.source,
+                  body: article.summary.isEmpty ? "Published by \(article.source)." : article.summary, date: article.date)
+    }
+
+    private func postSelection(_ post: SocialPost) -> AIContextItem {
+        selection(post.id.uuidString, .social, String(post.headline.prefix(120)), detail: post.displayName,
+                  body: post.body.isEmpty ? post.headline : post.body)
     }
 
     func fetchItems(for module: ModuleID, limit: Int) async throws -> [AIContextItem] {
@@ -197,7 +239,7 @@ final class AppAIToolBridge: AISourceBridge {
                 )
             }
         case .reader:
-            return reader.items.prefix(limit).map { item in
+            return reader.items.lazy.filter { $0.kind == .file || $0.kind == .note }.prefix(limit).map { item in
                 AIContextItem(
                     id: item.id.uuidString,
                     module: .reader,
@@ -238,6 +280,35 @@ final class AppAIToolBridge: AISourceBridge {
             return hiking.hikes.prefix(limit).map(hikeSelection)
         case .player:
             return music.catalog.tracks.prefix(limit).map(trackSelection)
+        case .news:
+            return news.headlinesForAsk(limit: limit).map { newsSelection($0, id: news.reference($0).id.uuidString) }
+        case .social:
+            return social()?.headlinesForAsk(limit: limit).map(postSelection) ?? []
+        case .web:
+            guard !web.current.isPrivate else { return [] }
+            return web.bookmarks.prefix(limit).map {
+                selection($0.id.uuidString, .web, $0.displayTitle, detail: $0.url.host() ?? "", body: "")
+            }
+        case .clock:
+            guard clock.phase == .ready else { return [] }
+            return [
+                selection("clock-summary", .clock, "Clock summary",
+                          detail: "\(clock.alarms.count) alarms, \(clock.timers.count) running timers, \(clock.items.cities.count) saved cities",
+                          body: "")
+            ]
+        case .photos:
+            let model = photos()
+            guard model.phase == .ready else { return [] }
+            let library = model.items(in: .library)
+            let videos = library.lazy.filter { $0.details.isVideo }.count
+            return [selection("photos-summary", .photos, "Loaded library",
+                              detail: "\(library.count - videos) photos, \(videos) videos", body: "")]
+        case .calls:
+            guard contacts.phase == .ready else { return [] }
+            let recent = contacts.calls.prefix(limit)
+            guard !recent.isEmpty else { return [] }
+            return [selection("calls-summary", .calls, "Recent calls",
+                              detail: "\(recent.count) calls, \(recent.filter(\.isMissed).count) missed", body: "")]
         default:
             return []
         }
@@ -245,10 +316,12 @@ final class AppAIToolBridge: AISourceBridge {
 
     func execute(_ action: AIProposedAction, editedBody: String?) async throws -> String {
         let body = (editedBody ?? action.body).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard action.status == .pending, action.isValid(body: body) else {
+            throw AISourceBridgeError.failed("This draft is incomplete or has an invalid destination.")
+        }
         switch action.kind {
         case .replyEmail:
-            let recipient = (action.metadata["to"] ?? action.recipientOrTarget ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !recipient.isEmpty else { throw AISourceBridgeError.failed("No recipient email address on that draft.") }
+            let recipient = action.recipientEmail
             let subject = action.metadata["subject"] ?? action.subtitle ?? "Reply"
             let draft = MailDraft(to: [MailAddress(address: recipient)], subject: subject, body: body)
             _ = try await mail.current.send(draft)
@@ -267,8 +340,7 @@ final class AppAIToolBridge: AISourceBridge {
             }
             return "Approved · scheduled"
         case .saveReaderNote:
-            guard let item = await reader.newNote(),
-                  await reader.saveNote(item.id, title: action.metadata["title"] ?? "Note", body: body) else {
+            guard await reader.newNote(title: action.metadata["title"] ?? "Note", body: body) != nil else {
                 throw AISourceBridgeError.failed("Reader couldn't save that note right now.")
             }
             return "Approved · saved"

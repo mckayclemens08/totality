@@ -213,12 +213,14 @@ private final class ShareLifetime {
     let now = Date()
     let expired = ChatMessage(id: "$past", sender: "@maya:usetotality.com", body: "Expired", isOwn: false,
                               time: now.addingTimeInterval(-7_200))
-    let photo = ChatMessage(id: "$photo", sender: expired.sender, body: "Private media", isOwn: false, time: now,
-                            viewOnce: true, onceGone: true)
+    let photo = ChatMessage(id: "$photo", sender: expired.sender, body: "Photo", isOwn: false, time: now,
+                            kind: .photo(width: nil, height: nil), viewOnce: true)
+    let gone = ChatMessage(id: "$gone", sender: expired.sender, body: "Opened photo", isOwn: false, time: now,
+                           onceGone: true)
     let selected = ChatMessage(id: "$selected", sender: expired.sender, body: "Use the north trailhead.", isOwn: false, time: now)
     let reply = ChatMessage(id: "$reply", sender: expired.sender, body: "See you Saturday.", isOwn: false, time: now)
     let channel = FakeChannel()
-    channel.startingMessages = [expired, photo, selected, reply]
+    channel.startingMessages = [expired, photo, gone, selected, reply]
     channel.startingSetting = DisappearingState(setting: .hour, since: expired.time)
     let chat = ChatModel(channel: channel, ownUserID: nil)
     await chat.start(markingRead: false)
@@ -231,7 +233,16 @@ private final class ShareLifetime {
     #expect(chat.messageForAsk(chat.askID(for: selected))?.copyableText == selected.body)
     #expect(chat.messageForAsk(chat.askID(for: expired)) == nil)
     #expect(chat.messageForAsk(chat.askID(for: photo)) == nil)
+    #expect(chat.messageForAsk(chat.askID(for: gone)) == nil)
     #expect(chat.messageForAsk("!different:homeserver:$selected") == nil)
+}
+
+@Test func theChatAskMenuExcludesViewOnceAndGoneMessages() throws {
+    let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    let source = try String(contentsOf: root.appendingPathComponent("Sources/TotalityMessages/Views/ChatView.swift"), encoding: .utf8)
+    let action = try #require(source.components(separatedBy: "onAskTotality:").dropFirst().first)
+    let condition = action.prefix(while: { $0 != "{" }).split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    #expect(condition.contains("|| message.viewOnce || message.onceGone ? nil :"))
 }
 
 @Test func theChatListReadsSharedAPostNotItsLink() {

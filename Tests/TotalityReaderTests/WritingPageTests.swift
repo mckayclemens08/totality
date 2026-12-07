@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import TotalityCore
 import WebKit
 @testable import TotalityReader
 
@@ -90,7 +91,10 @@ import WebKit
         #expect(WritingMessage.parse(["type": "open", "url": "https://www.folger.edu/"]) == .open(URL(string: "https://www.folger.edu/")!))
         #expect(WritingMessage.parse(["type": "open", "url": "javascript:alert(1)"]) == nil)
         #expect(WritingMessage.parse(["type": "open", "url": "file:///private/var"]) == nil)
-        #expect(WritingMessage.parse(["type": "open", "url": "tel:5551234"]) == nil)
+        let phone = URL(string: "tel:5551234")!
+        #expect(WritingMessage.parse(["type": "open", "url": phone.absoluteString]) == .open(phone))
+        #expect(ContentLink.destination(for: phone) == .system)
+        #expect(WritingMessage.parse(["type": "open", "url": "https://name@www.folger.edu/"]) == nil)
         #expect(WritingMessage.parse(["type": "save", "text": "x"]) == nil)
         #expect(WritingMessage.parse("ready") == nil)
         #expect(WritingMessage.parse(["kind": "ready"]) == nil)
