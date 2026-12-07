@@ -35,11 +35,12 @@ struct SourceCard: View {
     let model: TasksModel
     let task: TaskItem
     let source: TaskSource
-    @State private var isGone = false
+    private var availability: TaskSourceAvailability { model.sourceAvailability?(source) ?? .unavailable }
+    private var isGone: Bool { availability == .missing }
 
     var body: some View {
         let theme = Theme.current
-        VStack(alignment: .leading, spacing: Space.s2) {
+        return VStack(alignment: .leading, spacing: Space.s2) {
             Text("From")
                 .font(Typeface.caption)
                 .foregroundStyle(theme.textSecondary.color)
@@ -60,7 +61,7 @@ struct SourceCard: View {
                         .frame(width: Space.s6)
                         .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: Space.s1 / 2) {
-                        Text(isGone ? "\(source.module.sourceName) item no longer available" : label)
+                        Text(sourceLabel)
                             .font(Typeface.caption)
                             .foregroundStyle(theme.textSecondary.color)
                             .lineLimit(1)
@@ -76,7 +77,7 @@ struct SourceCard: View {
                             .foregroundStyle(theme.textSecondary.color)
                             .accessibilityLabel("Remove the link")
                     } else {
-                        Button("Open") { model.openSource(of: task) }
+                        Button("Open") { Task { await model.openSource(of: task) } }
                             .font(Typeface.callout)
                             .foregroundStyle(theme.accent.color)
                             .accessibilityLabel("Open in \(source.module.sourceName)")
@@ -88,8 +89,13 @@ struct SourceCard: View {
             .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
             .opacity(isGone ? 0.75 : 1)
         }
-        .task(id: source) {
-            isGone = await model.sourceGone?(source) ?? false
+    }
+
+    private var sourceLabel: String {
+        switch availability {
+        case .available: label
+        case .unavailable: "\(source.module.sourceName) link availability hasn’t been confirmed"
+        case .missing: "\(source.module.sourceName) item no longer available"
         }
     }
 

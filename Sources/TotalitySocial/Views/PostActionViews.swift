@@ -66,7 +66,7 @@ struct PostMoreMenu: View {
                 Button("Add to Tasks", systemImage: "checklist") { taskDraft = model.taskDraft(post) }
             }
             if model.receiver != nil {
-                Button(model.isSavedToReader(post) ? "Saved to Reader" : "Save to Reader", systemImage: "books.vertical") {
+                Button(model.isSavedToReader(post) ? "Open or Resave in Reader" : "Save to Reader", systemImage: "books.vertical") {
                     Task {
                         if let ref = await model.saveToReader(post), model.onOpenInReader != nil {
                             savedReaderNote = ref
@@ -74,7 +74,7 @@ struct PostMoreMenu: View {
                         }
                     }
                 }
-                .disabled(model.isSavingToReader(post) || model.isSavedToReader(post))
+                .disabled(model.isSavingToReader(post))
             }
             if post.author == model.me {
                 Button("Delete post", systemImage: "trash", role: .destructive) { confirmingDelete = true }
@@ -100,7 +100,7 @@ struct PostMoreMenu: View {
         .buttonStyle(SoftPress())
         .accessibilityLabel("More")
         .alert("Saved to Reader", isPresented: $confirmingReaderSave, presenting: savedReaderNote) { ref in
-            Button("Open in Reader") { model.onOpenInReader?(ref) }
+            Button("Open in Reader") { Task { await model.openInReader(ref) } }
             Button("Done", role: .cancel) {}
         }
         .sheet(isPresented: $reportingPost) {

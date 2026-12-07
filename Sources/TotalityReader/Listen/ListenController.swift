@@ -10,19 +10,21 @@ public struct ListenTrack: Identifiable, Sendable, Equatable {
     public let title: String
     public let script: ListenScript
     public let startOffset: Int
+    public let source: ContentRef?
 
     /// Nil when there is nothing to say.
-    public init?(id: UUID, title: String, text: String, startOffset: Int = 0) {
-        self.init(id: id, title: title, script: ListenScript(text: text), startOffset: startOffset)
+    public init?(id: UUID, title: String, text: String, startOffset: Int = 0, source: ContentRef? = nil) {
+        self.init(id: id, title: title, script: ListenScript(text: text), startOffset: startOffset, source: source)
     }
 
     /// Nil when there is nothing to say.
-    public init?(id: UUID, title: String, script: ListenScript, startOffset: Int = 0) {
+    public init?(id: UUID, title: String, script: ListenScript, startOffset: Int = 0, source: ContentRef? = nil) {
         guard !script.sentences.isEmpty else { return nil }
         self.id = id
         self.title = title
         self.script = script
         self.startOffset = startOffset
+        self.source = source
     }
 }
 
@@ -268,7 +270,7 @@ public final class ListenController {
 
     private func reportPosition() {
         guard let track = current else { return }
-        onPosition?(track.id, track.script.sentences[sentence].offset)
+        if track.source == nil { onPosition?(track.id, track.script.sentences[sentence].offset) }
     }
 
     private func sentenceFinished() {
@@ -296,7 +298,7 @@ public final class ListenController {
             return
         }
         // Finished, so the next listen starts from the top.
-        onPosition?(track.id, 0)
+        if track.source == nil { onPosition?(track.id, 0) }
         current = nil
         sentence = 0
         advanceQueue()
@@ -316,7 +318,7 @@ public final class ListenController {
         let subtitle = "Sentence \(sentence + 1) of \(track.script.sentences.count)"
         audioFocus.updateSummary(NowPlayingSummary(
             module: .reader, title: track.title, subtitle: subtitle, badge: .readerListen,
-            isPlaying: !isPaused, progress: progress, itemID: track.id,
+            isPlaying: !isPaused, progress: progress, itemID: track.id, source: track.source,
             canSkipForward: sentence + 1 < track.script.sentences.count || !queue.isEmpty,
             canSkipBackward: sentence > 0
         ))

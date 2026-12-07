@@ -41,7 +41,10 @@ private actor FakeStore: MailStore {
     }
 
     func cached() async -> Mailbox? { failure == nil ? mailbox : nil }
-    func data(of attachment: UUID) async throws -> Data { Data() }
+    func data(of attachment: UUID) async throws -> Data {
+        if let failure { throw failure }
+        return Data()
+    }
     func save(_ draft: MailDraft) async throws {}
     func discard(draft: UUID) async throws {}
     func send(_ draft: MailDraft) async throws -> MailSendResult {
@@ -53,17 +56,33 @@ private actor FakeReader: ContentReceiver {
     nonisolated let module = ModuleID.reader
     nonisolated let kinds: Set<ContentKind> = [.file]
     private(set) var files: [String] = []
+    private var copies: [UUID: ContentRef] = [:]
 
     func attachable() async throws -> [ContentRef] { [] }
-    func current(_ ref: ContentRef) async throws -> ContentRef? { nil }
+    func current(_ ref: ContentRef) async throws -> ContentRef? { copies[ref.id] }
+    func trash(_ ref: ContentRef) { copies[ref.id] = nil }
     func receive(noteTitled title: String, body: String) async throws -> ContentRef { try ref(title) }
     func receive(file data: Data, named filename: String) async throws -> ContentRef {
         files.append(filename)
-        return try ref(filename)
+        let copy = try ref(filename)
+        copies[copy.id] = copy
+        return copy
     }
 
     private func ref(_ title: String) throws -> ContentRef {
         ContentRef(module: .reader, kind: .file, id: UUID(), keyRef: .plain, preview: .init(title: title))
+    }
+}
+
+private struct MailPeople: PeopleLookup {
+    let people = ["Sam Okafor", "Samuel Okafor"].map {
+        KnownPerson(id: UUID(), name: $0, nickname: nil, emails: ["sam@example.org"], username: nil, photo: nil)
+    }
+
+    func person(email: String) -> KnownPerson? { people.first { $0.emails.contains(email.lowercased()) } }
+    func person(username: String) -> KnownPerson? { nil }
+    func people(matching typed: String, limit: Int) -> [KnownPerson] {
+        Array(people.filter { $0.name.lowercased().hasPrefix(typed.lowercased()) }.prefix(limit))
     }
 }
 
@@ -532,11 +551,81 @@ private func message(_ marks: MailMarks = MailMarks()) -> MailMessage {
         let (model, _) = await opened([])
         let attachment = MailAttachment(name: "lease.pdf", mimeType: "application/pdf", size: 10)
         #expect(!model.canSaveToReader)
+        #expect(await model.saveToReader(attachment) == nil)
+        #expect(model.notice == "Unlock the Reader to save this attachment.")
         let reader = FakeReader()
         model.receiver = reader
         await model.saveToReader(attachment)
         #expect(await reader.files == ["lease.pdf"])
         #expect(model.notice == "Saved lease.pdf to the Reader.")
+    }
+
+    @Test func aCachedPartialMailboxCannotConfirmAConversationIsGone() async {
+        let id = UUID().uuidString
+        let partial = MailModel(store: FakeStore(Mailbox()))
+        await partial.showStored()
+        #expect(partial.phase == .ready && partial.hasConversation(id) == nil)
+
+        let full = MailModel(store: FakeStore(Mailbox(isFull: true)))
+        await full.load()
+        #expect(full.hasConversation(id) == false)
+    }
+
+    @Test func attachmentReceiptSurvivesSourceLossAndChecksTheReaderCopy() async throws {
+        let (model, store) = await opened([])
+        let attachment = MailAttachment(name: "lease.pdf", mimeType: "application/pdf", size: 10)
+        let reader = FakeReader()
+        model.receiver = reader
+        async let one = model.saveToReader(attachment)
+        async let two = model.saveToReader(attachment)
+        let receipts = await [one, two]
+        let receipt = try #require(receipts.compactMap { $0 }.first)
+        #expect(await reader.files.count == 1)
+
+        await store.set(failure: .unavailable)
+        #expect(await model.saveToReader(attachment) == receipt)
+        var opened: ContentRef?
+        model.onOpenInReader = { opened = $0 }
+        await model.openInReader(receipt)
+        #expect(opened == receipt)
+        await reader.trash(receipt)
+        opened = nil
+        await model.openInReader(receipt)
+        #expect(opened == nil)
+        #expect(await model.saveToReader(attachment) == nil)
+        #expect(model.notice?.contains("didn't open") == true)
+        #expect(await reader.files.count == 1)
+    }
+
+    @Test func replacementMailboxKeepsTheLookupAndReaderCallbacksForTheCurrentModel() async throws {
+        let account = MailAccountModel { _ in FakeStore(Mailbox()) }
+        account.use(account: "mckay")
+        account.people = MailPeople()
+        account.receiver = FakeReader()
+        var opened: ContentRef?
+        account.onOpenInReader = { opened = $0 }
+        let before = account.current
+        let attachment = MailAttachment(name: "lease.pdf", mimeType: "application/pdf", size: 10)
+        let oldReceipt = try #require(await before.saveToReader(attachment))
+        account.use(account: "mckay", restart: true)
+        await before.openInReader(oldReceipt)
+        #expect(opened == nil && before.people == nil)
+
+        let current = account.current
+        let composer = MailComposer.new(in: current)
+        composer.typed[.to] = "sam"
+        #expect(composer.suggestions(for: .to).map(\.address) == ["sam@example.org"])
+        let receipt = try #require(await current.saveToReader(attachment))
+        await current.openInReader(receipt)
+        #expect(opened == receipt)
+
+        account.keyChanged()
+        let locked = MailComposer.new(in: account.current)
+        locked.typed[.to] = "sam"
+        #expect(locked.suggestions(for: .to).isEmpty)
+        account.people = MailPeople()
+        account.use(account: nil)
+        #expect(account.current.people == nil && current.people == nil)
     }
 }
 

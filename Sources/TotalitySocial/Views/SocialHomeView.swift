@@ -132,6 +132,7 @@ public struct SocialHomeView: View {
     }
 
     private func openPublishedPost() {
+        model.clearComposerDraft()
         guard let id = publishedPost else { return }
         publishedPost = nil
         open(.post(id))

@@ -23,6 +23,8 @@ public struct NowPlayingSummary: Sendable, Equatable {
     public let isPlaying: Bool
     public let progress: Double
     public let itemID: UUID?
+    /// A source outside the module that owns playback.
+    public let source: ContentRef?
     public let canSkipForward: Bool
     public let canSkipBackward: Bool
     /// False when the audio's own engine drives the Lock Screen (Spotify's web player does), so the
@@ -37,6 +39,7 @@ public struct NowPlayingSummary: Sendable, Equatable {
         isPlaying: Bool,
         progress: Double = 0,
         itemID: UUID? = nil,
+        source: ContentRef? = nil,
         canSkipForward: Bool = false,
         canSkipBackward: Bool = false,
         handlesSystemControls: Bool = true
@@ -48,6 +51,7 @@ public struct NowPlayingSummary: Sendable, Equatable {
         self.isPlaying = isPlaying
         self.progress = progress
         self.itemID = itemID
+        self.source = source
         self.canSkipForward = canSkipForward
         self.canSkipBackward = canSkipBackward
         self.handlesSystemControls = handlesSystemControls

@@ -55,6 +55,26 @@ private final class TestClock: @unchecked Sendable {
     func advance(by seconds: TimeInterval) { lock.withLock { _now = _now.addingTimeInterval(seconds) } }
 }
 
+private actor HikingActivities {
+    private var items: [ActivityItem] = []
+    private var held: CheckedContinuation<Void, Never>?
+    private var holdNext = false
+
+    var waiting: Bool { held != nil }
+    func set(_ items: [ActivityItem]) { self.items = items }
+    func holdNextRead() { holdNext = true }
+    func finishRead() { held?.resume(); held = nil }
+
+    func read() async -> [ActivityItem] {
+        let snapshot = items
+        if holdNext {
+            holdNext = false
+            await withCheckedContinuation { held = $0 }
+        }
+        return snapshot
+    }
+}
+
 @Suite struct HealthVaultAndMergeTests {
     @Test func vaultRoundTripAndDeletion() async throws {
         let store = MemoryBlobStore()
@@ -185,6 +205,43 @@ private final class TestClock: @unchecked Sendable {
 
 @MainActor
 @Suite struct HealthModelFoodAndTrainingTests {
+    @Test func aLocalHikeUpdateWinsOverALateRefreshAndDoesNotWriteToAppleHealth() async throws {
+        let source = RecordingHealthSource()
+        let activities = HikingActivities()
+        let now = Date(timeIntervalSince1970: 1_765_000_000)
+        let hike = ActivityItem(id: "north-ridge", module: .hiking, kind: .hike, title: "North Ridge",
+                                start: now - 3600, end: now, seconds: 3000, metres: 5400, climb: 310)
+        let vault = HealthVault(store: MemoryBlobStore(), rootKey: try .generate())
+        let model = HealthModel(vault: vault, book: nil, source: source,
+                                activities: { _, _ in await activities.read() },
+                                defaults: isolatedDefaults(), now: { now })
+        await model.load()
+        await model.connect([.steps], saves: true)
+        await activities.set([hike])
+        await model.reloadActivities()
+        #expect(model.activities.map(\.id) == [hike.id])
+        #expect(source.savedWorkouts.isEmpty)
+
+        await activities.holdNextRead()
+        let older = Task { await model.refresh() }
+        while !(await activities.waiting) { await Task.yield() }
+        await activities.set([])
+        await model.reloadActivities()
+        await activities.finishRead()
+        await older.value
+        #expect(model.activities.isEmpty && source.savedWorkouts.isEmpty)
+
+        await activities.set([hike])
+        await model.reloadActivities()
+        #expect(source.savedWorkouts.isEmpty)
+        async let one: Void = model.refresh()
+        async let two: Void = model.refresh()
+        _ = await (one, two)
+        #expect(source.savedWorkouts.map(\.syncID) == ["totality.hike.north-ridge"])
+        await activities.set([])
+        await model.reloadActivities()
+        #expect(model.activities.isEmpty && source.savedWorkouts.count == 1)
+    }
     @Test func settingsMigrateFromBookIntoVaultOnce() async throws {
         let store = MemoryBlobStore()
         let key = try ContentRootKey.generate()

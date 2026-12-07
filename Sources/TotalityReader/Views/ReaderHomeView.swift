@@ -95,7 +95,7 @@ public struct ReaderHomeView: View {
                     }
             }
             .tint(Theme.current.accent.color)
-            if model.listen.isActive && showsPlaybackControls {
+            if model.listen.isActive, showsPlaybackControls, model.listen.audioFocus?.summary?.source == nil {
                 playbackControls
                     .padding(.horizontal, Space.s4)
                     .padding(.vertical, Space.s2)

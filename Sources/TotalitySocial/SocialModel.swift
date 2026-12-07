@@ -27,6 +27,10 @@ public final class SocialModel {
     /// How many loads of the feeds are running. An empty list is only "nothing here" once this is zero.
     private var loadingCount = 0
     public var isLoading: Bool { loadingCount > 0 }
+    private var loadingFeeds = false
+    private var lastFeedLoad: ContinuousClock.Instant?
+    private let feedNow: @MainActor () -> ContinuousClock.Instant
+    var publishingCount = 0
     /// Whether `saved` has been fetched at least once, so an empty Saved tab isn't shown while it's still coming.
     public private(set) var savedLoaded = false
     /// Each profile's first page as last fetched, kept in memory only so a profile opens at once and refreshes
@@ -56,7 +60,9 @@ public final class SocialModel {
     }
     public private(set) var closeFriends: Set<String> = []
     /// Posts already copied to the Reader from this device, so a second tap doesn't make a second note.
-    public private(set) var savedToReader: Set<UUID> = []
+    private var readerReceipts: [String: String] = [:]
+    private var readerReceiptOwner: String?
+    private var readerSaveSession = UUID()
     private var savingToReader: Set<UUID> = []
     public private(set) var friends: Set<String> = []
     /// People you blocked in this session. Their posts get no Share button.
@@ -91,6 +97,24 @@ public final class SocialModel {
     /// A post another module started, such as a hike, which the composer opens with (issue 240). The app
     /// sets it with `homeRequest = .compose`; the composer takes it and clears it.
     public var draft: PostDraft?
+    private(set) var composerSource: ContentRef?
+
+    func takeComposerDraft() -> PostDraft? {
+        guard let draft else { return nil }
+        self.draft = nil
+        composerSource = draft.source
+        return draft
+    }
+
+    func clearComposerDraft() {
+        if notice == composerDraftNotice { notice = nil }
+        draft = nil
+        composerSource = nil
+    }
+
+    var composerDraftNotice: String? {
+        composerSource.map { "Draft from “\($0.preview.title)”. Review it, then tap Post when ready." }
+    }
 
     // Connections to the other modules (issue 149 §7), set by the app through the registry, so Social
     // imports none of them.
@@ -138,6 +162,8 @@ public final class SocialModel {
     @ObservationIgnored let videoFiles = VideoFiles()
     /// What For You has put on screen and hasn't told the server about yet.
     private var shown: Set<UUID> = []
+    private var seenThisSession: Set<UUID> = []
+    var deletedPostIDs: Set<UUID> = []
     /// Opened photos and clips by path, a few at a time, so scrolling back doesn't fetch them again. Kept
     /// only in memory and dropped when the account changes.
     @ObservationIgnored private var mediaCache: [String: Data] = [:]
@@ -149,19 +175,34 @@ public final class SocialModel {
     let remembered: UserDefaults
 
     public init(server: any SocialServer, privateRooms: (any SharedRooms)? = nil, profiles: (any ProfileDirectory)? = nil,
-                remembered: UserDefaults? = nil) {
+                remembered: UserDefaults? = nil, feedNow: @escaping @MainActor () -> ContinuousClock.Instant = { ContinuousClock.now }) {
         // The app passes its own defaults; anything else (tests, previews) remembers only for this model.
         self.remembered = remembered ?? UserDefaults(suiteName: "social.unsaved." + UUID().uuidString) ?? .standard
         self.server = server
         privatePosts = privateRooms.map(PrivatePosts.init)
         self.profiles = profiles
+        self.feedNow = feedNow
     }
 
     // MARK: Loading
 
-    public func load() async {
+    public func refreshForHome() async {
+        guard !isLoading, publishingCount == 0,
+              lastFeedLoad.map({ $0.duration(to: feedNow()) >= AppRefresh.every }) != false else { return }
+        await load(excludingShown: true)
+    }
+
+    public func load() async { await load(excludingShown: false) }
+
+    private func load(excludingShown: Bool) async {
+        guard !loadingFeeds else { return }
+        loadingFeeds = true
+        lastFeedLoad = feedNow()
         loadingCount += 1
-        defer { loadingCount -= 1 }
+        defer {
+            loadingCount -= 1
+            loadingFeeds = false
+        }
         if forYou.isEmpty && following.isEmpty { phase = .loading }
         do {
             let me = try await server.me()
@@ -169,16 +210,16 @@ public final class SocialModel {
             if let old = self.me, old != me { forgetAccount() }
             self.me = me
             if closeFriends.isEmpty { closeFriends = rememberedCloseFriends(of: me) }
-            savedToReader.formUnion(rememberedReaderSaves(of: me))
+            loadReaderReceipts(for: me)
             savedPrivate.formUnion(rememberedPrivateSaves(of: me))
             followingSet = Set(try await server.followed(by: me))
             tags = (try? await server.topTags()) ?? tags
             settings = (try? await server.settings()) ?? settings
             if settings.privateAccount { followRequests = (try? await server.followRequests()) ?? followRequests }
-            await loadForYou()
-            try await loadFollowing()
+            await loadForYou(excludingShown: excludingShown)
+            try await loadFollowing(forHome: excludingShown)
             phase = .ready
-            await removeLeftoverMedia()
+            if !excludingShown { await removeLeftoverMedia() }
         } catch let error as SocialError {
             switch error {
             case .offline: phase = forYou.isEmpty && following.isEmpty ? .failed(error.message) : .offline
@@ -207,9 +248,16 @@ public final class SocialModel {
         following = []
         privateFeed = []
         shown = []
+        seenThisSession = []
+        deletedPostIDs = []
         friends = []
         closeFriends = []
-        savedToReader = []
+        readerReceipts = [:]
+        readerReceiptOwner = nil
+        readerSaveSession = UUID()
+        savingToReader = []
+        clearComposerDraft()
+        opened = [:]
         savedPrivate = []
         blockedAuthors = []
         followingSet = []
@@ -229,20 +277,21 @@ public final class SocialModel {
         notice = nil
     }
 
-    func loadForYou() async {
+    func loadForYou(excludingShown: Bool = false) async {
         loadingCount += 1
         defer { loadingCount -= 1 }
         do {
-            forYou = try await server.forYou(tag: tag)
+            let posts = try await server.forYou(tag: tag)
+            forYou = excludingShown ? posts.filter { !seenThisSession.contains($0.id) } : posts
         } catch {
             if case .ready = phase { notice = (error as? SocialError)?.message }
         }
     }
 
-    func loadFollowing() async throws {
+    func loadFollowing(forHome: Bool = false) async throws {
         let publicPosts = try await server.following(before: nil)
         do {
-            try await loadPrivate()
+            try await loadPrivate(reconcileMembership: !forHome)
         } catch {
             notice = "Friends posts didn't load: \((error as? SharedRoomError)?.message ?? "try again")."
         }
@@ -252,19 +301,20 @@ public final class SocialModel {
             post.saved = true
             return post
         }
-        await loadStories()
+        if !forHome { await loadStories() }
     }
 
     /// Reads the encrypted rooms this person is in: their own, and those of people they follow who let
     /// them in. Nothing here is fetched beyond that membership. Does nothing when Messages can't connect.
-    private func loadPrivate() async throws {
+    private func loadPrivate(reconcileMembership: Bool = true) async throws {
         guard let privatePosts, privatePosts.unavailableReason == nil, let me else { return }
-        let timelines = try await privatePosts.refresh(following: followingSet)
+        let timelines = try await privatePosts.refresh(following: followingSet, acceptInvites: reconcileMembership)
         // Matrix may not have synced its rooms yet, so none come back. That isn't "no posts": the last good
         // Friends posts stay until rooms say otherwise, or Home's tile would empty a minute after it filled.
         if timelines.isEmpty, (!privateFeed.isEmpty || !privateStories.isEmpty) { return }
         privateFeed = timelines.flatMap(\.posts)
         privateStories = timelines.flatMap(\.stories)
+        guard reconcileMembership else { return }
         friends = Set(try await server.friends())
         // A room that hasn't loaded yet leaves the list as it was, rather than emptying it.
         if case let found?? = try? await privatePosts.members(.closeFriends) { closeFriends = found; remember(closeFriends: found) }
@@ -306,12 +356,14 @@ public final class SocialModel {
     /// For You never shows a post twice: what's been on screen is told to the server in batches.
     public func didShow(_ post: SocialPost) {
         guard post.audience == .everyone, feed == .forYou else { return }
+        seenThisSession.insert(post.id)
         shown.insert(post.id)
     }
 
     public func flushShown() async {
         let batch = Array(shown)
         shown = []
+        guard !batch.isEmpty else { return }
         try? await server.markSeen(batch, notInterested: false)
     }
 
@@ -335,6 +387,8 @@ public final class SocialModel {
 
     /// Returns the acknowledged post so the composer can open it immediately.
     func submitPost(_ audience: Audience, title: String, body: String, attachments: [Attachment], submissionID: UUID? = nil) async -> SocialPost? {
+        publishingCount += 1
+        defer { publishingCount -= 1 }
         let date = Date()
         let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanBody = body.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -426,6 +480,8 @@ public final class SocialModel {
     }
 
     public func publishArticle(_ article: ArticleSubmission) async throws -> UUID {
+        publishingCount += 1
+        defer { publishingCount -= 1 }
         if let problem = article.problem { throw SocialError.refused(problem) }
         let audience = Audience(rawValue: article.audience.rawValue) ?? .everyone
         if audience.isEncrypted {
@@ -508,11 +564,19 @@ public final class SocialModel {
 
     public func delete(_ post: SocialPost) async {
         do {
-            if post.audience == .everyone { try await server.delete(post.id) } else { try await privatePosts?.delete(post) }
+            if post.audience == .everyone {
+                try await server.delete(post.id)
+            } else {
+                guard let privatePosts else { return }
+                try await privatePosts.delete(post)
+            }
+            deletedPostIDs.insert(post.id)
             // Its files go too, once the post is gone. Only your own folder can be emptied.
             if post.author == me { await removeMedia(post.media) }
             forYou.removeAll { $0.id == post.id }
             following.removeAll { $0.id == post.id }
+            saved.removeAll { $0.id == post.id }
+            opened[post.id] = nil
             invalidateSharedAudience()
         } catch {
             notice = Self.message(error)
@@ -622,10 +686,16 @@ public final class SocialModel {
     }
 
     func postForDetail(_ id: UUID) -> SocialPost? {
-        guard let post = post(id) else { return nil }
+        guard !deletedPostIDs.contains(id), let post = post(id), !blockedAuthors.contains(post.author.lowercased()) else { return nil }
         if post.audience == .everyone { return post }
-        guard let me, !blockedAuthors.contains(post.author.lowercased()), canShowPrivatePost(post, to: me) else { return nil }
+        guard let me, canShowPrivatePost(post, to: me) else { return nil }
         return post
+    }
+
+    /// A local check for a task's chip. Opening a post still requires current access.
+    public func taskSourceAvailability(_ id: UUID) -> TaskSourceAvailability {
+        if deletedPostIDs.contains(id) { return .missing }
+        return me != nil && postForDetail(id) != nil ? .available : .unavailable
     }
 
     private func searchablePosts() -> [SocialPost] {
@@ -796,8 +866,11 @@ public final class SocialModel {
         Set(remembered.stringArray(forKey: "social.closeFriends." + account) ?? [])
     }
 
-    private func rememberedReaderSaves(of account: String) -> Set<UUID> {
-        Set((remembered.stringArray(forKey: "social.readerSaves." + account) ?? []).compactMap(UUID.init(uuidString:)))
+    private func loadReaderReceipts(for account: String) {
+        guard readerReceiptOwner != account else { return }
+        readerReceiptOwner = account
+        // Earlier versions kept only post IDs. A Reader ID is needed to check whether the copy exists.
+        readerReceipts = remembered.dictionary(forKey: "social.readerReceipts." + account) as? [String: String] ?? [:]
     }
 
     private func rememberedPrivateSaves(of account: String) -> Set<UUID> {
@@ -954,7 +1027,7 @@ public final class SocialModel {
 
     /// A copy of the post as a Reader note. It's yours from then on: sealed in the Reader, and it stays
     /// even if the author deletes the post.
-    public func isSavedToReader(_ post: SocialPost) -> Bool { savedToReader.contains(post.id) }
+    public func isSavedToReader(_ post: SocialPost) -> Bool { readerReceipts[post.id.uuidString] != nil }
     public func isSavingToReader(_ post: SocialPost) -> Bool { savingToReader.contains(post.id) }
 
     @discardableResult
@@ -964,12 +1037,32 @@ public final class SocialModel {
             return nil
         }
         guard !savingToReader.contains(post.id) else { return nil }
-        if savedToReader.contains(post.id) {
-            notice = "Already saved to the Reader."
+        guard let owner = me else {
+            notice = phase == .loading ? "Social is still opening. Try again in a moment." : "Sign in to save this post to the Reader."
             return nil
         }
+        loadReaderReceipts(for: owner)
+        let session = readerSaveSession
+        let key = post.id.uuidString
         savingToReader.insert(post.id)
-        defer { savingToReader.remove(post.id) }
+        defer {
+            if readerSaveSession == session { savingToReader.remove(post.id) }
+        }
+        notice = nil
+        do {
+            if let saved = readerReceipts[key], let id = UUID(uuidString: saved) {
+                let ref = ContentRef(module: .reader, kind: .note, id: id, keyRef: .crk(objectID: id), preview: .init(title: ""))
+                let current = try await receiver.current(ref)
+                guard readerSaveSession == session else { return nil }
+                if let current {
+                    notice = "Already saved to the Reader."
+                    return current
+                }
+            }
+        } catch {
+            if readerSaveSession == session { notice = "The Reader couldn’t check this copy. Try again." }
+            return nil
+        }
         let title = String(post.headline.prefix(120))
         let tags = post.tags.isEmpty ? "" : "\n\n" + post.tags.map { "#" + $0 }.joined(separator: " ")
         var body = post.body + tags + "\n\n— \(post.displayName) (\(Handle.display(post.author))), \(post.date.formatted(date: .abbreviated, time: .shortened)), \(post.audience.name) on Social"
@@ -981,13 +1074,27 @@ public final class SocialModel {
         }
         do {
             let ref = try await receiver.receive(noteTitled: title, body: body)
-            savedToReader.insert(post.id)
-            if let me { remembered.set(savedToReader.map(\.uuidString).sorted(), forKey: "social.readerSaves." + me) }
+            guard readerSaveSession == session else { return nil }
+            readerReceipts[key] = ref.id.uuidString
+            remembered.set(readerReceipts, forKey: "social.readerReceipts." + owner)
             notice = "Saved to the Reader."
             return ref
         } catch {
-            notice = "That didn't reach the Reader. Try again."
+            if readerSaveSession == session { notice = "That didn't reach the Reader. Try again." }
             return nil
+        }
+    }
+
+    func openInReader(_ receipt: ContentRef) async {
+        guard let receiver else { return }
+        let session = readerSaveSession
+        do {
+            let current = try await receiver.current(receipt)
+            guard readerSaveSession == session else { return }
+            if let current { onOpenInReader?(current) }
+            else { notice = "This Reader copy is no longer available." }
+        } catch {
+            if readerSaveSession == session { notice = "The Reader couldn’t open this copy. Try again." }
         }
     }
 

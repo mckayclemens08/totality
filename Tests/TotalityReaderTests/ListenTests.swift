@@ -566,6 +566,22 @@ import TotalityCore
         #expect((0...2).map(model.glanceItem(at:)) == [lease.id, map.id, nil])
     }
 
+    @Test("Listening to a Social article leaves Reader’s glance and links on the library")
+    func glanceIgnoresSocialPlayback() async throws {
+        let (model, _) = try model()
+        let note = try #require(await model.newNote())
+        #expect(await model.saveNote(note.id, title: "Trail map", body: "North along the ridge"))
+        await model.load()
+        let source = ContentRef(module: .social, kind: .post, id: UUID(), keyRef: .plain,
+                                preview: .init(title: "Tide pools"))
+        model.listen.play(try #require(ListenTrack(id: source.id, title: source.preview.title,
+                                                  text: "The tide is out.", source: source)))
+
+        #expect(model.listen.current?.source == source)
+        #expect(model.glance?.lines == ["Trail map", "1 item"])
+        #expect((0...1).map(model.glanceItem(at:)) == [note.id, nil])
+    }
+
     @Test("A note deleted while open opens the kept copy, so typing doesn't make another each pause")
     func aKeptCopyOpens() async throws {
         let (model, _) = try model()

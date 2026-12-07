@@ -46,6 +46,10 @@ extension MailModel {
     public func hasConversation(_ id: String) -> Bool? {
         guard phase == .ready else { return nil }
         guard let uuid = UUID(uuidString: id) else { return false }
-        return mailbox.messages.contains { $0.conversationID == uuid && $0.marks.folder != .trash }
+        let conversation = mailbox.messages.filter { $0.conversationID == uuid }
+        if conversation.contains(where: { $0.marks.folder != .trash && !$0.isUnreadable }) { return true }
+        if conversation.contains(where: { $0.isUnreadable && $0.marks.folder != .trash }) { return nil }
+        if !conversation.isEmpty { return false }
+        return checkedMailbox && mailbox.isFull && !isChecking && !isOffline && !checkFailed ? false : nil
     }
 }

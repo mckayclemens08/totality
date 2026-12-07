@@ -33,6 +33,7 @@ public final class MailModel {
     public private(set) var download: MailDownload?
     /// Totality's server is being asked for new mail, behind what's already showing.
     public private(set) var isChecking = false
+    private(set) var checkedMailbox = false
     /// Totality's server couldn't be reached on the last check, while stored mail stayed on screen.
     public private(set) var checkFailed = false
     /// Checks in a row that were offline or failed. Syncs are quiet, so a problem is mentioned only once
@@ -66,7 +67,7 @@ public final class MailModel {
     /// Mail opens a new message to them and clears this; nothing is sent without the person's press.
     public var requestedRecipients: [String]?
     /// The person's own Contacts, through the registry, for names and address suggestions. In memory only.
-    @ObservationIgnored public var people: (any PeopleLookup)?
+    public var people: (any PeopleLookup)?
     /// Which unread conversation the big square shows, once Next has been pressed. Nil is the newest.
     public var homeShown: UUID?
     public var isSelecting = false
@@ -74,10 +75,23 @@ public final class MailModel {
 
     @ObservationIgnored public let store: any MailStore
     /// The module that keeps a saved attachment. It needs the content key, so it arrives after the key does.
-    @ObservationIgnored public var receiver: (any ContentReceiver)?
+    public var receiver: (any ContentReceiver)?
     /// Makes tasks from mail, through the registry (issue 123, step 4).
     @ObservationIgnored public var taskMaker: (any TaskMaker)?
     @ObservationIgnored public var onSentToReader: (() -> Void)?
+    @ObservationIgnored public var onOpenInReader: ((ContentRef) -> Void)?
+    private var readerReceipts: [UUID: ContentRef] = [:]
+    private var savingAttachments: Set<UUID> = []
+    private var mailboxIsCurrent = true
+
+    func retire() {
+        mailboxIsCurrent = false
+        people = nil
+        receiver = nil
+        onOpenInReader = nil
+        onSentToReader = nil
+        readerReceipts.removeAll()
+    }
     @ObservationIgnored public let rules = MailRules()
     /// Outside accounts beside the Totality address, when the store can keep them.
     @ObservationIgnored public let outside: OutsideAccountsModel?
@@ -267,6 +281,7 @@ public final class MailModel {
             }
             mailbox = merged(opening.mailbox, here: since[fetch] ?? Since())
             isOffline = opening.isOffline
+            checkedMailbox = !opening.isOffline
             phase = .ready
             checkFailed = false
             troubledChecks = opening.isOffline ? troubledChecks + 1 : 0
@@ -376,6 +391,7 @@ public final class MailModel {
         waitingErase = []
         settingsWait = false
         isOffline = false
+        checkedMailbox = false
         undo = nil
         phase = .loading(nil)
         await load()
@@ -581,6 +597,9 @@ public final class MailModel {
     public func data(of attachment: MailAttachment) async -> Data? {
         do {
             return try await store.data(of: attachment.id)
+        } catch MailStoreError.noKey {
+            notice = "Unlock Mail to open this attachment."
+            return nil
         } catch {
             notice = "\(attachment.name) didn't open. Try again."
             return nil
@@ -589,14 +608,46 @@ public final class MailModel {
 
     public var canSaveToReader: Bool { receiver != nil }
 
-    public func saveToReader(_ attachment: MailAttachment) async {
-        guard let receiver, let data = await data(of: attachment) else { return }
+    func isSavingToReader(_ attachment: MailAttachment) -> Bool {
+        savingAttachments.contains(attachment.id)
+    }
+
+    @discardableResult
+    public func saveToReader(_ attachment: MailAttachment) async -> ContentRef? {
+        guard mailboxIsCurrent, !savingAttachments.contains(attachment.id) else { return nil }
+        guard let receiver else {
+            notice = "Unlock the Reader to save this attachment."
+            return nil
+        }
+        savingAttachments.insert(attachment.id)
+        defer { savingAttachments.remove(attachment.id) }
+        notice = nil
         do {
-            _ = try await receiver.receive(file: data, named: attachment.name)
+            if let receipt = readerReceipts[attachment.id], let current = try await receiver.current(receipt) {
+                return mailboxIsCurrent ? current : nil
+            }
+            guard mailboxIsCurrent, let data = await data(of: attachment), mailboxIsCurrent else { return nil }
+            let ref = try await receiver.receive(file: data, named: attachment.name)
+            guard mailboxIsCurrent else { return nil }
+            readerReceipts[attachment.id] = ref
             onSentToReader?()
             notice = "Saved \(attachment.name) to the Reader."
+            return ref
         } catch {
-            notice = "\(attachment.name) didn't save to the Reader."
+            if mailboxIsCurrent { notice = "\(attachment.name) didn’t save to the Reader. Try again." }
+            return nil
+        }
+    }
+
+    func openInReader(_ receipt: ContentRef) async {
+        guard mailboxIsCurrent, let receiver else { return }
+        do {
+            let current = try await receiver.current(receipt)
+            guard mailboxIsCurrent else { return }
+            if let current { onOpenInReader?(current) }
+            else { notice = "This Reader copy is no longer available." }
+        } catch {
+            if mailboxIsCurrent { notice = "The Reader couldn’t open this file. Try again." }
         }
     }
 

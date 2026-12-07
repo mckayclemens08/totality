@@ -9,7 +9,7 @@ public struct PostDraft: Identifiable, Hashable, Sendable {
     public var body: String
     /// A JPEG to attach, like a picture of the route. Nil means text only.
     public var image: Data?
-    /// What the draft is about, for the module that made it.
+    /// The originating item, for the local composer only. The published post is a snapshot.
     public var source: ContentRef
 
     public init(id: UUID = UUID(), title: String, body: String, image: Data? = nil, source: ContentRef) {

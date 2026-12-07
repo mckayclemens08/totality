@@ -341,6 +341,29 @@ struct MusicTests {
 
 
 extension MusicTests {
+    @Test func catalogReloadUpdatesTilesAndPlaylistsWithoutInterruptingPlayback() async throws {
+        let vault = MusicVault(store: MusicMemoryStore(), rootKey: try .generate())
+        let music = MusicModel(vault: vault)
+        let playing = MusicTrack(title: "Oslo", source: .youTubeMusic, sourceID: "oslo")
+        let added = MusicTrack(title: "Bergen", source: .youTubeMusic, sourceID: "bergen")
+        _ = try await vault.saveCatalog(MusicCatalog(tracks: [playing]))
+        await music.load()
+        await music.play(playing)
+        music.enqueue(playing)
+        let queue = music.queue
+
+        var synced = music.catalog
+        synced.tracks = [added]
+        synced.removedTrackDates[playing.id] = Date().addingTimeInterval(1)
+        synced.playlists = [MusicPlaylist(name: "Norway", trackIDs: [added.id])]
+        _ = try await vault.saveCatalog(synced)
+        await music.reload()
+        #expect(music.catalog.tracks.map(\.id) == [added.id])
+        #expect(music.catalog.playlists.first?.trackIDs == [added.id])
+        #expect(music.queue == queue && music.activeYouTubeTrack?.id == playing.id)
+        #expect(music.glance?.lines.first?.contains("Bergen") == true)
+    }
+
     @Test func homeSearchMatchesAccentsAndWordsAcrossFieldsInAnyOrder() async throws {
         let vault = MusicVault(store: MusicMemoryStore(), rootKey: try .generate())
         let song = MusicTrack(title: "Águas de Março", artist: "Elis Regina", album: "Elis & Tom", source: .spotify, sourceID: "track")

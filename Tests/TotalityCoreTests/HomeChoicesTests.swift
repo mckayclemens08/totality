@@ -163,6 +163,58 @@ private func key() throws -> ContentRootKey {
     #expect(model.removed == [.calls])
 }
 
+@MainActor
+@Test func signInAndSealedChoicesConvergeInEitherArrivalOrder() async throws {
+    var accountChoices = HomeChoices()
+    accountChoices.remove(.weather, at: monday + 60)
+    accountChoices.restore(.mail, at: monday + 60)
+    var sealedChoices = HomeChoices()
+    sealedChoices.remove(.mail, at: monday + 60)
+    sealedChoices.remove(.news, at: monday + 30)
+
+    let mine = try key()
+    let prior = HomeChoicesBook(store: try temporaryStore(), rootKey: try key())
+    let phoneBook = HomeChoicesBook(store: try temporaryStore(), rootKey: mine)
+    let macBook = HomeChoicesBook(store: try temporaryStore(), rootKey: mine)
+    try await phoneBook.add(sealedChoices)
+    try await macBook.add(sealedChoices)
+    let defaults = freshDefaults()
+    let phone = HomeChoicesModel(defaults: defaults, now: { monday })
+    let mac = HomeChoicesModel(defaults: freshDefaults(), now: { monday })
+    await phone.open(prior)
+    await phone.remove(.photos)
+    phone.close()
+    await phone.applySynced(accountChoices)
+    #expect(phone.removed.contains(.weather), "sign-in can show the newer choice before recovery")
+    let reopened = HomeChoicesModel(defaults: defaults, now: { monday })
+    await reopened.open(phoneBook)
+    await mac.open(macBook)
+    await mac.applySynced(accountChoices)
+    #expect(reopened.choices == mac.choices)
+    #expect(reopened.removed == [.weather, .news])
+    let storedPhone = await phoneBook.load()
+    let storedMac = await macBook.load()
+    #expect(storedPhone == storedMac)
+}
+
+@Test func arrangementUsesOneStableTieBreakerAndStoresOnlyLayoutMetadata() throws {
+    let reader = SyncedHomeLayout.Tile(module: "reader", size: "medium")
+    let mail = SyncedHomeLayout.Tile(module: "mail", size: "small")
+    let phone = SyncedHomeLayout(tiles: [mail, reader], updatedAt: monday)
+    let otherPhone = SyncedHomeLayout(tiles: [reader, mail], updatedAt: monday)
+    #expect(otherPhone.prefersTiles(over: phone.tiles, updatedAt: phone.updatedAt))
+    #expect(!phone.prefersTiles(over: otherPhone.tiles, updatedAt: otherPhone.updatedAt))
+    var later = phone
+    later.updatedAt = monday + 60
+    #expect(later.prefersTiles(over: otherPhone.tiles, updatedAt: otherPhone.updatedAt))
+    #expect(!SyncedHomeLayout(tiles: [], updatedAt: monday + 120).prefersTiles(over: phone.tiles, updatedAt: monday))
+    let payload = try JSONSerialization.jsonObject(with: JSONEncoder().encode(otherPhone)) as? [String: Any]
+    let encoded = try #require(payload)
+    #expect(Set(encoded.keys) == ["tiles", "choices", "updatedAt"])
+    let tiles = try #require(encoded["tiles"] as? [[String: String]])
+    #expect(tiles.allSatisfy { Set($0.keys) == ["module", "size"] })
+}
+
 @Test func keyMovesFindTheRecord() {
     #expect(HomeChoicesBook.sealedPurposes[HomeChoicesBook.suffix] == .homeLayout)
 }

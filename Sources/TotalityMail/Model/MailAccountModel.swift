@@ -17,6 +17,12 @@ public final class MailAccountModel {
     @ObservationIgnored public var onSentToReader: (() -> Void)? {
         didSet { current.onSentToReader = onSentToReader }
     }
+    @ObservationIgnored public var onOpenInReader: ((ContentRef) -> Void)? {
+        didSet { current.onOpenInReader = onOpenInReader }
+    }
+    @ObservationIgnored public var people: (any PeopleLookup)? {
+        didSet { current.people = people }
+    }
     @ObservationIgnored public var taskMaker: (any TaskMaker)? {
         didSet { current.taskMaker = taskMaker }
     }
@@ -30,7 +36,9 @@ public final class MailAccountModel {
     /// `restart` starts over even for the same account, for when what its store is made from has
     /// changed, like a vault that's just been opened with a new key.
     public func use(account: String?, restart: Bool = false) {
+        if account == nil { people = nil }
         guard restart || account != self.account else { return }
+        if self.account != nil && self.account != account { people = nil }
         self.account = account
         startOver()
     }
@@ -38,14 +46,18 @@ public final class MailAccountModel {
     /// The key is about to move, and what it opened goes with it.
     public func keyChanged() {
         receiver = nil
+        people = nil
         taskMaker = nil
         startOver()
     }
 
     private func startOver() {
+        current.retire()
         let model = MailModel(store: makeStore(account))
         model.receiver = receiver
         model.onSentToReader = onSentToReader
+        model.onOpenInReader = onOpenInReader
+        model.people = people
         model.taskMaker = taskMaker
         current = model
     }

@@ -1,5 +1,6 @@
 import PDFKit
 import SwiftUI
+import TotalityCore
 import TotalityUI
 
 /// An attachment on a message. Opening it reads it from the store into memory, and nothing is written
@@ -10,6 +11,8 @@ struct MailAttachmentView: View {
 
     @State private var data: Data?
     @State private var isOpen = false
+    @State private var readerReceipt: ContentRef?
+    @State private var confirmingReaderSave = false
 
     private var systemImage: String {
         switch attachment.preview {
@@ -22,7 +25,7 @@ struct MailAttachmentView: View {
 
     var body: some View {
         let theme = Theme.current
-        VStack(alignment: .leading, spacing: Space.s3) {
+        return VStack(alignment: .leading, spacing: Space.s3) {
             HStack(spacing: Space.s3) {
                 Image(systemName: systemImage)
                     .font(Typeface.body)
@@ -40,7 +43,12 @@ struct MailAttachmentView: View {
                 }
                 if model.canSaveToReader {
                     Button {
-                        Task { await model.saveToReader(attachment) }
+                        Task {
+                            if let receipt = await model.saveToReader(attachment) {
+                                readerReceipt = receipt
+                                confirmingReaderSave = true
+                            }
+                        }
                     } label: {
                         Image(systemName: "text.book.closed")
                             .font(Typeface.body)
@@ -49,6 +57,7 @@ struct MailAttachmentView: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .disabled(model.isSavingToReader(attachment))
                     .accessibilityLabel("Save \(attachment.name) to the Reader")
                 }
             }
@@ -65,6 +74,10 @@ struct MailAttachmentView: View {
         }
         .padding(Space.s3)
         .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.md))
+        .alert("Saved to Reader", isPresented: $confirmingReaderSave, presenting: readerReceipt) { receipt in
+            Button("Open in Reader") { Task { await model.openInReader(receipt) } }
+            Button("Done", role: .cancel) {}
+        }
     }
 
     private var filename: some View {

@@ -108,7 +108,12 @@ public struct HomeLayout: Equatable, Sendable {
 
     public static func syncedTiles(from saved: Data) -> [SyncedHomeLayout.Tile] {
         guard let stored = try? JSONDecoder().decode(Stored.self, from: saved) else { return [] }
-        return stored.tiles.map { SyncedHomeLayout.Tile(module: $0.module, size: $0.size) }
+        var tiles = stored.tiles.map { SyncedHomeLayout.Tile(module: $0.module, size: $0.size) }
+        if let hero = stored.hero, let index = tiles.firstIndex(where: { $0.module == hero }) {
+            let tile = tiles.remove(at: index)
+            tiles.insert(.init(module: tile.module, size: TileSize.large.rawValue), at: 0)
+        }
+        return tiles
     }
 
     public static func savedData(from tiles: [SyncedHomeLayout.Tile]) -> Data? {

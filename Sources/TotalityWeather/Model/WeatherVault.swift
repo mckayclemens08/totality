@@ -75,10 +75,12 @@ public enum WeatherError: Error, Equatable {
 public struct CachedForecast: Codable, Equatable, Sendable {
     public var name: String
     public var forecast: Forecast
+    public var coordinate: Coordinate?
 
-    public init(name: String, forecast: Forecast) {
+    public init(name: String, forecast: Forecast, coordinate: Coordinate? = nil) {
         self.name = name
         self.forecast = forecast
+        self.coordinate = coordinate
     }
 }
 
@@ -104,6 +106,7 @@ public actor ForecastCache {
     private func name(_ id: UUID) -> String { id.uuidString.lowercased() + Self.suffix }
 
     public func read(_ key: String) -> CachedForecast? {
+        guard !isClosed else { return nil }
         let id = id(for: key)
         guard let sealed = try? store.read(name(id)) else { return nil }
         let objectKey = rootKey.objectKey(for: id, purpose: .weatherCache)

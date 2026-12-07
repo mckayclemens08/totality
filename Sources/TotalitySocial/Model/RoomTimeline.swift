@@ -284,8 +284,8 @@ public final class PrivatePosts {
 
     /// Reads every room this person is in, accepting invites from people they follow first. An invite from
     /// anyone else stays unanswered: a stranger can't put posts in your feed.
-    public func refresh(following: Set<String>) async throws -> [RoomTimeline] {
-        try await acceptFollowedInvites(following: Set(following.map { $0.lowercased() }))
+    public func refresh(following: Set<String>, acceptInvites: Bool = true) async throws -> [RoomTimeline] {
+        if acceptInvites { try await acceptFollowedInvites(following: Set(following.map { $0.lowercased() })) }
         guard let me = await rooms.ownUsername else { throw SocialError.signedOut }
         var found: [String: RoomTimeline] = [:]
         for room in try await rooms.rooms() {

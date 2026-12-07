@@ -260,6 +260,7 @@ public final class CalendarModel {
     /// The selected day's weather from Weather's last forecast, through the registry (issue 203). In
     /// memory only; asking never fetches.
     public private(set) var dayForecast: DayForecast?
+    private var forecastRead = UUID()
     /// Opens another module's item, like a task, in its own module. Set by the app.
     @ObservationIgnored public var onOpenLinked: ((AgendaItem) -> Void)?
     private var built: (first: CalendarDay, last: CalendarDay)?
@@ -491,6 +492,8 @@ public final class CalendarModel {
 
     /// Stops anything that could write, for when every blob is about to be rewritten under a new key.
     public func stopForKeyChange() async {
+        forecastRead = UUID()
+        dayForecast = nil
         await vault.close()
         await google?.close()
     }
@@ -530,6 +533,10 @@ public final class CalendarModel {
     }
 
     public func select(_ day: CalendarDay) {
+        if selectedDay != day {
+            forecastRead = UUID()
+            dayForecast = nil
+        }
         selectedDay = day
         month = day.firstOfMonth
         fillIn()
@@ -1167,7 +1174,17 @@ extension CalendarModel {
         var waiting: [AgendaItem] = []
         for planner in registry.planners { waiting += await planner.unplanned(on: selectedDay.start(in: display)) }
         unplanned = waiting
-        dayForecast = await registry.forecast(on: selectedDay.start(in: display))
+    }
+
+    /// A Calendar day is a wall date, so pass its display calendar rather than the phone's time zone.
+    public func reloadDayForecast() async {
+        guard let registry else { return }
+        let read = UUID()
+        forecastRead = read
+        let day = selectedDay
+        let forecast = await registry.forecast(on: day.start(in: display), in: display)
+        guard forecastRead == read, selectedDay == day, !Task.isCancelled else { return }
+        dayForecast = forecast
     }
 
     /// Gives an untimed item a time on the selected day, dropped at `minute` past midnight. It's blocked

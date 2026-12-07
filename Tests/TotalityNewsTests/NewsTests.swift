@@ -64,6 +64,7 @@ struct NewsTwoUserTests {
 
 private actor TestNewsNetwork: NewsFetching {
     private var failed = false
+    private(set) var discoveryQueries: [String] = []
 
     func fail() { failed = true }
 
@@ -80,6 +81,7 @@ private actor TestNewsNetwork: NewsFetching {
     }
 
     func discover(_ topic: String) async throws -> [NewsArticle] {
+        discoveryQueries.append(topic)
         if failed { throw NewsError.rateLimited }
         let headline = topic.isEmpty ? "Artemis II mission" : "Idaho weather alerts"
         let address = topic.isEmpty ? "https://www.nasa.gov/mission/artemis-ii/" : "https://www.weather.gov/boi/"
@@ -87,7 +89,44 @@ private actor TestNewsNetwork: NewsFetching {
     }
 }
 
+private final class NewsTestClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var date = Date(timeIntervalSince1970: 1_750_000_000)
+
+    var now: Date { lock.withLock { date } }
+    func advance(by interval: TimeInterval) { lock.withLock { date = date.addingTimeInterval(interval) } }
+}
+
 extension NewsTests {
+    @MainActor
+    @Test func homeLeadHasItsOwnCadenceAndSurvivesDiscoveryFailure() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try FileBlobStore(directory: directory)
+        let network = TestNewsNetwork()
+        let clock = NewsTestClock()
+        let model = NewsModel(library: NewsLibrary(store: store, rootKey: try .generate()),
+                              network: network, now: { clock.now })
+        await model.refreshAhead()
+        #expect(await network.discoveryQueries.isEmpty)
+        #expect(!model.record.latest.isEmpty)
+        await model.refreshHomeTopStories()
+        let lead = try #require(model.topStories.first)
+        #expect(NewsHomeTile(model: model, size: .small).headlines == [lead])
+        await model.refreshHomeTopStories()
+        #expect(await network.discoveryQueries == [""])
+        await network.fail()
+        clock.advance(by: 15 * 60)
+        await model.refreshHomeTopStories()
+        #expect(await network.discoveryQueries == ["", ""])
+        #expect(model.topStories.first == lead)
+        await model.refreshHeadlines()
+        #expect(await network.discoveryQueries == ["", "", ""])
+        #expect(model.topStories.first == lead && !model.record.latest.isEmpty)
+        await model.close()
+        await model.refreshHomeTopStories()
+        #expect(await network.discoveryQueries.count == 3 && model.topStories.isEmpty)
+    }
     @MainActor
     @Test func followsAndUnfollowsAPublisherByName() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -223,6 +262,24 @@ extension NewsTests {
         #expect(await model.articleURL(for: ref) == nil)
         await model.close()
         #expect(await model.articleURL(for: ref) == nil)
+    }
+
+    @MainActor
+    @Test func headlineTileShowsRefreshedTopStoriesWithoutFollowedPublishers() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let library = NewsLibrary(store: try FileBlobStore(directory: directory), rootKey: try .generate())
+        _ = try await library.update { $0.sources = [] }
+        let model = NewsModel(library: library, network: TestNewsNetwork())
+        await model.load()
+        let tile = NewsHomeTile(model: model, size: .small)
+        #expect(tile.headlines.isEmpty)
+
+        await model.refreshHomeTopStories()
+
+        let headline = try #require(tile.headlines.first)
+        #expect(headline.title == "Artemis II mission")
+        #expect(await model.articleURL(for: model.reference(headline)) == headline.url)
     }
 
     @MainActor

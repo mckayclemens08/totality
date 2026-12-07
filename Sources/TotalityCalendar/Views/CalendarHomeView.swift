@@ -25,7 +25,7 @@ public struct CalendarHomeView: View {
 
     public var body: some View {
         let theme = Theme.current
-        NavigationStack(path: $path) {
+        return NavigationStack(path: $path) {
             content
                 .background(Backdrop())
                 .edgeSwipeBack(onClose)
@@ -83,6 +83,7 @@ public struct CalendarHomeView: View {
             guard hasLoaded, let entry = model.takeRequestedEntry() else { return }
             path = [entry]
         }
+        .task(id: model.selectedDay) { await model.reloadDayForecast() }
         // The app keeps every source fresh before the Calendar opens. Pulling down asks straight away.
         .pullsToRefresh(with: model.refresher)
     }
