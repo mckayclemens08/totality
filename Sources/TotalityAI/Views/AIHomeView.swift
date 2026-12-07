@@ -19,6 +19,8 @@ public struct AIHomeView: View {
     @State private var showingModel = false
     @State private var editingProposalID: UUID?
     @State private var editedBody = ""
+    @State private var atBottom = true
+    @State private var startedAtBottom = false
 
     public init(model: AIModel, about: AIContextItem? = nil, autoSummarize: Bool = false, onClose: (() -> Void)? = nil) {
         self.model = model
@@ -41,39 +43,86 @@ public struct AIHomeView: View {
                 if model.phase != .idle, model.phase != .loading {
                     privacyBanner
                 }
-                ScrollView {
-                    VStack(alignment: .leading, spacing: Metric.tileGap) {
-                        if model.phase == .idle || model.phase == .loading {
-                            loadingCard
-                        } else {
-                            if let about = initialAbout {
-                                aboutChip(about)
-                                if visibleMessages.isEmpty {
-                                    quickPromptsRow(for: about)
-                                }
-                            } else if visibleMessages.isEmpty {
-                                if model.hasAnyGrant {
-                                    readyEmptyState
+                GeometryReader { geo in
+                    ScrollViewReader { proxy in
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: Metric.tileGap) {
+                                if model.phase == .idle || model.phase == .loading {
+                                    loadingCard
                                 } else {
-                                    emptyGrantState
+                                    if let about = initialAbout {
+                                        aboutChip(about)
+                                        if visibleMessages.isEmpty {
+                                            quickPromptsRow(for: about)
+                                        }
+                                    } else if visibleMessages.isEmpty {
+                                        if model.hasAnyGrant {
+                                            readyEmptyState
+                                        } else {
+                                            emptyGrantState
+                                        }
+                                    }
+                                    ForEach(visibleMessages) { message in
+                                        messageRow(message)
+                                            .id(message.id)
+                                    }
+                                    if model.phase == .thinking {
+                                        thinkingCard
+                                    }
+                                    if let missing = model.missingGrant {
+                                        missingPermissionCard(for: missing)
+                                    }
+                                    if !model.localModelStatus.isReady {
+                                        modelNoticeCard
+                                    }
                                 }
+                                conversationTools
+                                Color.clear
+                                    .frame(height: Space.hairline)
+                                    .id(AIScroll.bottom)
+                                    .onAppear { atBottom = true }
+                                    .onDisappear { atBottom = false }
                             }
-                            ForEach(visibleMessages) { message in
-                                messageRow(message)
-                            }
-                            if model.phase == .thinking {
-                                thinkingCard
-                            }
-                            if let missing = model.missingGrant {
-                                missingPermissionCard(for: missing)
-                            }
-                            if !model.localModelStatus.isReady {
-                                modelNoticeCard
+                            .padding(Space.s4)
+                            .frame(minHeight: geo.size.height, alignment: .top)
+                        }
+                        .defaultScrollAnchor(.bottom)
+                        .onAppear {
+                            guard !startedAtBottom, !visibleMessages.isEmpty else { return }
+                            startedAtBottom = true
+                            proxy.scrollTo(AIScroll.bottom, anchor: .bottom)
+                            Task {
+                                try? await Task.sleep(for: .milliseconds(150))
+                                proxy.scrollTo(AIScroll.bottom, anchor: .bottom)
                             }
                         }
-                        conversationTools
+                        .onChange(of: visibleMessages.last?.id) {
+                            guard let last = visibleMessages.last else { return }
+                            if !startedAtBottom {
+                                startedAtBottom = true
+                                proxy.scrollTo(AIScroll.bottom, anchor: .bottom)
+                                Task {
+                                    try? await Task.sleep(for: .milliseconds(150))
+                                    proxy.scrollTo(AIScroll.bottom, anchor: .bottom)
+                                }
+                            } else if AIScroll.follows(atBottom: atBottom, newestIsOwn: last.role == .user) {
+                                withMotion(Motion.snappy) { proxy.scrollTo(AIScroll.bottom, anchor: .bottom) }
+                            }
+                        }
+                        .onChange(of: visibleMessages.last?.text) {
+                            if atBottom, startedAtBottom {
+                                proxy.scrollTo(AIScroll.bottom, anchor: .bottom)
+                            }
+                        }
+                        .onChange(of: model.phase) {
+                            if !startedAtBottom, model.phase == .ready, !visibleMessages.isEmpty {
+                                startedAtBottom = true
+                                proxy.scrollTo(AIScroll.bottom, anchor: .bottom)
+                            } else if atBottom, model.phase == .thinking {
+                                withMotion(Motion.snappy) { proxy.scrollTo(AIScroll.bottom, anchor: .bottom) }
+                            }
+                        }
                     }
-                    .padding(Space.s4)
                 }
                 composerBar
             }
@@ -516,5 +565,15 @@ public struct AIHomeView: View {
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         prompt = ""
         Task { await model.ask(text, about: initialAbout, conversationID: scopedConversation) }
+    }
+}
+
+/// Where Ask Totality's conversation scrolls to on open and while messages arrive.
+enum AIScroll {
+    static let bottom = "ai-bottom"
+
+    /// Follows new messages when already pinned at the bottom or right after sending one yourself.
+    static func follows(atBottom: Bool, newestIsOwn: Bool) -> Bool {
+        atBottom || newestIsOwn
     }
 }
