@@ -18,7 +18,7 @@ import TotalityCore
         let source = try String(contentsOf: root.appendingPathComponent("App/Totality/RootView.swift"), encoding: .utf8)
         let action = try #require(source.components(separatedBy: "private var socialLinkAction:").dropFirst().first)
         #expect(action.prefix(while: { $0 != "}" }).contains("openPublicPostLink(url) ? .handled : routeContentLink(url)"))
-        #expect(source.contains("switch ContentLink.destination(for: url)"))
+        #expect(source.contains("switch ContentLink.resolvedDestination(for: url"))
     }
 
     @Test func aPrivateAccountTurnsFollowsIntoRequests() async throws {

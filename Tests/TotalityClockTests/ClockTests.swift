@@ -480,7 +480,7 @@ extension ClockModelTests {
             return .available
         }
 
-        _ = try await clock.makeAlarm(AlarmDraft(label: "Pack chalk", fireDate: friday.addingTimeInterval(3600), source: taskSource))
+        _ = try await clock.make(AlarmDraft(label: "Pack chalk", fireDate: friday.addingTimeInterval(3600), source: taskSource))
         let alarm = try #require(clock.alarms.first)
         #expect(clock.availability(of: taskSource) == .available)
         #expect(await clock.openSource(taskSource) == .available)
