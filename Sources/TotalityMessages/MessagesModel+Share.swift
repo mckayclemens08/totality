@@ -71,7 +71,10 @@ extension MessagesModel {
             for chat in targets { result.failed[chat] = MessagesError.notSignedIn.message }
             return result
         }
-        guard canDeliver(), !Task.isCancelled else { return result }
+        guard canDeliver(), !Task.isCancelled else {
+            for chat in targets { result.failed[chat] = MessagesError.notSignedIn.message }
+            return result
+        }
         let blocked: Set<String>
         do {
             let ignored = if delivery.request.disclosure != nil { try await service.blocked() } else { [String]() }

@@ -35,12 +35,12 @@ func makePDF(_ text: String, password: String? = nil) throws -> Data {
         let bytes = Data("Park permit for four hikers".utf8)
         let file = try await vault.importFile(bytes, filename: "Park permit 2027.txt")
         let chosen = try #require(try await vault.mailAttachments().first)
-        #expect(try await vault.mailAttachment(chosen, maxBytes: bytes.count) == bytes)
+        #expect(try await ReaderModule(vault: vault).mailAttachment(chosen, maxBytes: bytes.count) == bytes)
         try store.delete(file.id.uuidString.lowercased() + ".body")
         await #expect(throws: ReaderAttachmentError.tooLarge) {
-            try await vault.mailAttachment(chosen, maxBytes: bytes.count - 1)
+            try await ReaderModule(vault: vault).mailAttachment(chosen, maxBytes: bytes.count - 1)
         }
-        await #expect(throws: ReaderError.notFound) { try await vault.mailAttachment(chosen, maxBytes: bytes.count) }
+        await #expect(throws: ReaderAttachmentError.missing) { try await ReaderModule(vault: vault).mailAttachment(chosen, maxBytes: bytes.count) }
     }
     @Test func mailAndChatSharingExcludeTemporaryAndTrashedReaderItems() async throws {
         let vault = try newVault()
@@ -59,7 +59,7 @@ func makePDF(_ text: String, password: String? = nil) throws -> Data {
         #expect(request.messageText == "Moab trip plan\nLeave before dawn.")
         #expect(request.roomLink == nil)
         _ = try await vault.delete(note.id)
-        await #expect(throws: ReaderError.notFound) { try await vault.mailAttachment(candidate, maxBytes: 100_000) }
+        await #expect(throws: ReaderAttachmentError.missing) { try await ReaderModule(vault: vault).mailAttachment(candidate, maxBytes: 100_000) }
     }
     @Test func noteRoundTrips() async throws {
         let vault = try newVault()

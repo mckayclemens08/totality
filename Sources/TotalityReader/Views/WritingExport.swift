@@ -238,7 +238,7 @@ struct ExportSheet: View {
     }
 
     /// A filename without the characters file systems refuse.
-    static func filename(_ title: String) -> String {
+    nonisolated static func filename(_ title: String) -> String {
         let cleaned = title.unicodeScalars.map { "/\\:*?\"<>|".unicodeScalars.contains($0) || $0.value < 0x20 ? "-" : String($0) }.joined()
         let trimmed = cleaned.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: ".")))
         return trimmed.isEmpty ? "Untitled" : String(trimmed.prefix(120))

@@ -645,8 +645,8 @@ final class Clock: @unchecked Sendable {
         let source = PhotoCopySource.post(id: UUID(), media: "trailhead.jpg")
         let access = PhotoCopyAccess(
             recheck: {
-                #expect(try cache.names().contains { $0.hasSuffix(".copy-staged") })
-                #expect(try await library.cachedHomePreview().isEmpty)
+                #expect((try? cache.names().contains { $0.hasSuffix(".copy-staged") }) == true)
+                #expect((try? await library.cachedHomePreview().isEmpty) == true)
                 #expect(await library.upload().sent == 0)
                 if switchAccount { permission.sessionCurrent = false }
                 else { permission.sourceCurrent = false }

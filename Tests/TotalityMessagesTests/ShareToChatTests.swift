@@ -338,7 +338,8 @@ private final class ShareLifetime {
     let source = try String(contentsOf: root.appendingPathComponent("Sources/TotalityMessages/Views/ChatView.swift"), encoding: .utf8)
     let action = try #require(source.components(separatedBy: "onAskTotality:").dropFirst().first)
     let condition = action.prefix(while: { $0 != "{" }).split(whereSeparator: \.isWhitespace).joined(separator: " ")
-    #expect(condition.contains("|| message.viewOnce || message.onceGone ? nil :"))
+    #expect(condition.contains("|| message.viewOnce || message.onceGone"))
+    #expect(condition.hasSuffix("? nil :"))
 }
 
 @Test func theChatListReadsSharedAPostNotItsLink() {
