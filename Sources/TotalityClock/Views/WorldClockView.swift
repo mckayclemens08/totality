@@ -4,18 +4,20 @@ import TotalityUI
 /// Cities you added, each with its time, the day when it differs, and how far ahead or behind it is.
 struct WorldClockView: View {
     let model: ClockModel
+    let requestedRow: ClockModel.RowRequest?
     @State private var adding = false
 
     var body: some View {
         let cities = model.items.shownCities
         TimelineView(.everyMinute) { context in
-            ScrollView {
+            ClockRowScroll(request: requestedRow) {
                 VStack(spacing: Space.s3) {
                     if cities.isEmpty {
                         ClockEmpty(title: "No cities yet", detail: "Add a city to see its time.", button: "Add a city") { adding = true }
                     }
                     ForEach(cities) { city in
-                        CityRow(city: city, now: context.date, calendar: model.calendar)
+                        CityRow(city: city, now: context.date, calendar: model.calendar, isSelected: requestedRow?.row == city.id)
+                            .id(city.id)
                             .contextMenu {
                                 if let index = cities.firstIndex(of: city) {
                                     if index > 0 {
@@ -57,6 +59,7 @@ private struct CityRow: View {
     let city: WorldCity
     let now: Date
     let calendar: Calendar
+    let isSelected: Bool
 
     var body: some View {
         let theme = Theme.current
@@ -89,7 +92,9 @@ private struct CityRow: View {
                 .accessibilityHidden(true)
                 .allowsHitTesting(false)
         }
+        .selectionWash(isSelected, in: RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))
         .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }
 

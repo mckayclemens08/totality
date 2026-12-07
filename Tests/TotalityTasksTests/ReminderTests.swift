@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 import TotalityCore
+import UserNotifications
 @testable import TotalityTasks
 
 /// Step 3: reminders, nagging within iOS's limit, and snooze.
@@ -114,22 +115,49 @@ import TotalityCore
     @MainActor
     @Test("Complete and Snooze from a notification apply once Tasks opens")
     func queuedActions() async throws {
-        let defaults = try #require(UserDefaults(suiteName: "tasks.tests.\(UUID())"))
-        let queue = ReminderActionQueue(defaults: defaults)
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let writer = ReminderActionQueue(file: file)
         let vault = TaskVault(store: MemoryBlobs(), rootKey: try .generate())
         let snoozed = task("Email Dr. Lee", reminders: [.at(wed, TaskTime(hour: 20)!)])
         let finished = task(reminders: [.at(wed, TaskTime(hour: 20)!)])
         try await vault.save(snoozed)
         try await vault.save(finished)
-        let until = moment(2026, 11, 18, 20, 15)
-        queue.add(ReminderAction(taskID: snoozed.id, kind: .snooze(until: until), at: moment(2026, 11, 18, 20)))
-        queue.add(ReminderAction(taskID: finished.id, kind: .complete, at: moment(2026, 11, 18, 20, 1)))
+        let tappedAt = moment(2026, 11, 18, 20)
+        let snooze = try #require(ReminderAction(taskID: snoozed.id, response: ReminderAction.Snooze.fifteenMinutes.rawValue, at: tappedAt, calendar: denver))
+        let complete = try #require(ReminderAction(taskID: finished.id, response: ReminderAction.completeID, at: moment(2026, 11, 18, 20, 1), calendar: denver))
+        try writer.add(snooze, owner: "account-a")
+        try writer.add(complete, owner: "account-a")
+        try writer.add(complete, owner: "account-b")
+        let queue = ReminderActionQueue(file: file)
         let model = TasksModel(vault: vault, calendar: denver, now: { moment(2026, 11, 18, 20, 5) })
-        model.actionQueue = queue
+        model.actionQueue = (queue, "account-a")
+        await model.applyQueuedActions()
+        #expect(try queue.pending(for: "account-a") == [snooze, complete])
         await model.load()
-        #expect(model.tasks.first { $0.id == snoozed.id }?.snoozedUntil == until)
+        #expect(model.tasks.first { $0.id == snoozed.id }?.snoozedUntil == moment(2026, 11, 18, 20, 15))
         #expect(model.tasks.first { $0.id == finished.id }?.completedAt == moment(2026, 11, 18, 20, 1))
-        #expect(queue.drain().isEmpty)
+        #expect(try queue.pending(for: "account-a").isEmpty)
+        #expect(try queue.pending(for: "account-b") == [complete])
+    }
+
+    @MainActor
+    @Test func queuedActionStaysOnDiskWhenTheTaskSaveFails() async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let queue = ReminderActionQueue(file: file)
+        let vault = TaskVault(store: MemoryBlobs(), rootKey: try .generate())
+        let original = task(reminders: [])
+        try await vault.save(original)
+        let model = TasksModel(vault: vault)
+        await model.load()
+        await vault.close()
+        model.actionQueue = (queue, "account-a")
+        let action = ReminderAction(taskID: original.id, kind: .complete, at: agreed)
+        try queue.add(action, owner: "account-a")
+        await model.applyQueuedActions()
+        #expect(try ReminderActionQueue(file: file).pending(for: "account-a") == [action])
+        #expect(model.tasks.first?.isCompleted == false)
     }
 
     @Test("A task saved before step 3 still opens, with no reminders")
@@ -153,5 +181,29 @@ import TotalityCore
         #expect(merged.reminders == mine.reminders)
         #expect(merged.repeatRule == theirs.repeatRule)
         #expect(merged == theirs.merged(with: mine))
+    }
+}
+
+
+extension ReminderTests {
+    @MainActor
+    @Test func bannerOpensExactTaskReadOnlyAndMissingTaskClearsTheRequest() async throws {
+        let original = task("Call the dentist", reminders: [])
+        let vault = TaskVault(store: MemoryBlobs(), rootKey: try .generate())
+        try await vault.save(original)
+        let model = TasksModel(vault: vault)
+        let request = SystemTaskReminders.request(id: "test", taskID: original.id, title: original.title, body: "", at: nil, owner: "account-a")
+        let target = try #require(NotificationTarget(userInfo: request.content.userInfo))
+        #expect(target.owner == "account-a" && target.item == original.id.uuidString)
+        let legacy = SystemTaskReminders.target(from: ["task": original.id.uuidString])
+        #expect(legacy?.item == target.item && legacy?.owner == nil)
+        #expect(ReminderAction(taskID: original.id, response: UNNotificationDefaultActionIdentifier, at: agreed, calendar: denver) == nil)
+        model.requestedTask = original.id
+        #expect(model.takeRequestedTask() == nil && model.requestedTask == original.id)
+        await model.load()
+        #expect(model.takeRequestedTask() == original)
+        #expect(model.tasks.first?.isCompleted == false)
+        model.requestedTask = UUID()
+        #expect(model.takeRequestedTask() == nil && model.requestedTask == nil && model.notice != nil)
     }
 }

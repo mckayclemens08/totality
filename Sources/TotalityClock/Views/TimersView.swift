@@ -4,13 +4,15 @@ import TotalityUI
 /// Several timers at once: the first big in a ring, the rest as rows, and presets that start one press.
 struct TimersView: View {
     let model: ClockModel
+    let requestedRow: ClockModel.RowRequest?
     @State private var newTimer = false
     @State private var newPreset = false
 
     var body: some View {
-        let timers = model.timers
         TimelineView(.periodic(from: .now, by: 1)) { context in
-            ScrollView {
+            let timers = model.activeTimers(at: context.date)
+            let finished = requestedRow.flatMap { model.recentlyFinishedTimer($0.row, at: context.date) }
+            ClockRowScroll(request: requestedRow) {
                 VStack(spacing: Space.s4) {
                     if !model.ringsAsAlarm {
                         ClockNote(
@@ -21,11 +23,17 @@ struct TimersView: View {
                     }
                     if let first = timers.first {
                         BigTimer(model: model, timer: first, now: context.date)
+                            .id(first.id)
                         ForEach(timers.dropFirst()) { timer in
                             TimerRow(model: model, timer: timer, now: context.date)
+                            .id(timer.id)
                         }
-                    } else {
+                    } else if finished == nil {
                         ClockEmpty(title: "No timers running", detail: "Start one from a preset, or set your own.", button: "New timer") { newTimer = true }
+                    }
+                    if let finished {
+                        TimerRow(model: model, timer: finished, now: context.date)
+                            .id(finished.id)
                     }
                     presets
                     if model.ringsAsAlarm {
@@ -149,10 +157,11 @@ private struct TimerRow: View {
 
     var body: some View {
         let theme = Theme.current
+        let finished = timer.isFinished(at: now)
         HStack(spacing: Space.s3) {
             VStack(alignment: .leading, spacing: Space.s1 / 2) {
                 Text(timer.label.isEmpty ? "Timer" : timer.label).font(Typeface.headline).foregroundStyle(theme.textPrimary.color)
-                Text(timer.endsAt.map { "Ends at \($0.formatted(date: .omitted, time: .shortened))" } ?? "Paused")
+                Text(finished ? "Finished" : timer.endsAt.map { "Ends at \($0.formatted(date: .omitted, time: .shortened))" } ?? "Paused")
                     .font(Typeface.caption)
                     .foregroundStyle(theme.textSecondary.color)
             }
@@ -161,15 +170,19 @@ private struct TimerRow: View {
                 .font(Typeface.title)
                 .monospacedDigit()
                 .foregroundStyle(theme.textPrimary.color)
-            HeaderButton(timer.isPaused ? "Resume \(timer.label)" : "Pause \(timer.label)", systemImage: timer.isPaused ? "play.fill" : "pause.fill") {
-                Task { timer.isPaused ? await model.resume(timer.id) : await model.pause(timer.id) }
+            if !finished {
+                HeaderButton(timer.isPaused ? "Resume \(timer.label)" : "Pause \(timer.label)", systemImage: timer.isPaused ? "play.fill" : "pause.fill") {
+                    Task { timer.isPaused ? await model.resume(timer.id) : await model.pause(timer.id) }
+                }
             }
         }
         .padding(.horizontal, Space.s4)
         .padding(.vertical, Space.s3)
         .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))
         .contextMenu {
-            Button("Cancel timer", systemImage: "xmark", role: .destructive) { Task { await model.cancel(timer.id) } }
+            if !finished {
+                Button("Cancel timer", systemImage: "xmark", role: .destructive) { Task { await model.cancel(timer.id) } }
+            }
         }
     }
 }

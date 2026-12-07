@@ -15,19 +15,25 @@ public struct ReaderModule: ContentProvider {
     }
 
     public func attachable() async throws -> [ContentRef] {
-        try await vault?.list().items.map(Self.ref) ?? []
+        try await vault?.list().items.compactMap(Self.attachment) ?? []
     }
 
     public func current(_ ref: ContentRef) async throws -> ContentRef? {
-        guard let vault else { return nil }
+        // .doc is reserved. Writer documents are persisted and referenced as .note.
+        guard ref.module == module, kinds.contains(ref.kind), ref.keyRef == .crk(objectID: ref.id) else { return nil }
+        guard let vault else { throw ReaderError.closed }
         do {
-            let item = try await vault.item(ref.id)
-            // The journal is private, so nothing outside the Reader ever points at it.
-            guard item.kind != .journal else { return nil }
-            return Self.ref(item)
+            let item = try await vault.attachedItem(ref.id)
+            guard item.id == ref.id, let current = Self.attachment(item), current.kind == ref.kind else { return nil }
+            return current
         } catch ReaderError.notFound {
             return nil
         }
+    }
+
+    private static func attachment(_ item: ReaderItem) -> ContentRef? {
+        guard item.kind == .note || item.kind == .file else { return nil }
+        return ref(item)
     }
 
     private static func ref(_ item: ReaderItem) -> ContentRef {

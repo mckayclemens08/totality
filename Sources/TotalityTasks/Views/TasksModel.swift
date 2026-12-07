@@ -69,7 +69,8 @@ public final class TasksModel {
     /// Rings reminders on this iPhone. Nil in tests and previews, where nothing rings.
     @ObservationIgnored public var reminderCenter: (any TaskReminderScheduling)?
     /// Complete and Snooze from notifications, waiting for Tasks to open.
-    @ObservationIgnored public var actionQueue: ReminderActionQueue?
+    @ObservationIgnored public var actionQueue: (queue: ReminderActionQueue, owner: String)?
+    @ObservationIgnored private var applyingQueuedActions = false
     @ObservationIgnored private var planTimer: Task<Void, Never>?
     /// Whether reminders can ring here, for the reminders-off notices.
     public private(set) var reminderAccess = ReminderAccess()
@@ -95,6 +96,8 @@ public final class TasksModel {
 
     /// Refuses further changes, so nothing is saved under the old key during a key move.
     public func stopForKeyChange() async {
+        requestedTask = nil
+        actionQueue = nil
         await vault?.close()
     }
 
@@ -738,16 +741,38 @@ extension TasksModel {
 
     /// Applies Complete and Snooze taken from notifications while Tasks was closed or in the background.
     public func applyQueuedActions() async {
-        guard phase == .ready, let actionQueue else { return }
-        for action in actionQueue.drain() {
-            guard let task = tasks.first(where: { $0.id == action.taskID }) else { continue }
-            switch action.kind {
-            case .complete:
-                if !task.isCompleted { await finish(task.id, at: action.at) }
-            case .snooze(let until):
-                if !task.isCompleted { await change(task.id) { $0.snoozedUntil = until } }
-            }
+        guard phase == .ready, !applyingQueuedActions, let (queue, owner) = actionQueue else { return }
+        applyingQueuedActions = true
+        defer { applyingQueuedActions = false }
+        while actionQueue?.owner == owner, actionQueue?.queue === queue,
+              let action = (try? queue.pending(for: owner))?.first {
+            guard await applyReminderAction(action) else { return }
+            do { try queue.remove(action, owner: owner) } catch { return }
         }
+    }
+
+    private func applyReminderAction(_ action: ReminderAction) async -> Bool {
+        guard phase == .ready else { return false }
+        guard let task = tasks.first(where: { $0.id == action.taskID }) else {
+            return unreadable == 0 && pendingDelete?.tasks.contains(where: { $0.id == action.taskID }) != true
+        }
+        guard !task.isCompleted else { return true }
+        switch action.kind {
+        case .complete:
+            return await finish(task.id, at: action.at)
+        case .snooze(let until):
+            return await change(task.id) { $0.snoozedUntil = until }
+        }
+    }
+
+    func takeRequestedTask() -> TaskItem? {
+        guard phase == .ready, let id = requestedTask else { return nil }
+        requestedTask = nil
+        guard let task = tasks.first(where: { $0.id == id }) else {
+            notice = "This task is no longer here."
+            return nil
+        }
+        return task
     }
 
     fileprivate func remindersNeedPlanning() {

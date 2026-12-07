@@ -218,3 +218,57 @@ import TotalityCore
         await #expect(throws: ReaderError.notFound) { try await ReaderModule().receive(noteTitled: "A", body: "B") }
     }
 }
+
+
+extension ReaderReceiverTests {
+    @Test func attachmentsResolveOnlyActivePermanentLibraryItems() async throws {
+        let vault = try newVault()
+        let module = ReaderModule(vault: vault)
+        let note = try await module.receive(noteTitled: "Lisbon tram route", body: "Catch tram 28 at Martim Moniz.")
+        try await vault.rename(note.id, to: "Tram departure")
+        #expect(try await module.current(note)?.preview.title == "Tram departure")
+        try await vault.delete(note.id)
+        #expect(try await module.current(note) == nil)
+        try await vault.restore(note.id)
+        #expect(try await module.current(note)?.id == note.id)
+
+        let folder = try await vault.createFolder(title: "Lisbon")
+        let today = try await vault.journalToday()
+        _ = try await vault.saveJournal(today, body: "Morning walk.", basedOn: today.updatedAt)
+        let time = Date()
+        let held = ReaderItem(id: UUID(), kind: .file, title: "Drive itinerary", collection: nil,
+                              mime: "text/plain", byteCount: 4, createdAt: time, updatedAt: time, listenPosition: 0)
+        try await vault.hold(held, body: Data("Trip".utf8))
+        #expect(try await vault.item(held.id) == held)
+        #expect(try await module.attachable().map(\.id) == [note.id])
+        for (id, kind) in [(held.id, ContentKind.file), (folder.id, .file), (today.id, .note), (note.id, .file), (note.id, .doc)] {
+            let ref = ContentRef(module: .reader, kind: kind, id: id, keyRef: .crk(objectID: id), preview: .init(title: "Itinerary"))
+            #expect(try await module.current(ref) == nil)
+        }
+        let wrongKey = ContentRef(module: .reader, kind: .note, id: note.id, keyRef: .crk(objectID: UUID()), preview: note.preview)
+        #expect(try await module.current(wrongKey) == nil)
+        await vault.close()
+        await #expect(throws: ReaderError.closed) { try await module.current(note) }
+    }
+}
+
+
+extension ReaderReceiverTests {
+    @Test func syncedLibraryRecordReplacesTemporaryFileWithSameID() async throws {
+        let key = try ContentRootKey.generate()
+        let remote = ReaderVault(store: MemoryBlobStore(), rootKey: key)
+        let local = ReaderVault(store: MemoryBlobStore(), rootKey: key)
+        let ref = try await ReaderModule(vault: remote).receive(file: Data("Saved itinerary".utf8), named: "Lisbon.txt")
+        var held = try await remote.item(ref.id)
+        held.title = "Drive preview"
+        try await local.hold(held, body: Data("Temporary itinerary".utf8))
+        let module = ReaderModule(vault: local)
+        #expect(try await module.current(ref) == nil)
+
+        let object = try #require(try await remote.sealedObject(ref.id))
+        try await local.store(object, ifLocalHash: nil)
+        #expect(try await module.current(ref) == ref)
+        #expect(try await local.item(ref.id).title == ref.preview.title)
+        #expect(try await local.body(of: ref.id) == Data("Saved itinerary".utf8))
+    }
+}

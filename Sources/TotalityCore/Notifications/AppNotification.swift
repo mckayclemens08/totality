@@ -58,23 +58,28 @@ public struct NotificationTarget: Hashable, Codable, Sendable {
     /// What kind of thing `item` names, such as "post", "profile" or "chat".
     public let kind: String
     public let item: String
+    /// The opaque account ID that owned the notification when it was made.
+    public let owner: String?
 
-    public init(module: ModuleID, kind: String, item: String) {
+    public init(module: ModuleID, kind: String, item: String, owner: String? = nil) {
         self.module = module
         self.kind = kind
         self.item = item
+        self.owner = owner
     }
 
     /// The keys an alert carries it under. Only IDs: never words from the content.
     public var userInfo: [String: String] {
-        ["totality.module": module.rawValue, "totality.kind": kind, "totality.item": item]
+        var info = ["totality.module": module.rawValue, "totality.kind": kind, "totality.item": item]
+        info["totality.owner"] = owner
+        return info
     }
 
     public init?(userInfo: [AnyHashable: Any]) {
         guard let raw = userInfo["totality.module"] as? String, let module = ModuleID(rawValue: raw),
               let kind = userInfo["totality.kind"] as? String, let item = userInfo["totality.item"] as? String
         else { return nil }
-        self.init(module: module, kind: kind, item: item)
+        self.init(module: module, kind: kind, item: item, owner: userInfo["totality.owner"] as? String)
     }
 }
 

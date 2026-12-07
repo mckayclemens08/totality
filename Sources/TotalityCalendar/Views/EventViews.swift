@@ -374,33 +374,57 @@ private struct AttachmentRow: View {
     let ref: ContentRef
     let model: CalendarModel
     let onOpen: (ContentRef) -> Void
-    @State private var current: ContentRef?
-    @State private var checked = false
+    @State private var state: CalendarModel.AttachmentState?
+    @State private var actionLookup: Task<Void, Never>?
 
     var body: some View {
         let theme = Theme.current
         Group {
-            if let current {
+            switch state {
+            case .available(let current):
                 Button {
-                    onOpen(current)
+                    startLookup(open: true)
                 } label: {
                     Label(current.preview.title, systemImage: current.kind == .note ? "note.text" : "doc")
                         .foregroundStyle(theme.accent.color)
                 }
                 .buttonStyle(.plain)
-            } else if checked {
+            case .missing:
                 Label("\(ref.preview.title) is no longer here.", systemImage: "questionmark.folder")
                     .foregroundStyle(theme.textSecondary.color)
-            } else {
+            case .unavailable:
+                Button {
+                    startLookup(open: false)
+                } label: {
+                    Label("\(ref.preview.title) couldn’t open. Unlock and try again.", systemImage: "lock.slash")
+                        .foregroundStyle(theme.accent.color)
+                }
+                .buttonStyle(.plain)
+            case .unsupported:
+                Label(ref.preview.title, systemImage: "doc")
+                    .foregroundStyle(theme.textSecondary.color)
+            case nil:
                 ProgressView("Checking \(ref.preview.title)…")
                     .foregroundStyle(theme.textSecondary.color)
             }
         }
         .padding(.top, Space.s1)
-        .task {
-            current = await model.current(ref)
-            checked = true
-        }
+        .task(id: ref) { await check() }
+        .onDisappear { actionLookup?.cancel() }
+    }
+
+    private func startLookup(open: Bool) {
+        actionLookup?.cancel()
+        actionLookup = Task { await check(open: open) }
+    }
+
+    private func check(open: Bool = false) async {
+        guard !Task.isCancelled else { return }
+        state = nil
+        let result = await model.attachmentState(ref)
+        guard !Task.isCancelled else { return }
+        state = result
+        if open, case .available(let current) = result { onOpen(current) }
     }
 }
 

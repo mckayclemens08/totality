@@ -544,6 +544,11 @@ public final class WebModel {
             .map { SearchHit(module: .web, itemID: $0.url.absoluteString, title: $0.title.isEmpty ? ($0.url.host() ?? $0.url.absoluteString) : $0.title, detail: $0.url.host(), date: $0.updatedAt) }
     }
 
+    public func openInPrivateTab(_ url: URL) {
+        newTab(isPrivate: true)
+        open(url)
+    }
+
     public func open(_ url: URL, in tab: WebTab? = nil) {
         let tab = tab ?? current
         page(for: tab).load(url)

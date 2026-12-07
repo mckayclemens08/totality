@@ -18,6 +18,7 @@ public struct MusicHomeView: View {
     private let onClose: (() -> Void)?
 
     @Environment(\.webAuthenticationSession) private var webAuthenticationSession
+    @Environment(\.scenePhase) private var scenePhase
     @State private var showingImporter = false
     @State private var showingAddServer = false
     @State private var showingSpotifySetup = false
@@ -197,11 +198,9 @@ public struct MusicHomeView: View {
                 spotifyPlaylistIssue = nil
             }
         }
-        .onChange(of: model.requestedItemID) { _, requested in
-            guard let requested, let uuid = UUID(uuidString: requested),
-                  let track = model.catalog.tracks.first(where: { $0.id == uuid }) else { return }
-            model.requestedItemID = nil
-            Task { await model.play(track) }
+        .task(id: scenePhase == .active && model.phase == .ready ? model.requestedItemID : nil) {
+            guard scenePhase == .active else { return }
+            await model.playRequestedTrack()
         }
     }
 

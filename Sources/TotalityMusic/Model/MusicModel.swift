@@ -171,11 +171,32 @@ public final class MusicModel {
         player.listeningHistory.prune()
         phase = .loading
         catalog = (try? await vault.loadCatalog()) ?? MusicCatalog()
-        phase = .ready
         // An earlier sync could save a Spotify entry with no name; it showed as a blank row that couldn't play.
         let before = catalog.tracks.count
         catalog.tracks.removeAll { $0.source == .spotify && $0.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         if catalog.tracks.count != before { _ = try? await vault.saveCatalog(catalog) }
+        phase = .ready
+    }
+
+    /// Resolve after loading, with one fresh read when the search hit came from a just-synced catalog.
+    func trackForRequest(_ request: String) async -> MusicTrack? {
+        guard let id = UUID(uuidString: request) else { return nil }
+        if let track = catalog.tracks.first(where: { $0.id == id }) { return track }
+        await reload()
+        guard !Task.isCancelled else { return nil }
+        return catalog.tracks.first { $0.id == id }
+    }
+
+    func playRequestedTrack() async {
+        guard phase == .ready, let request = requestedItemID else { return }
+        let track = await trackForRequest(request)
+        guard !Task.isCancelled, requestedItemID == request else { return }
+        defer { if requestedItemID == request { requestedItemID = nil } }
+        guard let track else {
+            notice = "This track is no longer available."
+            return
+        }
+        await play(track)
     }
 
     public func reload() async {
@@ -184,6 +205,7 @@ public final class MusicModel {
     }
 
     public func close() async {
+        requestedItemID = nil
         player.stop()
         appleMusicListeningTask?.cancel()
         appleMusicListeningTask = nil
@@ -378,6 +400,7 @@ public final class MusicModel {
             do {
                 let playableURL = try await vault.preparePlayableFile(for: track)
                 let art = await artwork(for: track)
+                guard !Task.isCancelled else { return }
                 player.playLocalFile(url: playableURL, track: track, artwork: art)
             } catch {
                 notice = error.localizedDescription
@@ -655,12 +678,14 @@ public struct MusicModule: ContentHandler, ModuleSearcher, ModuleRefresher {
     }
 
     public func search(_ query: String) async throws -> [SearchHit] {
-        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !trimmed.isEmpty else { return [] }
+        let terms = SearchText.terms(in: query)
+        guard !terms.isEmpty else { return [] }
+        try Task.checkCancellation()
         let catalog = try await vault.loadCatalog()
-        return catalog.tracks.compactMap { track in
-            let haystack = "\(track.title) \(track.artist) \(track.album) \(track.source.displayName)".lowercased()
-            guard haystack.contains(trimmed) else { return nil }
+        return try catalog.tracks.compactMap { track in
+            try Task.checkCancellation()
+            let text = "\(track.title) \(track.artist) \(track.album) \(track.source.displayName)"
+            guard terms.allSatisfy({ SearchText.find($0, in: text) != nil }) else { return nil }
             return SearchHit(
                 module: .player,
                 itemID: track.id.uuidString,

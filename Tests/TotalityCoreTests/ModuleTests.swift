@@ -47,6 +47,8 @@ struct ModuleTests {
         let registry = try ModuleRegistry(handlers: [Handler(module: .reader, kinds: [.doc, .note])])
         #expect(registry.handler(for: ref(.doc))?.module == .reader)
         #expect(registry.handler(for: ref(.photo)) == nil)
+        let mismatch = ContentRef(module: .contacts, kind: .note, id: UUID(), keyRef: .plain, preview: .init(title: "Trail map"))
+        #expect(registry.handler(for: mismatch) == nil)
     }
 
     @Test("A module never receives from itself, and one with no receiver gets nil")

@@ -203,3 +203,49 @@ extension NewsTests {
         #expect(!NewsNetwork.isSamePublisherSite(URL(string: "https://example.com/feed.xml")!, as: nyt))
     }
 }
+
+
+extension NewsTests {
+    @MainActor
+    @Test func discoveryHitRetainsItsPublisherThroughFeedChangesAndExpiresOnClose() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let library = NewsLibrary(store: try FileBlobStore(directory: directory), rootKey: try .generate())
+        let model = NewsModel(library: library, network: TestNewsNetwork())
+        await model.discover("Idaho weather")
+        let hit = try #require(try await model.search("weather Idaho").first)
+        let id = try #require(UUID(uuidString: hit.itemID))
+        let ref = ContentRef(module: .news, kind: .newsArticle, id: id, keyRef: .plain, preview: .init(title: hit.title))
+        await model.discover("")
+        #expect(!model.discovered.contains { $0.title == hit.title })
+        #expect(await model.articleURL(for: ref)?.host == "www.weather.gov")
+        _ = try await model.search("Artemis")
+        #expect(await model.articleURL(for: ref) == nil)
+        await model.close()
+        #expect(await model.articleURL(for: ref) == nil)
+    }
+
+    @MainActor
+    @Test func headlineTileUsesItsDisplayedArticlesAtAllSizes() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let library = NewsLibrary(store: try FileBlobStore(directory: directory), rootKey: try .generate())
+        let model = NewsModel(library: library, network: TestNewsNetwork())
+        #expect(NewsHomeTile(model: model, size: .small).headlines.isEmpty)
+        let stories = (1...5).map { number in
+            NewsArticle(title: "Artemis team briefing \(number)", summary: "", source: "NASA",
+                        url: URL(string: "https://www.nasa.gov/briefing/\(number)")!, date: nil)
+        }
+        _ = try await library.update { $0.latest = stories }
+        await model.load()
+        let small = NewsHomeTile(model: model, size: .small).headlines
+        let medium = NewsHomeTile(model: model, size: .medium).headlines
+        let large = NewsHomeTile(model: model, size: .large).headlines
+        #expect(small == Array(stories.prefix(1)))
+        #expect(medium == Array(stories.prefix(2)))
+        #expect(large == Array(stories.prefix(4)))
+        for article in large {
+            #expect(await model.articleURL(for: model.reference(article)) == article.url)
+        }
+    }
+}

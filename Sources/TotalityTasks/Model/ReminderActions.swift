@@ -41,43 +41,74 @@ public struct ReminderAction: Codable, Sendable, Equatable {
 
     public static let completeID = "task.complete"
     public static let category = "task.reminder"
+
+    init?(taskID: UUID, response: String, at: Date, calendar: Calendar) {
+        let kind: Kind
+        if response == Self.completeID {
+            kind = .complete
+        } else if let snooze = Snooze(rawValue: response) {
+            kind = .snooze(until: snooze.until(from: at, in: calendar))
+        } else {
+            return nil
+        }
+        self.init(taskID: taskID, kind: kind, at: at)
+    }
 }
 
-/// Actions waiting for Tasks to open. iOS may run a notification action while the tasks are still locked
-/// away, so the action is kept here, holding only a task's random ID, a kind and a time, and applied when
-/// Tasks next loads.
+/// Actions waiting for Tasks to open, stored by account so the app can save a tap while Tasks is sealed.
+/// Each action contains a task ID, its kind and the tap time. Tasks applies it when its vault opens.
 public final class ReminderActionQueue: @unchecked Sendable {
-    private let defaults: UserDefaults
-    private let key: String
+    private let file: URL?
     private let lock = NSLock()
 
     public static let shared = ReminderActionQueue()
 
-    public init(defaults: UserDefaults = .standard, key: String = "tasks.reminderActions") {
-        self.defaults = defaults
-        self.key = key
+    public init(file: URL? = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
+        .appendingPathComponent("TaskReminderActions.json")) {
+        self.file = file
     }
 
-    public func add(_ action: ReminderAction) {
-        lock.withLock {
-            var all = read()
-            all.append(action)
-            defaults.set(try? JSONEncoder().encode(all), forKey: key)
+    func add(_ action: ReminderAction, owner: String) throws {
+        try lock.withLock {
+            var all = try read()
+            all[owner, default: []].append(action)
+            try write(all)
         }
     }
 
-    /// Everything waiting, in order, and clears it.
-    public func drain() -> [ReminderAction] {
-        lock.withLock {
-            let all = read()
-            defaults.removeObject(forKey: key)
-            return all
+    func pending(for owner: String) throws -> [ReminderAction] {
+        try lock.withLock { try read()[owner, default: []] }
+    }
+
+    /// Only remove an action after its change has been saved.
+    func remove(_ action: ReminderAction, owner: String) throws {
+        try lock.withLock {
+            var all = try read()
+            guard var actions = all[owner], let index = actions.firstIndex(of: action) else { return }
+            actions.remove(at: index)
+            all[owner] = actions.isEmpty ? nil : actions
+            try write(all)
         }
     }
 
-    private func read() -> [ReminderAction] {
-        guard let data = defaults.data(forKey: key) else { return [] }
-        return (try? JSONDecoder().decode([ReminderAction].self, from: data)) ?? []
+    private func read() throws -> [String: [ReminderAction]] {
+        guard let file else { throw CocoaError(.fileNoSuchFile) }
+        do {
+            return try JSONDecoder().decode([String: [ReminderAction]].self, from: Data(contentsOf: file))
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            return [:]
+        }
+    }
+
+    private func write(_ all: [String: [ReminderAction]]) throws {
+        guard let file else { throw CocoaError(.fileNoSuchFile) }
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let data = try JSONEncoder().encode(all)
+        #if os(iOS)
+        try data.write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        #else
+        try data.write(to: file, options: .atomic)
+        #endif
     }
 }
 

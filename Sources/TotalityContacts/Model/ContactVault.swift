@@ -72,6 +72,7 @@ public actor ContactVault {
     }
 
     public func card(_ id: UUID) throws -> ContactCard {
+        guard !isClosed else { throw ContactVaultError.closed }
         guard let sealed = try store.read(name(id)) else { throw ContactVaultError.notFound }
         return try open(sealed, id: id)
     }

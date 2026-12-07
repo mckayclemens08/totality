@@ -74,8 +74,14 @@ extension ContactsModule: ContentProvider {
     }
 
     public func current(_ ref: ContentRef) async throws -> ContentRef? {
-        guard ref.kind == .contact, let vault, let card = try? await vault.card(ref.id), !card.isDeleted else { return nil }
-        return Self.ref(card)
+        guard ref.module == module, ref.kind == .contact, ref.keyRef == .crk(objectID: ref.id) else { return nil }
+        guard let vault else { throw ContactsModuleError.unavailable }
+        do {
+            let card = try await vault.card(ref.id)
+            return card.isDeleted ? nil : Self.ref(card)
+        } catch ContactVaultError.notFound {
+            return nil
+        }
     }
 }
 

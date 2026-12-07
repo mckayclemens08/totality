@@ -46,6 +46,14 @@ public struct SearchResults: Sendable, Equatable {
         self.groups = groups
         self.failed = failed
     }
+
+    public func filtering(_ isVisible: (SearchHit) -> Bool) -> SearchResults {
+        let visible = groups.compactMap { group -> Group? in
+            let hits = group.hits.filter(isVisible)
+            return hits.isEmpty ? nil : Group(module: group.module, hits: hits)
+        }
+        return SearchResults(groups: visible, failed: failed)
+    }
 }
 
 /// Asks every module at once. One that fails doesn't stop the others.

@@ -59,7 +59,8 @@ public struct ModuleRegistry: Sendable {
 
     /// Nil means nothing installed can open this, so callers show the preview chip alone.
     public func handler(for ref: ContentRef) -> (any ContentHandler)? {
-        byKind[ref.kind]
+        guard let handler = byKind[ref.kind], handler.module == ref.module else { return nil }
+        return handler
     }
 
     /// What a module can attach, which is everything except its own content.

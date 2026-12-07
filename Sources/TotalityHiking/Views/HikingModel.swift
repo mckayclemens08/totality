@@ -48,6 +48,22 @@ public final class HikingModel {
     public var notice: String?
     /// Something asked for from search: a hike's UUID or a trail's OpenStreetMap ID.
     public var requestedItem: String?
+    private(set) var requestedHike: UUID?
+
+    public func requestHike(_ ref: ContentRef) {
+        guard ref.module == .hiking, ref.kind == .hike, ref.keyRef == .crk(objectID: ref.id) else { return }
+        requestedHike = ref.id
+    }
+
+    func takeRequestedHike() -> Hike? {
+        guard phase == .ready, let id = requestedHike else { return nil }
+        requestedHike = nil
+        guard let hike = hikes.first(where: { $0.id == id }) else {
+            notice = "This hike is no longer here."
+            return nil
+        }
+        return hike
+    }
     public var units: HikeUnits
     /// Starts a Social post through the app, which hands it to Social's composer. Nothing posts from here.
     public var onShare: (@MainActor (PostDraft) -> Void)?
@@ -313,6 +329,7 @@ public final class HikingModel {
 
     /// Stops recording and closes the log, so nothing more is written under the old key.
     public func stopForKeyChange() async {
+        requestedHike = nil
         cancelImports()
         location?.stop()
         recording = nil

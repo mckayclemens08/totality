@@ -7,15 +7,18 @@ public struct SearchView: View {
     @State private var model: SearchModel
     @FocusState private var isTyping: Bool
     private let modules: [ModuleEntry]
+    private let isHitVisible: (SearchHit) -> Bool
     private let onOpen: (SearchHit) -> Void
     private let onClose: () -> Void
 
     public init(
         search: UniversalSearch, modules: [ModuleEntry] = ModuleEntry.all,
+        isHitVisible: @escaping (SearchHit) -> Bool = { _ in true },
         onOpen: @escaping (SearchHit) -> Void, onClose: @escaping () -> Void
     ) {
         _model = State(initialValue: SearchModel(search: search))
         self.modules = modules
+        self.isHitVisible = isHitVisible
         self.onOpen = onOpen
         self.onClose = onClose
     }
@@ -75,7 +78,7 @@ public struct SearchView: View {
     }
 
     @ViewBuilder private var content: some View {
-        let results = model.results
+        let results = model.results.filtering(isHitVisible)
         if model.phase == .waiting {
             SearchMessage(
                 systemImage: "magnifyingglass", title: "Search everything",
@@ -124,7 +127,9 @@ public struct SearchView: View {
                 .accessibilityAddTraits(.isHeader)
             VStack(alignment: .leading, spacing: 0) {
                 ForEach(group.hits) { hit in
-                    SearchRow(hit: hit, terms: model.terms) { onOpen(hit) }
+                    SearchRow(hit: hit, terms: model.terms) {
+                        if isHitVisible(hit) { onOpen(hit) }
+                    }
                 }
             }
             .padding(.vertical, Space.s2)

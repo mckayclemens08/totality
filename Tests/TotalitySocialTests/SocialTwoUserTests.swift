@@ -467,3 +467,47 @@ import TotalityCore
         #expect(maya.tagRequests == before + 1, "the screen is told to leave the post or profile it was on")
     }
 }
+
+
+extension SocialTwoUserTests {
+    @Test func homeSearchUsesLoadedAuthorizedPostsAndDropsStaleResults() async throws {
+        let maya = device("maya"), jonah = device("jonah"), priya = device("priya")
+        for (viewer, author) in [(jonah, "maya"), (priya, "maya"), (maya, "jonah"), (maya, "priya")] {
+            await viewer.load()
+            _ = await viewer.setFollowing(true, author)
+        }
+        await maya.load()
+        #expect(await maya.setCloseFriends(["priya"]))
+        #expect(await maya.publish(.closeFriends, title: "Kyoto tea list", body: "Try the tea shop by Nishiki Market."))
+        #expect(await maya.publish(.everyone, title: "Kyoto tram", body: "Early departure from Arashiyama."))
+        await priya.load()
+        await jonah.load()
+        let searcher = SocialSearcher(model: priya)
+        let searchers: [any ModuleSearcher] = [searcher]
+        #expect(searchers.onHome(removed: [.social]).isEmpty)
+        #expect(try await searcher.search("tram Kyoto").count == 1, "the same post is already in both loaded feeds")
+        let snapshot = await UniversalSearch(searchers: searchers).run("Nishiki")
+        let privateHit = try #require(snapshot.groups.first?.hits.first)
+        let id = try #require(UUID(uuidString: privateHit.itemID))
+        let cached = try #require(priya.post(id))
+        let room = try #require(cached.room)
+        #expect(priya.searchablePost(id) != nil)
+        #expect(priya.postForDetail(id) != nil)
+        #expect(try await SocialSearcher(model: jonah).search("Nishiki").isEmpty)
+        #expect(await maya.publish(.everyone, title: "Nara park", body: "Walking near the museum."))
+        #expect(try await searcher.search("Nara").isEmpty, "search never asks the server for new posts")
+        let savedRoom = matrix.rooms.removeValue(forKey: room)
+        #expect(priya.searchablePost(id) == nil && priya.postForDetail(id) == nil, "local membership is unknown")
+        #expect(try await searcher.search("Nishiki").isEmpty)
+        matrix.rooms[room] = savedRoom
+        #expect(priya.searchablePost(id) != nil)
+        #expect(await maya.setCloseFriends([]))
+        #expect(priya.post(id) == cached, "the post is still cached before Social reloads")
+        #expect(priya.searchablePost(id) == nil)
+        #expect(priya.postForDetail(id) == nil)
+        #expect(try await searcher.search("Nishiki").isEmpty)
+        #expect(snapshot.filtering { hit in
+            UUID(uuidString: hit.itemID).flatMap { priya.searchablePost($0) } != nil
+        }.groups.isEmpty)
+    }
+}

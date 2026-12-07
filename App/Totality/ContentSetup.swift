@@ -232,9 +232,10 @@ enum ContentSetup {
         let tasks = TasksModel(vault: taskVault)
         let weatherBook = WeatherPlaceBook(store: stores.weather, rootKey: rootKey)
         let weatherCache = ForecastCache(store: stores.weatherCache, rootKey: rootKey)
-        let weather = makeWeather(book: weatherBook, cache: weatherCache)
+        let notificationOwner = SignedInAccount.shared.id
+        let weather = makeWeather(book: weatherBook, cache: weatherCache, owner: notificationOwner)
         let clockBook = ClockBook(store: stores.clock, rootKey: rootKey)
-        let clock = ClockModel(book: clockBook)
+        let clock = ClockModel(book: clockBook, scheduler: SystemAlarms.make(owner: notificationOwner))
         let contactVault = ContactVault(store: stores.contacts, rootKey: rootKey)
         #if canImport(Contacts)
         let deviceContacts: (any DeviceContacts)? = SystemDeviceContacts()
@@ -336,9 +337,11 @@ enum ContentSetup {
         contacts.profiles = AccountSetup.profiles
         contacts.taskMaker = registry.taskMaker
         // Reminders ring from this iPhone alone: local notifications and places iOS watches.
-        tasks.reminderCenter = HomeGatedTaskReminders(SystemTaskReminders.shared)
-        tasks.actionQueue = .shared
-        SystemTaskReminders.shared.onAction = { [weak tasks] _ in await tasks?.applyQueuedActions() }
+        tasks.reminderCenter = HomeGatedTaskReminders(SystemTaskReminders.shared, owner: notificationOwner)
+        if let notificationOwner {
+            tasks.actionQueue = (.shared, notificationOwner)
+            SystemTaskReminders.shared.onAction = { [weak tasks] in await tasks?.applyQueuedActions() }
+        }
         // Upcoming's events come through the registry, so Tasks never reaches into the Calendar.
         // Tasks is on the calendar too now, so it leaves itself out.
         tasks.agenda = { [registry] start, end in await registry.agenda(from: start, to: end, except: .tasks) }
@@ -346,7 +349,7 @@ enum ContentSetup {
             reader,
             CalendarModel(
                 vault: calendarVault,
-                devices: devices, reminders: HomeGatedReminders(SystemReminders()),
+                devices: devices, reminders: HomeGatedReminders(SystemReminders(owner: notificationOwner)),
                 registry: registry, google: google, defaults: defaults()
             ),
             WebModel(
@@ -375,7 +378,7 @@ enum ContentSetup {
 
     /// Weather, with Apple Weather as its source when this build has the WeatherKit entitlement
     /// (`TotalityWeatherKit` in Info.plist), and Open-Meteo otherwise. Both are free (issue 203).
-    private static func makeWeather(book: WeatherPlaceBook, cache: ForecastCache) -> WeatherModel {
+    private static func makeWeather(book: WeatherPlaceBook, cache: ForecastCache, owner: String?) -> WeatherModel {
         let source: any ForecastSource
         #if canImport(WeatherKit)
         if (Bundle.main.object(forInfoDictionaryKey: "TotalityWeatherKit") as? Bool) == true {
@@ -388,7 +391,7 @@ enum ContentSetup {
         #endif
         #if os(iOS)
         let location: (any WeatherLocating)? = SystemWeatherLocation()
-        let notices: (any WeatherAlertNotifying)? = SystemWeatherAlertNotices()
+        let notices: (any WeatherAlertNotifying)? = SystemWeatherAlertNotices(owner: owner)
         #else
         let location: (any WeatherLocating)? = nil
         let notices: (any WeatherAlertNotifying)? = nil
@@ -488,19 +491,17 @@ final class MailWiring {
         content = nil
     }
 
-    /// Opens the vault for this account. True when it's a different vault from before, so Mail has to
-    /// start over on it.
-    func use(account: String?) async -> Bool {
+    /// Opens the vault for this account.
+    func use(account: String?) async {
         guard let account, let content else {
-            guard let old = vault else { return false }
+            guard let old = vault else { return }
             await old.close()
             vault = nil
-            return true
+            return
         }
-        guard vault?.account != account else { return false }
+        guard vault?.account != account else { return }
         await vault?.close()
         vault = MailVault(store: content.store, rootKey: content.rootKey, account: account, secrets: AccountKeyStore(OutsideSecrets.keychain(), account: account))
-        return true
     }
 
     func makeStore(account: String?) -> any MailStore {
@@ -620,15 +621,17 @@ final class ModuleRefreshers {
 
 /// Tasks' reminders, held back while Tasks is off Home, like Calendar's.
 struct HomeGatedTaskReminders: TaskReminderScheduling {
-    private let inner: any TaskReminderScheduling
+    private let inner: SystemTaskReminders
+    private let owner: String?
 
-    init(_ inner: any TaskReminderScheduling) {
+    init(_ inner: SystemTaskReminders, owner: String?) {
         self.inner = inner
+        self.owner = owner
     }
 
     func replace(with notifications: [PlannedTaskNotification], places: [PlannedPlace]) async {
         let removed = await MainActor.run { AppRefresh.shared.removed.contains(.tasks) }
-        await inner.replace(with: removed ? [] : notifications, places: removed ? [] : places)
+        await inner.replace(with: removed ? [] : notifications, places: removed ? [] : places, owner: owner)
     }
 
     func access() async -> ReminderAccess { await inner.access() }

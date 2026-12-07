@@ -338,3 +338,46 @@ struct MusicTests {
         #expect(savedOnly.spotifyClientID == nil)
     }
 }
+
+
+extension MusicTests {
+    @Test func homeSearchMatchesAccentsAndWordsAcrossFieldsInAnyOrder() async throws {
+        let vault = MusicVault(store: MusicMemoryStore(), rootKey: try .generate())
+        let song = MusicTrack(title: "Águas de Março", artist: "Elis Regina", album: "Elis & Tom", source: .spotify, sourceID: "track")
+        _ = try await vault.saveCatalog(MusicCatalog(tracks: [song]))
+        let module = MusicModule(vault: vault)
+        #expect(try await module.search("REGINA marco aguas").map(\.itemID) == [song.id.uuidString])
+        #expect(try await module.search("marco spotify tom").count == 1)
+        #expect(try await module.search("marco coltrane").isEmpty)
+        #expect(try await module.search("  ").isEmpty)
+        let cancelled = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await module.search("marco")
+        }
+        await #expect(throws: CancellationError.self) { try await cancelled.value }
+    }
+
+    @Test func explicitTrackRequestWaitsForLoadAndChecksTheLatestCatalogOnce() async throws {
+        let vault = MusicVault(store: MusicMemoryStore(), rootKey: try .generate())
+        let music = MusicModel(vault: vault)
+        let track = MusicTrack(title: "Oslo", source: .youTubeMusic, sourceID: "track")
+        music.requestedItemID = track.id.uuidString
+        await music.playRequestedTrack()
+        #expect(music.requestedItemID == track.id.uuidString)
+        await music.load()
+        #expect(music.activeYouTubeTrack == nil)
+        await music.playRequestedTrack()
+        #expect(music.requestedItemID == nil && music.notice != nil)
+
+        _ = try await vault.saveCatalog(MusicCatalog(tracks: [track]))
+        music.requestedItemID = track.id.uuidString
+        await music.playRequestedTrack()
+        #expect(music.activeYouTubeTrack?.id == track.id && music.requestedItemID == nil)
+
+        let unsupported = MusicTrack(title: "Flight", source: .openSubsonic, sourceID: "removed-server-track", serverID: UUID())
+        _ = try await vault.saveCatalog(MusicCatalog(tracks: [track, unsupported]))
+        music.requestedItemID = unsupported.id.uuidString
+        await music.playRequestedTrack()
+        #expect(music.requestedItemID == nil && music.notice?.contains("removed") == true)
+    }
+}

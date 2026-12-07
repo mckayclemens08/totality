@@ -83,6 +83,15 @@ final class MatrixTaskRooms: SharedRooms {
         try await sharedRooms(.joined).map { $0.0.id() }
     }
 
+    func localMembership(in id: String, for username: String) -> Bool? {
+        // Invalidate a displayed post when the SDK reports a membership change.
+        _ = messages.sharedContentRevision
+        guard let service = messages.connectedService as? MatrixMessagesService,
+              Self.handle(service.userID)?.lowercased() == username.lowercased(),
+              let room = try? service.client.getRoom(roomId: id) else { return nil }
+        return room.membership() == .joined
+    }
+
     func invites() async throws -> [SharedRoomInvite] {
         try await sharedRooms(.invited).map { room, info in
             SharedRoomInvite(room: room.id(), inviter: info.inviter.flatMap { Self.handle($0.userId) }, date: nil)

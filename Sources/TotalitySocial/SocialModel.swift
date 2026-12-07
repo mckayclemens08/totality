@@ -73,6 +73,7 @@ public final class SocialModel {
     public var requestsStoryComposer = false
     /// A post asked for from outside Social, such as a task's link back to where it came from.
     public var requestedPost: UUID?
+    public var requestedSearchPost: UUID?
     var requestedSharedPost: SharedContentLink.Shared?
     var stagedSharedPost: (post: SocialPost, revision: [UUID])?
     var openedSharedPost: SocialPost?
@@ -220,6 +221,7 @@ public final class SocialModel {
         photos = [:]
         requestedProfile = nil
         requestedPost = nil
+        requestedSearchPost = nil
         requestedSharedPost = nil
         stagedSharedPost = nil
         openedSharedPost = nil
@@ -613,6 +615,53 @@ public final class SocialModel {
         forYou.first { $0.id == id } ?? following.first { $0.id == id } ?? saved.first { $0.id == id } ?? opened[id]
     }
 
+    private func canShowPrivatePost(_ post: SocialPost, to viewer: String) -> Bool {
+        guard let room = post.room, let privatePosts, privatePosts.unavailableReason == nil,
+              Self.same(post.author, viewer) || followingSet.contains(post.author.lowercased()) else { return false }
+        return privatePosts.rooms.localMembership(in: room, for: viewer) == true
+    }
+
+    func postForDetail(_ id: UUID) -> SocialPost? {
+        guard let post = post(id) else { return nil }
+        if post.audience == .everyone { return post }
+        guard let me, !blockedAuthors.contains(post.author.lowercased()), canShowPrivatePost(post, to: me) else { return nil }
+        return post
+    }
+
+    private func searchablePosts() -> [SocialPost] {
+        guard let me else { return [] }
+        let loaded = Set(privatePosts?.timelines.values.flatMap { $0.posts.map(\.id) } ?? [])
+        var seen = Set<UUID>()
+        return (forYou + following + saved).filter { post in
+            let author = post.author.lowercased()
+            guard !blockedAuthors.contains(author) else { return false }
+            let mayRead = post.audience == .everyone
+                || ((Self.same(post.author, me) || loaded.contains(post.id)) && canShowPrivatePost(post, to: me))
+            return mayRead && seen.insert(post.id).inserted
+        }
+    }
+
+    public func searchablePost(_ id: UUID) -> SocialPost? {
+        guard let me, let post = forYou.first(where: { $0.id == id })
+            ?? following.first(where: { $0.id == id }) ?? saved.first(where: { $0.id == id }),
+            !blockedAuthors.contains(post.author.lowercased()) else { return nil }
+        if post.audience == .everyone { return post }
+        let loaded = post.room.flatMap { privatePosts?.timelines[$0]?.posts.contains(where: { $0.id == id }) }
+        guard (Self.same(post.author, me) || loaded == true), canShowPrivatePost(post, to: me) else { return nil }
+        return post
+    }
+
+    public func searchLoadedPosts(_ query: String) throws -> [SearchHit] {
+        let terms = SearchText.terms(in: query)
+        guard !terms.isEmpty else { return [] }
+        return try searchablePosts().compactMap { post in
+            try Task.checkCancellation()
+            let text = "\(post.headline) \(post.body) \(post.author)"
+            guard terms.allSatisfy({ SearchText.find($0, in: text) != nil }) else { return nil }
+            return SearchHit(module: .social, itemID: post.id.uuidString, title: post.headline, detail: "@\(post.author)", date: post.feedDate)
+        }
+    }
+
     /// Posts opened from a profile, which aren't in either feed.
     private var opened: [UUID: SocialPost] = [:]
 
@@ -988,5 +1037,19 @@ public final class SocialModel {
         if let error = error as? SocialError { return error.message }
         if let error = error as? SharedRoomError { return error.message }
         return "That didn't go through. Try again."
+    }
+}
+
+
+/// Home search only reads the posts already loaded for this Social session.
+public struct SocialSearcher: ModuleSearcher {
+    public let module = ModuleID.social
+    public let kinds: Set<ContentKind> = []
+    private let model: SocialModel
+
+    public init(model: SocialModel) { self.model = model }
+
+    public func search(_ query: String) async throws -> [SearchHit] {
+        try await model.searchLoadedPosts(query)
     }
 }

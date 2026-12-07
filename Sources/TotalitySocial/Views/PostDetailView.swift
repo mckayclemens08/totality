@@ -7,6 +7,7 @@ struct PostDetailView: View {
     let model: SocialModel
     let id: UUID
     let open: (SocialHomeView.Route) -> Void
+    var loadedOnly = false
     var shared: SharedContentLink.Shared? = nil
     var sharedRevision: @MainActor () -> [UUID]? = { [] }
     @Environment(\.scenePhase) private var scenePhase
@@ -37,7 +38,8 @@ struct PostDetailView: View {
         let load = SharedLoad(revision: revision ?? [], active: revision != nil && scenePhase == .active, attempt: sharedAttempt)
         let sharedIsReady = load.active && loadedShared == load
         let sharedPost = model.openedSharedPost.flatMap { $0.id == id ? $0 : nil }
-        let post = shared == nil ? model.post(id) : (sharedIsReady ? sharedPost : nil)
+        let localPost = loadedOnly ? model.searchablePost(id) : model.postForDetail(id)
+        let post = shared == nil ? localPost : (sharedIsReady ? sharedPost : nil)
         Group {
             if let post, Self.fillsScreen(post) {
                 fullScreen(post)
@@ -89,7 +91,7 @@ struct PostDetailView: View {
                 }
             } else {
                 EmptyFeed(systemImage: "questionmark.circle", title: "This post isn't here any more", detail: "Its author may have deleted it.")
-                    .task { if shared == nil { await model.fetchPost(id) } }
+                    .task { if shared == nil && !loadedOnly { await model.fetchPost(id) } }
             }
         }
         .task(id: load) {

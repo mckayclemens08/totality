@@ -31,6 +31,50 @@ public final class ClockModel {
     /// A tab another screen asked for, like the Home tile's timers.
     public var requestedTab: Tab?
 
+    struct RowRequest: Equatable {
+        let tab: Tab
+        let row: UUID
+        let revision = UUID()
+    }
+
+    private(set) var requestedRow: RowRequest?
+
+    public func requestRow(_ item: String) {
+        requestedRow = nil
+        let parts = item.split(separator: ":", maxSplits: 1)
+        guard parts.count == 2, let id = UUID(uuidString: String(parts[1])) else { return }
+        let tab: Tab
+        switch parts[0] {
+        case "city": tab = .world
+        case "alarm": tab = .alarms
+        case "timer": tab = .timers
+        default: return
+        }
+        requestedRow = RowRequest(tab: tab, row: id)
+    }
+
+    func takeRequestedRow() -> RowRequest? {
+        guard phase == .ready, let request = requestedRow else { return nil }
+        requestedRow = nil
+        let exists: Bool
+        switch request.tab {
+        case .world:
+            exists = items.shownCities.contains { $0.id == request.row }
+            if !exists { notice = "This city is no longer saved." }
+        case .alarms:
+            exists = alarms.contains { $0.id == request.row }
+            if !exists { notice = "This alarm is no longer here." }
+        case .timers:
+            let stamp = now
+            exists = activeTimers(at: stamp).contains { $0.id == request.row }
+                || recentlyFinishedTimer(request.row, at: stamp) != nil
+            if !exists { notice = "This timer has ended or is no longer here." }
+        case .stopwatch:
+            exists = false
+        }
+        return exists ? request : nil
+    }
+
     private(set) var focus: FocusLog
     private(set) var focusNotificationIssue: String?
     @ObservationIgnored private var focusNotificationTask: Task<Void, Never>?
@@ -78,7 +122,7 @@ public final class ClockModel {
             return
         }
         access = await scheduler.access()
-        dropFinishedTimers()
+        await dropFinishedTimers()
         await scheduleAll()
     }
 
@@ -265,10 +309,28 @@ public final class ClockModel {
 
     // MARK: Timers
 
-    public var timers: [RunningTimer] { device.timers }
+    private static let finishedTimerRetention: TimeInterval = 5 * 60
+
+    public var timers: [RunningTimer] { activeTimers(at: now) }
+
+    func activeTimers(at stamp: Date) -> [RunningTimer] {
+        device.timers.filter { !$0.isFinished(at: stamp) }
+    }
+
+    func recentlyFinishedTimer(_ id: UUID, at stamp: Date) -> RunningTimer? {
+        device.timers.first {
+            $0.id == id && $0.isFinished(at: stamp) && Self.keepsFinishedTimer($0, at: stamp)
+        }
+    }
+
+    private static func keepsFinishedTimer(_ timer: RunningTimer, at stamp: Date) -> Bool {
+        guard let end = timer.endsAt else { return false }
+        return stamp.timeIntervalSince(end) < finishedTimerRetention
+    }
 
     public func startTimer(seconds: Int, label: String) async {
         guard seconds > 0 else { return }
+        pruneFinishedTimers(at: now)
         let timer = RunningTimer(label: String(label.prefix(40)), seconds: seconds, startedAt: now)
         device.timers.append(timer)
         await keepDevice()
@@ -281,8 +343,10 @@ public final class ClockModel {
     }
 
     public func pause(_ id: UUID) async {
-        guard let index = device.timers.firstIndex(where: { $0.id == id }) else { return }
-        device.timers[index].pause(at: now)
+        let stamp = now
+        guard let index = device.timers.firstIndex(where: { $0.id == id }),
+              !device.timers[index].isFinished(at: stamp) else { return }
+        device.timers[index].pause(at: stamp)
         await scheduler.pause(device.timers[index])
         await keepDevice()
     }
@@ -310,13 +374,15 @@ public final class ClockModel {
         }
     }
 
-    /// Timers that rang while the app was closed are done.
-    func dropFinishedTimers() {
-        let stamp = now
-        let finished = device.timers.filter { $0.isFinished(at: stamp) }
-        guard !finished.isEmpty else { return }
-        device.timers.removeAll { $0.isFinished(at: stamp) }
-        Task { await keepDevice() }
+    /// Keep recent rings in the sealed device record so a tap can find them even after a cold launch.
+    func dropFinishedTimers() async {
+        let count = device.timers.count
+        pruneFinishedTimers(at: now)
+        if device.timers.count != count { await keepDevice() }
+    }
+
+    private func pruneFinishedTimers(at stamp: Date) {
+        device.timers.removeAll { $0.isFinished(at: stamp) && !Self.keepsFinishedTimer($0, at: stamp) }
     }
 
     public func addPreset(name: String, seconds: Int) async {
@@ -410,7 +476,7 @@ public final class ClockModel {
     public var glance: ModuleGlance? {
         guard phase == .ready else { return nil }
         let stamp = now
-        if let timer = device.timers.filter({ !$0.isPaused }).min(by: { $0.remaining(at: stamp) < $1.remaining(at: stamp) }) {
+        if let timer = activeTimers(at: stamp).filter({ !$0.isPaused }).min(by: { $0.remaining(at: stamp) < $1.remaining(at: stamp) }) {
             return ModuleGlance(lines: ["\(timer.label.isEmpty ? "Timer" : timer.label) · \(ClockMath.duration(timer.remaining(at: stamp)))"])
         }
         if let next = nextAlarm {

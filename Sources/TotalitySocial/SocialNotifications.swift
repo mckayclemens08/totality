@@ -127,11 +127,7 @@ public final class SocialNotifications: NotificationSource {
         switch target.kind {
         case "post":
             guard let id = UUID(uuidString: target.item) else { return }
-            let model = model
-            Task {
-                await model.fetchPost(id)
-                model.requestedPost = id
-            }
+            model.requestedPost = id
         case "profile":
             model.requestedProfile = target.item
         default:

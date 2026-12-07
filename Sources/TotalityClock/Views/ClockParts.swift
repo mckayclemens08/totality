@@ -176,3 +176,19 @@ func cityTime(_ city: WorldCity, at now: Date, calendar: Calendar) -> (time: Str
     there.timeZone = city.timeZone ?? calendar.timeZone
     return timeParts(hour: there.component(.hour, from: now), minute: there.component(.minute, from: now), calendar: calendar)
 }
+
+
+/// Reveals a requested row within the existing list without changing its controls.
+struct ClockRowScroll<Content: View>: View {
+    let request: ClockModel.RowRequest?
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        ScrollViewReader { scroll in
+            ScrollView { content() }
+                .onChange(of: request, initial: true) { _, item in
+                    if let item { scroll.scrollTo(item.row, anchor: .center) }
+                }
+        }
+    }
+}

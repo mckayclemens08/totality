@@ -363,6 +363,8 @@ import TotalityCore
         await model.pull()
         await model.pull()
         #expect(notices.titles == ["Winter Storm Warning for Provo"])
+        let place = try #require(model.places.first)
+        #expect(notices.targets == [AnnouncedAlerts.target(place: place.id.uuidString, alertID: "urn:1")])
     }
 
     @Test func thePrivacyLineIsLiterallyTrue() async throws {
@@ -397,5 +399,79 @@ import TotalityCore
             _ = try await combined.forecast(at: provo.coordinate)
         }
         #expect(fallback.asked.count == 1)
+    }
+}
+
+
+extension ModelTests {
+    @Test func explicitPlaceWaitsForSavedPlacesAndSkipsAutomaticLocation() async throws {
+        let key = try ContentRootKey.generate()
+        let store = MemoryBlobStore()
+        let book = WeatherPlaceBook(store: store, rootKey: key)
+        var places = WeatherPlaces()
+        let saved = places.add(provo, at: friday)
+        _ = try await book.add(places)
+        let location = FakeLocation(access: .notAsked)
+        let model = try model(location: location, store: store, key: key)
+        model.requestedPlace = saved.id
+        model.openRequested()
+        #expect(model.requestedPlace == saved.id)
+        await model.load()
+        model.openRequested()
+        await model.useAutomaticLocation()
+        #expect(model.current?.place?.id == saved.id && model.requestedPlace == nil)
+        #expect(location.askedToRead == 0)
+        let locationPreferred = try self.model(location: FakeLocation(access: .allowed), store: store, key: key)
+        await locationPreferred.load()
+        #expect(locationPreferred.current?.isHere == true)
+        locationPreferred.requestedPlace = saved.id
+        locationPreferred.openRequested()
+        #expect(locationPreferred.current?.place?.id == saved.id)
+        let denied = try self.model(location: FakeLocation(access: .denied), store: store, key: key)
+        denied.requestedPlace = saved.id
+        await denied.load()
+        denied.openRequested()
+        #expect(denied.current?.place?.id == saved.id)
+        model.requestedPlace = UUID()
+        model.openRequested()
+        #expect(model.notice != nil && model.current?.place?.id == saved.id)
+        model.endPresentation()
+        await model.useAutomaticLocation()
+        #expect(location.askedToRead > 0)
+    }
+
+    @Test func alertTapUsesItsCachedPlaceAndDoesNotLocateThePhone() async throws {
+        let key = try ContentRootKey.generate()
+        let book = WeatherPlaceBook(store: MemoryBlobStore(), rootKey: key)
+        let cache = ForecastCache(store: MemoryBlobStore(), rootKey: key)
+        var places = WeatherPlaces()
+        _ = places.add(provo, at: friday)
+        let denver = places.add(WeatherPlace(name: "Denver", region: "Colorado", coordinate: Coordinate(latitude: 39.74, longitude: -104.99), timeZone: "America/Denver"), at: friday)
+        _ = try await book.add(places)
+        var forecast = sampleForecast()
+        let alert = WeatherAlert(id: "urn:denver:storm", event: "Winter Storm Warning", headline: "Heavy snow",
+                                 severity: .severe, ends: friday.addingTimeInterval(600), details: "", issuer: "NWS")
+        forecast.alerts = [alert]
+        try await cache.write(CachedForecast(name: denver.name, forecast: forecast), for: denver.id.uuidString)
+        let location = FakeLocation(access: .notAsked)
+        let model = WeatherModel(book: book, cache: cache, service: WeatherService(source: FakeSource(forecast: forecast), air: nil, alerts: nil),
+                                 searcher: FakeSearcher(results: []), location: location,
+                                 defaults: UserDefaults(suiteName: "weather.alert.test.\(UUID())")!, now: { friday })
+        let target = AnnouncedAlerts.target(place: denver.id.uuidString, alertID: alert.id)
+        model.requestedAlert = target.item
+        #expect(model.takeRequestedAlert() == nil && model.requestedAlert == target.item)
+        await model.load()
+        #expect(model.takeRequestedAlert() == alert)
+        #expect(model.current?.place?.id == denver.id)
+        await model.useAutomaticLocation()
+        #expect(location.askedToRead == 0 && !target.item.contains(alert.id))
+        model.endPresentation()
+        model.requestedAlert = AnnouncedAlerts.target(place: denver.id.uuidString, alertID: "expired").item
+        #expect(model.takeRequestedAlert() == nil && model.notice != nil)
+        await model.useAutomaticLocation()
+        #expect(location.askedToRead == 0)
+        model.endPresentation()
+        await model.useAutomaticLocation()
+        #expect(location.askedToRead > 0)
     }
 }

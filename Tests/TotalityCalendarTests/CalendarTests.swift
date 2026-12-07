@@ -1214,3 +1214,62 @@ enum Dates {
         #expect(try ModuleRegistry(handlers: [CalendarModule()]).handler(for: ref)?.module == .calendar)
     }
 }
+
+
+private actor AttachmentProvider: ContentProvider {
+    nonisolated let module = ModuleID.reader
+    nonisolated let kinds: Set<ContentKind> = [.note]
+    var answer: CalendarModel.AttachmentState = .missing
+    private var beforeLookup: (@Sendable () async -> Void)?
+
+    func set(_ answer: CalendarModel.AttachmentState) { self.answer = answer }
+    func pauseBeforeLookup(_ wait: @escaping @Sendable () async -> Void) { beforeLookup = wait }
+    func attachable() async throws -> [ContentRef] { [] }
+    func current(_ ref: ContentRef) async throws -> ContentRef? {
+        await beforeLookup?()
+        switch answer {
+        case .available(let current): return current
+        case .unavailable: throw CocoaError(.fileReadNoPermission)
+        default: return nil
+        }
+    }
+}
+
+extension CalendarModelTests {
+    @Test func attachmentLookupDistinguishesLockDeletionAndUnsupportedPreview() async throws {
+        let provider = AttachmentProvider()
+        let model = try model(registry: ModuleRegistry(handlers: [provider]))
+        let id = UUID()
+        let ref = ContentRef(module: .reader, kind: .note, id: id, keyRef: .crk(objectID: id), preview: .init(title: "Old lease"))
+        let renamed = ContentRef(module: .reader, kind: .note, id: id, keyRef: ref.keyRef, preview: .init(title: "Lisbon lease"))
+        await provider.set(.unavailable)
+        #expect(await model.attachmentState(ref) == .unavailable)
+        await provider.set(.missing)
+        #expect(await model.attachmentState(ref) == .missing)
+        await provider.set(.available(renamed))
+        #expect(await model.attachmentState(ref) == .available(renamed))
+        let reserved = ContentRef(module: .reader, kind: .doc, id: id, keyRef: ref.keyRef, preview: ref.preview)
+        let wrongModule = ContentRef(module: .contacts, kind: .note, id: id, keyRef: ref.keyRef, preview: ref.preview)
+        #expect(await model.attachmentState(reserved) == .unsupported)
+        #expect(await model.attachmentState(wrongModule) == .unsupported)
+    }
+
+    @Test func cancelledAttachmentLookupDoesNotReturnAnOpenableRef() async throws {
+        let provider = AttachmentProvider()
+        let model = try model(registry: ModuleRegistry(handlers: [provider]))
+        let id = UUID()
+        let ref = ContentRef(module: .reader, kind: .note, id: id, keyRef: .crk(objectID: id), preview: .init(title: "Lease"))
+        await provider.set(.available(ref))
+        let started = AsyncStream<Void>.makeStream()
+        let resume = AsyncStream<Void>.makeStream()
+        await provider.pauseBeforeLookup {
+            started.continuation.finish()
+            for await _ in resume.stream {}
+        }
+        let lookup = Task { await model.current(ref) }
+        for await _ in started.stream {}
+        lookup.cancel()
+        resume.continuation.finish()
+        #expect(await lookup.value == nil)
+    }
+}

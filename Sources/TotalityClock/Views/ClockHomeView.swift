@@ -7,6 +7,7 @@ public struct ClockHomeView: View {
     private let model: ClockModel
     private let onClose: (() -> Void)?
     @State private var tab: ClockModel.Tab?
+    @State private var row: ClockModel.RowRequest?
     @State private var newTimer = false
     @Environment(\.scenePhase) private var scenePhase
 
@@ -33,9 +34,9 @@ public struct ClockHomeView: View {
             case .ready:
                 Group {
                     switch tab {
-                    case .world: WorldClockView(model: model)
-                    case .alarms: AlarmsView(model: model)
-                    case .timers: TimersView(model: model)
+                    case .world: WorldClockView(model: model, requestedRow: row?.tab == .world ? row : nil)
+                    case .alarms: AlarmsView(model: model, requestedRow: row?.tab == .alarms ? row : nil)
+                    case .timers: TimersView(model: model, requestedRow: row?.tab == .timers ? row : nil)
                     case .stopwatch: StopwatchView(model: model)
                     case nil: ClockOverview(model: model) { tab = $0 }
                     }
@@ -55,6 +56,9 @@ public struct ClockHomeView: View {
         }
         .onAppear(perform: takeRequest)
         .onChange(of: model.requestedTab) { takeRequest() }
+        .onChange(of: model.requestedRow) { takeRequest() }
+        .onChange(of: model.phase) { takeRequest() }
+        .onChange(of: tab) { if row?.tab != tab { row = nil } }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
                 model.refreshFocus()
@@ -78,9 +82,15 @@ public struct ClockHomeView: View {
     }
 
     private func takeRequest() {
-        guard let requested = model.requestedTab else { return }
-        tab = requested
-        model.requestedTab = nil
+        if let requested = model.requestedTab {
+            tab = requested
+            row = nil
+            model.requestedTab = nil
+        }
+        if model.phase == .ready, let requested = model.requestedRow {
+            tab = requested.tab
+            row = model.takeRequestedRow()
+        }
     }
 
     private var header: some View {

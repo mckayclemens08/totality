@@ -341,3 +341,16 @@ import TotalityCore
         #expect(registry.receiver(for: .social) == nil, "Contacts never takes over Save to Reader")
     }
 }
+
+
+extension ModuleTests {
+    @Test func lockedContactAttachmentIsUnavailableAndMismatchedReferencesAreRejected() async throws {
+        let vault = ContactVault(store: MemoryBlobStore(), rootKey: try .generate())
+        let module = ContactsModule(vault: vault, directory: ContactsDirectory())
+        let ref = try await module.addContact(username: "samokafor", displayName: "Sam Okafor")
+        let mismatch = ContentRef(module: .reader, kind: .contact, id: ref.id, keyRef: ref.keyRef, preview: ref.preview)
+        #expect(try await module.current(mismatch) == nil)
+        await vault.close()
+        await #expect(throws: ContactVaultError.closed) { try await module.current(ref) }
+    }
+}

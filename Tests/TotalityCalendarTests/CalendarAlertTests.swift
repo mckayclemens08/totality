@@ -192,6 +192,26 @@ import TotalityCore
         #expect(model.requestedHit?.date == event.start)
     }
 
+    @Test func anotherAlertCanOpenAnOccurrenceAfterCalendarHasLoaded() async throws {
+        let model = try model()
+        let day = CalendarDay(year: 2026, month: 10, day: 16)
+        var first = model.newDraft(on: day, hour: 9)
+        first.title = "Dentist"
+        var second = model.newDraft(on: day, hour: 14)
+        second.title = "Design review"
+        #expect(await model.create(first))
+        #expect(await model.create(second))
+        await model.load()
+        let entries = model.entries(on: day)
+        let dentist = try #require(entries.first(where: { $0.title == first.title }))
+        let review = try #require(entries.first(where: { $0.title == second.title }))
+        model.requestAlertTarget(dentist.id)
+        #expect(model.takeRequestedEntry()?.id == dentist.id)
+        model.requestAlertTarget(review.id)
+        #expect(model.takeRequestedEntry()?.id == review.id)
+        #expect(model.requestedHit == nil)
+    }
+
     @Test("Alerts on a Google event are kept on this device, by offsets only")
     func googleAlertsStayOnTheDevice() async throws {
         let suite = "totality.tests.\(UUID().uuidString)"
