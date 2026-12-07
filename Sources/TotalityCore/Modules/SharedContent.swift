@@ -46,10 +46,15 @@ public enum SharedContentLink {
         !text.isEmpty && text.count <= 40 && text.allSatisfy { $0.isLetter || $0.isNumber || $0 == "_" || $0 == "." || $0 == "-" }
     }
 
-    public struct Shared: Equatable, Sendable {
+    public struct Shared: Hashable, Sendable {
         public let ref: ContentRef
         /// The author's handle, when the sender's phone included it.
         public let author: String?
+
+        public init(ref: ContentRef, author: String?) {
+            self.ref = ref
+            self.author = author
+        }
     }
 }
 
@@ -81,6 +86,35 @@ public struct ShareRequest: Identifiable, Equatable, Sendable {
 
     /// The text that goes in the message.
     public var messageText: String { text ?? SharedContentLink.text(for: ref, author: author) }
+}
+
+/// The account and content lifetime during which a selection can be used.
+public struct ContentSession: Equatable, Sendable {
+    public let owner: String
+    public let revision: UUID
+
+    public init(owner: String, revision: UUID) {
+        self.owner = owner
+        self.revision = revision
+    }
+}
+
+/// A single share sheet belongs to the screen and content session that received the Share tap.
+public struct PendingChatShare: Identifiable, Sendable {
+    public let id = UUID()
+    public let request: ShareRequest
+    public let session: ContentSession
+    public let presenter: ModuleID?
+
+    public init(request: ShareRequest, session: ContentSession, presenter: ModuleID?) {
+        self.request = request
+        self.session = session
+        self.presenter = presenter
+    }
+
+    public func canPresent(session: ContentSession?, presenter: ModuleID?) -> Bool {
+        self.session == session && self.presenter == presenter
+    }
 }
 
 public enum ShareLimits {
@@ -129,17 +163,21 @@ public struct SharedCardContent: Equatable, Sendable {
 /// How the app lets Messages draw and open a shared item without Messages knowing which module owns it.
 public struct SharedContentHooks: Sendable {
     public let resolve: @Sendable @MainActor (ContentRef, _ author: String?) async -> SharedCardState
-    /// Opens the item in its own module.
-    public let open: @Sendable @MainActor (ContentRef) -> Void
+    /// Changes when a rendered card needs to discard its preview and recheck access.
+    public let revision: @Sendable @MainActor () -> [UUID]
+    /// Opens the item in its own module, or returns the current placeholder if access could not be confirmed.
+    public let open: @Sendable @MainActor (ContentRef, _ author: String?) async -> SharedCardState?
     /// Opens a person's profile, for a placeholder's View profile.
     public let openAuthor: @Sendable @MainActor (String) -> Void
 
     public init(
         resolve: @escaping @Sendable @MainActor (ContentRef, _ author: String?) async -> SharedCardState,
-        open: @escaping @Sendable @MainActor (ContentRef) -> Void,
+        revision: @escaping @Sendable @MainActor () -> [UUID],
+        open: @escaping @Sendable @MainActor (ContentRef, _ author: String?) async -> SharedCardState?,
         openAuthor: @escaping @Sendable @MainActor (String) -> Void
     ) {
         self.resolve = resolve
+        self.revision = revision
         self.open = open
         self.openAuthor = openAuthor
     }

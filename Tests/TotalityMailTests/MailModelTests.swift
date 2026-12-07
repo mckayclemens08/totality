@@ -157,6 +157,19 @@ private func message(_ marks: MailMarks = MailMarks()) -> MailMessage {
         #expect(!model.problemHasLasted)
     }
 
+    @Test func askingAboutOneMessageNeverUsesTheLatestReplyInItsThread() async {
+        let first = message()
+        let reply = MailMessage(
+            conversationID: first.conversationID, from: sam, to: [dana], subject: first.subject,
+            date: now.addingTimeInterval(60), body: .plain("Sunday instead."), route: .betweenAccounts, marks: MailMarks()
+        )
+        let (model, _) = await opened([first, reply])
+        model.query = "a different subject"
+        #expect(model.messageForAsk(MailModel.askMessagePrefix + first.id.uuidString)?.body == first.body)
+        #expect(model.messageForAsk(first.conversationID.uuidString) == nil)
+        #expect(model.messageForAsk(MailModel.askMessagePrefix + UUID().uuidString) == nil)
+    }
+
     // MARK: The home page
 
     @Test func theSmallTileSaysWhatsUnreadAndWhoWroteLast() async {

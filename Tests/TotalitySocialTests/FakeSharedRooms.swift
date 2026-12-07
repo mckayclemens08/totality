@@ -45,6 +45,7 @@ final class FakeRooms: SharedRooms {
     let server: FakeServer
     var me: String
     var unavailableReason: String?
+    var historyError: SharedRoomError?
 
     init(server: FakeServer, me: String) {
         self.server = server
@@ -127,6 +128,7 @@ final class FakeRooms: SharedRooms {
     }
 
     func history(of id: String) async throws -> SharedRoomHistory {
+        if let historyError { throw historyError }
         let room = try room(id)
         guard room.joined.contains(me) else { throw SharedRoomError.notAllowed }
         guard room.isEncrypted else { throw SharedRoomError.notEncrypted }

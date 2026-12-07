@@ -204,6 +204,9 @@ public struct LocalOpenModelEngine: AIInferenceEngine {
         var contextBlocks: [String] = []
 
         if let focusedItem {
+            if grantedRead.contains(focusedItem.module) {
+                usages.append(Self.usage(module: focusedItem.module, items: [focusedItem]))
+            }
             lines.append(Self.summarizeFocusedItem(focusedItem))
             contextBlocks.append(Self.formatContextBlock(title: "Focused item (\(focusedItem.module.rawValue))", items: [focusedItem], maxItems: 1, maxBodyChars: 1400))
         }

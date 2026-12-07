@@ -118,6 +118,122 @@ private func chats(_ count: Int) -> [ChatSummary] {
     #expect(service.channel("!followed").sent.isEmpty, "a follower's post is never attempted")
 }
 
+@MainActor
+@Test func retryQueuesOnlyTheFailedNoteAcrossMixedTargets() async {
+    let service = SharingService(chats(2))
+    let model = await connected(service)
+    let target = service.channel("!chat0")
+    let note = "This is where we parked."
+    target.sharedSend = { text in if text == note { throw MessagesError.offline } }
+    let delivery = ShareDelivery(request: request, owner: account)
+
+    let first = await model.share(delivery, note: note, to: ["!chat0", "!chat1"])
+    #expect(first.sent == ["!chat1"])
+    #expect(first.failed["!chat0"]?.contains("note") == true)
+    #expect(target.sent == [request.messageText])
+
+    target.sharedSend = nil
+    let second = await model.share(delivery, note: note, to: ["!chat0", "!chat1"])
+    #expect(second.allSent)
+    #expect(target.sent == [request.messageText, note])
+    #expect(service.channel("!chat1").sent == [request.messageText, note])
+}
+
+@MainActor
+@Test func anUnconfirmedNoteIsNeverQueuedAgainFromThatSheet() async {
+    let service = SharingService(chats(1))
+    let model = await connected(service)
+    let channel = service.channel("!chat0")
+    let note = "Meet at the north trailhead."
+    channel.sharedSend = { text in if text == note { throw MessagesError.deliveryUnknown } }
+    let delivery = ShareDelivery(request: request, owner: account)
+    let first = await model.share(delivery, note: note, to: ["!chat0"])
+    #expect(first.failed["!chat0"]?.contains("couldn’t be confirmed") == true)
+    channel.sharedSend = nil
+    let retry = await model.share(delivery, note: note, to: ["!chat0"])
+    #expect(!retry.allSent)
+    #expect(channel.sent == [request.messageText])
+}
+
+@MainActor
+@Test func retryChecksChannelAccessAndASecondTapCannotResendTheItem() async {
+    let service = SharingService([ChatSummary(id: "!channel", title: "Trail reports", isChannel: true)])
+    let model = await connected(service)
+    let channel = service.channel("!channel")
+    let delivery = ShareDelivery(request: request, owner: account)
+    let note = "Saturday’s route."
+    channel.sharedSend = { text in
+        if text == note { throw MessagesError.offline }
+        _ = await model.share(delivery, note: note, to: ["!channel"])
+    }
+    _ = await model.share(delivery, note: note, to: ["!channel"])
+    #expect(channel.sent == [request.messageText])
+
+    channel.sharedSend = nil
+    channel.channelAccess = ChannelAccess(level: 0)
+    let retry = await model.share(delivery, note: note, to: ["!channel"])
+    #expect(!retry.allSent)
+    #expect(channel.sent == [request.messageText])
+}
+
+@MainActor
+@Test func dismissingAShareOrChangingOwnerPreventsDelivery() async {
+    let service = SharingService(chats(1))
+    let model = await connected(service)
+    let current = ShareDelivery(request: request, owner: account)
+    let old = ShareDelivery(request: request, owner: "a different account")
+    let dismissed = await model.share(current, note: "An optional note.", to: ["!chat0"], canDeliver: { false })
+    let switched = await model.share(old, note: "", to: ["!chat0"])
+    #expect(!dismissed.allSent && !switched.allSent)
+    #expect(service.channel("!chat0").sent.isEmpty)
+}
+
+@MainActor
+private final class ShareLifetime {
+    var isOpen = true
+}
+
+@MainActor
+@Test func closingTheSheetDuringTheItemSendPreventsTheNoteAndRemainingChats() async {
+    let service = SharingService(chats(2))
+    let model = await connected(service)
+    let lifetime = ShareLifetime()
+    service.channel("!chat0").sharedSend = { _ in
+        await MainActor.run { lifetime.isOpen = false }
+    }
+    let delivery = ShareDelivery(request: request, owner: account)
+    let result = await model.share(delivery, note: "An optional note.", to: ["!chat0", "!chat1"]) { lifetime.isOpen }
+    #expect(!result.allSent)
+    #expect(service.channel("!chat0").sent == [request.messageText])
+    #expect(service.channel("!chat1").sent.isEmpty)
+}
+
+@MainActor
+@Test func askCanReadTheExactLocalChatEventAndIgnoresExpiredMedia() async {
+    let now = Date()
+    let expired = ChatMessage(id: "$past", sender: "@maya:usetotality.com", body: "Expired", isOwn: false,
+                              time: now.addingTimeInterval(-7_200))
+    let photo = ChatMessage(id: "$photo", sender: expired.sender, body: "Private media", isOwn: false, time: now,
+                            viewOnce: true, onceGone: true)
+    let selected = ChatMessage(id: "$selected", sender: expired.sender, body: "Use the north trailhead.", isOwn: false, time: now)
+    let reply = ChatMessage(id: "$reply", sender: expired.sender, body: "See you Saturday.", isOwn: false, time: now)
+    let channel = FakeChannel()
+    channel.startingMessages = [expired, photo, selected, reply]
+    channel.startingSetting = DisappearingState(setting: .hour, since: expired.time)
+    let chat = ChatModel(channel: channel, ownUserID: nil)
+    await chat.start(markingRead: false)
+    for _ in 0..<20 {
+        if chat.messages.contains(where: { $0.id == selected.id }), chat.disappearing == .hour { break }
+        await Task.yield()
+    }
+    defer { chat.close() }
+
+    #expect(chat.messageForAsk(chat.askID(for: selected))?.copyableText == selected.body)
+    #expect(chat.messageForAsk(chat.askID(for: expired)) == nil)
+    #expect(chat.messageForAsk(chat.askID(for: photo)) == nil)
+    #expect(chat.messageForAsk("!different:homeserver:$selected") == nil)
+}
+
 @Test func theChatListReadsSharedAPostNotItsLink() {
     let shared = ChatSummary(id: "!a", title: "Ana", lastMessage: request.messageText)
     #expect(shared.lastLine == "Shared a post")

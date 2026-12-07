@@ -7,6 +7,18 @@ struct PostDetailView: View {
     let model: SocialModel
     let id: UUID
     let open: (SocialHomeView.Route) -> Void
+    var shared: SharedContentLink.Shared? = nil
+    var sharedRevision: @MainActor () -> [UUID]? = { [] }
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var loadedShared: SharedLoad?
+    @State private var sharedLoadFailed = false
+    @State private var sharedAttempt = 0
+
+    private struct SharedLoad: Equatable {
+        let revision: [UUID]
+        let active: Bool
+        let attempt: Int
+    }
     @Environment(\.dismiss) private var dismiss
     @State private var comments: [SocialComment] = []
     @State private var commentsProblem: String?
@@ -21,10 +33,15 @@ struct PostDetailView: View {
 
     var body: some View {
         let theme = Theme.current
+        let revision = shared == nil ? [] : sharedRevision()
+        let load = SharedLoad(revision: revision ?? [], active: revision != nil && scenePhase == .active, attempt: sharedAttempt)
+        let sharedIsReady = load.active && loadedShared == load
+        let sharedPost = model.openedSharedPost.flatMap { $0.id == id ? $0 : nil }
+        let post = shared == nil ? model.post(id) : (sharedIsReady ? sharedPost : nil)
         Group {
-            if let post = model.post(id), Self.fillsScreen(post) {
+            if let post, Self.fillsScreen(post) {
                 fullScreen(post)
-            } else if let post = model.post(id) {
+            } else if let post {
                 ScrollView {
                     VStack(alignment: .leading, spacing: Space.s4) {
                         if post.isArticle {
@@ -64,10 +81,48 @@ struct PostDetailView: View {
                 .sheet(item: $reporting) { comment in
                     ReportSheet(model: model, username: comment.author, post: post, comment: comment) { reporting = nil }
                 }
+            } else if shared != nil, !sharedIsReady {
+                ProgressView()
+            } else if shared != nil, sharedLoadFailed {
+                ProblemView(systemImage: "exclamationmark.circle", title: "Couldn't load this post", detail: "Check your connection.") {
+                    sharedAttempt += 1
+                }
             } else {
                 EmptyFeed(systemImage: "questionmark.circle", title: "This post isn't here any more", detail: "Its author may have deleted it.")
-                    .task { await model.fetchPost(id) }
+                    .task { if shared == nil { await model.fetchPost(id) } }
             }
+        }
+        .task(id: load) {
+            guard let shared else { return }
+            model.openedSharedPost = nil
+            loadedShared = nil
+            comments = []
+            guard load.active else { return }
+            let found: SocialPost?
+            var failed = false
+            let staged = model.stagedSharedPost
+            model.stagedSharedPost = nil
+            if let staged, staged.post.id == shared.ref.id, staged.revision == load.revision {
+                found = staged.post
+            } else {
+                do {
+                    found = try await model.resolveSharedPost(shared.ref, author: shared.author)
+                } catch SocialError.signedOut {
+                    found = nil
+                } catch {
+                    found = nil
+                    failed = true
+                }
+            }
+            guard !Task.isCancelled, load.revision == sharedRevision() else { return }
+            model.openedSharedPost = found
+            sharedLoadFailed = failed
+            loadedShared = load
+        }
+        .onDisappear {
+            guard shared != nil else { return }
+            if model.openedSharedPost?.id == id { model.openedSharedPost = nil }
+            loadedShared = nil
         }
         .background(Backdrop().ignoresSafeArea())
         // The post screen shows its own notice, so "Saved to the Reader." appears where it was asked for.

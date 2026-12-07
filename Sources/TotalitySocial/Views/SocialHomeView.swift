@@ -7,6 +7,7 @@ import TotalityUI
 public struct SocialHomeView: View {
     @Bindable var model: SocialModel
     let onClose: () -> Void
+    let sharedRevision: @MainActor () -> [UUID]?
     @State private var path = NavigationPath()
     @State private var composing = false
     @State private var publishedPost: UUID?
@@ -17,13 +18,15 @@ public struct SocialHomeView: View {
     /// The stories open in the viewer, taken when it opened, and whose to start with.
     @State private var watching: StoryWatch?
 
-    public init(model: SocialModel, onClose: @escaping () -> Void) {
+    public init(model: SocialModel, sharedRevision: @escaping @MainActor () -> [UUID]? = { [] }, onClose: @escaping () -> Void) {
         self.model = model
+        self.sharedRevision = sharedRevision
         self.onClose = onClose
     }
 
     enum Route: Hashable {
         case post(UUID)
+        case sharedPost(SharedContentLink.Shared)
         case profile(String)
         /// Someone's Followers (or Following) list.
         case people(String, followers: Bool)
@@ -43,6 +46,9 @@ public struct SocialHomeView: View {
             .navigationDestination(for: Route.self) { route in
                 switch route {
                 case .post(let id): PostDetailView(model: model, id: id, open: open)
+                        .edgeSwipeBack(back)
+                case .sharedPost(let shared):
+                    PostDetailView(model: model, id: shared.ref.id, open: open, shared: shared, sharedRevision: sharedRevision)
                         .edgeSwipeBack(back)
                 case .profile(let name): SocialProfileView(model: model, username: name, open: open)
                         .edgeSwipeBack(back)
@@ -100,6 +106,11 @@ public struct SocialHomeView: View {
             guard let id else { return }
             model.requestedPost = nil
             open(.post(id))
+        }
+        .onChange(of: model.requestedSharedPost, initial: true) { _, shared in
+            guard let shared else { return }
+            model.requestedSharedPost = nil
+            open(.sharedPost(shared))
         }
         .onChange(of: model.requestedProfile, initial: true) { _, name in
             guard let name else { return }

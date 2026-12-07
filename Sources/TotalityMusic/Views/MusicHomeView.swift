@@ -497,8 +497,7 @@ public struct MusicHomeView: View {
                     id: track.id.uuidString,
                     module: .player,
                     title: track.title,
-                    detail: "\(track.subtitle) · \(track.source.displayName)",
-                    body: "Format: \(track.formatLabel), Privacy: \(track.source.privacyBadge), Duration: \(track.formattedDuration)"
+                    detail: track.subtitle
                 ))
                 Button("Play Next", systemImage: "text.insert") { model.playNext(track) }
                 Button("Add to Queue", systemImage: "text.append") { model.enqueue(track) }

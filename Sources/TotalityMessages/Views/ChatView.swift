@@ -428,12 +428,12 @@ struct ChatView: View {
             onAskTotality: askTotality == nil || message.kind == .deleted || message.isOnceNotice ? nil : {
                 let who = message.isOwn ? "You" : people.name(ofMatrixID: message.sender)
                 let when = message.time.formatted(date: .abbreviated, time: .shortened)
+                guard messages.selectForAsk(in: model) else { return }
                 askTotality?(AIAskContext(
-                    id: "\(model.chatID):\(message.id)",
+                    id: model.askID(for: message),
                     module: .messages,
                     title: model.title,
                     detail: "\(who) · \(when)",
-                    body: message.copyableText ?? "",
                     date: message.time
                 ))
             },

@@ -73,6 +73,17 @@ public final class SocialModel {
     public var requestsStoryComposer = false
     /// A post asked for from outside Social, such as a task's link back to where it came from.
     public var requestedPost: UUID?
+    var requestedSharedPost: SharedContentLink.Shared?
+    var stagedSharedPost: (post: SocialPost, revision: [UUID])?
+    var openedSharedPost: SocialPost?
+    public private(set) var sharedAudienceRevision = UUID()
+
+    func invalidateSharedAudience() {
+        sharedAudienceRevision = UUID()
+        stagedSharedPost = nil
+        openedSharedPost = nil
+    }
+
     /// A screen the home tile asked for: the composer or Search.
     public var homeRequest: HomeRequest?
     public enum HomeRequest: Equatable { case compose, search }
@@ -209,6 +220,10 @@ public final class SocialModel {
         photos = [:]
         requestedProfile = nil
         requestedPost = nil
+        requestedSharedPost = nil
+        stagedSharedPost = nil
+        openedSharedPost = nil
+        invalidateSharedAudience()
         notice = nil
     }
 
@@ -496,6 +511,7 @@ public final class SocialModel {
             if post.author == me { await removeMedia(post.media) }
             forYou.removeAll { $0.id == post.id }
             following.removeAll { $0.id == post.id }
+            invalidateSharedAudience()
         } catch {
             notice = Self.message(error)
         }
@@ -505,7 +521,7 @@ public final class SocialModel {
 
     /// Only ever adds a like: what a double tap does. A post that's already liked stays liked.
     public func like(_ post: SocialPost) async {
-        guard !(self.post(post.id) ?? post).liked else { return }
+        guard !post.liked, self.post(post.id)?.liked != true else { return }
         await toggleLike(post)
     }
 
@@ -587,6 +603,10 @@ public final class SocialModel {
         if let i = following.firstIndex(where: { $0.id == id }) { change(&following[i]) }
         if let i = saved.firstIndex(where: { $0.id == id }) { change(&saved[i]) }
         if var p = opened[id] { change(&p); opened[id] = p }
+        if var post = openedSharedPost, post.id == id {
+            change(&post)
+            openedSharedPost = post
+        }
     }
 
     public func post(_ id: UUID) -> SocialPost? {
@@ -667,6 +687,7 @@ public final class SocialModel {
         do {
             try await server.setFollowing(follow, username)
             if follow { followingSet.insert(username) } else { followingSet.remove(username) }
+            invalidateSharedAudience()
             if follow { nudge(username) }
             friends = Set((try? await server.friends()) ?? Array(friends))
             return true
@@ -828,6 +849,7 @@ public final class SocialModel {
         do {
             try await server.setBlocked(blocked, id)
             if blocked { blockedAuthors.insert(profile.username.lowercased()) } else { blockedAuthors.remove(profile.username.lowercased()) }
+            invalidateSharedAudience()
             if blocked {
                 followingSet.remove(profile.username)
                 forYou.removeAll { $0.author == profile.username }

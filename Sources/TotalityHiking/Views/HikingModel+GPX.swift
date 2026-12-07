@@ -1,4 +1,21 @@
 import Foundation
+import TotalityCore
+
+/// A file received from Files can only be handed to Hiking in the session that selected it.
+public struct PendingGPXImport: Sendable {
+    private let file: URL
+    private let session: ContentSession
+
+    public init?(file: URL, session: ContentSession?) {
+        guard let session else { return nil }
+        self.file = file
+        self.session = session
+    }
+
+    public func file(for session: ContentSession?) -> URL? {
+        session == self.session ? file : nil
+    }
+}
 
 /// Groups, GPX import and export, and Statistics (owner, 2026-11-26). All of it is sealed on this iPhone,
 /// and nothing here sends anything anywhere.
@@ -69,28 +86,35 @@ extension HikingModel {
     /// Reads a GPX file into a trail, to preview before anything is saved. Reading happens off the main
     /// actor so a large file doesn't hold the screen.
     public func prepareImport(from url: URL, groupID: UUID? = nil) async throws -> GPXImport.Result {
+        guard !importsClosed else { throw CancellationError() }
         let fallback = url.deletingPathExtension().lastPathComponent
         let now = self.now()
-        return try await Task.detached {
+        let result = try await Task.detached {
             let data = try GPXImport.read(contentsOf: url)
             return try GPXImport.trail(from: data, fallbackName: fallback, now: now, groupID: groupID)
         }.value
+        try Task.checkCancellation()
+        guard !importsClosed else { throw CancellationError() }
+        return result
     }
 
     /// Seals the previewed trail on this iPhone under the name and group chosen. The file isn't uploaded.
     @discardableResult
     public func saveImported(_ result: GPXImport.Result, name: String, groupID: UUID?) async -> Bool {
+        guard !importsClosed, let log else { return false }
         var trail = result.trail
         trail.name = GPXImport.cleanName(name) ?? trail.name
         trail.groupID = group(named: groupID)?.id
         trail.savedAt = now()
         do {
-            try await log?.save(trail)
+            try await log.save(trail)
+            guard !importsClosed else { return false }
             saved.insert(trail, at: 0)
             let place = group(named: trail.groupID).map { "Saved to \($0.name)" } ?? "Saved \(trail.name)"
             notice = place
             return true
         } catch {
+            guard !importsClosed else { return false }
             notice = "\(trail.name) couldn't be saved on this iPhone"
             return false
         }

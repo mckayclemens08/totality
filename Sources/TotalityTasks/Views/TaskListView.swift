@@ -199,8 +199,7 @@ struct TaskRows: View {
                         title: task.title,
                         detail: task.deadline.map { "Due \($0.month)/\($0.day)" }
                             ?? task.when.map { "\($0.month)/\($0.day)" }
-                            ?? "Open",
-                        body: task.notes
+                            ?? "Open"
                     ))
                     Button("Select several", systemImage: "checkmark.circle") {
                         withMotion(Motion.snappy) { selection.start(with: task.id) }

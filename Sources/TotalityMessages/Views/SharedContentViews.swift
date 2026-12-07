@@ -10,15 +10,28 @@ struct SharedContentBubble: View {
     let hooks: SharedContentHooks?
     @State private var state: SharedCardState?
     @State private var attempt = 0
+    @State private var loadedRevision: [UUID]?
+    @State private var opening: Task<Void, Never>?
+    @Environment(\.scenePhase) private var scenePhase
+
+    private struct LoadID: Equatable {
+        let shared: SharedContentLink.Shared
+        let attempt: Int
+        let revision: [UUID]
+        let active: Bool
+    }
 
     var body: some View {
         let theme = Theme.current
+        let revision = hooks?.revision() ?? []
+        let loadID = LoadID(shared: shared, attempt: attempt, revision: revision, active: scenePhase == .active)
         Group {
-            switch state {
+            switch loadedRevision == revision && loadID.active ? state : nil {
             case nil:
                 skeleton
             case .card(let content)?:
-                Button { hooks?.open(shared.ref) } label: { card(content) }
+                Button { open(revision: revision) } label: { card(content) }
+                    .disabled(opening != nil)
                     .buttonStyle(SoftPress())
                     .accessibilityHint("Opens the post")
             case .unavailable(let author)?:
@@ -36,12 +49,32 @@ struct SharedContentBubble: View {
             }
         }
         .frame(maxWidth: Space.s8 * 4)
-        .task(id: "\(shared.ref.id)-\(attempt)") {
+        .task(id: loadID) {
             state = nil
-            guard let hooks else { state = .unavailable(author: shared.author); return }
-            state = await hooks.resolve(shared.ref, shared.author)
+            loadedRevision = nil
+            guard loadID.active else { return }
+            let result = await hooks?.resolve(shared.ref, shared.author) ?? .unavailable(author: shared.author)
+            guard !Task.isCancelled, revision == (hooks?.revision() ?? []) else { return }
+            loadedRevision = revision
+            state = result
+        }
+        .onDisappear {
+            opening?.cancel()
+            opening = nil
+            state = nil
+            loadedRevision = nil
         }
         .foregroundStyle(theme.textPrimary.color)
+    }
+
+    private func open(revision: [UUID]) {
+        guard let hooks, opening == nil else { return }
+        opening = Task {
+            let failure = await hooks.open(shared.ref, shared.author)
+            guard !Task.isCancelled else { return }
+            opening = nil
+            if let failure, loadedRevision == revision { state = failure }
+        }
     }
 
     private func card(_ content: SharedCardContent) -> some View {

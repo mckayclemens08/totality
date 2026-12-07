@@ -77,8 +77,14 @@ public struct HikingHomeView: View {
         }
         .onChange(of: model.requestedItem) { openRequested() }
         .onChange(of: model.pendingImport) { takePendingImport() }
+        .onChange(of: model.importsClosed) { _, closed in
+            if closed {
+                importing = nil
+                showsImporter = false
+            }
+        }
         .fileImporter(isPresented: $showsImporter, allowedContentTypes: [.gpx, .xml]) { result in
-            if case .success(let url) = result { importing = ImportChoice(url: url) }
+            if !model.importsClosed, case .success(let url) = result { importing = ImportChoice(url: url) }
         }
         .sheet(item: $importing) { choice in
             GPXImportView(model: model, url: choice.url) { importing = nil }
@@ -144,7 +150,7 @@ public struct HikingHomeView: View {
 
     /// A .gpx handed over from Files or a share sheet opens the import screen on Saved.
     private func takePendingImport() {
-        guard model.phase == .ready, let url = model.pendingImport else { return }
+        guard !model.importsClosed, model.phase == .ready, let url = model.pendingImport else { return }
         model.pendingImport = nil
         section = .saved
         importing = ImportChoice(url: url)

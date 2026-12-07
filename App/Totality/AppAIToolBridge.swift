@@ -48,15 +48,99 @@ final class AppAIToolBridge: AISourceBridge {
     }
 
     func fetchItem(for module: ModuleID, id: String) async throws -> AIContextItem? {
-        guard module == .reader else {
-            return try await fetchItems(for: module, limit: 25).first { $0.id == id && $0.module == module }
+        let uuid = UUID(uuidString: id)
+        switch module {
+        case .calendar:
+            guard let entry = calendar.entryForAsk(id) else { return nil }
+            let start = entry.start.formatted(date: .abbreviated, time: entry.isAllDay ? .omitted : .shortened)
+            let end = entry.end.formatted(date: .abbreviated, time: entry.isAllDay ? .omitted : .shortened)
+            let details = [entry.isAllDay ? "All day" : "", "\(start) – \(end)", entry.location, entry.notes]
+            return selection(id, module, entry.title, body: details.filter { !$0.isEmpty }.joined(separator: "\n"), date: entry.start)
+        case .mail:
+            let mailbox = mail.current
+            guard mailbox.phase == .ready else { return nil }
+            if id.hasPrefix(MailModel.askMessagePrefix) {
+                guard let message = mailbox.messageForAsk(id) else { return nil }
+                guard !message.isUnreadable else { throw AISourceBridgeError.unreadable }
+                return selection(id, module, message.subject, detail: "From \(message.from.displayName)",
+                                 body: message.body.text, date: message.date)
+            }
+            guard let uuid, let thread = mailbox.mailbox.conversation(uuid, in: mailbox.place) else { return nil }
+            let body = thread.messages.lazy.reversed().filter { !$0.isUnreadable }.prefix(8).map { message in
+                "From \(message.from.displayName): \(message.body.text.prefix(500))"
+            }.joined(separator: "\n\n")
+            return selection(id, module, thread.subject, body: body, date: thread.latest.date)
+        case .tasks:
+            guard let uuid, let task = tasks.tasks.first(where: { $0.id == uuid }) else { return nil }
+            let details = [
+                task.deadline.map { "Due \($0.month)/\($0.day)" },
+                task.when.map { "Scheduled \($0.month)/\($0.day)" },
+                task.completedAt == nil ? "Open" : "Completed",
+                task.notes
+            ].compactMap { $0 }.filter { !$0.isEmpty }
+            return selection(id, module, task.title, body: details.joined(separator: "\n"))
+        case .reader:
+            guard let uuid, let item = reader.items.first(where: { $0.id == uuid }) else { return nil }
+            guard item.kind == .file || item.kind == .note else { throw AISourceBridgeError.notSupported }
+            let text: String
+            do { text = try await reader.askExcerpt(of: item) }
+            catch { throw AISourceBridgeError.unreadable }
+            return selection(id, module, item.displayTitle, detail: item.typeName, body: text, date: item.updatedAt)
+        case .weather:
+            guard let shown = weather.shown.first(where: { $0.key == id }) else { return nil }
+            guard let item = forecastSelection(shown) else {
+                throw AISourceBridgeError.unavailable("The forecast for \(shown.name) hasn't loaded yet.")
+            }
+            return item
+        case .messages:
+            guard let chat = messages.chatForAsk(id), let message = chat.messageForAsk(id) else { return nil }
+            guard message.decrypted else { throw AISourceBridgeError.unreadable }
+            guard !message.isOnceNotice, let body = message.copyableText else { throw AISourceBridgeError.notSupported }
+            return selection(id, module, chat.title, detail: messages.people.name(ofMatrixID: message.sender),
+                             body: body, date: message.time)
+        case .contacts:
+            guard let uuid, let card = contacts.cards.first(where: { $0.id == uuid }) else { return nil }
+            let details = [card.name, card.company, card.emails.first?.value ?? "", card.phones.first?.value ?? "", card.notes]
+            return selection(id, module, card.name, body: details.filter { !$0.isEmpty }.joined(separator: "\n"))
+        case .hiking:
+            guard let uuid, let hike = hiking.hikes.first(where: { $0.id == uuid }) else { return nil }
+            return hikeSelection(hike)
+        case .player:
+            guard let uuid, let track = music.catalog.tracks.first(where: { $0.id == uuid })
+                ?? music.player.currentTrack.flatMap({ $0.id == uuid ? $0 : nil }) else { return nil }
+            return trackSelection(track)
+        default:
+            throw AISourceBridgeError.notSupported
         }
-        guard let uuid = UUID(uuidString: id), let item = reader.items.first(where: { $0.id == uuid }) else { return nil }
-        let text = try await reader.askExcerpt(of: item)
-        return AIContextItem(
-            id: id, module: module, title: item.displayTitle, detail: item.typeName,
-            body: text, date: item.updatedAt
-        )
+    }
+
+    private func selection(_ id: String, _ module: ModuleID, _ title: String, detail: String = "",
+                           body: String, date: Date? = nil) -> AIContextItem {
+        AIContextItem(id: id, module: module, title: title, detail: detail,
+                      body: String(body.trimmingCharacters(in: .whitespacesAndNewlines).prefix(1_400)), date: date)
+    }
+
+    private func forecastSelection(_ shown: WeatherModel.Shown) -> AIContextItem? {
+        guard let forecast = weather.forecast(for: shown) else { return nil }
+        let units = weather.units
+        let now = forecast.now
+        let observed = forecast.fetchedAt.formatted(date: .abbreviated, time: .shortened)
+        let symbol = units.temperature.symbol
+        let body = "\(now.condition.name), \(units.degrees(now.temperature))\(symbol), feels like \(units.degrees(now.feelsLike))\(symbol). "
+            + "Wind \(units.wind(now.windSpeed, from: now.windDirection)), humidity \(now.humidity.formatted())%. "
+            + "Forecast fetched \(observed). Place time zone \(forecast.timeZone)."
+        return selection(shown.key, .weather, shown.name, body: body, date: forecast.fetchedAt)
+    }
+
+    private func hikeSelection(_ hike: Hike) -> AIContextItem {
+        let body = "\(hiking.units.distance(hike.metres)) walked · \(hiking.units.climb(hike.climb)) of climb · \(HikeUnits.shortDuration(hike.seconds)) moving"
+        return selection(hike.id.uuidString, .hiking, hike.title, body: body, date: hike.startedAt)
+    }
+
+    private func trackSelection(_ track: MusicTrack) -> AIContextItem {
+        let duration = track.duration > 0 ? "Duration \(track.formattedDuration)" : ""
+        let body = [track.title, track.artist, track.album, duration].filter { !$0.isEmpty }.joined(separator: " · ")
+        return selection(track.id.uuidString, .player, track.title, body: body, date: track.addedAt)
     }
 
     func fetchItems(for module: ModuleID, limit: Int) async throws -> [AIContextItem] {
@@ -124,18 +208,7 @@ final class AppAIToolBridge: AISourceBridge {
                 )
             }
         case .weather:
-            return weather.shown.prefix(limit).map { shown in
-                let forecast = weather.forecast(for: shown)
-                let detail = forecast.map { "Now \(Int($0.now.temperature.rounded()))°C" } ?? "Saved place"
-                return AIContextItem(
-                    id: shown.key,
-                    module: .weather,
-                    title: shown.name,
-                    detail: detail,
-                    body: "",
-                    date: forecast?.fetchedAt
-                )
-            }
+            return weather.shown.prefix(limit).compactMap(forecastSelection)
         case .messages:
             return messages.chats.prefix(limit).map { chat in
                 AIContextItem(
@@ -162,28 +235,9 @@ final class AppAIToolBridge: AISourceBridge {
                 )
             }
         case .hiking:
-            return hiking.hikes.prefix(limit).map { hike in
-                let day = hike.startedAt.formatted(date: .abbreviated, time: .omitted)
-                return AIContextItem(
-                    id: hike.id.uuidString,
-                    module: .hiking,
-                    title: hike.title,
-                    detail: day,
-                    body: "",
-                    date: hike.startedAt
-                )
-            }
+            return hiking.hikes.prefix(limit).map(hikeSelection)
         case .player:
-            return music.catalog.tracks.prefix(limit).map { track in
-                AIContextItem(
-                    id: track.id.uuidString,
-                    module: .player,
-                    title: track.title,
-                    detail: "\(track.subtitle) · \(track.source.displayName)",
-                    body: "\(track.formatLabel) · \(track.source.privacyBadge)",
-                    date: track.addedAt
-                )
-            }
+            return music.catalog.tracks.prefix(limit).map(trackSelection)
         default:
             return []
         }

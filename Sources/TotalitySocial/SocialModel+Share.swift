@@ -50,34 +50,66 @@ extension SocialModel {
         ))
     }
 
-    /// What a post someone sent in a chat shows as for this person, using this person's own access. A post they
-    /// can't open gives a placeholder carrying nothing from the post itself.
-    public func sharedCard(_ ref: ContentRef, author: String?) async -> SharedCardState {
-        guard ref.module == .social, ref.kind == .post else { return .unavailable(author: author) }
-        if let author, blockedAuthors.contains(author.lowercased()) { return .unavailable(author: author) }
-        var found = post(ref.id)
-        if found == nil, phase != .ready { await load() }
-        if found == nil { found = post(ref.id) }
-        if found == nil {
-            do {
-                found = try await server.post(ref.id)
-            } catch {
-                return .failed
+    /// Resolves a link with the recipient’s current access. Saved feed rows and the sender’s preview
+    /// cannot establish that access.
+    func resolveSharedPost(_ ref: ContentRef, author: String?) async throws -> SocialPost? {
+        guard ref.module == .social, ref.kind == .post else { return nil }
+        let author = author?.lowercased()
+        if let author, blockedAuthors.contains(author) { return nil }
+        let revision = sharedAudienceRevision
+        let viewer = try await server.me().lowercased()
+        let found: SocialPost?
+        if let post = try await server.post(ref.id), post.audience == .everyone {
+            found = post
+        } else if let privatePosts {
+            let following = Set(try await server.followed(by: viewer).map { $0.lowercased() })
+            found = try await privatePosts.sharedPost(ref.id, author: author, viewer: viewer, following: following) { owner in
+                let friends = try await server.friends()
+                return friends.contains { $0.lowercased() == owner }
             }
+        } else {
+            found = nil
         }
-        guard let found, !blockedAuthors.contains(found.author.lowercased()) else { return .unavailable(author: author) }
-        var thumbnail: Data?
-        if let cover = found.photos.first { thumbnail = try? await mediaData(cover) }
-        let text = found.headline
-        return .card(SharedCardContent(
-            authorName: found.displayName, author: found.author, audience: found.audience.name,
-            text: String(text.prefix(300)), thumbnail: thumbnail,
-            likes: found.likesHidden ? nil : found.likes, comments: found.comments
-        ))
+        try Task.checkCancellation()
+        guard let found, revision == sharedAudienceRevision,
+              author == nil || author == found.author.lowercased(),
+              !blockedAuthors.contains(found.author.lowercased()) else { return nil }
+        return found
     }
 
-    /// The people to name in a placeholder, so a sender's chat can offer their profile.
-    public func openShared(_ ref: ContentRef) {
-        requestedPost = ref.id
+    public func sharedCard(_ ref: ContentRef, author: String?) async -> SharedCardState {
+        let revision = sharedAudienceRevision
+        do {
+            guard let found = try await resolveSharedPost(ref, author: author) else { return .unavailable(author: author) }
+            var thumbnail: Data?
+            if let cover = found.photos.first { thumbnail = try? await mediaData(cover) }
+            guard !Task.isCancelled, revision == sharedAudienceRevision else { return .unavailable(author: author) }
+            return .card(SharedCardContent(
+                authorName: found.displayName, author: found.author, audience: found.audience.name,
+                text: String(found.headline.prefix(300)), thumbnail: thumbnail,
+                likes: found.likesHidden ? nil : found.likes, comments: found.comments
+            ))
+        } catch SocialError.signedOut {
+            return .unavailable(author: author)
+        } catch {
+            return .failed
+        }
+    }
+
+    /// A tap rechecks access before navigating. The detail view uses this same resolver.
+    public func openShared(_ ref: ContentRef, author: String?, revision: [UUID] = [],
+                           canOpen: @MainActor () -> Bool) async -> SharedCardState? {
+        do {
+            guard let post = try await resolveSharedPost(ref, author: author), canOpen() else {
+                return .unavailable(author: author)
+            }
+            stagedSharedPost = (post, revision)
+            requestedSharedPost = SharedContentLink.Shared(ref: ref, author: author)
+            return nil
+        } catch SocialError.signedOut {
+            return .unavailable(author: author)
+        } catch {
+            return .failed
+        }
     }
 }

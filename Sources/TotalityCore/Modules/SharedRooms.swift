@@ -170,12 +170,20 @@ public protocol SharedRooms: AnyObject {
     func leave(_ room: String) async throws
     /// Everything this device can read of the room, in order. Refuses a room that isn't encrypted.
     func history(of room: String) async throws -> SharedRoomHistory
+    /// Reads history for a current-access decision. Transports with an offline fallback must bypass it.
+    func historyForAccessCheck(of room: String) async throws -> SharedRoomHistory
     /// Sends a module message into the room, encrypted on this device.
     func post(_ body: String, to room: String) async throws
     /// Handles of the people you have one-to-one chats with, for picking someone to share with.
     func chatPartners() async -> [String]
     /// Sends a plain chat message to someone, in your encrypted chat with them.
     func message(_ text: String, to username: String) async throws
+}
+
+public extension SharedRooms {
+    func historyForAccessCheck(of room: String) async throws -> SharedRoomHistory {
+        try await history(of: room)
+    }
 }
 
 /// How a module's rooms are told apart from chats and from each other's. The room's name and topic aren't

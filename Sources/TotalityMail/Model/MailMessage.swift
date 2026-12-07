@@ -109,7 +109,7 @@ public enum MailBody: Sendable, Hashable {
     /// Its seal didn't open, so nothing about it is known here.
     case unreadable
 
-    var text: String {
+    public var text: String {
         switch self {
         case .plain(let text), .html(_, let text): text
         case .unreadable: ""

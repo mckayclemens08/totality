@@ -327,6 +327,25 @@ import TotalityCore
         #expect(model.takeRequestedEntry()?.start == Dates.date(2026, 10, 15, 9))
     }
 
+    @Test func askFindsOnlyTheSelectedOccurrenceWithoutChangingTheDay() async throws {
+        let vault = try vault()
+        var event = Dates.event(Dates.date(2026, 10, 1, 9), title: "Standup", rule: .init(frequency: .weekly))
+        let selectedDate = Dates.date(2026, 10, 8, 9)
+        let removedDate = Dates.date(2026, 10, 15, 9)
+        event.skipped.insert(removedDate)
+        event.notes = "Use the updated meeting room."
+        try await vault.save(event)
+        let model = model(vault)
+        await model.load()
+        let shown = model.selectedDay
+        let id = "own-\(event.id.uuidString)-\(selectedDate.timeIntervalSince1970)"
+        let removedID = "own-\(event.id.uuidString)-\(removedDate.timeIntervalSince1970)"
+        #expect(model.entryForAsk(id)?.start == selectedDate)
+        #expect(model.entryForAsk(id)?.notes == event.notes)
+        #expect(model.entryForAsk(removedID) == nil)
+        #expect(model.selectedDay == shown)
+    }
+
     @Test("An all-day result opens on its day")
     func opensAllDay() async throws {
         let vault = try vault()

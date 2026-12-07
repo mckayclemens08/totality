@@ -224,6 +224,14 @@ final class MatrixTaskRooms: SharedRooms {
     // MARK: History and posts
 
     func history(of id: String) async throws -> SharedRoomHistory {
+        try await history(of: id, requireFresh: false)
+    }
+
+    func historyForAccessCheck(of id: String) async throws -> SharedRoomHistory {
+        try await history(of: id, requireFresh: true)
+    }
+
+    private func history(of id: String, requireFresh: Bool) async throws -> SharedRoomHistory {
         let room = try await room(id)
         guard room.membership() == .joined else { throw SharedRoomError.notAllowed }
         guard await room.isEncrypted() else { throw SharedRoomError.notEncrypted }
@@ -238,8 +246,11 @@ final class MatrixTaskRooms: SharedRooms {
             if marker.messageType == SharedRoomMarker.social.messageType {
                 do {
                     let (events, reachedStart) = try await socialHistory(of: room, service: matrixService)
+                    guard room.membership() == .joined else { throw SharedRoomError.notAllowed }
+                    if requireFresh { try await requireCurrentMembership(in: id, service: matrixService) }
                     return SharedRoomHistory.reading(timeline: events, creators: creators, members: members, reachedStart: reachedStart)
-                } catch let error as URLError where [.notConnectedToInternet, .networkConnectionLost, .timedOut, .cannotConnectToHost].contains(error.code) {
+                } catch let error as URLError where !requireFresh &&
+                    [.notConnectedToInternet, .networkConnectionLost, .timedOut, .cannotConnectToHost].contains(error.code) {
                     // The SDK can still replay cached history when a connection is unavailable.
                 }
             }
@@ -306,6 +317,13 @@ final class MatrixTaskRooms: SharedRooms {
             var origin_server_ts: UInt64
             var state_key: String?
             var content: Content
+            var unsigned: Unsigned?
+
+            struct Unsigned: Decodable {
+                var redacted_because: Redaction?
+
+                struct Redaction: Decodable {}
+            }
 
             struct Content: Decodable {
                 var users: [String: Int]?
@@ -313,10 +331,33 @@ final class MatrixTaskRooms: SharedRooms {
         }
     }
 
+    private struct JoinedRooms: Decodable {
+        var joined_rooms: [String]
+    }
+
+    private func requireCurrentMembership(in room: String, service: MatrixMessagesService) async throws {
+        guard let url = URL(string: MatrixMessagesService.homeserver + "/_matrix/client/v3/joined_rooms") else {
+            throw SharedRoomError.failed("Friends posts couldn’t be loaded.")
+        }
+        let (data, response) = try await URLSession.shared.data(for: socialRead(url, service: service))
+        guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+        if http.statusCode == 401 || http.statusCode == 403 { throw SharedRoomError.notAllowed }
+        guard http.statusCode == 200 else { throw SharedRoomError.failed("Friends posts couldn’t be loaded.") }
+        guard try JSONDecoder().decode(JoinedRooms.self, from: data).joined_rooms.contains(room) else {
+            throw SharedRoomError.notAllowed
+        }
+    }
+
+    private func socialRead(_ url: URL, service: MatrixMessagesService) throws -> URLRequest {
+        let session = try service.client.session()
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
+        request.setValue("Bearer \(session.accessToken)", forHTTPHeaderField: "Authorization")
+        return request
+    }
+
     /// The live timeline can omit encrypted Social events that are already in room history.
     /// Read the server's history order, then let the SDK decrypt each message on this device.
     private func socialHistory(of room: Room, service: MatrixMessagesService) async throws -> ([SharedRoomEvent], Bool) {
-        let session = try service.client.session()
         var url = URLComponents(string: MatrixMessagesService.homeserver)
         url?.path = "/_matrix/client/v3/rooms/\(room.id())/messages"
         var cursor: String?
@@ -335,15 +376,13 @@ final class MatrixTaskRooms: SharedRooms {
             if let cursor { query.append(URLQueryItem(name: "from", value: cursor)) }
             url?.queryItems = query
             guard let pageURL = url?.url else { throw SharedRoomError.failed("Friends posts couldn't load. Try again.") }
-            var request = URLRequest(url: pageURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
-            request.setValue("Bearer \(session.accessToken)", forHTTPHeaderField: "Authorization")
-            let (data, response) = try await URLSession.shared.data(for: request)
+            let (data, response) = try await URLSession.shared.data(for: socialRead(pageURL, service: service))
             guard let response = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
             if [401, 403, 404].contains(response.statusCode) { throw SharedRoomError.notAllowed }
             guard response.statusCode == 200 else { throw SharedRoomError.failed("Friends posts couldn't load. Try again.") }
             let page = try JSONDecoder().decode(HistoryPage.self, from: data)
             for item in page.chunk where seenEvents.insert(item.event_id).inserted {
-                guard let sender = Self.handle(item.sender) else { continue }
+                guard item.unsigned?.redacted_because == nil, let sender = Self.handle(item.sender) else { continue }
                 if item.type == "m.room.power_levels", item.state_key == "" {
                     let levels = (item.content.users ?? [:]).reduce(into: [String: Int]()) { roles, entry in
                         if let handle = Self.handle(entry.key) { roles[handle] = entry.value }

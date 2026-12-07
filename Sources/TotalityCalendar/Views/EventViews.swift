@@ -88,13 +88,7 @@ struct EventDetailView: View {
         }
     }
 
-    private var notes: String {
-        switch entry.source {
-        case .own(let occurrence): occurrence.event.notes
-        case .device(let event): event.notes
-        case .linked: ""
-        }
-    }
+    private var notes: String { entry.notes }
 
     var body: some View {
         VStack(spacing: Space.s3) {
@@ -200,7 +194,7 @@ struct EventDetailView: View {
                 HeaderMenu("More", systemImage: "ellipsis") {
                     AskTotalityMenuButton(context: AIAskContext(
                         id: entry.id, module: .calendar, title: entry.title, detail: "\(dateLine), \(timeLine)",
-                        body: String(notes.prefix(1_400)), date: entry.start
+                        date: entry.start
                     ))
                     if canSetAlarm {
                         Button("Set an alarm", systemImage: "alarm") { alarmDraft = alarmOffer }

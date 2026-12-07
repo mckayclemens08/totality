@@ -22,6 +22,8 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
     private var roomListResult: RoomListEntriesWithDynamicAdaptersResult?
     private var rooms: [Room] = []
     private var summaryRound = 0
+    private var joinedSocialRooms: Set<String> = []
+    private var sharedRoomMembershipChanged: (@Sendable () -> Void)?
     private var pusherRegistration: (key: String, at: Date)?
     private var registeringPusher = false
     private var isOnline = false
@@ -163,6 +165,10 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
 
     // MARK: Chats and requests
 
+    func observeSharedRoomMembership(_ onChange: @escaping @Sendable () -> Void) {
+        lock.withLock { sharedRoomMembershipChanged = onChange }
+    }
+
     func observeChats(_ onChange: @escaping @Sendable ([ChatSummary]) -> Void) async throws {
         do {
             let list = try await sync.roomListService().allRooms()
@@ -190,17 +196,27 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
         let me = userID
         Task {
             var summaries: [ChatSummary] = []
+            var socialRooms: Set<String> = []
             for room in snapshot {
-                if let summary = await Self.summary(of: room, ownUserID: me) { summaries.append(summary) }
+                guard let info = try? await room.roomInfo(), !info.isSpace else { continue }
+                if info.membership == .joined, SharedRoomMarker.social.matches(name: info.rawName, topic: info.topic) {
+                    socialRooms.insert(info.id)
+                }
+                if let summary = await Self.summary(of: room, info: info, ownUserID: me) { summaries.append(summary) }
             }
             // Only the newest round is shown, so a slow older one can't put back a stale list.
-            guard lock.withLock({ round == summaryRound }) else { return }
-            onChange(summaries)
+            let (current, membershipChanged) = lock.withLock { () -> (Bool, (@Sendable () -> Void)?) in
+                guard round == summaryRound else { return (false, nil) }
+                guard joinedSocialRooms != socialRooms else { return (true, nil) }
+                joinedSocialRooms = socialRooms
+                return (true, sharedRoomMembershipChanged)
+            }
+            membershipChanged?()
+            if current { onChange(summaries) }
         }
     }
 
-    private static func summary(of room: Room, ownUserID: String) async -> ChatSummary? {
-        guard let info = try? await room.roomInfo(), !info.isSpace else { return nil }
+    private static func summary(of room: Room, info: RoomInfo, ownUserID: String) async -> ChatSummary? {
         // A shared task list's room belongs to Tasks, never to the chat list or requests.
         if SharedRoomMarker.isSharedRoom(name: info.rawName, topic: info.topic) { return nil }
         switch info.membership {
@@ -1013,6 +1029,20 @@ final class MatrixChat: ChatChannel, @unchecked Sendable {
             }
         } catch {
             throw MatrixMessagesService.translate(error)
+        }
+    }
+
+    func sendSharedText(_ text: String) async throws {
+        guard room.membership() == .joined else { throw MessagesError.failed("You can no longer send to this chat.") }
+        let content = try messageEventContentNew(msgtype: .text(content: TextMessageContent(body: text, formatted: nil)))
+        if !room.isSendQueueEnabled() { room.enableSendQueue(enable: true) }
+        do {
+            _ = try await timeline.send(msg: content)
+        } catch let error as ClientError {
+            if case .server = MatrixMessagesService.failure(error) { throw MatrixMessagesService.translate(error) }
+            throw MessagesError.deliveryUnknown
+        } catch {
+            throw MessagesError.deliveryUnknown
         }
     }
 

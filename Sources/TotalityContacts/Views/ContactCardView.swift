@@ -81,8 +81,7 @@ struct ContactCardView: View {
                     .compactMap { $0 }
                     .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
                     .filter { !$0.isEmpty }
-                    .joined(separator: " · "),
-                body: card.notes
+                    .joined(separator: " · ")
             ))
             Button(card.isFavourite ? "Remove from Favourites" : "Add to Favourites", systemImage: card.isFavourite ? "star.slash" : "star") {
                 Task { await model.toggleFavourite(card) }

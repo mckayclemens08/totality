@@ -14,6 +14,24 @@ public struct ShareResult: Equatable, Sendable {
     public var allSent: Bool { failed.isEmpty }
 }
 
+/// State for one sheet, retained across retries and changes to the selection.
+@MainActor
+final class ShareDelivery {
+    enum Part: Equatable {
+        case item, note, complete, unconfirmedItem, unconfirmedNote
+    }
+
+    let request: ShareRequest
+    let owner: String?
+    var progress: [String: Part] = [:]
+    var inFlight = false
+
+    init(request: ShareRequest, owner: String?) {
+        self.request = request
+        self.owner = owner
+    }
+}
+
 public extension ChatSummary {
     /// The chat list's line for the last message: a shared item reads as "Shared a post", not its link.
     var lastLine: String? { lastMessage.map { SharedContentLink.summary(of: $0) ?? $0 } }
@@ -36,27 +54,81 @@ extension MessagesModel {
         return postable
     }
 
-    /// Sends a shared item to each chat as an end-to-end encrypted message, then the note as an ordinary message
-    /// under it. At most `ShareLimits.maxTargets` chats. A chat that fails doesn't stop the others.
+    /// Sends a shared item followed by its optional note to each chat.
     public func share(_ request: ShareRequest, note: String, to chats: [String]) async -> ShareResult {
+        await share(ShareDelivery(request: request, owner: service?.account), note: note, to: chats)
+    }
+
+    func share(_ delivery: ShareDelivery, note: String, to chats: [String],
+               canDeliver: @MainActor () -> Bool = { true }) async -> ShareResult {
         var result = ShareResult()
-        guard let service else {
-            for chat in ShareLimits.limited(chats) { result.failed[chat] = MessagesError.notSignedIn.message }
+        guard !delivery.inFlight else { return result }
+        delivery.inFlight = true
+        defer { delivery.inFlight = false }
+
+        let targets = ShareLimits.limited(chats)
+        guard let service, service.account == delivery.owner else {
+            for chat in targets { result.failed[chat] = MessagesError.notSignedIn.message }
             return result
         }
+
         let note = note.trimmingCharacters(in: .whitespacesAndNewlines)
-        for chat in ShareLimits.limited(chats) {
+        for chat in targets {
+            var part = delivery.progress[chat, default: .item]
+            switch part {
+            case .complete:
+                result.sent.append(chat)
+                continue
+            case .unconfirmedItem, .unconfirmedNote:
+                result.failed[chat] = Self.unconfirmedShare(part)
+                continue
+            case .item, .note:
+                break
+            }
             do {
+                guard canShare(using: service, owner: await currentAccountForShare(), canDeliver: canDeliver) else {
+                    throw MessagesError.notSignedIn
+                }
                 let channel = try await service.openChat(chat)
                 defer { channel.close() }
                 if let access = channel.channelAccess, !access.canPost { throw MessagesError.failed(ChannelLabels.followerNote) }
-                try await channel.send(request.messageText, replyingTo: nil)
-                if !note.isEmpty { try await channel.send(note, replyingTo: nil) }
+                if part == .item {
+                    guard canShare(using: service, owner: await currentAccountForShare(), canDeliver: canDeliver) else {
+                        throw MessagesError.notSignedIn
+                    }
+                    try await channel.sendSharedText(delivery.request.messageText)
+                    part = .note
+                    delivery.progress[chat] = part
+                }
+                if !note.isEmpty {
+                    guard canShare(using: service, owner: await currentAccountForShare(), canDeliver: canDeliver) else {
+                        throw MessagesError.notSignedIn
+                    }
+                    try await channel.sendSharedText(note)
+                }
+                delivery.progress[chat] = .complete
                 result.sent.append(chat)
+            } catch MessagesError.deliveryUnknown {
+                let uncertain: ShareDelivery.Part = part == .item ? .unconfirmedItem : .unconfirmedNote
+                delivery.progress[chat] = uncertain
+                result.failed[chat] = Self.unconfirmedShare(uncertain)
             } catch {
-                result.failed[chat] = Self.describe(error)
+                result.failed[chat] = part == .note
+                    ? "Item queued. The note couldn’t be sent. \(Self.describe(error))"
+                    : Self.describe(error)
             }
         }
         return result
+    }
+
+    private func canShare(using service: any MessagesService, owner: String?,
+                          canDeliver: @MainActor () -> Bool) -> Bool {
+        return owner == service.account && self.service === service && !Task.isCancelled && canDeliver()
+    }
+
+    private static func unconfirmedShare(_ part: ShareDelivery.Part) -> String {
+        part == .unconfirmedNote
+            ? "Item queued. The note’s delivery couldn’t be confirmed. Check the chat."
+            : "Delivery couldn’t be confirmed. Check the chat."
     }
 }

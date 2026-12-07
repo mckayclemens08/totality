@@ -33,6 +33,13 @@ public final class HikingModel {
     public internal(set) var unreadableHikes = 0
     /// A GPX file handed to Totality from Files or a share sheet, waiting for the import screen.
     public var pendingImport: URL?
+    private(set) var importsClosed = false
+
+    /// Invalidates any staged file and any preview of it before closing the old account's log.
+    public func cancelImports() {
+        pendingImport = nil
+        importsClosed = true
+    }
     public private(set) var hikes: [Hike] = []
     public private(set) var here: GeoPoint?
     public private(set) var recording: Recording?
@@ -306,6 +313,7 @@ public final class HikingModel {
 
     /// Stops recording and closes the log, so nothing more is written under the old key.
     public func stopForKeyChange() async {
+        cancelImports()
         location?.stop()
         recording = nil
         await finishPendingDelete()
