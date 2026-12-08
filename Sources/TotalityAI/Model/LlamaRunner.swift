@@ -8,6 +8,8 @@ public enum LlamaError: LocalizedError, Sendable {
     case contextFailed
     case tokenizationFailed
     case decodeFailed(Int32)
+    case invalidGrammar
+    case grammarOutputIncomplete
 
     public var errorDescription: String? {
         switch self {
@@ -16,6 +18,8 @@ public enum LlamaError: LocalizedError, Sendable {
         case .contextFailed: "Couldn't allocate inference context for the local model."
         case .tokenizationFailed: "Couldn't encode prompt tokens."
         case .decodeFailed(let code): "Local inference failed (code \(code))."
+        case .invalidGrammar: "Couldn't initialize the local model's generation grammar."
+        case .grammarOutputIncomplete: "The local model reached its token limit before finishing the constrained response."
         }
     }
 }
@@ -72,7 +76,8 @@ public actor LlamaRunner {
         systemPrompt: String,
         userPrompt: String,
         maxTokens: Int = 384,
-        preservePlayback: Bool = false
+        preservePlayback: Bool = false,
+        grammar: String? = nil
     ) async throws -> String {
         _ = Self.backendInitOnce
         let path = modelURL.path
@@ -95,6 +100,7 @@ public actor LlamaRunner {
                                 userPrompt: userPrompt,
                                 maxTokens: maxTokens,
                                 preservePlayback: preservePlayback,
+                                grammar: grammar,
                                 cancellation: cancelFlag
                             )
                         }
@@ -142,6 +148,7 @@ public actor LlamaRunner {
         userPrompt: String,
         maxTokens: Int,
         preservePlayback: Bool,
+        grammar: String?,
         cancellation: LlamaCancellation
     ) throws -> String {
         if cancellation.isCancelled { throw CancellationError() }
@@ -165,6 +172,8 @@ public actor LlamaRunner {
         guard let vocab = llama_model_get_vocab(model) else {
             throw LlamaError.loadFailed
         }
+        let sampler = try makeSampler(vocab: vocab, grammar: grammar)
+        defer { llama_sampler_free(sampler) }
 
         let formatted = formatPrompt(model: model, systemPrompt: systemPrompt, userPrompt: userPrompt)
         var promptTokens = try tokenize(formatted, vocab: vocab, addSpecial: true, parseSpecial: true)
@@ -188,29 +197,21 @@ public actor LlamaRunner {
             cursor = end
         }
 
-        let sparams = llama_sampler_chain_default_params()
-        guard let sampler = llama_sampler_chain_init(sparams) else {
-            throw LlamaError.contextFailed
-        }
-        defer { llama_sampler_free(sampler) }
-        llama_sampler_chain_add(sampler, llama_sampler_init_penalties(64, 1.08, 0.0, 0.0))
-        llama_sampler_chain_add(sampler, llama_sampler_init_top_k(40))
-        llama_sampler_chain_add(sampler, llama_sampler_init_top_p(0.9, 1))
-        llama_sampler_chain_add(sampler, llama_sampler_init_temp(0.35))
-        llama_sampler_chain_add(sampler, llama_sampler_init_dist(42))
-
         var outputBytes: [UInt8] = []
         let stopMarkers = ["<|im_end|>", "<|eot_id|>", "</s>"]
 
         for _ in 0..<maxTokens {
             if cancellation.isCancelled { throw CancellationError() }
             var token = llama_sampler_sample(sampler, ctx, -1)
-            if llama_vocab_is_eog(vocab, token) { break }
+            if llama_vocab_is_eog(vocab, token) {
+                if grammar != nil { return String(decoding: outputBytes, as: UTF8.self) }
+                break
+            }
 
             let piece = tokenPieceBytes(token, vocab: vocab)
             outputBytes.append(contentsOf: piece)
 
-            if let text = String(bytes: outputBytes, encoding: .utf8),
+            if grammar == nil, let text = String(bytes: outputBytes, encoding: .utf8),
                stopMarkers.contains(where: { text.hasSuffix($0) }) {
                 break
             }
@@ -219,9 +220,13 @@ public actor LlamaRunner {
                 let batch = llama_batch_get_one(ptr, 1)
                 return llama_decode(ctx, batch)
             }
-            if status != 0 { break }
+            if status != 0 {
+                if grammar != nil { throw LlamaError.decodeFailed(status) }
+                break
+            }
         }
 
+        if grammar != nil { throw LlamaError.grammarOutputIncomplete }
         var raw = String(decoding: outputBytes, as: UTF8.self)
         for marker in stopMarkers {
             if let range = raw.range(of: marker) {
@@ -229,6 +234,27 @@ public actor LlamaRunner {
             }
         }
         return raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    static func makeSampler(vocab: OpaquePointer?, grammar: String?) throws -> UnsafeMutablePointer<llama_sampler> {
+        let params = llama_sampler_chain_default_params()
+        guard let sampler = llama_sampler_chain_init(params) else {
+            throw LlamaError.contextFailed
+        }
+        llama_sampler_chain_add(sampler, llama_sampler_init_penalties(64, 1.08, 0.0, 0.0))
+        if let grammar {
+            guard let constraint = llama_sampler_init_grammar(vocab, grammar, "root") else {
+                llama_sampler_free(sampler)
+                throw LlamaError.invalidGrammar
+            }
+            // Filter before top-k and top-p so they rank only tokens that the grammar allows.
+            llama_sampler_chain_add(sampler, constraint)
+        }
+        llama_sampler_chain_add(sampler, llama_sampler_init_top_k(40))
+        llama_sampler_chain_add(sampler, llama_sampler_init_top_p(0.9, 1))
+        llama_sampler_chain_add(sampler, llama_sampler_init_temp(0.35))
+        llama_sampler_chain_add(sampler, llama_sampler_init_dist(42))
+        return sampler
     }
 
     private static func formatPrompt(model: OpaquePointer, systemPrompt: String, userPrompt: String) -> String {
