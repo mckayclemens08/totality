@@ -60,6 +60,7 @@ public final class MailModel {
     public var query = ""
     /// A conversation the home page asked to open. Mail opens it in the Inbox and clears this.
     public var requestedConversation: UUID?
+    var requestedMessage: MailMessageReference?
     /// A reply the home page asked for. Mail opens compose with it started and clears this; it still
     /// sends only on the person's press.
     public var requestedReply: UUID?
@@ -120,19 +121,24 @@ public final class MailModel {
         outside = (store as? any OutsideAccountStore).map { OutsideAccountsModel(store: $0) }
     }
 
-    public static let askMessagePrefix = "message:"
-
     /// A message selection names one local message, independent of its thread and the inbox filter.
-    public func messageForAsk(_ selection: String) -> MailMessage? {
-        guard selection.hasPrefix(Self.askMessagePrefix),
-              let id = UUID(uuidString: String(selection.dropFirst(Self.askMessagePrefix.count))) else { return nil }
-        return mailbox.messages.first { $0.id == id }
+    public func messageForAsk(_ reference: MailMessageReference) -> MailMessage? {
+        mailbox.messages.first { $0.id == reference.id }
     }
 
     /// Whose mail the list shows. Only the folders split by account; other places show everyone's.
     public var accountFilter = MailAccountFilter.all
 
     public var conversations: [MailConversation] {
+        conversations(in: mailbox)
+    }
+
+    /// Use the normal folder, search and account filters after Ask has removed disallowed messages.
+    public func conversationsForAsk(in scopedMailbox: Mailbox) -> [MailConversation] {
+        conversations(in: scopedMailbox)
+    }
+
+    private func conversations(in mailbox: Mailbox) -> [MailConversation] {
         let all = mailbox.conversations(in: place, matching: query)
         guard case .folder = place, shownFilter != .all else { return all }
         return all.filter { $0.messages.contains(where: shownFilter.includes) }
@@ -205,9 +211,19 @@ public final class MailModel {
 
     /// Opens a conversation in the place that lists it, such as Archive or Sent for a search result.
     public func request(_ conversation: UUID, in place: MailPlace) {
+        requestedMessage = nil
         self.place = place
         query = ""
         requestedConversation = conversation
+    }
+
+    public func request(_ reference: MailMessageReference) {
+        guard let message = messageForAsk(reference) else {
+            notice = "This message is no longer here."
+            return
+        }
+        request(message.conversationID, in: .folder(message.marks.folder))
+        requestedMessage = reference
     }
 
     /// Mail in the home search: every conversation on this device outside Spam and Trash, matched the

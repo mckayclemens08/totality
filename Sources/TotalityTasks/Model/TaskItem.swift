@@ -111,7 +111,28 @@ public struct TaskItem: Identifiable, Codable, Sendable, Hashable {
     /// Snoozed from a notification: nothing rings, nagging included, until then (owner, 2026-11-18).
     public var snoozedUntil: Date?
     /// Where it came from, with any quote, so it can open the source again (step 4). Sealed with the rest.
-    public var source: TaskSource?
+    public var source: TaskSource? {
+        didSet {
+            mailOrigins = mailOrigins.union(Self.origins(of: oldValue)).union(Self.origins(of: source))
+        }
+    }
+    /// Copied mail data can survive removal of the source link, as well as edits from older devices.
+    private var savedMailOrigins: Set<TaskMailOrigin>?
+    public private(set) var mailOrigins: Set<TaskMailOrigin> {
+        get { (savedMailOrigins ?? []).union(Self.origins(of: source)) }
+        set { savedMailOrigins = newValue.isEmpty ? nil : newValue }
+    }
+
+    private static func origins(of source: TaskSource?) -> Set<TaskMailOrigin> {
+        guard source?.module == .mail else { return [] }
+        if let origins = source?.mailOrigins, !origins.isEmpty { return origins }
+        return [.unknown]
+    }
+
+    mutating func recordMailReply(from origin: TaskMailOrigin?) {
+        guard source?.module == .mail else { return }
+        mailOrigins.insert(origin ?? .unknown)
+    }
     /// Calendar text can survive removal of the link, so its Ask exclusion travels with the task.
     var cameFromCalendar: Bool?
     /// How long it's blocked on the calendar from its time, once dragged onto one (step 4). Part of the schedule.
@@ -148,7 +169,7 @@ public struct TaskItem: Identifiable, Codable, Sendable, Hashable {
         case id, title, notes, place, when, isEvening, time, deadline, checklist, tags, priority, listID, headingID, order
         case createdAt, completedAt, updatedAt, edits
         case deadlineTime, repeatRule, reminders, nagging, snoozedUntil
-        case source, cameFromCalendar, blockMinutes
+        case source, savedMailOrigins, cameFromCalendar, blockMinutes
     }
 
     /// Missing parts take their defaults, so a task saved by an older version still opens.
@@ -178,10 +199,16 @@ public struct TaskItem: Identifiable, Codable, Sendable, Hashable {
         nagging = try? c.decodeIfPresent(Nagging.self, forKey: .nagging)
         snoozedUntil = try? c.decodeIfPresent(Date.self, forKey: .snoozedUntil)
         source = try? c.decodeIfPresent(TaskSource.self, forKey: .source)
+        savedMailOrigins = try c.decodeIfPresent(Set<TaskMailOrigin>.self, forKey: .savedMailOrigins)
+        if source == nil, (try? c.decodeIfPresent(SourceModule.self, forKey: .source))?.module == .mail {
+            mailOrigins.insert(.unknown)
+        }
         cameFromCalendar = try c.decodeIfPresent(Bool.self, forKey: .cameFromCalendar)
         if source?.module == .calendar { cameFromCalendar = true }
         blockMinutes = try? c.decodeIfPresent(Int.self, forKey: .blockMinutes)
     }
+
+    private struct SourceModule: Decodable { let module: ModuleID }
 
     public var isCompleted: Bool { completedAt != nil }
     public var isAvailableToAsk: Bool { cameFromCalendar != true && source?.module != .calendar }
@@ -200,7 +227,7 @@ public struct TaskItem: Identifiable, Codable, Sendable, Hashable {
     /// Marks every part that differs from `old` as changed at `date`.
     public mutating func noteChanges(from old: TaskItem, at date: Date) {
         var changed = false
-        for field in Field.allCases where !sameValue(field, as: old) {
+        for field in Field.allCases where !sameValue(field, as: old) || (field == .link && mailOrigins != old.mailOrigins) {
             edits[field.rawValue] = date
             changed = true
         }
@@ -215,6 +242,7 @@ public struct TaskItem: Identifiable, Codable, Sendable, Hashable {
             result.take(field, from: edited)
         }
         if !base.isAvailableToAsk || !edited.isAvailableToAsk { result.cameFromCalendar = true }
+        result.mailOrigins.formUnion(base.mailOrigins.union(edited.mailOrigins))
         result.noteChanges(from: self, at: date)
         return result
     }
@@ -301,6 +329,7 @@ public struct TaskItem: Identifiable, Codable, Sendable, Hashable {
             result.edits[name] = max(date, edits[name] ?? .distantPast)
         }
         if !isAvailableToAsk || !other.isAvailableToAsk { result.cameFromCalendar = true }
+        result.mailOrigins.formUnion(other.mailOrigins)
         result.updatedAt = max(updatedAt, other.updatedAt)
         return result
     }
@@ -336,7 +365,11 @@ public struct TaskItem: Identifiable, Codable, Sendable, Hashable {
             case .repeating: try c.encode(task.repeatRule)
             case .reminders: try c.encode([String(describing: task.reminders), String(describing: task.nagging)])
             case .snooze: try c.encode(task.snoozedUntil?.timeIntervalSince1970 ?? 0)
-            case .link: try c.encode(task.source)
+            case .link:
+                // Mail provenance merges separately by union, independent of the chosen link.
+                var source = task.source
+                source?.mailOrigins = nil
+                try c.encode(source)
             }
         }
     }

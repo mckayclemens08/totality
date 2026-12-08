@@ -7,6 +7,7 @@ public struct AIHomeView: View {
     @Bindable private var model: AIModel
     private let initialAbout: AIAskContext?
     private let onClose: (() -> Void)?
+    private let onOpenActivitySource: ((SearchHit) -> Void)?
     private let autoSummarize: Bool
     private let canUse: @MainActor () -> Bool
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -17,6 +18,7 @@ public struct AIHomeView: View {
     @State private var showingAccess = false
     @State private var grantingRead = false
     @State private var showingActivity = false
+    @State private var pendingActivitySource: SearchHit?
     @State private var showingModel = false
     @State private var editingProposalID: UUID?
     @State private var editedBody = ""
@@ -24,10 +26,12 @@ public struct AIHomeView: View {
     @State private var startedAtBottom = false
 
     public init(model: AIModel, about: AIAskContext? = nil, autoSummarize: Bool = false,
-                canUse: @escaping @MainActor () -> Bool = { true }, onClose: (() -> Void)? = nil) {
+                canUse: @escaping @MainActor () -> Bool = { true },
+                onOpenActivitySource: ((SearchHit) -> Void)? = nil, onClose: (() -> Void)? = nil) {
         self.model = model
         self.initialAbout = about
         self.onClose = onClose
+        self.onOpenActivitySource = onOpenActivitySource
         self.autoSummarize = autoSummarize
         self.canUse = canUse
     }
@@ -135,8 +139,8 @@ public struct AIHomeView: View {
             .sheet(isPresented: $showingAccess) {
                 AIAccessView(model: model) { showingAccess = false }
             }
-            .sheet(isPresented: $showingActivity) {
-                AIActivityView(model: model) { showingActivity = false }
+            .sheet(isPresented: $showingActivity, onDismiss: openPendingActivitySource) {
+                activitySheet
             }
             .sheet(isPresented: $showingModel) {
                 AIModelView(model: model) { showingModel = false }
@@ -484,6 +488,25 @@ public struct AIHomeView: View {
         }
     }
 
+    private var activitySheet: AIActivityView {
+        AIActivityView(model: model, onOpenSource: activitySourceHandler, onDone: { showingActivity = false })
+    }
+
+    private var activitySourceHandler: ((SearchHit) -> Void)? {
+        guard onOpenActivitySource != nil else { return nil }
+        return { source in
+            pendingActivitySource = source
+            showingActivity = false
+        }
+    }
+
+    private func openPendingActivitySource() {
+        guard let source = pendingActivitySource else { return }
+        pendingActivitySource = nil
+        guard canUse() else { return }
+        onOpenActivitySource?(source)
+    }
+
     @ViewBuilder
     private var modelNoticeCard: some View {
         let theme = Theme.current
@@ -496,7 +519,7 @@ public struct AIHomeView: View {
                 ProgressView(value: progress)
                     .tint(theme.accent.color)
                 HStack {
-                    Text("Qwen 2.5 1.5B · \(Int((progress * 100).rounded()))% of ~1.0 GB")
+                    Text("\(model.preferredModel.name) · \(Int((progress * 100).rounded()))% of \(model.preferredModel.sizeLabel)")
                         .font(Typeface.caption)
                         .foregroundStyle(theme.textSecondary.color)
                         .monospacedDigit()
@@ -532,19 +555,19 @@ public struct AIHomeView: View {
                 Text("Running in quick-summary mode")
                     .font(Typeface.headline)
                     .foregroundStyle(theme.textPrimary.color)
-                Text("Download Qwen 2.5 1.5B (~1.0 GB via llama.cpp) for full conversational answers offline on this device. Nothing ever leaves your phone.")
+                Text("Download \(model.preferredModel.name) (\(model.preferredModel.sizeLabel)) for full conversational answers offline on this device.")
                     .font(Typeface.caption)
                     .foregroundStyle(theme.textSecondary.color)
                     .fixedSize(horizontal: false, vertical: true)
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: Space.s2) {
-                        HeaderPill("Download model (~1.0 GB)", isProminent: true) {
+                        HeaderPill("Download model (\(model.preferredModel.sizeLabel))", isProminent: true) {
                             Task { await model.downloadLocalModel() }
                         }
                         HeaderPill("Model details") { showingModel = true }
                     }
                     VStack(alignment: .leading, spacing: Space.s2) {
-                        HeaderPill("Download model (~1.0 GB)", isProminent: true, expands: true) {
+                        HeaderPill("Download model (\(model.preferredModel.sizeLabel))", isProminent: true, expands: true) {
                             Task { await model.downloadLocalModel() }
                         }
                         HeaderPill("Model details", expands: true) { showingModel = true }

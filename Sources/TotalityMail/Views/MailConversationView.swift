@@ -1,10 +1,12 @@
 import SwiftUI
+import TotalityCore
 import TotalityUI
 
 /// An open conversation. The newest message and anything unread start open, and the rest fold to a line.
 struct MailConversationView: View {
     let id: UUID
     let model: MailModel
+    @Binding var revealedMessage: MailMessageReference?
     let isPushed: Bool
     let onOpenLink: (URL) -> Void
     let onWrite: (MailComposer) -> Void
@@ -23,22 +25,31 @@ struct MailConversationView: View {
             if let conversation {
                 VStack(spacing: 0) {
                     header(for: conversation)
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: Metric.tileGap) {
-                            if conversation.isUnreadable {
-                                unreadable
-                            } else {
-                                heading(for: conversation)
-                                ForEach(conversation.messages) { message in
-                                    MailMessageView(
-                                        message: message, model: model, isOpen: open.contains(message.id),
-                                        onToggle: { toggle(message) }, onOpenLink: onOpenLink
-                                    )
+                    ScrollViewReader { scroll in
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: Metric.tileGap) {
+                                if conversation.isUnreadable && !hasReadableTarget(in: conversation) {
+                                    unreadable
+                                } else {
+                                    heading(for: conversation)
+                                    ForEach(conversation.messages) { message in
+                                        MailMessageView(
+                                            message: message, model: model, isOpen: open.contains(message.id),
+                                            onToggle: { toggle(message) }, onOpenLink: onOpenLink
+                                        )
+                                        .id(message.id)
+                                    }
                                 }
                             }
+                            .padding(Space.s4)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                         }
-                        .padding(Space.s4)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .onChange(of: revealedMessage, initial: true) {
+                            guard let target = revealedMessage,
+                                  conversation.messages.contains(where: { $0.id == target.id }) else { return }
+                            open.insert(target.id)
+                            scroll.scrollTo(target.id, anchor: .top)
+                        }
                     }
                     .safeAreaInset(edge: .bottom, spacing: 0) { actionBar(for: conversation) }
                     .edgeSwipeBack(isPushed ? onClose : nil)
@@ -54,7 +65,7 @@ struct MailConversationView: View {
                     Text(OutsideWording.deletingForever(conversation.messages))
                 }
                 .task(id: conversation.id) {
-                    open = Set(conversation.messages.filter { $0.marks.isUnread || $0.id == conversation.latest.id }.map(\.id))
+                    open.formUnion(conversation.messages.filter { $0.marks.isUnread || $0.id == conversation.latest.id }.map(\.id))
                     await model.markRead(conversation)
                 }
             } else {
@@ -65,6 +76,10 @@ struct MailConversationView: View {
         #if os(iOS)
         .toolbar(isPushed ? .hidden : .automatic, for: .navigationBar)
         #endif
+    }
+
+    private func hasReadableTarget(in conversation: MailConversation) -> Bool {
+        conversation.messages.contains { $0.id == revealedMessage?.id && !$0.isUnreadable }
     }
 
     private func header(for conversation: MailConversation) -> some View {

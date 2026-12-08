@@ -81,7 +81,8 @@ final class GGUFDownloadTransfer: NSObject, URLSessionDownloadDelegate {
         if let pause { await pause.value }
         let existing = await activeTask()
         try Task.checkCancellation()
-        if Self.validModel(at: destination) { onProgress(1); return }
+        // LocalOpenModelStore already checked the installed copy against the pinned digest.
+        guard let relative = Self.relativePath(for: destination) else { throw TransferError.incomplete }
         guard listener == nil else { throw TransferError.alreadyDownloading }
         let resumeURL = destination.appendingPathExtension("resume")
         let task: URLSessionDownloadTask
@@ -93,7 +94,6 @@ final class GGUFDownloadTransfer: NSObject, URLSessionDownloadDelegate {
         } else {
             task = session.downloadTask(with: source)
         }
-        guard let relative = Self.relativePath(for: destination) else { throw TransferError.incomplete }
         task.taskDescription = relative
         let id = UUID()
         let ratio = min(0.99, max(0, Double(task.countOfBytesReceived) / Double(max(1, totalBytes))))
@@ -135,9 +135,10 @@ final class GGUFDownloadTransfer: NSObject, URLSessionDownloadDelegate {
         let taskID = downloadTask.taskIdentifier
         let result = Result {
             guard let destination = Self.destination(downloadTask.taskDescription),
+                  let model = Self.model(for: destination),
                   let http = downloadTask.response as? HTTPURLResponse,
-                  (200..<300).contains(http.statusCode), Self.validModel(at: location),
-                  Self.sha256Hex(of: location) == LocalOpenModelStore.expectedSHA256
+                  (200..<300).contains(http.statusCode),
+                  GGUFVerifier.verify(location, against: GGUFVerification(model))
             else { throw TransferError.incomplete }
             let fm = FileManager.default
             try fm.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -182,7 +183,7 @@ final class GGUFDownloadTransfer: NSObject, URLSessionDownloadDelegate {
         let url = destination.standardizedFileURL
         guard url.path.hasPrefix(prefix + "Totality/"),
               url.deletingLastPathComponent().lastPathComponent == "Models",
-              url.lastPathComponent == LocalOpenModelStore.defaultFilename else { return nil }
+              model(for: url) != nil else { return nil }
         return String(url.path.dropFirst(prefix.count))
     }
 
@@ -193,26 +194,15 @@ final class GGUFDownloadTransfer: NSObject, URLSessionDownloadDelegate {
         return relativePath(for: url) == path ? url : nil
     }
 
-    /// The SHA-256 of a file, read in pieces so a 1 GB model never sits in memory at once.
+    private nonisolated static func model(for url: URL) -> LocalOpenModel? {
+        LocalOpenModel.allCases.first { $0.filename == url.lastPathComponent }
+    }
+
+    /// The SHA-256 of a file, read in pieces to bound memory use.
     nonisolated static func sha256Hex(of url: URL) -> String? {
         guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
         defer { try? handle.close() }
-        var hasher = SHA256()
-        while true {
-            let chunk: Data?
-            do { chunk = try autoreleasepool { try handle.read(upToCount: 4 * 1024 * 1024) } } catch { return nil }
-            guard let chunk, !chunk.isEmpty else { break }
-            hasher.update(data: chunk)
-        }
-        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
-    }
-
-    nonisolated static func validModel(at url: URL) -> Bool {
-        guard let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size]) as? Int64,
-              size >= LocalOpenModelStore.expectedByteCount,
-              let handle = try? FileHandle(forReadingFrom: url) else { return false }
-        defer { try? handle.close() }
-        return (try? handle.read(upToCount: 4)) == Data("GGUF".utf8)
+        return GGUFVerifier.sha256Hex(handle)
     }
 
     private enum TransferError: LocalizedError {

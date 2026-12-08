@@ -36,41 +36,39 @@ public protocol AIInferenceEngine: Sendable {
 public struct LocalOpenModelStore: Sendable {
     public typealias ModelDownloader = @Sendable (URL, URL, @escaping @Sendable (Double) -> Void) async throws -> Void
 
-    public static let defaultModelName = "Qwen 2.5 1.5B · 4-bit"
-    public static let defaultSizeLabel = "~1.0 GB"
-    public static let defaultFilename = "qwen2.5-1.5b-instruct-q4_k_m.gguf"
-    public static let defaultDownloadURL = URL(
-        string: "https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/91cad51170dc346986eccefdc2dd33a9da36ead9/qwen2.5-1.5b-instruct-q4_k_m.gguf"
-    )!
-    public static let expectedByteCount: Int64 = 1_117_320_736
-    /// The file's SHA-256 as Hugging Face publishes it for the pinned revision, so a download that was
-    /// swapped or damaged on the way is never loaded.
-    public static let expectedSHA256 = "6a1a2eb6d15622bf3c96857206351ba97e1af16c30d7a74ee38970e434e9407e"
+    public static let defaultDownloadURL = LocalOpenModel.qwen1_5B.downloadURL
+    public static let expectedSHA256 = LocalOpenModel.qwen1_5B.sha256
 
+    public let preferredModel: LocalOpenModel
     private let directory: URL?
     private let downloadURL: URL
-    private let minimumValidBytes: Int64
     private let downloader: ModelDownloader?
+    private let verifier: GGUFVerifier
     private var usesBackgroundTransfer = false
 
-    public init(
-        directory: URL? = nil,
-        downloadURL: URL = LocalOpenModelStore.defaultDownloadURL,
-        minimumValidBytes: Int64 = 1_000_000,
-        downloader: ModelDownloader? = nil
-    ) {
-        self.directory = directory
-        self.downloadURL = downloadURL
-        self.minimumValidBytes = minimumValidBytes
-        self.downloader = downloader
+    public init(directory: URL? = nil, physicalMemory: UInt64 = ProcessInfo.processInfo.physicalMemory) {
+        self.init(directory: directory, physicalMemory: physicalMemory, requirements: [:], downloader: nil)
     }
 
-    public static func live(directory: URL) -> LocalOpenModelStore {
-        var store = LocalOpenModelStore(directory: directory, minimumValidBytes: expectedByteCount) { source, destination, onProgress in
+    init(directory: URL?, physicalMemory: UInt64, requirements: [LocalOpenModel: GGUFVerification],
+         downloader: ModelDownloader?) {
+        let preferredModel = LocalOpenModel.preferred(physicalMemory: physicalMemory)
+        self.preferredModel = preferredModel
+        self.directory = directory
+        self.downloadURL = preferredModel.downloadURL
+        self.downloader = downloader
+        self.verifier = GGUFVerifier(requirements: requirements)
+    }
+
+    public static func live(
+        directory: URL, physicalMemory: UInt64 = ProcessInfo.processInfo.physicalMemory
+    ) -> LocalOpenModelStore {
+        let model = LocalOpenModel.preferred(physicalMemory: physicalMemory)
+        var store = LocalOpenModelStore(directory: directory, physicalMemory: physicalMemory, requirements: [:]) { source, destination, onProgress in
             try await GGUFDownloadTransfer.download(
                 from: source,
                 to: destination,
-                fallbackTotalBytes: expectedByteCount,
+                fallbackTotalBytes: model.byteCount,
                 onProgress: onProgress
             )
         }
@@ -79,7 +77,7 @@ public struct LocalOpenModelStore: Sendable {
     }
 
     @MainActor public func hasActiveDownload() async -> Bool {
-        guard usesBackgroundTransfer, let destination = modelFileURL, !status().isReady else { return false }
+        guard usesBackgroundTransfer, let destination = modelFileURL, needsPreferredDownload else { return false }
         return await GGUFDownloadTransfer.hasActiveDownload(to: destination)
     }
 
@@ -89,61 +87,70 @@ public struct LocalOpenModelStore: Sendable {
         GGUFDownloadTransfer.handleBackgroundEvents(identifier: identifier, completion: completion)
     }
 
-    public var modelFileURL: URL? {
-        directory?.appendingPathComponent(Self.defaultFilename)
+    public var modelFileURL: URL? { fileURL(for: preferredModel) }
+
+    private func fileURL(for model: LocalOpenModel) -> URL? {
+        directory?.appendingPathComponent(model.filename)
     }
 
-    /// Non-nil only when a real downloaded GGUF file is present on disk (nil for in-memory test stores).
-    public var readyModelURL: URL? {
-        guard let url = modelFileURL,
-              let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
-              let size = attrs[.size] as? Int64,
-              size >= minimumValidBytes,
-              !usesBackgroundTransfer || GGUFDownloadTransfer.validModel(at: url) else {
-            return nil
-        }
-        return url
+    private func installedURL(for model: LocalOpenModel) -> URL? {
+        guard let url = fileURL(for: model) else { return nil }
+        return verifier.cachedFile(url, model: model)?.url
     }
+
+    private var candidateModels: [LocalOpenModel] {
+        preferredModel == .qwen3B ? [.qwen3B, .qwen1_5B] : [.qwen1_5B]
+    }
+
+    func verifiedModel(excluding skipped: URL? = nil) async -> VerifiedGGUF? {
+        for model in candidateModels {
+            guard !Task.isCancelled else { return nil }
+            if let url = fileURL(for: model), url != skipped, let verified = await verifier.verify(url, model: model) {
+                return verified
+            }
+        }
+        return nil
+    }
+
+    var installedModel: LocalOpenModel? {
+        candidateModels.first { installedURL(for: $0) != nil }
+    }
+
+    var needsPreferredDownload: Bool { directory != nil && installedURL(for: preferredModel) == nil }
+
+    /// The preferred model, or the existing 1.5B download until the upgrade is installed.
+    public var readyModelURL: URL? { installedModel.flatMap(fileURL(for:)) }
 
     public func status() -> LocalModelStatus {
-        if directory == nil || readyModelURL != nil {
-            return .ready(modelName: Self.defaultModelName, sizeLabel: Self.defaultSizeLabel)
+        if let installedModel {
+            return .ready(modelName: installedModel.name, sizeLabel: installedModel.sizeLabel)
         }
-        return .notDownloaded(modelName: Self.defaultModelName, sizeLabel: Self.defaultSizeLabel)
+        if directory == nil {
+            return .ready(modelName: preferredModel.name, sizeLabel: preferredModel.sizeLabel)
+        }
+        return .notDownloaded(modelName: preferredModel.name, sizeLabel: preferredModel.sizeLabel)
     }
 
-    /// Downloads the GGUF model to local private storage or prepares a local marker in test mode.
+    /// Downloads the preferred GGUF, checking any existing copy before starting a transfer.
     public func prepareLocalEngine(onProgress: @escaping @Sendable (Double) -> Void = { _ in }) async throws -> LocalModelStatus {
-        guard let directory, let destination = modelFileURL else {
-            return .ready(modelName: Self.defaultModelName, sizeLabel: Self.defaultSizeLabel)
-        }
+        guard let directory, let destination = modelFileURL else { return status() }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        if status().isReady {
+        if await verifier.verify(destination, model: preferredModel) != nil {
             onProgress(1)
             return status()
         }
-        if let downloader {
-            try await downloader(downloadURL, destination, onProgress)
-        } else {
-            // Test/offline fallback when no downloader closure was injected.
-            let info = ["model": Self.defaultModelName, "quantization": "Q4_K_M", "localOnly": "true"]
-            let data = try JSONEncoder().encode(info)
-            try data.write(to: directory.appendingPathComponent("model-config.json"), options: .atomic)
-            try Data("gguf-stub".utf8).write(to: destination, options: .atomic)
-            onProgress(1)
-            return .ready(modelName: Self.defaultModelName, sizeLabel: Self.defaultSizeLabel)
-        }
-        guard status().isReady else {
+        try Task.checkCancellation()
+        guard let downloader else { return status() }
+        try await downloader(downloadURL, destination, onProgress)
+        guard await verifier.verify(destination, model: preferredModel) != nil else {
             throw NSError(domain: "TotalityAI", code: -1, userInfo: [NSLocalizedDescriptionKey: "Downloaded model file was incomplete."])
         }
         return status()
     }
 
     public func removeDownloadedModel() throws -> LocalModelStatus {
-        if let url = modelFileURL, FileManager.default.fileExists(atPath: url.path) {
+        if let url = readyModelURL {
             try FileManager.default.removeItem(at: url)
-        }
-        if let url = modelFileURL {
             try? FileManager.default.removeItem(at: url.appendingPathExtension("resume"))
         }
         return status()
@@ -157,6 +164,7 @@ public struct LocalOpenModelEngine: AIInferenceEngine {
     private let modelStore: LocalOpenModelStore
     private let runner: LlamaRunner
     private let readerIsPlaying: @MainActor @Sendable () -> Bool
+    private let generate: @Sendable (VerifiedGGUF, String, String, Bool) async throws -> String
 
     public init(
         modelStore: LocalOpenModelStore = LocalOpenModelStore(), runner: LlamaRunner = LlamaRunner(),
@@ -165,6 +173,16 @@ public struct LocalOpenModelEngine: AIInferenceEngine {
         self.modelStore = modelStore
         self.runner = runner
         self.readerIsPlaying = readerIsPlaying
+        self.generate = { file, system, user, preservePlayback in
+            try await runner.generate(file: file, systemPrompt: system, userPrompt: user, preservePlayback: preservePlayback)
+        }
+    }
+
+    init(modelStore: LocalOpenModelStore, generate: @escaping @Sendable (VerifiedGGUF, String, String, Bool) async throws -> String) {
+        self.modelStore = modelStore
+        self.runner = LlamaRunner()
+        self.readerIsPlaying = { false }
+        self.generate = generate
     }
 
     public func unload() async {
@@ -179,26 +197,14 @@ public struct LocalOpenModelEngine: AIInferenceEngine {
         context: [ModuleID: [AIContextItem]],
         now: Date
     ) async throws -> AIEngineReply {
-        let lower = question.lowercased()
-        if let about, !grantedRead.contains(about.module) {
-            let name = AIAccessGrant.defaultOrder.first { $0.module == about.module }?.name ?? about.module.rawValue
-            return AIEngineReply(answer: "Allow Ask Totality to read \(name) to use its content here.",
-                                 missingPermission: about.module)
-        }
-        let focusedItem = about
-        let grantableModules = Set(AIAccessGrant.defaultOrder.map(\.module))
-        let requestedModules = focusedItem == nil
-            ? Self.modulesMatching(lower).filter { grantableModules.contains($0) }
-            : []
+        let scope = AIReadScope(question: question, focusedModule: about?.module, granted: grantedRead)
+        if let denied = scope.denial { return denied }
+        return try await answerInScope(question: question, about: about, grantedRead: scope.modules,
+                                       grantedPropose: grantedPropose, context: context, now: now)
+    }
 
-        if let firstMissing = requestedModules.first(where: { !grantedRead.contains($0) }) {
-            let name = AIAccessGrant.defaultOrder.first { $0.module == firstMissing }?.name ?? firstMissing.rawValue.capitalized
-            return AIEngineReply(
-                answer: "To answer that, Ask Totality needs permission to read your \(name.lowercased()). Nothing was read.",
-                missingPermission: firstMissing
-            )
-        }
-
+    func answerInScope(question: String, about focusedItem: AIContextItem?, grantedRead: Set<ModuleID>,
+                       grantedPropose: Set<ModuleID>, context: [ModuleID: [AIContextItem]], now: Date) async throws -> AIEngineReply {
         let authorizedContext = focusedItem == nil ? context.filter { grantedRead.contains($0.key) } : [:]
         var usages: [AIToolUsage] = []
         var lines: [String] = []
@@ -210,7 +216,7 @@ public struct LocalOpenModelEngine: AIInferenceEngine {
             contextBlocks.append(Self.formatContextBlock(title: "Focused item (\(focusedItem.module.rawValue))", items: [focusedItem], maxItems: 1, maxBodyChars: 1400))
         }
 
-        for module in AIAccessGrant.defaultOrder.map(\.module) where requestedModules.isEmpty || requestedModules.contains(module) {
+        for module in AIAccessGrant.defaultOrder.map(\.module) where grantedRead.contains(module) {
             let items = authorizedContext[module] ?? []
             if !items.isEmpty {
                 let usage = Self.usage(module: module, items: items)
@@ -221,22 +227,25 @@ public struct LocalOpenModelEngine: AIInferenceEngine {
             }
         }
 
-        let llmAnswer: String?
-        if let modelURL = modelStore.readyModelURL {
+        var llmAnswer: String?
+        if let file = await modelStore.verifiedModel() {
             let promptBundle = Self.buildLLMPrompts(question: question, blocks: contextBlocks, now: now)
-            llmAnswer = try await runner.generate(
-                modelURL: modelURL,
-                systemPrompt: promptBundle.system,
-                userPrompt: promptBundle.user,
-                preservePlayback: await readerIsPlaying()
-            )
-        } else {
-            llmAnswer = nil
+            let preservePlayback = await readerIsPlaying()
+            try Task.checkCancellation()
+            do {
+                llmAnswer = try await generate(file, promptBundle.system, promptBundle.user, preservePlayback)
+            } catch LlamaError.modelChanged {
+                if let fallback = await modelStore.verifiedModel(excluding: file.url) {
+                    try Task.checkCancellation()
+                    llmAnswer = try await generate(fallback, promptBundle.system, promptBundle.user, preservePlayback)
+                }
+            }
         }
+        try Task.checkCancellation()
 
         let proposal = Self.buildProposal(
             question: question,
-            lower: lower,
+            lower: question.lowercased(),
             about: focusedItem,
             grantedPropose: grantedPropose.intersection(grantedRead),
             context: authorizedContext,
@@ -304,14 +313,20 @@ public struct LocalOpenModelEngine: AIInferenceEngine {
     }
 
     static func modulesMatching(_ lower: String) -> [ModuleID] {
+        // Relative dates narrow a named source. They only imply Calendar on their own.
+        let healthTerms = ["apple health", "steps today", "steps did i", "my steps", "step count",
+                           "resting heart rate", "weigh-in", "body weight", "sleep last night", "my sleep", "active energy"]
         var result: [ModuleID] = []
         func add(_ m: ModuleID) { if !result.contains(m) { result.append(m) } }
+        let words = Set(lower.split(whereSeparator: { !$0.isLetter && !$0.isNumber }))
+        if words.contains("health") || healthTerms.contains(where: { lower.contains($0) }) { add(.health) }
+        if words.contains("journal") { add(.reader) }
         let keywords: [(ModuleID, [String])] = [
-            (.calendar, ["calendar", "schedule", "event", "meeting", "free", "dinner", "tomorrow", "today", "saturday", "sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "week", "plan"]),
-            (.mail, ["mail", "email", "inbox", "reply", "draft", "newsletter", "sender"]),
+            (.calendar, ["calendar", "schedule", "event", "meeting"]),
+            (.mail, ["mail", "email", "inbox", "reply", "newsletter", "sender"]),
             (.tasks, ["task", "todo", "to-do", "remind", "checklist", "due", "grocery", "pack"]),
             (.reader, ["reader", "note", "doc", "book", "pdf", "epub", "article", "writing"]),
-            (.weather, ["weather", "forecast", "rain", "snow", "temp", "temperature", "wind", "sun", "trail weather"]),
+            (.weather, ["weather", "forecast", "snow", "temperature", "trail weather"]),
             (.messages, ["message", "messages", "chat", "group", "text", "dm", "missed"]),
             (.contacts, ["contact", "contacts", "phone", "address", "number"]),
             (.hiking, ["hike", "hiking", "trail", "trails", "climb", "elevation"]),
@@ -325,6 +340,14 @@ public struct LocalOpenModelEngine: AIInferenceEngine {
         ]
         for (module, words) in keywords where words.contains(where: { lower.contains($0) }) {
             add(module)
+        }
+        for (module, name, _) in AIAccessGrant.defaultOrder where words.contains(Substring(name.lowercased())) {
+            add(module)
+        }
+        if !words.isDisjoint(with: ["rain", "wind", "sun", "temp"]) { add(.weather) }
+        if result.isEmpty, !words.isDisjoint(with: ["free", "dinner", "tomorrow", "today", "saturday", "sunday", "monday",
+                                                   "tuesday", "wednesday", "thursday", "friday", "week", "plan"]) {
+            add(.calendar)
         }
         return result
     }
@@ -359,6 +382,7 @@ public struct LocalOpenModelEngine: AIInferenceEngine {
     }
 
     private static func summarize(module: ModuleID, items: [AIContextItem], now: Date) -> String {
+        if module == .health { return items.prefix(3).map(summarizeFocusedItem).joined(separator: "\n\n") }
         let name = AIAccessGrant.defaultOrder.first { $0.module == module }?.name ?? module.rawValue.capitalized
         let preview = items.prefix(3).map { item in
             item.detail.isEmpty ? "• \(item.title)" : "• \(item.title) (\(item.detail))"
@@ -465,5 +489,32 @@ public struct LocalOpenModelEngine: AIInferenceEngine {
             }
         }
         return text.isEmpty ? "Planned event" : text.prefix(1).uppercased() + text.dropFirst()
+    }
+}
+
+/// Resolve a turn's read scope before any source is fetched, including when multiple modules are named.
+struct AIReadScope {
+    let modules: Set<ModuleID>
+    let denial: AIEngineReply?
+
+    init(question: String, focusedModule: ModuleID?, granted: Set<ModuleID>) {
+        let supported = AIAccessGrant.emptyGrants
+        if let focusedModule, supported[focusedModule] == nil {
+            modules = []
+            denial = AIEngineReply(answer: "Ask Totality isn’t available for this module.")
+            return
+        }
+        let requested = focusedModule.map { [$0] }
+            ?? LocalOpenModelEngine.modulesMatching(question.lowercased()).filter { supported[$0] != nil }
+        if let missing = requested.first(where: { !granted.contains($0) }), let grant = supported[missing] {
+            modules = []
+            let answer = focusedModule == nil
+                ? "To answer that, Ask Totality needs permission to read your \(grant.name.lowercased()). Nothing was read."
+                : "Allow Ask Totality to read \(grant.name) to use its content here."
+            denial = AIEngineReply(answer: answer, missingPermission: missing)
+        } else {
+            modules = requested.isEmpty ? granted.subtracting([.health]) : Set(requested)
+            denial = nil
+        }
     }
 }

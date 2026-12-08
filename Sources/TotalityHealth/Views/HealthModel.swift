@@ -122,6 +122,12 @@ public final class HealthModel {
     /// Whether this device has Apple Health at all.
     public var isAvailable: Bool { source?.isAvailable ?? false }
 
+    /// Ask invokes this only after its separate Apple Health opt-in. HealthKit still enforces read permission.
+    public func appleHealthDayForAsk() async throws -> HealthDay? {
+        guard connected, let source, source.isAvailable, !Task.isCancelled else { return nil }
+        return try await source.day(now())
+    }
+
     /// Whether workouts and food are kept (and synced) here. Without a vault only goals work.
     public var keepsItems: Bool { vault != nil }
 

@@ -53,7 +53,8 @@ struct MailMessageView: View {
 
     private var askContext: AIAskContext {
         AIAskContext(
-            id: MailModel.askMessagePrefix + message.id.uuidString, module: .mail
+            id: MailMessageReference(id: message.id).itemID, module: .mail,
+            allowsOneTimeRead: message.outsideAccount == nil
         )
     }
 

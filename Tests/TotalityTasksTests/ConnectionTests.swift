@@ -119,6 +119,26 @@ private struct FakeMail: ReplyWatcher {
         #expect(!task.merged(with: unlinked).isAvailableToAsk && !unlinked.merged(with: task).isAvailableToAsk)
     }
 
+    @Test func mailTaskProvenanceSurvivesStorageEditsAndRemovingTheLink() async throws {
+        let mailbox = UUID()
+        let (tasks, vault) = module(MemoryBlobs(), key: try .generate())
+        let source = TaskSource(module: .mail, itemID: conversation, title: "Conference abstract",
+                                mailOrigins: [.outsideMailbox(mailbox), .totality])
+        let made = try await tasks.makeTask(.init(title: source.title, source: source))
+        let linked = try await vault.task(made.id)
+        #expect(linked.source == source)
+        let model = TasksModel(vault: vault, calendar: denver)
+        await model.load()
+        await model.removeSource(of: made.id)
+        let unlinked = try await vault.task(made.id)
+        #expect(unlinked.source == nil)
+        #expect(unlinked.mailOrigins == [.outsideMailbox(mailbox), .totality])
+        #expect(unlinked.merged(with: linked).mailOrigins == unlinked.mailOrigins)
+        let old = try await tasks.makeTask(waitingDraft())
+        let legacy = try await vault.task(old.id)
+        #expect(legacy.mailOrigins == [.unknown])
+    }
+
     @Test("A blank title falls back to the source's name")
     func blankTitle() {
         let draft = TaskDraft(title: " ", source: TaskSource(module: .web, itemID: "https://plato.stanford.edu", title: "Original Position"))

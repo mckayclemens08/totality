@@ -13,10 +13,14 @@ public final class AIModel {
 
     public private(set) var phase = Phase.idle
     public private(set) var grants: [ModuleID: AIAccessGrant] = AIAccessGrant.emptyGrants
-    public private(set) var activity: [AIActivityEntry] = []
+    private(set) var activityRevision = 0
     public private(set) var messages: [AIMessage] = []
     public private(set) var localModelStatus: LocalModelStatus
     public var notice: String?
+    public private(set) var isSavingAccess = false
+    public private(set) var accessSaveFailed = false
+    private var pendingGrantChange: AIGrantChange?
+    public var canRetryGrantChange: Bool { pendingGrantChange != nil }
     public var missingGrant: ModuleID? {
         guard let request = permissionRequest, grants[request.module]?.read == false else { return nil }
         return request.module
@@ -41,7 +45,6 @@ public final class AIModel {
     @ObservationIgnored private var downloadTask: Task<Void, Never>?
     @ObservationIgnored private var downloadID: UUID?
     @ObservationIgnored private var turnID: UUID?
-    @ObservationIgnored private var activeReadModules: Set<ModuleID> = []
     @ObservationIgnored private var ephemeralMessageIDs: Set<UUID> = []
     @ObservationIgnored private var approving: Set<UUID> = []
     @ObservationIgnored private var closed = false
@@ -66,20 +69,35 @@ public final class AIModel {
         AIAccessGrant.defaultOrder.compactMap { grants[$0.module] }
     }
 
+    public var outsideMailboxes: [AIOutsideMailbox] { bridge?.outsideMailboxes ?? [] }
+    public var preferredModel: LocalOpenModel { modelStore.preferredModel }
+    public var installedModel: LocalOpenModel? {
+        // Download status invalidates the view after an install, a pause or a removal.
+        _ = localModelStatus
+        return modelStore.installedModel
+    }
+
     public var hasAnyGrant: Bool {
         grants.values.contains { $0.isAnyGranted }
     }
 
     public var grantedReadModules: Set<ModuleID> {
-        Set(grants.values.filter(\.read).map(\.module))
+        guard !accessIsPending else { return [] }
+        return Set(grants.values.filter(\.read).map(\.module))
     }
 
     public var grantedProposeModules: Set<ModuleID> {
-        Set(grants.values.filter { $0.read && $0.supportsPropose && $0.propose }.map(\.module))
+        guard !accessIsPending else { return [] }
+        return Set(grants.values.filter { $0.read && $0.supportsPropose && $0.propose }.map(\.module))
+    }
+
+    private var accessIsPending: Bool {
+        isSavingAccess || accessSaveFailed || pendingGrantChange != nil
     }
 
     public var glance: ModuleGlance? {
         guard phase == .ready || phase == .thinking else { return nil }
+        if accessSaveFailed { return ModuleGlance(lines: ["Access settings need attention"], isQuiet: true) }
         if !hasAnyGrant {
             return ModuleGlance(lines: ["Choose what it can see"], isQuiet: true)
         }
@@ -91,30 +109,21 @@ public final class AIModel {
     // MARK: Lifecycle
 
     public func load() async {
-        guard !closed, phase == .idle || phase == .loading else { return }
+        guard !closed, phase == .idle else { return }
         phase = .loading
         let savedGrants = await vault.grants()
-        let savedActivity = await vault.activity()
+        do {
+            if let change = try await vault.pendingGrantChange() {
+                pendingGrantChange = change
+                await retryGrantChange()
+            } else {
+                restoreGrants(savedGrants ?? [])
+            }
+        } catch {
+            accessSaveFailed = true
+        }
         let savedMessages = await vault.messages()
         guard !closed, phase == .loading else { return }
-        if let savedGrants {
-            var merged = AIAccessGrant.emptyGrants
-            for item in savedGrants {
-                guard let supported = merged[item.module] else { continue }
-                merged[item.module] = AIAccessGrant(
-                    module: item.module,
-                    name: supported.name,
-                    supportsPropose: supported.supportsPropose,
-                    read: item.read,
-                    propose: item.read && item.propose,
-                    lastUsed: item.lastUsed
-                )
-            }
-            grants = merged
-        } else {
-            grants = AIAccessGrant.emptyGrants
-        }
-        activity = (savedActivity ?? []).sorted { $0.date > $1.date }
         messages = (savedMessages ?? []).map { saved in
             var message = saved
             if let proposal = message.proposal, !proposal.isValid(body: proposal.body) { message.proposal = nil }
@@ -122,7 +131,23 @@ public final class AIModel {
         }
         localModelStatus = modelStore.status()
         phase = .ready
+        _ = await modelStore.verifiedModel()
+        if !closed, downloadTask == nil { localModelStatus = modelStore.status() }
         if await modelStore.hasActiveDownload(), !closed { startDownload() }
+    }
+
+    private func restoreGrants(_ saved: [AIAccessGrant]) {
+        var merged = AIAccessGrant.emptyGrants
+        for item in saved {
+            guard let supported = merged[item.module] else { continue }
+            var restored = AIAccessGrant(
+                module: item.module, name: supported.name, supportsPropose: supported.supportsPropose,
+                read: item.read, propose: item.supportsPropose && item.propose, lastUsed: item.lastUsed
+            )
+            restored.restoreSensitiveSources(from: item)
+            merged[item.module] = restored
+        }
+        grants = merged
     }
 
     public func close() async {
@@ -139,49 +164,78 @@ public final class AIModel {
     // MARK: Grants
 
     public func setGrant(_ module: ModuleID, scope: AIScope, to enabled: Bool) async {
-        guard !closed, var current = grants[module] else { return }
-        let now = clock()
+        guard let grant = grants[module] else { return }
         switch scope {
         case .read:
-            current.read = enabled
-            if !enabled { current.propose = false }
+            await setAccessMode(module, to: enabled ? (grant.mode == .act ? .act : .read) : .off)
         case .propose:
-            guard current.supportsPropose else { return }
-            current.propose = enabled
-            if enabled { current.read = true }
+            guard grant.supportsPropose else { return }
+            await setAccessMode(module, to: enabled ? .act : (grant.read ? .read : .off))
         }
-        grants[module] = current
-        if scope == .read, !enabled, activeReadModules.contains(module) { stopThinking() }
-        let scopeName = scope == .read ? "Read" : "Propose"
-        let actionWord = enabled ? "turned on" : "turned off"
-        await appendActivity(AIActivityEntry(
-            date: now,
-            moduleName: "Settings",
-            module: module,
-            kind: .grant,
-            what: "\(scopeName) \(actionWord) for \(current.name)",
-            result: "By you",
-            outcome: .info
-        ))
-        try? await vault.saveGrants(orderedGrants)
+    }
+
+    public func setAccessMode(_ module: ModuleID, to mode: AIAccessMode) async {
+        guard !closed, phase == .ready || phase == .thinking,
+              !accessIsPending, var grant = grants[module], grant.mode != mode,
+              mode != .act || grant.supportsPropose else { return }
+        let oldMode = grant.mode
+        grant.setMode(mode)
+        let revokesAccess = mode == .off || (oldMode == .act && mode == .read)
+        if revokesAccess { grants[module] = grant }
+        await saveGrantChange(module, what: "\(grant.name) access set to \(mode.rawValue)",
+                              replacing: grant, revokesAccess: revokesAccess)
+    }
+
+    public func setSensitiveSource(_ source: AISensitiveSource, enabled: Bool) async {
+        guard !closed, phase == .ready || phase == .thinking,
+              !accessIsPending, var grant = grants[source.module], grant.read,
+              grant.allows(source) != enabled else { return }
+        let label: String
+        switch source {
+        case .journal: label = "Journal Read"
+        case .appleHealth: label = "Apple Health Read"
+        case .outsideMailbox(let id):
+            guard let mailbox = outsideMailboxes.first(where: { $0.id == id }) else { return }
+            label = mailbox.label
+        }
+        grant.setSensitiveSource(source, enabled: enabled)
+        if !enabled { grants[source.module] = grant }
+        await saveGrantChange(source.module, what: "\(label) \(enabled ? "turned on" : "turned off")",
+                              replacing: grant, revokesAccess: !enabled)
+    }
+
+    private func saveGrantChange(_ module: ModuleID?, what: String,
+                                 replacing grant: AIAccessGrant? = nil, revokesAccess: Bool) async {
+        // A turn can carry a Mail grant into its Tasks read. Cancel it on any grant change.
+        finishThinking()
+        let entry = AIActivityEntry(date: clock(), moduleName: "Settings", module: module,
+                                    kind: .grant, what: what, result: "By you")
+        let updated = orderedGrants.map { $0.module == grant?.module ? (grant ?? $0) : $0 }
+        pendingGrantChange = AIGrantChange(grants: updated, entry: entry, revokesAccess: revokesAccess)
+        await retryGrantChange()
+    }
+
+    public func retryGrantChange() async {
+        guard !closed, !isSavingAccess, let change = pendingGrantChange else { return }
+        isSavingAccess = true
+        defer { isSavingAccess = false }
+        do {
+            try await vault.commitGrantChange(change)
+            guard !closed else { return }
+            restoreGrants(change.grants)
+            pendingGrantChange = nil
+            accessSaveFailed = false
+            await appendActivity(change.entry)
+        } catch {
+            accessSaveFailed = true
+        }
     }
 
     public func turnEverythingOff() async {
+        guard !closed, phase == .ready || phase == .thinking, !isSavingAccess, pendingGrantChange == nil else { return }
         stopThinking()
-        let now = clock()
-        for key in grants.keys {
-            grants[key]?.read = false
-            grants[key]?.propose = false
-        }
-        await appendActivity(AIActivityEntry(
-            date: now,
-            moduleName: "Settings",
-            kind: .grant,
-            what: "Turned everything off",
-            result: "By you",
-            outcome: .info
-        ))
-        try? await vault.saveGrants(orderedGrants)
+        for key in grants.keys { grants[key]?.setMode(.off) }
+        await saveGrantChange(nil, what: "Turned everything off", revokesAccess: true)
     }
 
     // MARK: Local model setup
@@ -192,7 +246,7 @@ public final class AIModel {
     }
 
     private func startDownload() {
-        guard downloadTask == nil, !localModelStatus.isReady else { return }
+        guard downloadTask == nil, modelStore.needsPreferredDownload else { return }
         let id = UUID()
         downloadID = id
         localModelStatus = .downloading(progress: 0)
@@ -233,8 +287,12 @@ public final class AIModel {
         if let localEngine = engine as? LocalOpenModelEngine {
             await localEngine.unload()
         }
-        if let updated = try? modelStore.removeDownloadedModel() {
-            localModelStatus = updated
+        do {
+            _ = try modelStore.removeDownloadedModel()
+            _ = await modelStore.verifiedModel()
+            if !closed, downloadTask == nil { localModelStatus = modelStore.status() }
+        } catch {
+            localModelStatus = .failed(error.localizedDescription)
         }
     }
 
@@ -255,13 +313,14 @@ public final class AIModel {
     }
 
     public func canAllowOnce(for module: ModuleID, in conversationID: UUID?) -> Bool {
-        guard missingGrant(in: conversationID) == module, let about = permissionRequest?.about else { return false }
+        guard !accessIsPending, missingGrant(in: conversationID) == module,
+              let about = permissionRequest?.about else { return false }
         return about.module == module && about.isItem && about.allowsOneTimeRead
     }
 
     public func retryWithAccess(to module: ModuleID, once: Bool, conversationID: UUID?,
                                 canUse: @MainActor () -> Bool = { true }) async {
-        guard !closed, canUse(), phase == .ready, missingGrant(in: conversationID) == module,
+        guard !closed, !accessIsPending, canUse(), phase == .ready, missingGrant(in: conversationID) == module,
               let request = permissionRequest else { return }
         if once {
             guard canAllowOnce(for: module, in: conversationID) else { return }
@@ -280,16 +339,19 @@ public final class AIModel {
               about?.isEphemeral != true || conversationID != nil else { return }
         if phase == .idle || phase == .loading { await load() }
         guard !closed, !Task.isCancelled, phase == .ready || phase == .thinking else { return }
+        guard !accessIsPending else {
+            notice = "Ask access is paused while your settings are pending. Retry saving in Access."
+            return
+        }
         stopThinking()
         let id = UUID()
         turnID = id
         let now = clock()
         let selected = about.flatMap { $0.isItem ? $0 : nil }
-        let granted = grantedReadModules
-        let readSet = about.map { granted.intersection([$0.module]) } ?? granted
+        var granted = grantedReadModules
+        if readOnce, let selected, selected.allowsOneTimeRead { granted.insert(selected.module) }
+        let scope = AIReadScope(question: question, focusedModule: about?.module, granted: granted)
         let proposeSet = summaryOnly || selected != nil ? [] : grantedProposeModules
-        activeReadModules = readSet
-        if readOnce, let selected { activeReadModules.insert(selected.module) }
         phase = .thinking
         if !retrying {
             await appendMessage(AIMessage(role: .user, text: question, date: now, conversationID: conversationID),
@@ -302,7 +364,7 @@ public final class AIModel {
             guard let self else { return }
             defer { if self.turnID == id { self.finishThinking() } }
             await self.runTurn(question: question, about: about, selected: selected, summaryOnly: summaryOnly,
-                               readSet: readSet, proposeSet: proposeSet, readOnce: readOnce, id: id,
+                               scope: scope, proposeSet: proposeSet, readOnce: readOnce, id: id,
                                now: now, conversationID: conversationID)
         }
         currentTask = task
@@ -320,50 +382,55 @@ public final class AIModel {
 
     private func finishThinking() {
         turnID = nil
-        activeReadModules = []
         currentTask?.cancel()
         currentTask = nil
         if phase == .thinking { phase = .ready }
     }
 
     private func runTurn(question: String, about: AIAskContext?, selected: AIAskContext?, summaryOnly: Bool,
-                         readSet: Set<ModuleID>, proposeSet: Set<ModuleID>, readOnce: Bool, id: UUID,
+                         scope: AIReadScope, proposeSet: Set<ModuleID>, readOnce: Bool, id: UUID,
                          now: Date, conversationID: UUID?) async {
         do {
             let reply: AIEngineReply
-            if let about, let grant = grants[about.module], !readSet.contains(about.module), !readOnce {
-                reply = AIEngineReply(answer: "Allow Ask Totality to read \(grant.name) to use its content here.",
-                                      missingPermission: about.module)
-            } else if let about, grants[about.module] == nil {
-                reply = AIEngineReply(answer: "Ask Totality isn’t available for this module.")
+            var ephemeral = about?.isEphemeral == true
+            if let denied = scope.denial {
+                reply = denied
             } else if let selected {
-                reply = try await answerAboutItem(selected, question: question, readOnce: readOnce, id: id, now: now)
+                (reply, ephemeral) = try await answerAboutItem(selected, question: question, readOnce: readOnce, id: id, now: now)
             } else {
                 var context: [ModuleID: [AIContextItem]] = [:]
                 if let bridge {
-                    for (module, _, _) in AIAccessGrant.defaultOrder where readSet.contains(module) {
-                        guard turnID == id, !Task.isCancelled, grants[module]?.read == true else { return }
-                        let items = (try? await bridge.fetchItems(for: module, limit: 25))?.filter { $0.module == module } ?? []
+                    for (module, _, _) in AIAccessGrant.defaultOrder where scope.modules.contains(module) {
+                        guard turnID == id, !Task.isCancelled, let grant = grants[module], grant.read else { return }
+                        let access = AIReadAccess(grant: grant, mailGrant: grants[.mail])
+                        let items = (try? await bridge.fetchItems(for: module, limit: 25, access: access))?
+                            .filter { $0.module == module } ?? []
                         guard turnID == id, !Task.isCancelled, grants[module]?.read == true else { return }
                         if !items.isEmpty {
                             context[module] = items
+                            ephemeral = ephemeral || items.contains { $0.isEphemeral == true }
                             await recordRead(for: module, items: items, at: now)
                         }
                     }
                 }
-                if !context.isEmpty { try? await vault.saveGrants(orderedGrants) }
                 guard turnID == id, !Task.isCancelled else { return }
-                if summaryOnly || about != nil, context.isEmpty {
+                if (summaryOnly || about != nil), context.isEmpty {
                     reply = AIEngineReply(answer: "There’s no readable content available to summarize here.")
                 } else {
-                    reply = try await engine.answer(question: question, about: nil, grantedRead: readSet,
-                                                    grantedPropose: proposeSet, context: context, now: now)
+                    let proposals = ephemeral ? [] : proposeSet.intersection(scope.modules)
+                    if let local = engine as? LocalOpenModelEngine {
+                        reply = try await local.answerInScope(question: question, about: nil, grantedRead: scope.modules,
+                                                              grantedPropose: proposals, context: context, now: now)
+                    } else {
+                        reply = try await engine.answer(question: question, about: nil, grantedRead: scope.modules,
+                                                        grantedPropose: proposals, context: context, now: now)
+                    }
                 }
             }
             guard turnID == id, !Task.isCancelled else { return }
             let allowedProposal = reply.proposal.flatMap { proposal in
-                proposal.status == .pending && proposal.isValid(body: proposal.body)
-                    && proposeSet.contains(proposal.kind.module)
+                !ephemeral && proposal.status == .pending && proposal.isValid(body: proposal.body)
+                    && proposeSet.contains(proposal.kind.module) && scope.modules.contains(proposal.kind.module)
                     && grantedProposeModules.contains(proposal.kind.module) ? proposal : nil
             }
             if let proposal = allowedProposal {
@@ -381,7 +448,7 @@ public final class AIModel {
             await appendMessage(AIMessage(
                 role: .assistant, text: reply.answer, date: now, conversationID: conversationID,
                 sourcesRead: reply.readSummary, proposal: allowedProposal
-            ), ephemeral: about?.isEphemeral == true)
+            ), ephemeral: ephemeral)
         } catch {
             guard turnID == id, !Task.isCancelled else { return }
             notice = "Ask Totality couldn't finish answering on this iPhone. Nothing was sent or changed."
@@ -389,26 +456,27 @@ public final class AIModel {
     }
 
     private func answerAboutItem(_ selection: AIAskContext, question: String, readOnce: Bool,
-                                 id: UUID, now: Date) async throws -> AIEngineReply {
+                                 id: UUID, now: Date) async throws -> (AIEngineReply, Bool) {
         let module = selection.module
-        guard turnID == id, !Task.isCancelled, readOnce || grants[module]?.read == true else {
+        guard turnID == id, !Task.isCancelled, let grant = grants[module], readOnce || grant.read else {
             throw CancellationError()
         }
+        let access = AIReadAccess(grant: grant, oneTimeSelection: readOnce ? selection : nil, mailGrant: grants[.mail])
         let unavailable = "This item is no longer available to Ask Totality."
         let item: AIContextItem
         do {
-            guard let fetched = try await bridge?.fetchItem(selection),
+            guard let fetched = try await bridge?.fetchItem(selection, access: access),
                   fetched.id == selection.id, fetched.module == module else {
-                return AIEngineReply(answer: unavailable)
+                return (AIEngineReply(answer: unavailable), selection.isEphemeral)
             }
             guard !fetched.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 throw AISourceBridgeError.unreadable
             }
             item = fetched
         } catch let error as AISourceBridgeError {
-            return AIEngineReply(answer: error.localizedDescription)
+            return (AIEngineReply(answer: error.localizedDescription), selection.isEphemeral)
         } catch {
-            return AIEngineReply(answer: unavailable)
+            return (AIEngineReply(answer: unavailable), selection.isEphemeral)
         }
         guard turnID == id, !Task.isCancelled, readOnce || grants[module]?.read == true else {
             throw CancellationError()
@@ -416,15 +484,16 @@ public final class AIModel {
         if readOnce {
             await appendActivity(AIActivityEntry(
                 date: now, moduleName: grants[module]?.name ?? module.rawValue, module: module,
-                kind: .read, what: "Read one item with your approval", outcome: .info
+                kind: .read, what: "Read one item", result: "One-time access ended",
+                source: item.isEphemeral == true ? nil : item.reference
             ))
         } else if !selection.isEphemeral {
             await recordRead(for: module, items: [item], at: now)
-            try? await vault.saveGrants(orderedGrants)
         }
         guard turnID == id, !Task.isCancelled else { throw CancellationError() }
-        return try await engine.answer(question: question, about: item, grantedRead: [module],
-                                       grantedPropose: [], context: [:], now: now)
+        let reply = try await engine.answer(question: question, about: item, grantedRead: [module],
+                                            grantedPropose: [], context: [:], now: now)
+        return (reply, selection.isEphemeral || item.isEphemeral == true)
     }
 
     public func approve(messageID: UUID, editedBody: String? = nil) async {
@@ -454,8 +523,7 @@ public final class AIModel {
                 messages[currentIndex].proposal = proposal
                 await persistMessages()
             }
-            updateActivity(id: proposal.id, result: resultText, outcome: .ok)
-            try? await vault.saveActivity(activity)
+            await updateActivity(id: proposal.id, result: resultText, outcome: .ok)
         } catch {
             notice = error.localizedDescription
         }
@@ -468,14 +536,26 @@ public final class AIModel {
         proposal.status = .declined
         messages[index].proposal = proposal
         await persistMessages()
-        updateActivity(id: proposal.id, result: "Declined", outcome: .declined)
-        try? await vault.saveActivity(activity)
+        await updateActivity(id: proposal.id, result: "Declined", outcome: .declined)
     }
 
     public func clearActivityOlderThan30Days() async {
         let cutoff = clock().addingTimeInterval(-30 * 86_400)
-        activity.removeAll { $0.date < cutoff }
-        try? await vault.saveActivity(activity)
+        do {
+            try await vault.clearActivity(before: cutoff)
+        } catch {
+            notice = "Couldn’t clear all older activity. Try again."
+        }
+        activityRevision += 1
+    }
+
+    func activityPage(before cursor: AIActivityPage.Cursor? = nil,
+                      including: @Sendable (AIActivityEntry) -> Bool = { _ in true }) async throws -> AIActivityPage {
+        try await vault.activityPage(before: cursor, including: including)
+    }
+
+    func exportActivity(to url: URL) async throws {
+        try await vault.exportActivity(to: url)
     }
 
     public func clearConversation() async {
@@ -503,27 +583,38 @@ public final class AIModel {
     private func recordRead(for module: ModuleID, items: [AIContextItem], at date: Date) async {
         grants[module]?.lastUsed = date
         let name = grants[module]?.name ?? module.rawValue.capitalized
-        let previewTitles = items.prefix(2).map(\.title).joined(separator: ", ")
+        let auditableItems = items.filter { $0.isEphemeral != true }
+        let previewTitles = auditableItems.prefix(2).map(\.title).joined(separator: ", ")
+        let description: String
+        if previewTitles.isEmpty { description = "Read \(name) on this device" }
+        else if items.count == 1 { description = previewTitles }
+        else { description = "\(items.count) items (\(previewTitles))" }
         await appendActivity(AIActivityEntry(
             date: date,
             moduleName: name,
             module: module,
             kind: .read,
-            what: items.count == 1 ? previewTitles : "\(items.count) items (\(previewTitles))",
-            outcome: .info
+            what: description,
+            source: items.count == 1 ? auditableItems.first?.reference : nil
         ))
+        try? await vault.noteRead(module, at: date)
     }
 
     private func appendActivity(_ entry: AIActivityEntry) async {
-        activity.insert(entry, at: 0)
-        if activity.count > 500 { activity = Array(activity.prefix(500)) }
-        try? await vault.saveActivity(activity)
+        do {
+            try await vault.appendActivity(entry)
+            activityRevision += 1
+        } catch {
+            notice = "Couldn’t save an activity entry."
+        }
     }
 
-    private func updateActivity(id: UUID, result: String, outcome: AIActivityEntry.Outcome) {
-        if let idx = activity.firstIndex(where: { $0.id == id }) {
-            activity[idx].result = result
-            activity[idx].outcome = outcome
+    private func updateActivity(id: UUID, result: String, outcome: AIActivityEntry.Outcome) async {
+        do {
+            try await vault.updateActivity(id: id, result: result, outcome: outcome)
+            activityRevision += 1
+        } catch {
+            notice = "Couldn’t save the activity outcome."
         }
     }
 }

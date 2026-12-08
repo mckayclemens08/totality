@@ -937,7 +937,10 @@ struct RootView: View {
             }
         case .ai:
             if let ai {
-                AIHomeView(model: ai, onClose: { open = nil })
+                AIHomeView(model: ai, onOpenActivitySource: { source in
+                    guard self.ai === ai else { return }
+                    show(source)
+                }, onClose: { open = nil })
             } else {
                 contentMessage { open = nil }
             }
@@ -1086,6 +1089,11 @@ struct RootView: View {
             AIHomeView(
                 model: ai, about: target.context, autoSummarize: target.summarizes,
                 canUse: { askTarget?.id == target.id && open == presenter && contentRevision == revision && contentSession != nil },
+                onOpenActivitySource: { source in
+                    guard askTarget?.id == target.id, contentRevision == revision else { return }
+                    clearAsk()
+                    show(source)
+                },
                 onClose: { if askTarget?.id == target.id { clearAsk() } }
             )
             .presentationBackground { Backdrop() }
@@ -1411,7 +1419,7 @@ struct RootView: View {
             content.ai.bridge = AppAIToolBridge(
                 calendar: content.calendar, mail: mail, tasks: content.tasks, reader: content.reader,
                 weather: content.weather, messages: messages, contacts: content.contacts, hiking: content.hiking,
-                music: content.music, web: content.web, clock: content.clock, news: content.news,
+                health: content.health, music: content.music, web: content.web, clock: content.clock, news: content.news,
                 photos: { photos }, social: { social }
             )
             ai = content.ai
@@ -2365,8 +2373,11 @@ struct RootView: View {
         case .calendar: calendar?.requestedHit = hit
         case .messages: messages.requestedChat = hit.itemID
         case .mail:
-            guard let id = UUID(uuidString: hit.itemID) else { return }
-            mail.current.requestFromSearch(id)
+            if let message = MailMessageReference(itemID: hit.itemID) {
+                mail.current.request(message)
+            } else if let id = UUID(uuidString: hit.itemID) {
+                mail.current.requestFromSearch(id)
+            } else { return }
         case .photos: photos.requestedItem = UUID(uuidString: hit.itemID)
         case .tasks: tasks?.requestedTask = UUID(uuidString: hit.itemID)
         case .clock: clock?.requestRow(hit.itemID)

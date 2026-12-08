@@ -31,6 +31,7 @@ extension TasksModel {
         let at = now
         await change(id) { task in
             task.source?.waiting?.repliedAt = reply.at
+            task.recordMailReply(from: reply.mailOrigin)
         }
         guard await finish(id, at: max(at, reply.at)) else { return }
         guard let task = tasks.first(where: { $0.id == id }) else { return }

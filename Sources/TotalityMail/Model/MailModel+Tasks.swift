@@ -10,12 +10,15 @@ extension MailModel {
     /// ticks itself off when anyone else answers in this conversation. Both go straight to the Inbox.
     public func addToTasks(_ conversation: MailConversation, waiting: Bool) async {
         guard let taskMaker, !conversation.isUnreadable else { return }
-        let sender = conversation.sender(me: mailbox.address)
+        let senderMessage = conversation.messages.last { $0.from.key != mailbox.address.lowercased() } ?? conversation.latest
+        let sender = senderMessage.from
+        let mailOrigins = Set([senderMessage, conversation.latest].map(\.taskMailOrigin))
         let when = conversation.latest.date.formatted(date: .abbreviated, time: .shortened)
         let source = TaskSource(
             module: .mail, itemID: conversation.id.uuidString, title: conversation.subject,
             detail: "\(sender.displayName) · \(when)",
-            waiting: waiting ? TaskSource.Waiting(since: max(today, conversation.latest.date)) : nil
+            waiting: waiting ? TaskSource.Waiting(since: max(today, conversation.latest.date)) : nil,
+            mailOrigins: mailOrigins
         )
         let title = waiting ? "Hear back from \(sender.displayName): \(conversation.subject)" : conversation.subject
         do {
@@ -37,7 +40,7 @@ extension MailModel {
                   message.marks.folder != .sent, message.marks.folder != .drafts, message.from.key != me
             else { continue }
             if let earlier = found[key], earlier.at <= message.date { continue }
-            found[key] = Reply(at: message.date, from: message.from.displayName)
+            found[key] = Reply(at: message.date, from: message.from.displayName, mailOrigin: message.taskMailOrigin)
         }
         return found
     }
@@ -51,5 +54,11 @@ extension MailModel {
         if conversation.contains(where: { $0.isUnreadable && $0.marks.folder != .trash }) { return nil }
         if !conversation.isEmpty { return false }
         return checkedMailbox && mailbox.isFull && !isChecking && !isOffline && !checkFailed ? false : nil
+    }
+}
+
+private extension MailMessage {
+    var taskMailOrigin: TaskMailOrigin {
+        outsideAccount.map { .outsideMailbox($0.id) } ?? .totality
     }
 }

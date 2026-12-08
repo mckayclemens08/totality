@@ -5,14 +5,63 @@ import TotalityCore
 /// and executes approved proposals without importing any sibling module.
 @MainActor
 public protocol AISourceBridge: AnyObject {
-    func fetchItems(for module: ModuleID, limit: Int) async throws -> [AIContextItem]
-    func fetchItem(_ selection: AIAskContext) async throws -> AIContextItem?
+    var outsideMailboxes: [AIOutsideMailbox] { get }
+    func fetchItems(for module: ModuleID, limit: Int, access: AIReadAccess) async throws -> [AIContextItem]
+    func fetchItem(_ selection: AIAskContext, access: AIReadAccess) async throws -> AIContextItem?
     func execute(_ action: AIProposedAction, editedBody: String?) async throws -> String
 }
 
 public extension AISourceBridge {
-    func fetchItem(_ selection: AIAskContext) async throws -> AIContextItem? {
+    var outsideMailboxes: [AIOutsideMailbox] { [] }
+
+    func fetchItem(_ selection: AIAskContext, access: AIReadAccess) async throws -> AIContextItem? {
         throw AISourceBridgeError.notSupported
+    }
+}
+
+/// The scope of a single bridge call. Exact-item approval never opens a module or a sensitive source.
+public struct AIReadAccess: Sendable {
+    private let grant: AIAccessGrant
+    private let oneTimeSelection: AIAskContext?
+    private let mailGrant: AIAccessGrant?
+
+    init(grant: AIAccessGrant, oneTimeSelection: AIAskContext? = nil, mailGrant: AIAccessGrant? = nil) {
+        self.grant = grant
+        self.oneTimeSelection = oneTimeSelection
+        self.mailGrant = mailGrant
+    }
+
+    public func allowsListing(_ module: ModuleID) -> Bool {
+        oneTimeSelection == nil && grant.module == module && grant.read
+    }
+
+    public func allowsItem(_ selection: AIAskContext) -> Bool {
+        guard selection.isItem, grant.module == selection.module else { return false }
+        if let oneTimeSelection {
+            return oneTimeSelection == selection && selection.allowsOneTimeRead
+        }
+        return grant.read
+    }
+
+    public func allows(_ source: AISensitiveSource) -> Bool {
+        grant.allows(source)
+    }
+
+    public var canReadMailLinkedTasks: Bool {
+        grant.module == .tasks && mailGrant?.module == .mail && mailGrant?.read == true
+    }
+
+    /// Tasks may contain copied mail data even after their source link has been removed.
+    public func allowsTaskMailOrigins(_ origins: Set<TaskMailOrigin>, linkedMailboxes: Set<UUID>) -> Bool {
+        guard !origins.isEmpty else { return true }
+        guard canReadMailLinkedTasks else { return false }
+        return origins.allSatisfy {
+            switch $0 {
+            case .totality: true
+            case .outsideMailbox(let id): linkedMailboxes.contains(id) && mailGrant?.allows(.outsideMailbox(id)) == true
+            case .unknown: false
+            }
+        }
     }
 }
 

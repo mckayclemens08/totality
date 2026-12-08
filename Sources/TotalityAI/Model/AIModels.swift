@@ -5,6 +5,36 @@ public enum AIScope: String, Codable, Sendable {
     case read, propose
 }
 
+public enum AIAccessMode: String, CaseIterable, Sendable {
+    case off = "Off"
+    case read = "Read"
+    case act = "Act"
+}
+
+public enum AISensitiveSource: Codable, Hashable, Sendable {
+    case journal
+    case appleHealth
+    case outsideMailbox(UUID)
+
+    public var module: ModuleID {
+        switch self {
+        case .journal: .reader
+        case .appleHealth: .health
+        case .outsideMailbox: .mail
+        }
+    }
+}
+
+public struct AIOutsideMailbox: Identifiable, Sendable {
+    public let id: UUID
+    public let label: String
+
+    public init(id: UUID, label: String) {
+        self.id = id
+        self.label = label
+    }
+}
+
 /// Per-module access rule. Every module starts with `read = false` and `propose = false`.
 public struct AIAccessGrant: Codable, Sendable, Equatable, Identifiable {
     public let module: ModuleID
@@ -13,6 +43,8 @@ public struct AIAccessGrant: Codable, Sendable, Equatable, Identifiable {
     public var read: Bool
     public var propose: Bool
     public var lastUsed: Date?
+    // Absent in older sealed grants. Every sensitive source starts off.
+    private var sensitiveSources: Set<AISensitiveSource>?
 
     public var id: ModuleID { module }
 
@@ -28,28 +60,58 @@ public struct AIAccessGrant: Codable, Sendable, Equatable, Identifiable {
         self.name = name
         self.supportsPropose = supportsPropose
         self.read = read
-        self.propose = supportsPropose ? propose : false
+        self.propose = supportsPropose && read && propose
         self.lastUsed = lastUsed
     }
 
     public var isAnyGranted: Bool { read || propose }
 
+    public var mode: AIAccessMode {
+        if supportsPropose && propose && read { return .act }
+        return read ? .read : .off
+    }
+
+    public func allows(_ source: AISensitiveSource) -> Bool {
+        read && source.module == module && sensitiveSources?.contains(source) == true
+    }
+
+    mutating func setSensitiveSource(_ source: AISensitiveSource, enabled: Bool) {
+        guard source.module == module else { return }
+        if enabled && read {
+            sensitiveSources = (sensitiveSources ?? []).union([source])
+        } else {
+            sensitiveSources?.remove(source)
+        }
+    }
+
+    mutating func setMode(_ mode: AIAccessMode) {
+        read = mode != .off
+        propose = mode == .act && supportsPropose
+        if !read { sensitiveSources = nil }
+    }
+
+    mutating func restoreSensitiveSources(from saved: Self) {
+        sensitiveSources = read ? saved.sensitiveSources?.filter { $0.module == module } : nil
+    }
+
     public static let defaultOrder: [(module: ModuleID, name: String, supportsPropose: Bool)] = [
-        (.calendar, "Calendar", true),
         (.mail, "Mail", true),
+        (.messages, "Messages", true),
+        (.calendar, "Calendar", true),
         (.tasks, "Tasks", true),
         (.reader, "Reader", true),
+        (.social, "Social", true),
+        (.photos, "Photos", true),
+        (.health, "Health", true),
+        (.player, "Music", true),
         (.weather, "Weather", false),
-        (.messages, "Messages", false),
-        (.contacts, "Contacts", false),
-        (.hiking, "Hiking", false),
-        (.player, "Music", false),
-        (.web, "Web", false),
-        (.clock, "Clock", false),
-        (.photos, "Photos", false),
+        (.clock, "Clock", true),
+        (.contacts, "People", true),
+        (.hiking, "Hiking", true),
+        (.news, "News", true),
+        (.web, "Web", true),
+        (.money, "Money", false),
         (.calls, "Calls", false),
-        (.news, "News", false),
-        (.social, "Social", false),
     ]
 
     public static var emptyGrants: [ModuleID: AIAccessGrant] {
@@ -70,6 +132,9 @@ public struct AIContextItem: Codable, Sendable, Equatable, Identifiable {
     public let body: String
     public let date: Date?
     public let metadata: [String: String]
+    public let reference: SearchHit?
+    /// The source permits live inference only, so answers using it stay in memory.
+    public let isEphemeral: Bool?
 
     public init(
         id: String,
@@ -78,7 +143,9 @@ public struct AIContextItem: Codable, Sendable, Equatable, Identifiable {
         detail: String = "",
         body: String = "",
         date: Date? = nil,
-        metadata: [String: String] = [:]
+        metadata: [String: String] = [:],
+        reference: SearchHit? = nil,
+        isEphemeral: Bool? = nil
     ) {
         self.id = id
         self.module = module
@@ -87,6 +154,8 @@ public struct AIContextItem: Codable, Sendable, Equatable, Identifiable {
         self.body = body
         self.date = date
         self.metadata = metadata
+        self.reference = reference
+        self.isEphemeral = isEphemeral
     }
 }
 
@@ -248,6 +317,7 @@ public struct AIActivityEntry: Codable, Sendable, Equatable, Identifiable {
     public let what: String
     public var result: String?
     public var outcome: Outcome
+    public let source: SearchHit?
 
     public init(
         id: UUID = UUID(),
@@ -257,7 +327,8 @@ public struct AIActivityEntry: Codable, Sendable, Equatable, Identifiable {
         kind: Kind,
         what: String,
         result: String? = nil,
-        outcome: Outcome = .info
+        outcome: Outcome = .info,
+        source: SearchHit? = nil
     ) {
         self.id = id
         self.date = date
@@ -267,10 +338,40 @@ public struct AIActivityEntry: Codable, Sendable, Equatable, Identifiable {
         self.what = what
         self.result = result
         self.outcome = outcome
+        self.source = source
     }
 }
 
-/// Local 3-4B 4-bit open model status. Works offline and without Apple Intelligence.
+/// Pinned Qwen 2.5 Instruct Q4_K_M weights supported by Ask Totality.
+public enum LocalOpenModel: CaseIterable, Sendable {
+    case qwen1_5B, qwen3B
+
+    public static func preferred(physicalMemory: UInt64 = ProcessInfo.processInfo.physicalMemory) -> Self {
+        // An 8 GiB device can report less than 8 GiB as physical memory.
+        physicalMemory >= 15 * (1 << 29) ? .qwen3B : .qwen1_5B
+    }
+
+    private var parameterCount: String { self == .qwen3B ? "3B" : "1.5B" }
+    public var name: String { "Qwen 2.5 \(parameterCount) Instruct · Q4_K_M" }
+    public var sizeLabel: String { ByteCountFormatter.string(fromByteCount: byteCount, countStyle: .decimal) }
+    public var filename: String { "qwen2.5-\(parameterCount.lowercased())-instruct-q4_k_m.gguf" }
+
+    public var downloadURL: URL {
+        let revision = self == .qwen3B ? "cc1e68eea5f05f88f41a6de1fc73110178f23715" : "91cad51170dc346986eccefdc2dd33a9da36ead9"
+        return URL(string: "https://huggingface.co/Qwen/Qwen2.5-\(parameterCount)-Instruct-GGUF/resolve/\(revision)/\(filename)")!
+    }
+
+    public var byteCount: Int64 { self == .qwen3B ? 2_104_932_768 : 1_117_320_736 }
+
+    public var sha256: String {
+        switch self {
+        case .qwen1_5B: "6a1a2eb6d15622bf3c96857206351ba97e1af16c30d7a74ee38970e434e9407e"
+        case .qwen3B: "626b4a6678b86442240e33df819e00132d3ba7dddfe1cdc4fbb18e0a9615c62d"
+        }
+    }
+}
+
+/// Local model status. Works offline and without Apple Intelligence.
 public enum LocalModelStatus: Equatable, Sendable {
     case ready(modelName: String, sizeLabel: String)
     case notDownloaded(modelName: String, sizeLabel: String)

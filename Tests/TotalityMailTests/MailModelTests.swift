@@ -135,6 +135,17 @@ private func message(_ marks: MailMarks = MailMarks()) -> MailMessage {
     )
 }
 
+private actor CapturingTaskMaker: TaskMaker {
+    let module = ModuleID.tasks
+    let kinds: Set<ContentKind> = []
+    private(set) var drafts: [TaskDraft] = []
+
+    func makeTask(_ draft: TaskDraft) async throws -> TaskMade {
+        drafts.append(draft)
+        return TaskMade(id: UUID(), title: draft.title, place: "Inbox")
+    }
+}
+
 @MainActor
 @Suite struct MailModelTests {
     private func opened(_ messages: [MailMessage], settings: MailSettings = MailSettings()) async -> (MailModel, FakeStore) {
@@ -184,9 +195,40 @@ private func message(_ marks: MailMarks = MailMarks()) -> MailMessage {
         )
         let (model, _) = await opened([first, reply])
         model.query = "a different subject"
-        #expect(model.messageForAsk(MailModel.askMessagePrefix + first.id.uuidString)?.body == first.body)
-        #expect(model.messageForAsk(first.conversationID.uuidString) == nil)
-        #expect(model.messageForAsk(MailModel.askMessagePrefix + UUID().uuidString) == nil)
+        let reference = MailMessageReference(id: first.id)
+        #expect(model.messageForAsk(reference)?.body == first.body)
+        #expect(MailMessageReference(itemID: first.conversationID.uuidString) == nil)
+        #expect(model.messageForAsk(MailMessageReference(id: UUID())) == nil)
+        model.request(reference)
+        #expect(model.requestedConversation == first.conversationID)
+        #expect(model.requestedMessage == reference)
+        #expect(model.place == .folder(first.marks.folder))
+        #expect(model.mailbox.conversation(first.conversationID, in: model.place)?.messages.contains { $0.id == first.id } == true)
+        model.requestFromSearch(first.conversationID)
+        #expect(model.requestedMessage == nil)
+    }
+
+    @Test func bothMailTaskActionsKeepTheSubjectAndSenderMailboxOrigins() async throws {
+        var received = message()
+        let gmail = UUID()
+        received.outsideAccount = OutsideAccountLabel(id: gmail, provider: .gmail, address: "reader@gmail.example")
+        let sent = MailMessage(
+            conversationID: received.conversationID, from: MailAddress(address: "mckay@usetotality.com"),
+            to: [received.from], subject: "Re: Saturday", date: now.addingTimeInterval(60),
+            body: .plain("I can make it."), route: .betweenAccounts, marks: MailMarks(folder: .sent)
+        )
+        let (model, _) = await opened([received, sent])
+        let conversation = try #require(model.mailbox.conversation(received.conversationID, in: .inbox))
+        let maker = CapturingTaskMaker()
+        model.taskMaker = maker
+        await model.addToTasks(conversation, waiting: false)
+        await model.addToTasks(conversation, waiting: true)
+        let drafts = await maker.drafts
+        #expect(drafts.map(\.source.itemID) == Array(repeating: received.conversationID.uuidString, count: 2))
+        #expect(drafts.allSatisfy { $0.source.mailOrigins == [.outsideMailbox(gmail), .totality] })
+        #expect(drafts.first?.title == sent.subject)
+        #expect(drafts.last?.title.contains(received.from.displayName) == true)
+        #expect(drafts.last?.source.waiting != nil)
     }
 
     // MARK: The home page

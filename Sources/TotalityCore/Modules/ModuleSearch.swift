@@ -2,7 +2,7 @@ import Foundation
 
 /// One thing a search found. `itemID` means something only to the module that found it, which is
 /// also the module that opens it.
-public struct SearchHit: Identifiable, Sendable, Hashable {
+public struct SearchHit: Identifiable, Sendable, Hashable, Codable {
     public let module: ModuleID
     public let itemID: String
     public let title: String
