@@ -1,5 +1,12 @@
 import Foundation
 
+/// A mailbox whose data was copied into a task. Legacy links without provenance stay restricted.
+public enum TaskMailOrigin: Codable, Hashable, Sendable {
+    case totality
+    case outsideMailbox(UUID)
+    case unknown
+}
+
 /// Where a task came from, so it can open the source again (issue 123, step 4). It lives inside the task's
 /// seal, like the rest of the task, so the server never sees what it points at.
 ///
@@ -19,6 +26,7 @@ public struct TaskSource: Codable, Hashable, Sendable {
     /// Set when the task waits for someone to reply in a Mail conversation. It ticks itself off once
     /// a reply comes after `since`.
     public var waiting: Waiting?
+    public var mailOrigins: Set<TaskMailOrigin>?
 
     public struct Waiting: Codable, Hashable, Sendable {
         public var since: Date
@@ -31,7 +39,8 @@ public struct TaskSource: Codable, Hashable, Sendable {
         }
     }
 
-    public init(module: ModuleID, itemID: String, title: String, detail: String? = nil, quote: String? = nil, waiting: Waiting? = nil, date: Date? = nil) {
+    public init(module: ModuleID, itemID: String, title: String, detail: String? = nil, quote: String? = nil, waiting: Waiting? = nil,
+                date: Date? = nil, mailOrigins: Set<TaskMailOrigin>? = nil) {
         self.module = module
         self.itemID = itemID
         self.title = title
@@ -39,6 +48,7 @@ public struct TaskSource: Codable, Hashable, Sendable {
         self.date = date
         self.quote = quote
         self.waiting = waiting
+        self.mailOrigins = mailOrigins
     }
 
     /// The same thing as a search result, so the app opens it the way it opens one.
@@ -113,10 +123,12 @@ public protocol ReplyWatcher: ContentHandler {
 public struct Reply: Sendable, Hashable {
     public let at: Date
     public let from: String
+    public let mailOrigin: TaskMailOrigin?
 
-    public init(at: Date, from: String) {
+    public init(at: Date, from: String, mailOrigin: TaskMailOrigin? = nil) {
         self.at = at
         self.from = from
+        self.mailOrigin = mailOrigin
     }
 }
 

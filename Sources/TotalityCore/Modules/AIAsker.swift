@@ -14,6 +14,7 @@ public struct AIAskContext: Identifiable, Hashable, Sendable {
         isItem = true
         self.isEphemeral = isEphemeral
         self.allowsOneTimeRead = allowsOneTimeRead && !isEphemeral && module != .health && module != .calls
+            && (module != .mail || MailMessageReference(itemID: id) != nil)
     }
 
     public init(module: ModuleID) {
@@ -23,4 +24,20 @@ public struct AIAskContext: Identifiable, Hashable, Sendable {
         allowsOneTimeRead = false
         isEphemeral = false
     }
+}
+
+/// The opaque Mail item ID for a single message. A bare UUID addresses a conversation instead.
+public struct MailMessageReference: Hashable, Sendable {
+    private static let prefix = "message:"
+    public let id: UUID
+
+    public init(id: UUID) { self.id = id }
+
+    public init?(itemID: String) {
+        guard itemID.hasPrefix(Self.prefix),
+              let id = UUID(uuidString: String(itemID.dropFirst(Self.prefix.count))) else { return nil }
+        self.id = id
+    }
+
+    public var itemID: String { Self.prefix + id.uuidString }
 }

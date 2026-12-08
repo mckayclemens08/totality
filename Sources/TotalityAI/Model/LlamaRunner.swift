@@ -3,7 +3,7 @@ import llama
 import os
 
 public enum LlamaError: LocalizedError, Sendable {
-    case modelNotFound(String)
+    case modelChanged
     case loadFailed
     case contextFailed
     case tokenizationFailed
@@ -13,7 +13,7 @@ public enum LlamaError: LocalizedError, Sendable {
 
     public var errorDescription: String? {
         switch self {
-        case .modelNotFound(let path): "Local model file was not found at \(path)."
+        case .modelChanged: "The local model changed before it could be loaded."
         case .loadFailed: "Couldn't load the local GGUF model on this device."
         case .contextFailed: "Couldn't allocate inference context for the local model."
         case .tokenizationFailed: "Couldn't encode prompt tokens."
@@ -59,7 +59,7 @@ public actor LlamaRunner {
     }()
 
     private var model: LoadedLlamaModel?
-    private var loadedPath: String?
+    private var loadedFile: VerifiedGGUF?
     private var loadGeneration = UUID()
     private let queue = DispatchQueue(label: "app.totality.ai.llama", qos: .userInitiated)
 
@@ -67,12 +67,12 @@ public actor LlamaRunner {
 
     public func unload() {
         model = nil
-        loadedPath = nil
+        loadedFile = nil
         loadGeneration = UUID()
     }
 
-    public func generate(
-        modelURL: URL,
+    func generate(
+        file: VerifiedGGUF,
         systemPrompt: String,
         userPrompt: String,
         maxTokens: Int = 384,
@@ -80,12 +80,7 @@ public actor LlamaRunner {
         grammar: String? = nil
     ) async throws -> String {
         _ = Self.backendInitOnce
-        let path = modelURL.path
-        guard FileManager.default.fileExists(atPath: path) else {
-            throw LlamaError.modelNotFound(path)
-        }
-
-        let loadedModel = try await ensureModel(at: path)
+        let loadedModel = try await ensureModel(for: file)
         try Task.checkCancellation()
         let cancelFlag = LlamaCancellation()
 
@@ -115,8 +110,9 @@ public actor LlamaRunner {
         }
     }
 
-    private func ensureModel(at path: String) async throws -> LoadedLlamaModel {
-        if let model, loadedPath == path {
+    private func ensureModel(for file: VerifiedGGUF) async throws -> LoadedLlamaModel {
+        guard GGUFFileIdentity(at: file.url) == file.identity else { throw LlamaError.modelChanged }
+        if let model, loadedFile == file {
             return model
         }
         unload()
@@ -129,16 +125,20 @@ public actor LlamaRunner {
                 #else
                 params.n_gpu_layers = 99
                 #endif
-                if let ptr = llama_model_load_from_file(path, params) {
-                    continuation.resume(returning: LoadedLlamaModel(raw: ptr))
-                } else {
-                    continuation.resume(throwing: LlamaError.loadFailed)
+                do {
+                    let model = try file.withFile { handle in
+                        guard let ptr = llama_model_load_from_file_ptr(handle, params) else { throw LlamaError.loadFailed }
+                        return LoadedLlamaModel(raw: ptr)
+                    }
+                    continuation.resume(returning: model)
+                } catch {
+                    continuation.resume(throwing: error)
                 }
             }
         }
         guard generation == loadGeneration else { throw CancellationError() }
         model = loaded
-        loadedPath = path
+        loadedFile = file
         return loaded
     }
 

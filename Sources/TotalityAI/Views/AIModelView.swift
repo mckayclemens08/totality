@@ -1,8 +1,7 @@
 import SwiftUI
 import TotalityUI
 
-/// AI model and privacy settings (issue 252 + next-up spec): runs on a local open 3-4B 4-bit model,
-/// works without Apple Intelligence, and keeps everything off the network.
+/// The model chosen for this device, its download, and where inference runs.
 public struct AIModelView: View {
     @Bindable private var model: AIModel
     private let onDone: () -> Void
@@ -24,8 +23,8 @@ public struct AIModelView: View {
 
                     optionCard(
                         title: "On this iPhone",
-                        subtitle: "Qwen 2.5 1.5B 4-bit (~1.0 GB via llama.cpp). Runs offline on your device without Apple Intelligence.",
-                        detail: "Runs locally on this device. Nothing leaves your phone.",
+                        subtitle: "\(model.preferredModel.name) · \(model.preferredModel.sizeLabel) download. Runs offline without Apple Intelligence.",
+                        detail: "Inference runs on this device.",
                         isSelected: true,
                         theme: theme
                     ) {
@@ -100,49 +99,71 @@ public struct AIModelView: View {
 
     @ViewBuilder
     private func modelStatusControls(theme: Theme) -> some View {
-        switch model.localModelStatus {
-        case .ready(let name, _):
-            HStack(spacing: Space.s3) {
-                Label("\(name) ready", systemImage: "checkmark.circle.fill")
-                    .font(Typeface.caption.weight(.semibold))
-                    .foregroundStyle(theme.success.color)
-                Spacer(minLength: 0)
-                HeaderPill("Remove") {
-                    Task { await model.removeLocalModel() }
+        if let installed = model.installedModel {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: Space.s3) {
+                    readyLabel(installed, theme: theme)
+                    Spacer(minLength: 0)
+                    removeButton
+                }
+                VStack(alignment: .leading, spacing: Space.s2) {
+                    readyLabel(installed, theme: theme)
+                    removeButton
                 }
             }
-        case .notDownloaded:
-            HeaderPill("Download local model (~1.0 GB)", systemImage: "arrow.down.circle.fill", isProminent: true) {
-                Task { await model.downloadLocalModel() }
+        }
+        switch model.localModelStatus {
+        case .ready:
+            if let installed = model.installedModel, installed != model.preferredModel {
+                Text("Ask continues using the installed model while the upgrade downloads. Both downloads stay on this device.")
+                    .font(Typeface.caption)
+                    .foregroundStyle(theme.textSecondary.color)
+                downloadButton("Download 3B upgrade (\(model.preferredModel.sizeLabel))")
+            } else if model.installedModel == nil {
+                downloadButton("Download local model (\(model.preferredModel.sizeLabel))")
             }
+        case .notDownloaded:
+            downloadButton("Download local model (\(model.preferredModel.sizeLabel))")
         case .downloading(let progress):
             VStack(alignment: .leading, spacing: Space.s2) {
                 ProgressView(value: progress)
                     .tint(theme.accent.color)
                 HStack {
-                    Text("Downloading Qwen 2.5 1.5B… \(Int((progress * 100).rounded()))%")
+                    Text("Downloading \(model.preferredModel.name) · \(Int((progress * 100).rounded()))%")
                         .font(Typeface.caption)
                         .foregroundStyle(theme.textSecondary.color)
                         .monospacedDigit()
                     Spacer(minLength: 0)
-                    HeaderPill("Pause") {
-                        model.cancelModelDownload()
-                    }
+                    HeaderPill("Pause") { model.cancelModelDownload() }
                 }
                 Text("You can leave this screen. On iPhone the download can continue in the background.")
                     .font(Typeface.caption)
                     .foregroundStyle(theme.textSecondary.color)
             }
         case .failed(let message):
-            VStack(alignment: .leading, spacing: Space.s2) {
-                Text(message)
-                    .font(Typeface.caption)
-                    .foregroundStyle(theme.danger.color)
-                    .fixedSize(horizontal: false, vertical: true)
-                HeaderPill("Retry download", isProminent: true) {
-                    Task { await model.downloadLocalModel() }
-                }
-            }
+            Text(message)
+                .font(Typeface.caption)
+                .foregroundStyle(theme.danger.color)
+                .fixedSize(horizontal: false, vertical: true)
+            downloadButton("Retry download")
+        }
+    }
+
+    private func readyLabel(_ installed: LocalOpenModel, theme: Theme) -> some View {
+        Label("\(installed.name) ready · \(installed.sizeLabel)", systemImage: "checkmark.circle.fill")
+            .font(Typeface.caption.weight(.semibold))
+            .foregroundStyle(theme.success.color)
+    }
+
+    private var removeButton: some View {
+        let downloading = if case .downloading = model.localModelStatus { true } else { false }
+        return HeaderPill("Remove") { Task { await model.removeLocalModel() } }
+            .disabled(downloading)
+    }
+
+    private func downloadButton(_ title: String) -> some View {
+        HeaderPill(title, systemImage: "arrow.down.circle.fill", isProminent: true, expands: true) {
+            Task { await model.downloadLocalModel() }
         }
     }
 }

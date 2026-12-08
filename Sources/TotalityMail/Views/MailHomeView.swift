@@ -19,6 +19,7 @@ public struct MailHomeView: View {
     @State private var articles: [ArticleInboxItem] = []
 
     @State private var opened: UUID?
+    @State private var revealedMessage: MailMessageReference?
     @State private var showingFolders = false
     @State private var composing: MailComposer?
     @State private var searching = false
@@ -107,6 +108,7 @@ public struct MailHomeView: View {
             if !Task.isCancelled { model.notice = nil }
         }
         .onChange(of: model.place) { opened = nil }
+        .onChange(of: opened) { if opened == nil { revealedMessage = nil } }
         .onChange(of: model.requestedConversation, initial: true) { openRequested() }
         .onChange(of: model.phase) {
             openRequested()
@@ -139,6 +141,8 @@ public struct MailHomeView: View {
     private func openRequested() {
         guard let id = model.requestedConversation, model.phase == .ready else { return }
         model.requestedConversation = nil
+        revealedMessage = model.requestedMessage
+        model.requestedMessage = nil
         let reply = model.requestedReply == id
         model.requestedReply = nil
         guard let conversation = model.mailbox.conversation(id, in: model.place) else {
@@ -292,9 +296,12 @@ public struct MailHomeView: View {
     }
 
     private func conversationPage(_ id: UUID, isPushed: Bool = false) -> some View {
-        MailConversationView(id: id, model: model, isPushed: isPushed, onOpenLink: onOpenLink, onWrite: { composing = $0 }) {
+        MailConversationView(id: id, model: model, revealedMessage: $revealedMessage, isPushed: isPushed,
+                             onOpenLink: onOpenLink, onWrite: { composing = $0 }) {
             opened = nil
+            revealedMessage = nil
         }
+        .id(id)
     }
 
     /// Each side is one item of fixed-size icons (ToolbarIcon), so the buttons sit together instead of iPhone giving

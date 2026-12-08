@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Testing
 import TotalityCore
@@ -6,9 +7,19 @@ import TotalityCore
 private final class AIMemoryStore: BlobStore, @unchecked Sendable {
     private let lock = NSLock()
     private var blobs: [String: Data] = [:]
+    private var failingWrites: Set<String> = []
+
+    func failWrites(endingIn suffixes: Set<String>) {
+        lock.withLock { failingWrites = suffixes }
+    }
 
     func read(_ name: String) throws -> Data? { lock.withLock { blobs[name] } }
-    func write(_ data: Data, as name: String) throws { lock.withLock { blobs[name] = data } }
+    func write(_ data: Data, as name: String) throws {
+        try lock.withLock {
+            guard !failingWrites.contains(where: { name.hasSuffix($0) }) else { throw CocoaError(.fileWriteOutOfSpace) }
+            blobs[name] = data
+        }
+    }
     func delete(_ name: String) throws { _ = lock.withLock { blobs.removeValue(forKey: name) } }
     func names() throws -> [String] { lock.withLock { Array(blobs.keys) } }
     func exists(_ name: String) throws -> Bool { lock.withLock { blobs[name] != nil } }
@@ -17,6 +28,9 @@ private final class AIMemoryStore: BlobStore, @unchecked Sendable {
 @MainActor
 private final class FakeAIBridge: AISourceBridge {
     var itemsByModule: [ModuleID: [AIContextItem]] = [:]
+    var sensitiveSourceByItem: [String: AISensitiveSource] = [:]
+    var mailOriginsByTask: [String: Set<TaskMailOrigin>] = [:]
+    var outsideMailboxes: [AIOutsideMailbox] = []
     private(set) var fetchedModules: [ModuleID] = []
     private(set) var listedModules: [ModuleID] = []
     var selectionError: AISourceBridgeError?
@@ -25,17 +39,26 @@ private final class FakeAIBridge: AISourceBridge {
     var executionError: AISourceBridgeError?
     private(set) var executedActions: [(AIProposedAction, String?)] = []
 
-    func fetchItems(for module: ModuleID, limit: Int) async throws -> [AIContextItem] {
+    func fetchItems(for module: ModuleID, limit: Int, access: AIReadAccess) async throws -> [AIContextItem] {
+        guard access.allowsListing(module) else { return [] }
         fetchedModules.append(module)
         listedModules.append(module)
-        return Array((itemsByModule[module] ?? []).prefix(limit))
+        return (itemsByModule[module] ?? []).filter { allowsItem($0, access: access) }.prefix(limit).map { $0 }
     }
 
-    func fetchItem(_ selection: AIAskContext) async throws -> AIContextItem? {
+    func fetchItem(_ selection: AIAskContext, access: AIReadAccess) async throws -> AIContextItem? {
+        guard access.allowsItem(selection) else { return nil }
         fetchedModules.append(selection.module)
         await beforeSelection?()
         if let selectionError { throw selectionError }
-        return itemsByModule[selection.module]?.first { $0.id == selection.id }
+        return itemsByModule[selection.module]?.first { $0.id == selection.id && allowsItem($0, access: access) }
+    }
+
+    private func allowsItem(_ item: AIContextItem, access: AIReadAccess) -> Bool {
+        if let origins = mailOriginsByTask[item.id] {
+            return access.allowsTaskMailOrigins(origins, linkedMailboxes: Set(outsideMailboxes.map(\.id)))
+        }
+        return sensitiveSourceByItem[item.id].map { access.allows($0) } ?? true
     }
 
     func execute(_ action: AIProposedAction, editedBody: String?) async throws -> String {
@@ -119,7 +142,7 @@ struct AITests {
         let last = try #require(model.messages.last)
         #expect(last.text.contains("Dinner with Sam"))
         #expect(last.sourcesRead.map(\.module) == [.calendar])
-        #expect(model.activity.contains { $0.kind == .read && $0.module == .calendar })
+        #expect((try await model.activityPage().entries).contains { $0.kind == .read && $0.module == .calendar })
     }
 
     @Test func proposeScopeRulesAndWeatherHasNoPropose() async throws {
@@ -170,7 +193,7 @@ struct AITests {
         #expect(bridge.executedActions.count == 1)
         #expect(bridge.executedActions[0].1 == "Saturday morning works at 8!")
         #expect(model.messages.last?.proposal?.status == .approved)
-        #expect(model.activity.contains { $0.id == proposal.id && $0.outcome == .ok })
+        #expect((try await model.activityPage().entries).contains { $0.id == proposal.id && $0.outcome == .ok })
 
         await model.approve(messageID: replyMessage.id)
         #expect(bridge.executedActions.count == 1)
@@ -182,7 +205,7 @@ struct AITests {
         await model.decline(messageID: second.id)
         #expect(bridge.executedActions.count == 1)
         #expect(model.messages.last?.proposal?.status == .declined)
-        #expect(model.activity.contains { $0.id == secondProp.id && $0.outcome == .declined })
+        #expect((try await model.activityPage().entries).contains { $0.id == secondProp.id && $0.outcome == .declined })
     }
 
     @Test func sealedVaultPersistsGrantsActivityAndTurnEverythingOffAcrossReload() async throws {
@@ -197,7 +220,7 @@ struct AITests {
         await second.load()
         #expect(second.grants[.tasks]?.propose == true)
         #expect(second.grants[.calendar]?.read == true)
-        #expect(!second.activity.isEmpty)
+        #expect(!(try await second.activityPage().entries).isEmpty)
 
         await second.turnEverythingOff()
         let (third, _, _, _) = try makeModel(store: store, key: key)
@@ -218,14 +241,18 @@ struct AITests {
         clock.now = now
         await model.setGrant(.reader, scope: .read, to: true)
 
-        #expect(model.activity.count == 2)
+        #expect((try await model.activityPage().entries).count == 2)
         await model.clearActivityOlderThan30Days()
-        #expect(model.activity.count == 1)
-        #expect(model.activity.first?.module == .reader)
+        #expect((try await model.activityPage().entries).count == 1)
+        #expect((try await model.activityPage().entries).first?.module == .reader)
 
         let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("ai-model-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: tempDir) }
-        let localStore = LocalOpenModelStore(directory: tempDir, minimumValidBytes: 4)
+        let weights = Data("GGUF model test".utf8)
+        let localStore = LocalOpenModelStore(directory: tempDir, physicalMemory: 6 << 30,
+                                             requirements: [.qwen1_5B: modelRequirement(weights)]) { _, destination, _ in
+            try weights.write(to: destination)
+        }
         let localModel = AIModel(vault: AIVault(store: AIMemoryStore(), rootKey: try ContentRootKey.generate()), modelStore: localStore)
         await localModel.load()
         #expect(!localModel.localModelStatus.isReady)
@@ -320,7 +347,7 @@ struct AITests {
         #expect(bridge.listedModules.isEmpty)
         #expect(model.grants[.tasks]?.lastUsed == now)
         #expect(model.grants[.mail]?.lastUsed == nil)
-        let reads = model.activity.filter { $0.kind == .read }
+        let reads = (try await model.activityPage().entries).filter { $0.kind == .read }
         #expect(reads.map(\.module) == [.tasks])
         #expect(reads.first?.what == "Pack for the hike")
         let reply = try #require(model.messages.last)
@@ -329,7 +356,7 @@ struct AITests {
 
         let vault = AIVault(store: store, rootKey: key)
         #expect(await vault.grants()?.first { $0.module == .tasks }?.lastUsed == now)
-        #expect(await vault.activity()?.filter { $0.kind == .read } == reads)
+        #expect(try await vault.activityPage(including: { $0.kind == .read }).entries == reads)
     }
 
     @Test func unavailableUnreadableAndUnsupportedSelectionsGetDistinctReplies() async throws {
@@ -364,17 +391,19 @@ struct AITests {
         #expect(model.messages.last?.text == message)
         #expect(model.messages.last?.sourcesRead.isEmpty == true)
         #expect(model.grants[.weather]?.lastUsed == nil)
-        #expect(!model.activity.contains { $0.kind == .read })
+        #expect(!(try await model.activityPage().entries).contains { $0.kind == .read })
     }
 
     @Test func itemConsentKeepsContentOutOfInferenceAndTheVaultUntilTheTap() async throws {
         let bridge = FakeAIBridge()
-        let selected = AIContextItem(id: "mail-42", module: .mail, title: "Project launch", detail: "Elena Vance",
-                                     body: "Confirm the rollout window.", metadata: ["filename": "launch-plan.pdf"])
+        let pointer = MailMessageReference(id: UUID())
+        let selected = AIContextItem(id: pointer.itemID, module: .mail, title: "Project launch", detail: "Elena Vance",
+                                     body: "Confirm the rollout window.", metadata: ["filename": "launch-plan.pdf"],
+                                     reference: SearchHit(module: .mail, itemID: pointer.itemID, title: "Project launch"))
         bridge.itemsByModule[.mail] = [
             AIContextItem(id: "other", module: .mail, title: "Other message", body: "Other context"), selected
         ]
-        let engine = RecordingAIEngine()
+        let engine = RecordingAIEngine(reply: AIEngineReply(answer: "Confirm the rollout window."))
         let (model, store, key, _) = try makeModel(bridge: bridge, engine: engine)
         let vault = AIVault(store: store, rootKey: key)
         let about = AIAskContext(id: selected.id, module: .mail)
@@ -386,8 +415,8 @@ struct AITests {
         #expect(!model.canAllowOnce(for: .mail, in: UUID()))
         #expect(await engine.answerCount == 0)
         #expect(bridge.fetchedModules.isEmpty)
-        #expect(model.activity.isEmpty)
-        #expect(await vault.activity() == nil)
+        #expect((try await model.activityPage().entries).isEmpty)
+        #expect(try await vault.activityPage().entries.isEmpty)
         let saved = try #require(await vault.messages())
         for message in saved {
             #expect(message.aboutLabel == nil)
@@ -396,16 +425,32 @@ struct AITests {
             #expect(!message.text.contains("launch-plan.pdf"))
         }
 
+        bridge.itemsByModule[.mail]?.append(.init(id: MailMessageReference(id: UUID()).itemID,
+                                                  module: .mail, title: "New reply", body: "New context"))
         await model.retryWithAccess(to: .mail, once: true, conversationID: conversationID)
         await model.retryWithAccess(to: .mail, once: true, conversationID: conversationID)
         #expect(bridge.fetchedModules == [.mail])
         #expect(bridge.listedModules.isEmpty)
         #expect(await engine.selected == [selected])
         #expect(await engine.answerCount == 1)
+        let source = try #require(try await model.activityPage().entries.first?.source)
+        #expect(MailMessageReference(itemID: source.itemID) == pointer)
         #expect(await engine.broadReads.isEmpty)
         #expect(await engine.proposalModules.isEmpty)
         #expect(model.grants[.mail] == AIAccessGrant.emptyGrants[.mail])
         #expect(await vault.grants() == nil)
+
+        let savedReply = try #require(model.messages.last)
+        #expect(savedReply.text == selected.body)
+        #expect(await vault.messages()?.last == savedReply)
+        let sealedName = try #require(store.names().first { $0.hasSuffix(AIVault.memorySuffix) })
+        let storedBytes = try store.read(sealedName)
+        let sealed = try #require(storedBytes)
+        #expect(sealed.range(of: Data(selected.body.utf8)) == nil)
+        let (reopened, _, _, _) = try makeModel(store: store, key: key)
+        await reopened.load()
+        #expect(reopened.messages.last == savedReply)
+        #expect(!reopened.hasAnyGrant)
 
         await model.ask("What else does she need?", about: about, conversationID: conversationID)
         #expect(model.missingGrant == .mail)
@@ -424,7 +469,7 @@ struct AITests {
         #expect(bridge.fetchedModules == [.mail])
         #expect(await engine.selected.isEmpty)
         #expect(model.messages.allSatisfy { $0.role == .user })
-        #expect(!model.activity.contains { $0.kind == .read })
+        #expect(!(try await model.activityPage().entries).contains { $0.kind == .read })
     }
 
     @Test func engineRejectsFocusedContentWithoutAuthorization() async throws {
@@ -469,6 +514,296 @@ struct AITests {
         #expect(mail.contains("metadata: [\"sender\": latest.from.displayName, \"email\": latest.from.address]"))
     }
 
+    @Test func appBridgeAppliesSensitiveGrantsBeforeReadingContent() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let source = try String(contentsOf: root.appendingPathComponent("App/Totality/AppAIToolBridge.swift"), encoding: .utf8)
+        let item = try #require(source.components(separatedBy: "func fetchItem(").dropFirst().first?
+            .components(separatedBy: "private func selection(").first)
+        let listing = try #require(source.components(separatedBy: "func fetchItems(").dropFirst().first?
+            .components(separatedBy: "func execute(").first)
+        #expect(item.contains("guard access.allowsItem(target)"))
+        #expect(item.contains("messageForAsk(reference), allowsMail(message, accounts: allowedAccounts)"))
+        #expect(item.contains("guard access.allowsListing(.mail), let uuid"))
+        #expect(item.contains("scopedMailbox(allowedAccounts).conversation"))
+        #expect(item.contains("allowsTask(task, access: access, linkedMailboxes: linkedMailboxes)"))
+        #expect(listing.contains("allowsTask($0, access: access, linkedMailboxes: linkedMailboxes)"))
+        #expect(item.contains("itemID: reference.itemID, title: message.subject"))
+        #expect(item.contains("guard access.allows(.journal)"))
+        #expect(item.contains("try await appleHealthSelection(access)"))
+        #expect(listing.contains("guard access.allowsListing(module)"))
+        #expect(listing.contains("scopedMailbox(allowedOutsideAccounts(access))"))
+        #expect(listing.contains("guard access.allows(.journal)"))
+        #expect(listing.contains("try await appleHealthSelection(access)"))
+        #expect(source.contains("guard access.allows(.appleHealth), let day = try await health.appleHealthDayForAsk()"))
+        #expect(source.contains("filter { access.allows(.outsideMailbox($0)) }"))
+    }
+
+    @Test func accessModesKeepReadAndActInStep() async throws {
+        let (model, _, _, _) = try makeModel()
+        await model.load()
+        await model.setAccessMode(.mail, to: .act)
+        #expect(model.grantedReadModules == [.mail])
+        #expect(model.grantedProposeModules == [.mail])
+        await model.setAccessMode(.mail, to: .read)
+        #expect(model.grantedReadModules == [.mail])
+        #expect(model.grantedProposeModules.isEmpty)
+        await model.setAccessMode(.mail, to: .off)
+        await model.setAccessMode(.money, to: .act)
+        #expect(!model.hasAnyGrant)
+    }
+
+    @Test(arguments: [AISensitiveSource.journal, .appleHealth, .outsideMailbox(UUID())])
+    func sensitiveReadsRequireTheirOwnSwitch(_ source: AISensitiveSource) async throws {
+        let module = source.module
+        let item = AIContextItem(id: "selected", module: module, title: "Selected item", body: "Source details",
+                                 isEphemeral: source == .appleHealth)
+        let exact = AIAskContext(id: item.id, module: module)
+        let moduleScope = AIAskContext(module: module)
+        let bridge = FakeAIBridge()
+        bridge.itemsByModule[module] = [item]
+        bridge.sensitiveSourceByItem[item.id] = source
+        if case .outsideMailbox(let id) = source {
+            bridge.outsideMailboxes = [AIOutsideMailbox(id: id, label: "Gmail · rowan@example.com")]
+            let other = AIContextItem(id: "other", module: .mail, title: "iCloud email", body: "Other mailbox")
+            bridge.itemsByModule[module]?.insert(other, at: 0)
+            bridge.sensitiveSourceByItem[other.id] = .outsideMailbox(UUID())
+        }
+        let (model, store, rootKey, _) = try makeModel(bridge: bridge)
+        let vault = AIVault(store: store, rootKey: rootKey)
+        await model.load()
+        await model.setSensitiveSource(source, enabled: true)
+        #expect(model.grants[module]?.allows(source) == false)
+
+        await model.summarize(exact)
+        await model.retryWithAccess(to: module, once: true, conversationID: nil)
+        #expect(model.messages.last?.text.contains(item.body) == false)
+        #expect(bridge.listedModules.isEmpty)
+
+        await model.setAccessMode(module, to: .read)
+        await model.summarize(moduleScope)
+        #expect(model.messages.last?.sourcesRead.isEmpty == true)
+        await model.summarize(exact)
+        #expect(model.messages.last?.text.contains(item.body) == false)
+
+        await model.setSensitiveSource(source, enabled: true)
+        await model.summarize(moduleScope)
+        #expect(model.messages.last?.sourcesRead.first?.count == 1)
+        await model.summarize(exact)
+        #expect(model.messages.last?.text.contains(item.body) == true)
+        if source == .appleHealth {
+            #expect(await vault.messages()?.contains { $0.text.contains(item.body) } == false)
+        }
+
+        let (reopened, _, _, _) = try makeModel(store: store, key: rootKey, bridge: bridge)
+        await reopened.load()
+        #expect(reopened.grants[module]?.allows(source) == true)
+        await reopened.turnEverythingOff()
+        await reopened.setAccessMode(module, to: .read)
+        #expect(reopened.grants[module]?.allows(source) == false)
+    }
+
+    @Test func oneTimeBridgeScopeAllowsOnlyTheSelectedItem() throws {
+        let mailbox = UUID()
+        let grant = try #require(AIAccessGrant.emptyGrants[.mail])
+        let exact = AIAskContext(id: MailMessageReference(id: UUID()).itemID, module: .mail)
+        let access = AIReadAccess(grant: grant, oneTimeSelection: exact)
+        let thread = AIAskContext(id: UUID().uuidString, module: .mail)
+        let malformed = AIAskContext(id: "message:invalid", module: .mail)
+        #expect(access.allowsItem(exact))
+        #expect(!access.allowsItem(AIAskContext(id: MailMessageReference(id: UUID()).itemID, module: .mail)))
+        #expect(!access.allowsItem(AIAskContext(id: exact.id, module: .reader)))
+        #expect(!AIReadAccess(grant: grant, oneTimeSelection: thread).allowsItem(thread))
+        #expect(!AIReadAccess(grant: grant, oneTimeSelection: malformed).allowsItem(malformed))
+        #expect(!access.allowsListing(.mail))
+        #expect(!access.allows(.outsideMailbox(mailbox)))
+    }
+
+    @Test func aThreadRequiresPersistentMailReadEvenWhenOneTimeAccessIsRequested() async throws {
+        let bridge = FakeAIBridge()
+        let thread = AIAskContext(id: UUID().uuidString, module: .mail)
+        bridge.itemsByModule[.mail] = [.init(id: thread.id, module: .mail, title: "Thread", body: "Reply")]
+        let engine = RecordingAIEngine()
+        let (model, _, _, _) = try makeModel(bridge: bridge, engine: engine)
+        await model.summarize(thread)
+        #expect(model.missingGrant == .mail)
+        #expect(!model.canAllowOnce(for: .mail, in: nil))
+        await model.retryWithAccess(to: .mail, once: true, conversationID: nil)
+        #expect(bridge.fetchedModules.isEmpty)
+        await model.retryWithAccess(to: .mail, once: false, conversationID: nil)
+        #expect(bridge.fetchedModules == [.mail])
+        #expect(model.grantedReadModules == [.mail])
+    }
+
+    @Test func mailLinkedTasksRequireMailAndTheirOwnMailboxForBothReadPaths() async throws {
+        let mailbox = UUID()
+        let unrelated = UUID()
+        let outside = AIContextItem(id: "outside", module: .tasks, title: "Renew parking permit", body: "Reply to Dana")
+        let legacy = AIContextItem(id: "legacy", module: .tasks, title: "Conference abstract", body: "Reply to Priya")
+        let bridge = FakeAIBridge()
+        bridge.itemsByModule[.tasks] = [outside, legacy]
+        bridge.mailOriginsByTask = [outside.id: [.outsideMailbox(mailbox)], legacy.id: [.unknown]]
+        bridge.outsideMailboxes = [.init(id: mailbox, label: "Gmail"), .init(id: unrelated, label: "iCloud")]
+        let engine = RecordingAIEngine()
+        let (model, _, _, _) = try makeModel(bridge: bridge, engine: engine)
+        await model.load()
+        await model.setAccessMode(.tasks, to: .read)
+        let exact = AIAskContext(id: outside.id, module: .tasks)
+        await model.ask("What tasks are open?")
+        await model.summarize(exact)
+        #expect(await engine.broadReads.isEmpty)
+        #expect(await engine.selected.isEmpty)
+        await model.setAccessMode(.mail, to: .read)
+        await model.setSensitiveSource(.outsideMailbox(unrelated), enabled: true)
+        await model.ask("What tasks are open?")
+        await model.summarize(exact)
+        #expect(await engine.broadReads.isEmpty)
+        #expect(await engine.selected.isEmpty)
+        await model.setSensitiveSource(.outsideMailbox(mailbox), enabled: true)
+        await model.ask("What tasks are open?")
+        await model.summarize(exact)
+        await model.summarize(.init(id: legacy.id, module: .tasks))
+        #expect(await engine.broadReads == [.tasks])
+        #expect(await engine.selected == [outside])
+        #expect(!(try await model.activityPage().entries).contains { $0.what.contains(legacy.title) })
+    }
+
+    @Test func aMissingRequestedGrantStopsEveryReadAndTheRetryOnlyReadsTheRequestedModules() async throws {
+        let bridge = FakeAIBridge()
+        bridge.itemsByModule = [
+            .reader: [.init(id: "journal", module: .reader, title: "Private journal")],
+            .mail: [.init(id: "mail", module: .mail, title: "Train reservations")],
+            .tasks: [.init(id: "task", module: .tasks, title: "Book parking")],
+        ]
+        let engine = RecordingAIEngine()
+        let (model, _, _, _) = try makeModel(bridge: bridge, engine: engine)
+        await model.load()
+        await model.setAccessMode(.reader, to: .read)
+        await model.setSensitiveSource(.journal, enabled: true)
+        await model.setAccessMode(.tasks, to: .read)
+        await model.ask("Summarize my Mail and Tasks")
+        #expect(model.messages.last?.text.contains("Nothing was read") == true)
+        #expect(model.missingGrant == .mail)
+        #expect(bridge.fetchedModules.isEmpty)
+        #expect(await engine.answerCount == 0)
+        #expect(try await model.activityPage(including: { $0.kind == .read }).entries.isEmpty)
+
+        await model.ask("Summarize my Journal and Mail today")
+        #expect(model.missingGrant == .mail)
+        #expect(bridge.fetchedModules.isEmpty)
+        #expect(await engine.answerCount == 0)
+
+        await model.ask("Summarize my Mail and Tasks")
+        await model.retryWithAccess(to: .mail, once: false, conversationID: nil)
+        #expect(Set(bridge.fetchedModules) == [.mail, .tasks])
+        #expect(Set(await engine.broadReads) == [.mail, .tasks])
+        let reads = try await model.activityPage(including: { $0.kind == .read }).entries
+        #expect(Set(reads.compactMap(\.module)) == [.mail, .tasks])
+    }
+
+    @Test func aFailedRevocationDeniesReadsAcrossRelaunchAndOnlyLogsASuccessfulRetry() async throws {
+        let engine = RecordingAIEngine()
+        let (model, store, key, bridge) = try makeModel(engine: engine)
+        await model.load()
+        await model.setAccessMode(.mail, to: .act)
+        store.failWrites(endingIn: [AIVault.grantsSuffix])
+        await model.setAccessMode(.mail, to: .off)
+        #expect(model.accessSaveFailed)
+        #expect(model.grantedReadModules.isEmpty)
+        #expect(model.grantedProposeModules.isEmpty)
+        await model.ask("Summarize my Mail")
+        #expect(bridge.fetchedModules.isEmpty)
+        #expect(await engine.answerCount == 0)
+        #expect(!(try await model.activityPage().entries).contains { $0.what == "Mail access set to Off" })
+
+        let (reopened, _, _, reopenedBridge) = try makeModel(store: store, key: key)
+        await reopened.load()
+        #expect(reopened.accessSaveFailed)
+        await reopened.ask("Summarize my Mail")
+        #expect(reopenedBridge.fetchedModules.isEmpty)
+        store.failWrites(endingIn: [])
+        await reopened.retryGrantChange()
+        #expect(!reopened.accessSaveFailed)
+        #expect(reopened.grants[.mail]?.mode == .off)
+        #expect((try await reopened.activityPage().entries).filter { $0.what == "Mail access set to Off" }.count == 1)
+        let (verified, _, _, _) = try makeModel(store: store, key: key)
+        await verified.load()
+        #expect(!verified.accessSaveFailed)
+        #expect(verified.grants[.mail]?.mode == .off)
+    }
+
+    @Test func revocationDiscardsStaleGrantsIfTheRecoveryRecordCannotBeWritten() async throws {
+        let (model, store, key, _) = try makeModel()
+        await model.load()
+        await model.setAccessMode(.mail, to: .read)
+        store.failWrites(endingIn: [AIVault.pendingGrantsSuffix])
+        await model.setAccessMode(.mail, to: .off)
+        #expect(model.accessSaveFailed)
+        #expect(model.grantedReadModules.isEmpty)
+        let (reopened, _, _, _) = try makeModel(store: store, key: key)
+        await reopened.load()
+        #expect(reopened.grants[.mail]?.mode == .off)
+    }
+
+    @Test func activityKeepsEntriesPastFiveHundredUntilCleared() async throws {
+        let now = Date(timeIntervalSince1970: 1_795_000_000)
+        let (model, store, key, _) = try makeModel(clock: { now })
+        let legacy = (0..<501).map { index in
+            AIActivityEntry(date: now.addingTimeInterval(-Double(index + 2_592_000)),
+                            moduleName: "Reader", kind: .read, what: "Read document \(index)")
+        }
+        let legacyName = try sealFixture(legacy, label: "ai-activity:all", suffix: AIVault.activitySuffix,
+                                         purpose: .aiActivity, store: store, key: key)
+        await model.load()
+        let newHead = key.derivedID(from: "ai-activity:head").uuidString.lowercased() + AIVault.activitySuffix
+        store.failWrites(endingIn: [newHead])
+        await #expect(throws: CocoaError.self) { try await model.activityPage() }
+        #expect(try store.exists(legacyName))
+        #expect(try store.names().filter { $0.hasSuffix(AIVault.activitySuffix) }.count > 1)
+        store.failWrites(endingIn: [])
+        await model.setAccessMode(.reader, to: .read)
+        let vault = AIVault(store: store, rootKey: key)
+        let newEntries = (0..<70).map { index in
+            AIActivityEntry(date: now.addingTimeInterval(Double(index + 1)), moduleName: "Tasks", kind: .proposed,
+                            what: "Added task \(index)")
+        }
+        for entry in newEntries { try await vault.appendActivity(entry) }
+        try await vault.updateActivity(id: newEntries[0].id, result: "Approved", outcome: .ok)
+
+        let reopened = AIVault(store: store, rootKey: key)
+        var cursor: AIActivityPage.Cursor?
+        var entries: [AIActivityEntry] = []
+        repeat {
+            let page = try await reopened.activityPage(before: cursor)
+            #expect(page.entries.count <= AIVault.activityChunkSize)
+            entries += page.entries
+            cursor = page.next
+        } while cursor != nil
+        #expect(entries.count == 572)
+        #expect(entries.filter(AIActivityView.Filter.reads.includes) == legacy)
+        #expect(entries.filter(AIActivityView.Filter.changes.includes).count == 71)
+        #expect(entries.first { $0.id == newEntries[0].id }?.outcome == .ok)
+        #expect(try !store.exists(legacyName))
+        let names = try store.names().filter { $0.hasSuffix(AIVault.activitySuffix) }
+        #expect(names.count == 9)
+        for name in names {
+            let sealed = try #require(try store.read(name))
+            #expect(sealed.range(of: Data("Read document".utf8)) == nil)
+        }
+
+        let output = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: output) }
+        try await reopened.exportActivity(to: output)
+        let lines = try String(contentsOf: output, encoding: .utf8).split(separator: "\n")
+        #expect(lines.count == entries.count)
+        #expect(lines.first?.contains("Added task 69") == true)
+        #expect(lines.last?.contains("Read document 500") == true)
+
+        try await reopened.clearActivity(before: now.addingTimeInterval(-30 * 86_400))
+        let afterClear = AIVault(store: store, rootKey: key)
+        let oldestRead = try await afterClear.activityPage(including: AIActivityView.Filter.reads.includes)
+        #expect(oldestRead.entries == [legacy[0]])
+    }
+
     @Test(arguments: [ModuleID.web, .clock, .photos, .calls, .news, .social])
     func newAskSourcesOnlyReadAfterOptInAndExplainEmptySources(_ module: ModuleID) async throws {
         let bridge = FakeAIBridge()
@@ -484,7 +819,7 @@ struct AITests {
         #expect(bridge.fetchedModules == [module])
         bridge.itemsByModule[module] = [AIContextItem(id: "local", module: module, title: "Loaded summary", detail: "Available")]
         await model.summarize(header)
-        #expect(model.grants[module]?.supportsPropose == false)
+        #expect(!model.grantedProposeModules.contains(module))
         #expect(model.messages.last?.text.contains("Loaded summary") == true)
         #expect(model.messages.last?.sourcesRead.map(\.module) == [module])
     }
@@ -513,7 +848,7 @@ struct AITests {
         await model.retryWithAccess(to: .web, once: false, conversationID: conversationID)
         #expect(model.messages.last?.text.contains("Page words") == true)
         #expect(bridge.fetchedModules == [.web])
-        #expect(model.activity.allSatisfy { $0.kind == .grant })
+        #expect((try await model.activityPage().entries).allSatisfy { $0.kind == .grant })
 
         let vault = AIVault(store: store, rootKey: key)
         #expect(await vault.messages() == nil)
@@ -538,7 +873,7 @@ struct AITests {
             await model.ask("Draft this")
             let message = try #require(model.messages.last)
             #expect(message.proposal == nil)
-            #expect(!model.activity.contains { $0.kind == .proposed })
+            #expect(!(try await model.activityPage().entries).contains { $0.kind == .proposed })
             await model.approve(messageID: message.id)
             #expect(bridge.executedActions.isEmpty)
         }
@@ -584,15 +919,29 @@ struct AITests {
         let store = AIMemoryStore()
         let key = try ContentRootKey.generate()
         let vault = AIVault(store: store, rootKey: key)
-        try await vault.saveGrants([AIAccessGrant(module: .messages, name: "Messages", read: true, propose: true)])
+        struct LegacyGrant: Encodable {
+            let module: ModuleID
+            let name: String
+            let supportsPropose: Bool
+            let read: Bool
+            let propose: Bool
+        }
+        try sealFixture([
+            LegacyGrant(module: .weather, name: "Weather", supportsPropose: true, read: true, propose: true),
+            LegacyGrant(module: .mail, name: "Mail", supportsPropose: false, read: true, propose: true),
+            LegacyGrant(module: .health, name: "Health", supportsPropose: false, read: false, propose: true),
+        ], label: "ai-grants:all", suffix: AIVault.grantsSuffix, purpose: .aiGrants, store: store, key: key)
         let saved = AIMessage(role: .assistant, text: "Draft", proposal: .init(
             kind: .replyEmail, module: .messages, title: "Send?", recipientOrTarget: "elena@example.com", body: "Yes"
         ))
         try await vault.saveMessages([saved])
         let (model, _, _, bridge) = try makeModel(store: store, key: key)
         await model.load()
-        #expect(model.grants[.messages]?.read == true)
-        #expect(model.grants[.messages]?.supportsPropose == false)
+        #expect(model.grants[.weather]?.read == true)
+        #expect(model.grants[.weather]?.supportsPropose == false)
+        #expect(model.grants[.mail]?.mode == .read)
+        #expect(model.grants[.health]?.mode == .off)
+        #expect(model.grants[.mail]?.allows(.outsideMailbox(UUID())) == false)
         #expect(model.grantedProposeModules.isEmpty)
         #expect(model.messages.last?.proposal == nil)
         await model.approve(messageID: saved.id)
@@ -617,6 +966,79 @@ struct ModelDownloadHashTests {
     func pinned() {
         #expect(LocalOpenModelStore.expectedSHA256.count == 64)
         #expect(LocalOpenModelStore.defaultDownloadURL.absoluteString.contains("/resolve/91cad51170dc346986eccefdc2dd33a9da36ead9/"))
+        let large = LocalOpenModel.qwen3B
+        #expect(large.byteCount == 2_104_932_768)
+        #expect(large.sha256 == "626b4a6678b86442240e33df819e00132d3ba7dddfe1cdc4fbb18e0a9615c62d")
+        #expect(large.downloadURL.absoluteString.contains("/resolve/cc1e68eea5f05f88f41a6de1fc73110178f23715/"))
+    }
+
+    @Test func modelChoiceIncludesEightGigabytePhonesReportingLessThanEightGiB() {
+        let gib: UInt64 = 1 << 30
+        let threshold = 7 * gib + gib / 2
+        #expect(LocalOpenModel.preferred(physicalMemory: 6 * gib) == .qwen1_5B)
+        #expect(LocalOpenModel.preferred(physicalMemory: threshold - 1) == .qwen1_5B)
+        #expect(LocalOpenModel.preferred(physicalMemory: threshold) == .qwen3B)
+        #expect(LocalOpenModel.preferred(physicalMemory: 8 * gib) == .qwen3B)
+    }
+
+    @Test func upgradeKeepsTheLegacyFileAndUsesItUntilTheUpgradeIsReady() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let legacy = directory.appendingPathComponent(LocalOpenModel.qwen1_5B.filename)
+        let oldWeights = Data("GGUF existing fixture".utf8)
+        let newWeights = Data("GGUF upgraded fixture".utf8)
+        try oldWeights.write(to: legacy)
+        let store = LocalOpenModelStore(directory: directory, physicalMemory: 8 << 30,
+                                        requirements: [.qwen1_5B: modelRequirement(oldWeights), .qwen3B: modelRequirement(newWeights)]) { url, destination, _ in
+            #expect(url == LocalOpenModel.qwen3B.downloadURL)
+            #expect(destination.lastPathComponent == LocalOpenModel.qwen3B.filename)
+            try newWeights.write(to: destination)
+        }
+        #expect(store.preferredModel == .qwen3B)
+        #expect(await store.verifiedModel()?.url == legacy)
+        #expect(store.readyModelURL == legacy)
+        #expect(store.needsPreferredDownload)
+        _ = try await store.prepareLocalEngine()
+        #expect(store.readyModelURL == store.modelFileURL)
+        #expect(!store.needsPreferredDownload)
+        let retainedWeights = try Data(contentsOf: legacy)
+        #expect(retainedWeights == oldWeights)
+        _ = try store.removeDownloadedModel()
+        #expect(store.readyModelURL == legacy)
+    }
+
+    @Test func inferenceUsesOnlyVerifiedWeightsAndFallsBackAfterTheThreeBFileChanges() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let small = Data("GGUF authentic 1.5B".utf8)
+        let large = Data("GGUF authentic 3B".utf8)
+        let corrupt = Data("GGUF corrupted 3B".utf8)
+        let store = LocalOpenModelStore(directory: directory, physicalMemory: 8 << 30,
+                                        requirements: [.qwen1_5B: modelRequirement(small), .qwen3B: modelRequirement(large)],
+                                        downloader: nil)
+        let largeURL = try #require(store.modelFileURL)
+        let smallURL = directory.appendingPathComponent(LocalOpenModel.qwen1_5B.filename)
+        #expect(large.count == corrupt.count)
+        try corrupt.write(to: largeURL)
+        let engine = LocalOpenModelEngine(modelStore: store) { file, _, _, _ in
+            try file.withFile { _ in file.url.lastPathComponent }
+        }
+        func answer() async throws -> String {
+            try await engine.answer(question: "Hello", about: nil, grantedRead: [], grantedPropose: [],
+                                    context: [:], now: .now).answer
+        }
+        #expect(try await !answer().contains(".gguf"))
+        try small.write(to: smallURL)
+        #expect(try await answer() == smallURL.lastPathComponent)
+        try large.write(to: largeURL, options: .atomic)
+        #expect(try await answer() == largeURL.lastPathComponent)
+        let prior = try #require(await store.verifiedModel())
+        try corrupt.write(to: largeURL)
+        #expect(throws: LlamaError.self) { try prior.withFile { _ in Issue.record("Unverified weights reached the loader") } }
+        #expect(try await answer() == smallURL.lastPathComponent)
+        #expect(store.installedModel == .qwen1_5B)
     }
 }
 
@@ -628,4 +1050,19 @@ struct AIScrollTests {
         #expect(AIScroll.follows(atBottom: false, newestIsOwn: true))
         #expect(!AIScroll.follows(atBottom: false, newestIsOwn: false))
     }
+}
+
+@discardableResult
+private func sealFixture<T: Encodable>(_ value: T, label: String, suffix: String, purpose: KeyPurpose,
+                                        store: AIMemoryStore, key: ContentRootKey) throws -> String {
+    let id = key.derivedID(from: label)
+    let name = id.uuidString.lowercased() + suffix
+    let sealed = try ContentCipher.seal(JSONEncoder().encode(value), key: key.objectKey(for: id, purpose: purpose), objectID: id)
+    try store.write(sealed, as: name)
+    return name
+}
+
+private func modelRequirement(_ bytes: Data) -> GGUFVerification {
+    let hash = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+    return GGUFVerification(byteCount: Int64(bytes.count), sha256: hash)
 }

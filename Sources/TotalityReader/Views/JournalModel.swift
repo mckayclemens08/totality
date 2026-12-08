@@ -24,7 +24,7 @@ extension ReaderModel {
         try await vault.journalNote(under: day)
     }
 
-    func journalText(of id: UUID) async throws -> String {
+    public func journalText(of id: UUID) async throws -> String {
         try await vault.journalText(of: id)
     }
 

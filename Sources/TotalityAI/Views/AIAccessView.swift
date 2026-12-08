@@ -2,10 +2,11 @@ import SwiftUI
 import TotalityCore
 import TotalityUI
 
-/// AI access grants (issue 252): everything starts off; Read and Propose can be turned on or off per module.
+/// Ask's per-module access and its additional opt-ins for sensitive sources.
 public struct AIAccessView: View {
     @Bindable private var model: AIModel
     private let onDone: () -> Void
+    @State private var showingSensitiveAccess = false
 
     public init(model: AIModel, onDone: @escaping () -> Void) {
         self.model = model
@@ -14,106 +15,154 @@ public struct AIAccessView: View {
 
     public var body: some View {
         let theme = Theme.current
-        NavigationStack {
+        VStack(spacing: Metric.tileGap) {
+            ModuleHeader("Access", backTitle: showingSensitiveAccess ? "Access settings" : "Ask Totality", onBack: {
+                if showingSensitiveAccess { showingSensitiveAccess = false }
+                else { onDone() }
+            })
+            .padding(.horizontal, Space.s4)
+            .padding(.top, Space.s3)
+
             ScrollView {
-                VStack(alignment: .leading, spacing: Space.s4) {
-                    Text("Ask Totality starts with access to nothing. Turn on only what you want it to use. You can turn anything off at any time.")
-                        .font(Typeface.body)
-                        .foregroundStyle(theme.textSecondary.color)
-                        .fixedSize(horizontal: false, vertical: true)
-
-                    VStack(spacing: 0) {
-                        HStack {
-                            Text("Module")
-                                .font(Typeface.caption.weight(.semibold))
-                                .foregroundStyle(theme.textSecondary.color)
-                            Spacer(minLength: 0)
-                            Text("Read")
-                                .font(Typeface.caption.weight(.semibold))
-                                .foregroundStyle(theme.textSecondary.color)
-                                .frame(width: 56)
-                            Text("Propose")
-                                .font(Typeface.caption.weight(.semibold))
-                                .foregroundStyle(theme.textSecondary.color)
-                                .frame(width: 64)
+                VStack(alignment: .leading, spacing: Metric.tileGap) {
+                    if model.accessSaveFailed {
+                        VStack(alignment: .leading, spacing: Space.s2) {
+                            Text(model.canRetryGrantChange
+                                 ? "Couldn’t save your access settings. Ask is paused until they’re saved."
+                                 : "Couldn’t recover your access settings. Turn everything off to reset them.")
+                                .font(Typeface.body)
+                                .foregroundStyle(theme.textPrimary.color)
+                            if model.canRetryGrantChange {
+                                HeaderPill("Retry saving") { Task { await model.retryGrantChange() } }
+                                    .disabled(model.isSavingAccess)
+                            }
                         }
-                        .padding(.bottom, Space.s2)
-
-                        ForEach(model.orderedGrants) { row in
-                            Divider().overlay(theme.shadowDark.color.opacity(0.15))
-                            grantRow(row, theme: theme)
-                        }
+                        .itemCard()
                     }
-                    .itemCard()
-
-                    Text("Send, post, pay and delete always stop and ask you, whatever you allow here. Passwords, keys and account settings are never available.")
-                        .font(Typeface.caption)
-                        .foregroundStyle(theme.textSecondary.color)
-                        .fixedSize(horizontal: false, vertical: true)
-
-                    Button("Turn everything off", role: .destructive) {
-                        Task { await model.turnEverythingOff() }
+                    if showingSensitiveAccess {
+                        sensitiveAccess
+                    } else {
+                        moduleAccess(theme: theme)
                     }
-                    .font(Typeface.callout.weight(.semibold))
-                    .foregroundStyle(theme.danger.color)
-                    .disabled(!model.hasAnyGrant)
-                    .opacity(model.hasAnyGrant ? 1 : 0.45)
                 }
-                .padding(Space.s4)
-            }
-            .background(Backdrop())
-            .navigationTitle("Access")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done", action: onDone)
-                }
+                .padding(.horizontal, Space.s4)
+                .padding(.top, Space.s1)
+                .padding(.bottom, Space.s4)
             }
         }
+        .background(Backdrop())
         .tint(theme.accent.color)
     }
 
-    private func grantRow(_ grant: AIAccessGrant, theme: Theme) -> some View {
-        HStack(spacing: Space.s2) {
-            VStack(alignment: .leading, spacing: Space.s1 / 2) {
-                Text(grant.name)
-                    .font(Typeface.body.weight(.medium))
-                    .foregroundStyle(theme.textPrimary.color)
-                Text(usedLabel(grant.lastUsed))
-                    .font(Typeface.caption)
-                    .foregroundStyle(theme.textSecondary.color)
-            }
-            Spacer(minLength: 0)
-            Toggle("Read \(grant.name)", isOn: Binding(
-                get: { grant.read },
-                set: { enabled in Task { await model.setGrant(grant.module, scope: .read, to: enabled) } }
-            ))
-            .labelsHidden()
-            .tint(theme.accent.color)
-            .frame(width: 56)
+    @ViewBuilder private func moduleAccess(theme: Theme) -> some View {
+        Text("Everything starts Off. Read lets Ask use allowed items. Act adds permission to propose changes. You can revoke access anytime.")
+            .font(Typeface.body)
+            .foregroundStyle(theme.textSecondary.color)
+        Text("Send, post, pay, delete and share require individual approval. Account settings, passwords, keys and tokens are outside Ask’s access.")
+            .font(Typeface.caption)
+            .foregroundStyle(theme.textSecondary.color)
 
-            if grant.supportsPropose {
-                Toggle("Propose \(grant.name)", isOn: Binding(
-                    get: { grant.propose },
-                    set: { enabled in Task { await model.setGrant(grant.module, scope: .propose, to: enabled) } }
-                ))
-                .labelsHidden()
-                .tint(theme.accent.color)
-                .frame(width: 64)
-            } else {
-                Text("None")
-                    .font(Typeface.caption)
-                    .foregroundStyle(theme.textSecondary.color)
-                    .frame(width: 64)
-            }
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: Space.s2) { accessControls }
+            VStack(alignment: .leading, spacing: Space.s2) { accessControls }
         }
-        .padding(.vertical, Space.s2)
+
+        ForEach(model.orderedGrants) { grant in
+            grantRow(grant) {}
+        }
     }
 
-    private func usedLabel(_ date: Date?) -> String {
-        guard let date else { return "Never used" }
-        return "Used \(date.formatted(.relative(presentation: .named)))"
+    @ViewBuilder private var accessControls: some View {
+        HeaderPill("Sensitive access") { showingSensitiveAccess = true }
+        revokeButton
+    }
+
+    @ViewBuilder private var sensitiveAccess: some View {
+        ForEach([ModuleID.reader, .health, .mail], id: \.self) { module in
+            if let grant = model.grants[module] {
+                grantRow(grant) {
+                    switch module {
+                    case .reader:
+                        sensitiveSwitch(.journal, "Journal Read", "Allow Ask to read Journal entries.")
+                    case .health:
+                        sensitiveSwitch(.appleHealth, "Apple Health Read",
+                                        "Requires Apple Health permission for each data type. Ask uses these metrics on this iPhone.")
+                    case .mail:
+                        ForEach(model.outsideMailboxes) { mailbox in
+                            sensitiveSwitch(.outsideMailbox(mailbox.id), mailbox.label, "Allow Ask to include this linked mailbox.")
+                        }
+                    default:
+                        EmptyView()
+                    }
+                }
+            }
+        }
+        revokeButton
+    }
+
+    private var revokeButton: some View {
+        HeaderPill("Turn everything off") {
+            Task { await model.turnEverythingOff() }
+        }
+        .disabled(model.isSavingAccess || model.canRetryGrantChange || (!model.hasAnyGrant && !model.accessSaveFailed))
+    }
+
+    private func grantRow<Extra: View>(_ grant: AIAccessGrant, @ViewBuilder extra: () -> Extra) -> some View {
+        let theme = Theme.current
+        return VStack(alignment: .leading, spacing: Space.s2) {
+            VStack(alignment: .leading, spacing: Space.s1) {
+                Text(grant.name)
+                    .font(Typeface.headline)
+                    .foregroundStyle(theme.textPrimary.color)
+                Text(usedLabel(grant))
+                    .font(Typeface.caption)
+                    .foregroundStyle(theme.textSecondary.color)
+            }
+            FilterPills(
+                grant.supportsPropose ? AIAccessMode.allCases : [.off, .read],
+                selection: Binding(
+                    get: { model.grants[grant.module]?.mode ?? .off },
+                    set: { mode in Task { await model.setAccessMode(grant.module, to: mode) } }
+                )
+            ) { $0.rawValue }
+            .accessibilityLabel("\(grant.name) access")
+            .disabled(model.isSavingAccess || model.accessSaveFailed)
+
+            extra()
+        }
+        .itemCard()
+    }
+
+    private func sensitiveSwitch(_ source: AISensitiveSource, _ title: String, _ detail: String) -> some View {
+        let theme = Theme.current
+        return VStack(alignment: .leading, spacing: Space.s2) {
+            Divider()
+            Toggle(isOn: Binding(
+                get: { model.grants[source.module]?.allows(source) == true },
+                set: { enabled in Task { await model.setSensitiveSource(source, enabled: enabled) } }
+            )) {
+                VStack(alignment: .leading, spacing: Space.s1) {
+                    Text(title)
+                        .font(Typeface.body)
+                        .foregroundStyle(theme.textPrimary.color)
+                    Text(detail)
+                        .font(Typeface.caption)
+                        .foregroundStyle(theme.textSecondary.color)
+                }
+            }
+            .toggleStyle(.switch)
+            .tint(theme.accent.color)
+            .disabled(model.grants[source.module]?.read != true || model.isSavingAccess || model.accessSaveFailed)
+        }
+    }
+
+    private func usedLabel(_ grant: AIAccessGrant) -> String {
+        let used = grant.lastUsed.map { date in
+            if Calendar.current.isDateInToday(date) {
+                return "Last used Today at \(date.formatted(date: .omitted, time: .shortened))"
+            }
+            return "Last used \(date.formatted(date: .abbreviated, time: .shortened))"
+        } ?? "Never used"
+        return grant.supportsPropose ? used : "Read-only · \(used)"
     }
 }
