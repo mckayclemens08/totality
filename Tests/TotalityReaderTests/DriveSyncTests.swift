@@ -175,7 +175,7 @@ private func list(_ drive: GoogleDrive) async throws {
         #expect(try await devices.mac.drive.recent().allSatisfy { $0.id != "1lab" })
     }
 
-    @Test func anAccountNotConnectedHereShowsConnectToSee() async throws {
+    @MainActor @Test func anAccountNotConnectedHereShowsConnectToSee() async throws {
         let devices = try Devices(macConnected: false)
         try await devices.phone.drive.link(schoolNotes, account: driveOwner)
         try await list(devices.phone.drive)
@@ -185,8 +185,8 @@ private func list(_ drive: GoogleDrive) async throws {
         try await carry(devices.phone.drive, to: devices.mac.drive)
         #expect(try await devices.mac.drive.links().isEmpty)
         #expect(try await devices.mac.drive.allLinks().map(\.folderID) == ["1notes"])
-        // The folder is on the tile, to connect; its files wait until this device can read them.
-        #expect(try await devices.mac.drive.recent().map(\.id) == ["1notes"])
+        // The folder and the file opened from it are both on the tile, as "Connect to see" (owner, 2026-12-10).
+        #expect(try await devices.mac.drive.recent().map(\.id) == ["1lab", "1notes"])
         // Refreshing here doesn't take it for a disconnection, because it was never connected here.
         _ = await devices.mac.drive.refreshAll()
         #expect(try await devices.mac.drive.allLinks().map(\.folderID) == ["1notes"])
@@ -195,6 +195,13 @@ private func list(_ drive: GoogleDrive) async throws {
         await model.load()
         #expect(await model.elsewhere.map(\.folderID) == ["1notes"])
         #expect(await model.needsConnecting(driveOwner))
+        // Tapping the file opens its account's linked folder, which offers to connect.
+        let file = try #require(await model.recent.first { $0.id == "1lab" })
+        guard case .folder(_, let folderID, _) = await model.target(of: file) else {
+            Issue.record("A file of an account not connected here should open its folder to connect")
+            return
+        }
+        #expect(folderID == "1notes")
     }
 
     @Test func aDisconnectionHereFromElsewhereStillCounts() async throws {

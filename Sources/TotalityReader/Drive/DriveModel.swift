@@ -168,6 +168,13 @@ public final class DriveModel {
             guard let link = links.first(where: { $0.account == recent.account && $0.folderID == recent.id }) else { return nil }
             return .folder(account: link.account, folderID: link.folderID, name: link.name)
         }
+        if needsConnecting(recent.account) {
+            // Its folder can't be read until the account is connected: open the account's linked folder,
+            // which offers to connect.
+            let links = (try? await drive.allLinks()) ?? []
+            guard let link = links.first(where: { $0.account == recent.account }) else { return nil }
+            return .folder(account: link.account, folderID: link.folderID, name: link.name)
+        }
         var found = try? await drive.whereIs(recent.id, account: recent.account)
         if found == nil {
             // No listing here shows it yet: read the linked folders once, then look again.

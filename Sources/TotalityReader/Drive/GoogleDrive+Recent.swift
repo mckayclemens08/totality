@@ -50,11 +50,11 @@ extension GoogleDrive {
     }
 
     /// Every linked folder, and the files opened from them, newest first. A folder never opened counts
-    /// from when it was linked. Files only of connected accounts.
+    /// from when it was linked. Files of an account not connected here show too, as "Connect to see",
+    /// like their folders: the tile is a list of what was opened (owner, 2026-12-10).
     public func recent() throws -> [DriveRecent] {
         guard !isClosed else { throw ReaderError.closed }
         let state = try loadState()
-        let connected = Set(try connections().map(\.address))
         let opened = Dictionary(state.recent.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
         // Folders of accounts not connected here still show, as "Connect to see".
         let folders = state.links.map { link in
@@ -64,7 +64,7 @@ extension GoogleDrive {
         // A file stays on the tile even when this device holds no listing of its folder, such as one opened
         // from home search: the owner wants opened Drive files kept beside the folders (2026-11-16). Where it
         // is gets found again when it's tapped.
-        let files = state.recent.filter { !$0.isFolder && connected.contains($0.account) }
+        let files = state.recent.filter { !$0.isFolder }
         return (folders + files).sorted { $0.openedAt > $1.openedAt }
     }
 
