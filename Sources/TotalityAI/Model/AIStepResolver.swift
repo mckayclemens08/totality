@@ -165,6 +165,59 @@ enum AIStepResolver {
                     kind: .saveReaderNote, module: .reader, title: "Save note to Reader?", recipientOrTarget: "Reader",
                     subtitle: "New note", body: String(body.prefix(4000)), metadata: ["title": String(title.prefix(120)), "reason": reason]
                 ))
+            case "schedule_review":
+                guard propose.contains(.messages) else { continue }
+                guard let person = AIIntentGuard.person(after: ["send ", "message ", "text ", "tell "], in: question) else {
+                    result.notes.append("Tell me who the message is for.")
+                    continue
+                }
+                guard let found = AIDateResolver.find(in: question, now: now, calendar: calendar), found.hasTime || found.hasDay else {
+                    result.notes.append("Tell me when to remind you.")
+                    continue
+                }
+                let weekly = question.lowercased().contains("every ")
+                let named = (context[.messages] ?? []).filter { AIIntentGuard.mentions(person, in: $0.title) }
+                let exact = named.filter { AIIntentGuard.mentionsAll($0.title, in: question) }
+                var text = step.arg(1).isEmpty ? scheduledText(question, person: person) : step.arg(1)
+                if text.isEmpty { text = "Checking in." }
+                let when = String(found.date.timeIntervalSince1970)
+                let label = weekly ? "Every \(weekdayText(found.date, calendar: calendar)) · \(clockText(found.date, calendar: calendar))"
+                                   : "Once · \(timeText(found.date, calendar: calendar))"
+                if let proposal = pick(exact.isEmpty ? named : exact, prompt: "Which chat with \(person)?", into: &result, make: { chat in
+                    AIProposedAction(
+                        kind: .scheduleReview, module: .messages, title: weekly ? "Schedule weekly review?" : "Schedule a review?",
+                        recipientOrTarget: chat.title, subtitle: label, body: String(text.prefix(2000)),
+                        metadata: ["chat": chat.id, "when": when, "repeats": weekly ? "weekly" : "once",
+                                   "reason": reason + " · Each occurrence asks you before anything is sent."])
+                }) {
+                    result.proposals.append(proposal)
+                } else if named.isEmpty {
+                    result.notes.append("I couldn't find a chat with \(person) in Messages.")
+                }
+            case "watch_reply":
+                guard propose.contains(.mail) else { continue }
+                guard let found = AIDateResolver.find(in: question, now: now, calendar: calendar), found.date > now else {
+                    result.notes.append("Tell me the deadline, like “by Friday at 5”.")
+                    continue
+                }
+                let threads = about?.module == .mail ? [about!]
+                    : (context[.mail] ?? []).filter {
+                        AIIntentGuard.mentions($0.metadata["sender"] ?? $0.detail, in: question)
+                            || titleWords($0.title).contains { question.lowercased().contains($0) }
+                    }
+                if let proposal = pick(threads, prompt: "Which email thread should I watch?", into: &result, make: { thread in
+                    let name = thread.metadata["sender"] ?? thread.detail
+                    return AIProposedAction(
+                        kind: .watchReply, module: .mail, title: "Watch for \(name)’s reply?", recipientOrTarget: thread.metadata["email"],
+                        subtitle: thread.title, body: "Alert if \(name) hasn't replied by \(timeText(found.date, calendar: calendar)).",
+                        metadata: ["itemID": thread.id, "email": thread.metadata["email"] ?? "", "sender": name,
+                                   "subject": thread.title, "when": String(found.date.timeIntervalSince1970),
+                                   "since": String((thread.date ?? now).timeIntervalSince1970), "reason": reason])
+                }) {
+                    result.proposals.append(proposal)
+                } else if threads.isEmpty {
+                    result.notes.append("Open the email thread you want me to watch, then ask again.")
+                }
             default:
                 continue
             }
@@ -307,6 +360,30 @@ enum AIStepResolver {
         parts.hour = time.hour
         parts.minute = time.minute
         return calendar.date(from: parts) ?? day
+    }
+
+    /// "the trail check-in" in "ask me to send Jules the trail check-in every Tuesday at 9".
+    static func scheduledText(_ question: String, person: String) -> String {
+        let said = messageText("", question: question)
+        if !said.isEmpty, !said.lowercased().hasPrefix(person.lowercased()) { return said }
+        guard let range = question.range(of: person) else { return "" }
+        var text = String(question[range.upperBound...])
+        for cut in [" every ", " on ", " at ", " tomorrow", " next "] {
+            if let found = text.lowercased().range(of: cut) { text = String(text[..<found.lowerBound]) }
+        }
+        return text.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters)).capitalizedFirst
+    }
+
+    static func weekdayText(_ date: Date, calendar: Calendar) -> String {
+        var style = Date.FormatStyle().weekday(.wide)
+        style.timeZone = calendar.timeZone
+        return date.formatted(style)
+    }
+
+    static func clockText(_ date: Date, calendar: Calendar) -> String {
+        var style = Date.FormatStyle(date: .omitted, time: .shortened)
+        style.timeZone = calendar.timeZone
+        return date.formatted(style)
     }
 
     static func emailAddress(in text: String) -> String? {

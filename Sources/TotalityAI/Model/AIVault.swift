@@ -197,6 +197,14 @@ public actor AIVault {
         try write(messages, id: memoryID, purpose: .aiMemory, suffix: Self.memorySuffix)
     }
 
+    public func schedules() -> AISchedules? {
+        try? open(schedulesID, purpose: .aiMemory, suffix: Self.memorySuffix)
+    }
+
+    public func saveSchedules(_ schedules: AISchedules) throws {
+        try write(schedules, id: schedulesID, purpose: .aiMemory, suffix: Self.memorySuffix)
+    }
+
     private func activityHead() throws -> ActivityHead {
         guard !isClosed else { throw AIVaultError.closed }
         if let cachedHead { return cachedHead }
@@ -247,6 +255,7 @@ public actor AIVault {
     private var activityHeadID: UUID { rootKey.derivedID(from: "ai-activity:head") }
     private func chunkID(_ chunk: Int) -> UUID { rootKey.derivedID(from: "ai-activity:chunk:\(chunk)") }
     private var memoryID: UUID { rootKey.derivedID(from: "ai-memory:recent") }
+    private var schedulesID: UUID { rootKey.derivedID(from: "ai-memory:schedules") }
     private func name(_ id: UUID, _ suffix: String) -> String { id.uuidString.lowercased() + suffix }
 
     private func open<T: Decodable>(_ id: UUID, purpose: KeyPurpose, suffix: String) throws -> T? {

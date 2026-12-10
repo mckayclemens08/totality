@@ -23,6 +23,7 @@ public struct AIHomeView: View {
     @State private var editingProposalID: UUID?
     @State private var editedBody = ""
     @State private var dictation = AIDictation()
+    @State private var showingUpcoming = false
     @State private var reviewingSearch: UUID?
     @State private var searchQuery = ""
     @State private var atBottom = true
@@ -152,6 +153,7 @@ public struct AIHomeView: View {
                 if let id = reviewingSearch { searchSheet(messageID: id) }
             }
             .onDisappear { dictation.stop() }
+            .sheet(isPresented: $showingUpcoming) { AIUpcomingView(model: model) { showingUpcoming = false } }
             .alert("Ask Totality", isPresented: Binding(get: { model.notice != nil }, set: { if !$0 { model.notice = nil } })) {
                 Button("OK", role: .cancel) { model.notice = nil }
             } message: {
@@ -194,6 +196,9 @@ public struct AIHomeView: View {
 
     @ViewBuilder
     private func toolButtons(expands: Bool) -> some View {
+        if !model.schedules.reviews.isEmpty || !model.schedules.followUps.isEmpty {
+            HeaderPill("Upcoming", systemImage: "bell", expands: expands) { showingUpcoming = true }
+        }
         HeaderPill("Activity log", systemImage: "clock.arrow.circlepath", expands: expands) { showingActivity = true }
         HeaderPill("Model and privacy", systemImage: "cpu", expands: expands) { showingModel = true }
     }

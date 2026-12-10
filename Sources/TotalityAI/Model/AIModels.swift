@@ -185,11 +185,16 @@ public enum AIProposedActionKind: String, Codable, Sendable, CaseIterable {
     case moveCalendarEvent
     case deleteCalendarEvent
     case saveReaderNote
+    /// Schedules a send to be reviewed at a set time, once or every week. Nothing sends by itself.
+    case scheduleReview
+    /// Watches one email thread and says so if the sender hasn't replied by a deadline.
+    case watchReply
 
     public var module: ModuleID {
         switch self {
         case .replyEmail, .newEmail: .mail
-        case .sendMessage: .messages
+        case .sendMessage, .scheduleReview: .messages
+        case .watchReply: .mail
         case .createTask, .completeTask, .rescheduleTask: .tasks
         case .createCalendarEvent, .moveCalendarEvent, .deleteCalendarEvent: .calendar
         case .saveReaderNote: .reader
@@ -201,7 +206,8 @@ public enum AIProposedActionKind: String, Codable, Sendable, CaseIterable {
     public var isOutward: Bool {
         switch self {
         case .replyEmail, .newEmail, .sendMessage, .deleteCalendarEvent: true
-        case .createTask, .completeTask, .rescheduleTask, .createCalendarEvent, .moveCalendarEvent, .saveReaderNote: false
+        case .createTask, .completeTask, .rescheduleTask, .createCalendarEvent, .moveCalendarEvent, .saveReaderNote,
+             .scheduleReview, .watchReply: false
         }
     }
 
@@ -218,7 +224,7 @@ public enum AIProposedActionKind: String, Codable, Sendable, CaseIterable {
     /// Actions that change an existing item need that item's ID.
     public var needsItemID: Bool {
         switch self {
-        case .completeTask, .rescheduleTask, .moveCalendarEvent, .deleteCalendarEvent: true
+        case .completeTask, .rescheduleTask, .moveCalendarEvent, .deleteCalendarEvent, .watchReply: true
         default: false
         }
     }
@@ -235,6 +241,8 @@ public enum AIProposedActionKind: String, Codable, Sendable, CaseIterable {
         case .createCalendarEvent: "Add event"
         case .moveCalendarEvent: "Move event"
         case .saveReaderNote: "Save note"
+        case .scheduleReview: "Approve schedule"
+        case .watchReply: "Approve follow-up"
         }
     }
 }
@@ -283,6 +291,14 @@ public struct AIProposedAction: Codable, Sendable, Equatable, Identifiable {
             return !(metadata["chat"] ?? "").isEmpty
         case .completeTask, .deleteCalendarEvent:
             return !(metadata["itemID"] ?? "").isEmpty
+        case .scheduleReview:
+            guard !(metadata["chat"] ?? "").isEmpty, let when = metadata["when"].flatMap(TimeInterval.init) else { return false }
+            return (Date.distantPast.timeIntervalSince1970...Date.distantFuture.timeIntervalSince1970).contains(when)
+        case .watchReply:
+            let email = metadata["email"] ?? ""
+            guard !(metadata["itemID"] ?? "").isEmpty, email.contains("@"),
+                  let when = metadata["when"].flatMap(TimeInterval.init) else { return false }
+            return (Date.distantPast.timeIntervalSince1970...Date.distantFuture.timeIntervalSince1970).contains(when)
         case .rescheduleTask, .moveCalendarEvent:
             guard !(metadata["itemID"] ?? "").isEmpty, let when = metadata["when"].flatMap(TimeInterval.init) else { return false }
             return (Date.distantPast.timeIntervalSince1970...Date.distantFuture.timeIntervalSince1970).contains(when)

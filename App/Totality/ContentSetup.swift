@@ -258,7 +258,7 @@ enum ContentSetup {
             guard let listen = reader?.listen else { return false }
             return listen.isActive && !listen.isPaused
         }
-        let ai = AIModel(vault: aiVault, engine: aiEngine, modelStore: modelStore)
+        let ai = AIModel(vault: aiVault, engine: aiEngine, modelStore: modelStore, reminders: SystemAIReminders())
         let musicVault = MusicVault(store: stores.music, rootKey: rootKey, cacheDirectory: try? sharedCaches())
         let subsonicKeys = try? keys(KeychainKeyStore(service: OpenSubsonicClient.service))
         let spotifyKeys = try? keys(KeychainKeyStore(service: MusicProviderManager.spotifyService))

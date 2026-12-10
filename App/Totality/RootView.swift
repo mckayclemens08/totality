@@ -456,6 +456,8 @@ struct RootView: View {
                     // Home is never left empty: content that couldn't open before opens now.
                     if needsHomeAgain { await warmUp() }
                     await refreshAhead()
+                    // Due Ask reviews and passed follow-up deadlines show up as cards.
+                    await ai?.checkSchedules()
                     await syncHomeLayoutFromAccount()
                     await account?.sync?.syncNow()
                     // An account whose Matrix address couldn't be made at sign-up gets another try.
