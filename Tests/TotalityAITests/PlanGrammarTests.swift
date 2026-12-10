@@ -19,7 +19,7 @@ struct PlanGrammarTests {
         let tools = toolRule.dropFirst("tool ::= ".count).components(separatedBy: " | ")
         let expected = [
             "reply_email", "draft_email", "draft_message", "add_task", "complete_task", "reschedule_task",
-            "create_event", "move_event", "delete_event", "save_note", "clarify",
+            "create_event", "move_event", "delete_event", "save_note", "schedule_review", "watch_reply", "clarify",
         ]
         #expect(tools == expected.map { #""\""# + $0 + #"\"""# })
     }

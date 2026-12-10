@@ -15,6 +15,8 @@ public protocol AISourceBridge: AnyObject {
     func undo(_ action: AIProposedAction, info: [String: String]) async throws
     /// Runs one web search the person approved, with exactly this query, through Totality's search server.
     func webSearch(_ query: String) async throws -> [AIContextItem]
+    /// Whether `email` has written in this thread since `since`. Nil when Mail can't tell right now.
+    func replied(inThread threadID: String, from email: String, since: Date, access: AIReadAccess) async -> Bool?
 }
 
 /// The result of an approved action, with what Undo needs for reversible ones.
@@ -42,6 +44,8 @@ public extension AISourceBridge {
     func webSearch(_ query: String) async throws -> [AIContextItem] {
         throw AISourceBridgeError.notSupported
     }
+
+    func replied(inThread threadID: String, from email: String, since: Date, access: AIReadAccess) async -> Bool? { nil }
 
     func fetchItem(_ selection: AIAskContext, access: AIReadAccess) async throws -> AIContextItem? {
         throw AISourceBridgeError.notSupported

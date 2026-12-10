@@ -47,6 +47,9 @@ public final class AIModel {
     @ObservationIgnored private var turnID: UUID?
     @ObservationIgnored private var ephemeralMessageIDs: Set<UUID> = []
     @ObservationIgnored private var approving: Set<UUID> = []
+    @ObservationIgnored private let reminders: (any AIReminderScheduling)?
+    /// Scheduled reviews and follow-up watches, sealed in the vault.
+    public private(set) var schedules = AISchedules()
     @ObservationIgnored private var undoTasks: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored private var closed = false
 
@@ -55,8 +58,10 @@ public final class AIModel {
         engine: (any AIInferenceEngine)? = nil,
         modelStore: LocalOpenModelStore = LocalOpenModelStore(),
         bridge: (any AISourceBridge)? = nil,
+        reminders: (any AIReminderScheduling)? = nil,
         clock: @escaping @Sendable () -> Date = Date.init
     ) {
+        self.reminders = reminders
         self.vault = vault
         self.modelStore = modelStore
         self.engine = engine ?? LocalOpenModelEngine(modelStore: modelStore)
@@ -138,8 +143,10 @@ public final class AIModel {
             }
             return message
         }
+        schedules = await vault.schedules() ?? AISchedules()
         localModelStatus = modelStore.status()
         phase = .ready
+        await checkSchedules()
         _ = await modelStore.verifiedModel()
         if !closed, downloadTask == nil { localModelStatus = modelStore.status() }
         if await modelStore.hasActiveDownload(), !closed { startDownload() }
@@ -554,7 +561,7 @@ public final class AIModel {
         approving.insert(proposal.id)
         defer { approving.remove(proposal.id) }
         do {
-            let resultText = try await bridge.execute(proposal, editedBody: body)
+            let resultText = try await perform(proposal, editedBody: body, bridge: bridge).result
             proposal.status = .approved
             if let currentIndex = messages.firstIndex(where: { $0.id == messageID }) {
                 messages[currentIndex].proposal = proposal
@@ -564,6 +571,108 @@ public final class AIModel {
         } catch {
             notice = error.localizedDescription
         }
+    }
+
+    // MARK: Schedules
+
+    /// Scheduling stays inside Ask: it records what to review and when, and sends nothing.
+    private func perform(_ action: AIProposedAction, editedBody: String?, bridge: any AISourceBridge) async throws -> AIExecution {
+        let body = (editedBody ?? action.body).trimmingCharacters(in: .whitespacesAndNewlines)
+        switch action.kind {
+        case .scheduleReview:
+            guard action.isValid(body: body), let when = action.metadata["when"].flatMap(TimeInterval.init) else {
+                throw AISourceBridgeError.failed("This schedule is incomplete.")
+            }
+            var template = AIProposedAction(
+                kind: .sendMessage, module: .messages, title: "Send this message?", recipientOrTarget: action.recipientOrTarget,
+                subtitle: "Messages", body: body, metadata: ["chat": action.metadata["chat"] ?? ""])
+            template.metadata["reason"] = "You scheduled a review of this message. This occurrence is waiting for your decision."
+            let review = AIScheduledReview(id: UUID(), template: template, firstDue: Date(timeIntervalSince1970: when),
+                                           repeatsWeekly: action.metadata["repeats"] == "weekly", handledThrough: nil)
+            schedules.reviews.append(review)
+            try await saveSchedules()
+            return AIExecution(result: "Approved · scheduled", undo: ["schedule": review.id.uuidString])
+        case .watchReply:
+            guard action.isValid(body: body), let when = action.metadata["when"].flatMap(TimeInterval.init) else {
+                throw AISourceBridgeError.failed("This follow-up is incomplete.")
+            }
+            let followUp = AIFollowUp(
+                id: UUID(), threadID: action.metadata["itemID"] ?? "", subject: action.metadata["subject"] ?? action.subtitle ?? "Email",
+                senderName: action.metadata["sender"] ?? "They", senderEmail: action.metadata["email"] ?? "",
+                since: action.metadata["since"].flatMap(TimeInterval.init).map(Date.init(timeIntervalSince1970:)) ?? clock(),
+                deadline: Date(timeIntervalSince1970: when), status: .watching)
+            schedules.followUps.append(followUp)
+            try await saveSchedules()
+            return AIExecution(result: "Approved · watching", undo: ["schedule": followUp.id.uuidString])
+        default:
+            return try await bridge.perform(action, editedBody: editedBody)
+        }
+    }
+
+    /// Removes a scheduled review or follow-up, from Undo or from the Upcoming list.
+    public func cancelSchedule(_ id: UUID?) async throws {
+        guard let id else { throw AISourceBridgeError.notSupported }
+        schedules.reviews.removeAll { $0.id == id }
+        schedules.followUps.removeAll { $0.id == id }
+        try await saveSchedules()
+    }
+
+    private func saveSchedules() async throws {
+        try await vault.saveSchedules(schedules)
+        await reminders?.replace(with: AIReminderPlanner.plan(schedules, now: clock()))
+    }
+
+    /// Turns due review occurrences into approval cards, and settles follow-ups whose deadline passed.
+    /// Called when Ask opens and when the app comes back to the front.
+    public func checkSchedules() async {
+        guard !closed, phase == .ready || phase == .thinking else { return }
+        let now = clock()
+        var changed = false
+        for index in schedules.reviews.indices {
+            guard let due = schedules.reviews[index].dueOccurrence(at: now) else { continue }
+            schedules.reviews[index].handledThrough = due
+            changed = true
+            let review = schedules.reviews[index]
+            guard grantedProposeModules.contains(.messages) else { continue }
+            var proposal = review.template
+            proposal = AIProposedAction(kind: proposal.kind, module: proposal.module, title: proposal.title,
+                                        recipientOrTarget: proposal.recipientOrTarget,
+                                        subtitle: "Originally due \(due.formatted(date: .abbreviated, time: .shortened))",
+                                        body: proposal.body, metadata: proposal.metadata)
+            guard proposal.isValid(body: proposal.body) else { continue }
+            await appendActivity(AIActivityEntry(
+                id: proposal.id, date: now, moduleName: grants[.messages]?.name ?? "Messages", module: .messages, kind: .proposed,
+                what: "Scheduled review \(proposal.body.prefix(80))", result: "Waiting for you", outcome: .info))
+            await appendMessage(AIMessage(role: .assistant, text: "A review you scheduled is due. This approval covers this occurrence only.",
+                                          date: now, proposal: proposal), ephemeral: false)
+        }
+        for index in schedules.followUps.indices where schedules.followUps[index].status == .watching {
+            let followUp = schedules.followUps[index]
+            // Checking needs Mail read access still on; without it nothing is read.
+            let mailGrant = grants[.mail]
+            let replied: Bool? = mailGrant?.read != true ? nil : await bridge?.replied(inThread: followUp.threadID, from: followUp.senderEmail, since: followUp.since,
+                                                access: AIReadAccess(grant: mailGrant!, mailGrant: mailGrant))
+            if replied != nil, replied == true || followUp.deadline <= now {
+                await appendActivity(AIActivityEntry(
+                    date: now, moduleName: mailGrant?.name ?? "Mail", module: .mail, kind: .read,
+                    what: "Checked one thread for a reply", result: replied == true ? "Replied" : "No reply yet", outcome: .info))
+            }
+            if replied == true {
+                schedules.followUps[index].status = .replied
+                changed = true
+            } else if followUp.deadline <= now {
+                schedules.followUps[index].status = .noReply
+                changed = true
+                let by = followUp.deadline.formatted(date: .abbreviated, time: .shortened)
+                let text = replied == false
+                    ? "Follow-up: \(followUp.senderName) hasn't replied to “\(followUp.subject)” by \(by)."
+                    : "Follow-up: check whether \(followUp.senderName) replied to “\(followUp.subject)”. Mail couldn't confirm it by \(by)."
+                await appendMessage(AIMessage(role: .assistant, text: text, date: now), ephemeral: false)
+            }
+        }
+        schedules.reviews.removeAll(where: \.isFinished)
+        schedules.followUps.removeAll { $0.status != .watching && $0.deadline < now.addingTimeInterval(-7 * 86_400) }
+        if changed { try? await saveSchedules() }
     }
 
     // MARK: Web search
@@ -639,7 +748,7 @@ public final class AIModel {
         var applied: [AIPlan.Applied] = []
         for step in plan.steps {
             do {
-                let execution = try await bridge.perform(step, editedBody: nil)
+                let execution = try await perform(step, editedBody: nil, bridge: bridge)
                 applied.append(AIPlan.Applied(stepID: step.id, result: execution.result, undo: execution.undo))
             } catch {
                 let restored = await reverse(applied, in: plan, bridge: bridge)
@@ -725,7 +834,13 @@ public final class AIModel {
                 restored = false
                 continue
             }
-            do { try await bridge.undo(step, info: info) } catch { restored = false }
+            do {
+                if step.kind == .scheduleReview || step.kind == .watchReply {
+                    try await cancelSchedule(info["schedule"].flatMap(UUID.init))
+                } else {
+                    try await bridge.undo(step, info: info)
+                }
+            } catch { restored = false }
         }
         return restored
     }

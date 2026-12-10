@@ -431,7 +431,7 @@ public struct LocalOpenModelEngine: AIInferenceEngine {
         if words.contains("journal") { add(.reader) }
         let keywords: [(ModuleID, [String])] = [
             (.calendar, ["calendar", "schedule", "event", "meeting"]),
-            (.mail, ["mail", "email", "inbox", "reply", "newsletter", "sender"]),
+            (.mail, ["mail", "email", "inbox", "reply", "replied", "newsletter", "sender"]),
             (.tasks, ["task", "todo", "to-do", "remind", "checklist", "due", "grocery", "pack"]),
             (.reader, ["reader", "note", "doc", "book", "pdf", "epub", "article", "writing"]),
             (.weather, ["weather", "forecast", "snow", "temperature", "trail weather"]),
@@ -521,6 +521,14 @@ struct AIReadScope {
         }
         var requested = focusedModule.map { [$0] }
             ?? LocalOpenModelEngine.modulesMatching(question.lowercased()).filter { supported[$0] != nil }
+        // A scheduled review reads only the person's chats; a reply watch reads only Mail. Their day
+        // words name when, not a calendar event.
+        if focusedModule == nil, AIIntentGuard.allows(AIPlanStep(tool: "schedule_review"), question: question),
+           AIIntentGuard.person(after: ["send ", "message ", "text ", "tell "], in: question) != nil {
+            requested = [.messages]
+        } else if focusedModule == nil, AIIntentGuard.allows(AIPlanStep(tool: "watch_reply"), question: question) {
+            requested = [.mail]
+        }
         // A web search reads nothing on the iPhone: its words are only the query.
         if focusedModule == nil, AIWebSearch.request(in: question) != nil { requested = [.web] }
         // Finding a time reads the calendar, and the person's chat if Messages is already allowed.
@@ -531,7 +539,7 @@ struct AIReadScope {
         }
         // Naming someone to tell or email means the chat or address has to be looked up too.
         if focusedModule == nil, !requested.isEmpty {
-            if AIIntentGuard.person(after: ["tell ", "message ", "text ", "let "], in: question) != nil,
+            if AIIntentGuard.person(after: ["tell ", "message ", "text ", "let ", "send "], in: question) != nil,
                !requested.contains(.messages) { requested.append(.messages) }
             if AIIntentGuard.person(after: ["email ", "mail ", "write to "], in: question) != nil {
                 for module in [ModuleID.mail, .contacts] where !requested.contains(module) { requested.append(module) }

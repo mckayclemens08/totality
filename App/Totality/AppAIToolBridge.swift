@@ -496,6 +496,9 @@ final class AppAIToolBridge: AISourceBridge {
                 throw AISourceBridgeError.failed("Reader couldn't save that note right now.")
             }
             return AIExecution(result: "Approved · saved", undo: ["created": note.id.uuidString])
+        case .scheduleReview, .watchReply:
+            // Ask keeps these itself; they never reach a module.
+            throw AISourceBridgeError.notSupported
         }
     }
 
@@ -508,6 +511,14 @@ final class AppAIToolBridge: AISourceBridge {
         } catch {
             throw AISourceBridgeError.failed("Web search isn't available right now. Nothing else was sent.")
         }
+    }
+
+    func replied(inThread threadID: String, from email: String, since: Date, access: AIReadAccess) async -> Bool? {
+        guard access.allowsListing(.mail), mail.current.phase == .ready, let id = UUID(uuidString: threadID) else { return nil }
+        let mailbox = scopedMailbox(allowedOutsideAccounts(access))
+        guard let thread = mail.current.conversationsForAsk(in: mailbox).first(where: { $0.id == id }) else { return nil }
+        let sender = email.lowercased()
+        return thread.messages.contains { $0.from.address.lowercased() == sender && $0.date > since }
     }
 
     func undo(_ action: AIProposedAction, info: [String: String]) async throws {
@@ -540,7 +551,7 @@ final class AppAIToolBridge: AISourceBridge {
                 throw AISourceBridgeError.failed("Reader couldn't remove that note.")
             }
             await reader.delete(note)
-        case .replyEmail, .newEmail, .sendMessage, .deleteCalendarEvent:
+        case .replyEmail, .newEmail, .sendMessage, .deleteCalendarEvent, .scheduleReview, .watchReply:
             throw AISourceBridgeError.notSupported
         }
     }
