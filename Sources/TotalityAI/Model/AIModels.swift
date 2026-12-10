@@ -189,12 +189,21 @@ public enum AIProposedActionKind: String, Codable, Sendable, CaseIterable {
     case scheduleReview
     /// Watches one email thread and says so if the sender hasn't replied by a deadline.
     case watchReply
+    case setAlarm
+    case startTimer
+    /// Puts a track next in the play queue.
+    case queueTrack
+    /// A Social post, public or to Friends or Close friends. Always its own approval.
+    case draftPost
 
     public var module: ModuleID {
         switch self {
         case .replyEmail, .newEmail: .mail
         case .sendMessage, .scheduleReview: .messages
         case .watchReply: .mail
+        case .setAlarm, .startTimer: .clock
+        case .queueTrack: .player
+        case .draftPost: .social
         case .createTask, .completeTask, .rescheduleTask: .tasks
         case .createCalendarEvent, .moveCalendarEvent, .deleteCalendarEvent: .calendar
         case .saveReaderNote: .reader
@@ -205,9 +214,9 @@ public enum AIProposedActionKind: String, Codable, Sendable, CaseIterable {
     /// card with the exact recipient and full text, is never grouped and never has Undo.
     public var isOutward: Bool {
         switch self {
-        case .replyEmail, .newEmail, .sendMessage, .deleteCalendarEvent: true
+        case .replyEmail, .newEmail, .sendMessage, .deleteCalendarEvent, .draftPost: true
         case .createTask, .completeTask, .rescheduleTask, .createCalendarEvent, .moveCalendarEvent, .saveReaderNote,
-             .scheduleReview, .watchReply: false
+             .scheduleReview, .watchReply, .setAlarm, .startTimer, .queueTrack: false
         }
     }
 
@@ -224,7 +233,7 @@ public enum AIProposedActionKind: String, Codable, Sendable, CaseIterable {
     /// Actions that change an existing item need that item's ID.
     public var needsItemID: Bool {
         switch self {
-        case .completeTask, .rescheduleTask, .moveCalendarEvent, .deleteCalendarEvent, .watchReply: true
+        case .completeTask, .rescheduleTask, .moveCalendarEvent, .deleteCalendarEvent, .watchReply, .queueTrack: true
         default: false
         }
     }
@@ -243,6 +252,10 @@ public enum AIProposedActionKind: String, Codable, Sendable, CaseIterable {
         case .saveReaderNote: "Save note"
         case .scheduleReview: "Approve schedule"
         case .watchReply: "Approve follow-up"
+        case .setAlarm: "Set alarm"
+        case .startTimer: "Start timer"
+        case .queueTrack: "Play next"
+        case .draftPost: "Approve and post"
         }
     }
 }
@@ -291,6 +304,15 @@ public struct AIProposedAction: Codable, Sendable, Equatable, Identifiable {
             return !(metadata["chat"] ?? "").isEmpty
         case .completeTask, .deleteCalendarEvent:
             return !(metadata["itemID"] ?? "").isEmpty
+        case .setAlarm:
+            guard let when = metadata["when"].flatMap(TimeInterval.init) else { return false }
+            return (Date.distantPast.timeIntervalSince1970...Date.distantFuture.timeIntervalSince1970).contains(when)
+        case .startTimer:
+            return metadata["seconds"].flatMap(Int.init).map { (1...86_400).contains($0) } ?? false
+        case .queueTrack:
+            return !(metadata["itemID"] ?? "").isEmpty
+        case .draftPost:
+            return ["public", "friends", "close_friends"].contains(metadata["audience"] ?? "") && body.count <= 2000
         case .scheduleReview:
             guard !(metadata["chat"] ?? "").isEmpty, let when = metadata["when"].flatMap(TimeInterval.init) else { return false }
             return (Date.distantPast.timeIntervalSince1970...Date.distantFuture.timeIntervalSince1970).contains(when)

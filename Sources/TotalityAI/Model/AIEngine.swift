@@ -454,6 +454,8 @@ public struct LocalOpenModelEngine: AIInferenceEngine {
             add(module)
         }
         if !words.isDisjoint(with: ["rain", "wind", "sun", "temp"]) { add(.weather) }
+        if lower.hasPrefix("play ") || words.contains("queue") { add(.player) }
+        if words.contains("publish") || words.contains("social") && words.contains("post") || lower.hasPrefix("post ") { add(.social) }
         // "Move my 3pm" or "cancel the 10:30" names an event by its time.
         let namesATime = AIDateResolver.timeOfDay(in: lower) != nil
         let changesSomething = !words.isDisjoint(with: ["move", "reschedule", "cancel", "postpone", "push"])
