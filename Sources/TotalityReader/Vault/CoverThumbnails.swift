@@ -27,7 +27,9 @@ actor CoverThumbnails {
     private let key = SymmetricKey(size: .bits256)
     private var entries: [Entry] = []
 
-    func image(for item: ReaderItem, in vault: ReaderVault) async -> CGImage? {
+    /// `fallback` supplies the file when the vault holds none, such as a Drive file's kept copy.
+    func image(for item: ReaderItem, in vault: ReaderVault,
+               fallback: (@MainActor @Sendable () async -> ReaderFile?)? = nil) async -> CGImage? {
         guard item.isBook, !Task.isCancelled else { return nil }
         if let index = index(of: item.id, in: vault) {
             let entry = entries.remove(at: index)
@@ -39,7 +41,9 @@ actor CoverThumbnails {
             else { return nil }
             return CGImageSourceCreateImageAtIndex(source, 0, nil)
         }
-        guard let file = try? await vault.file(of: item.id), !Task.isCancelled else { return nil }
+        var found = try? await vault.file(of: item.id)
+        if found == nil, let fallback { found = await fallback() }
+        guard let file = found, !Task.isCancelled else { return nil }
         if index(of: item.id, in: vault) != nil {
             return await image(for: item, in: vault)
         }

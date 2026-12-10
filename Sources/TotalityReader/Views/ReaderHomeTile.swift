@@ -175,7 +175,7 @@ private struct ShelfMark: View {
 
     var body: some View {
         ReaderCover(systemImage: entry.systemImage, isAccent: true, width: width, height: width * 4 / 3,
-                    toneID: entry.id, item: entry.localItem, model: model)
+                    toneID: entry.id, item: entry.coverItem, model: model)
     }
 }
 

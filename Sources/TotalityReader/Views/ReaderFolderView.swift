@@ -776,7 +776,7 @@ private struct ShelfFileCard: View {
 
         return layout {
             ReaderCover(systemImage: entry.systemImage, isAccent: false, width: 46, height: 64,
-                        toneID: entry.id, item: entry.localItem, model: model)
+                        toneID: entry.id, item: entry.coverItem, model: model)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: Space.s1) {
                 Text(entry.title)
@@ -827,7 +827,7 @@ private struct ContinueCard: View {
         let theme = Theme.current
         HStack(alignment: .top, spacing: Space.s4) {
             ReaderCover(systemImage: entry.systemImage, isAccent: true, width: Space.s8 + Space.s5,
-                        height: Space.s8 * 2 - Space.s3, toneID: entry.id, item: entry.localItem, model: model)
+                        height: Space.s8 * 2 - Space.s3, toneID: entry.id, item: entry.coverItem, model: model)
             VStack(alignment: .leading, spacing: Space.s1) {
                 Text(model.homeIsListening ? "Listening" : "Continue reading")
                     .textCase(.uppercase)
@@ -990,7 +990,7 @@ private struct ShelfCover: View {
             GeometryReader { geometry in
                 ReaderCover(systemImage: entry.systemImage, isAccent: entry.localItem?.isBook ?? false,
                             width: geometry.size.width, height: geometry.size.height,
-                            toneID: entry.localItem?.id ?? entry.id, item: entry.localItem, model: model)
+                            toneID: entry.localItem?.id ?? entry.id, item: entry.coverItem, model: model)
             }
             .aspectRatio(3 / 4, contentMode: .fit)
             Text(entry.title)

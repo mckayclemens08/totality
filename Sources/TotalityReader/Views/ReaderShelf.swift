@@ -28,6 +28,19 @@ public enum ShelfEntry: Identifiable, Equatable {
         }
     }
 
+    /// What the cover is drawn from: the library item, or for a Drive file an item under the ID it
+    /// opens with, so its kept copy can be found. Folders have none.
+    var coverItem: ReaderItem? {
+        switch self {
+        case .item(let item): return item
+        case .drive(let recent, let needsConnecting):
+            guard !recent.isFolder, !needsConnecting else { return nil }
+            return ReaderItem(id: DriveModel.shelfID(recent), kind: .file, title: recent.title, collection: nil,
+                              mime: recent.mime, byteCount: 0, createdAt: recent.openedAt, updatedAt: recent.openedAt,
+                              listenPosition: 0)
+        }
+    }
+
     /// A Drive entry of an account not connected on this device.
     var needsConnecting: Bool {
         if case .drive(_, true) = self { return true }
