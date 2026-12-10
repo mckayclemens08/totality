@@ -28,6 +28,12 @@ public enum ShelfEntry: Identifiable, Equatable {
         }
     }
 
+    /// A Drive entry of an account not connected on this device.
+    var needsConnecting: Bool {
+        if case .drive(_, true) = self { return true }
+        return false
+    }
+
     var localItem: ReaderItem? {
         if case .item(let item) = self { return item }
         return nil
