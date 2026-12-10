@@ -127,6 +127,8 @@ public final class AIModel {
         messages = (savedMessages ?? []).map { saved in
             var message = saved
             if let proposal = message.proposal, !proposal.isValid(body: proposal.body) { message.proposal = nil }
+            message.choices = message.choices?.filter { $0.status == .pending && $0.isValid(body: $0.body) }
+            if message.choices?.isEmpty == true { message.choices = nil }
             return message
         }
         localModelStatus = modelStore.status()
@@ -351,7 +353,8 @@ public final class AIModel {
         var granted = grantedReadModules
         if readOnce, let selected, selected.allowsOneTimeRead { granted.insert(selected.module) }
         let scope = AIReadScope(question: question, focusedModule: about?.module, granted: granted)
-        let proposeSet = summaryOnly || selected != nil ? [] : grantedProposeModules
+        // A one-time read never leads to an action. With an item selected, Ask can act on it.
+        let proposeSet = summaryOnly || (readOnce && selected != nil) ? [] : grantedProposeModules
         phase = .thinking
         if !retrying {
             await appendMessage(AIMessage(role: .user, text: question, date: now, conversationID: conversationID),
@@ -396,7 +399,8 @@ public final class AIModel {
             if let denied = scope.denial {
                 reply = denied
             } else if let selected {
-                (reply, ephemeral) = try await answerAboutItem(selected, question: question, readOnce: readOnce, id: id, now: now)
+                (reply, ephemeral) = try await answerAboutItem(selected, question: question, readOnce: readOnce,
+                                                               propose: proposeSet, id: id, now: now)
             } else {
                 var context: [ModuleID: [AIContextItem]] = [:]
                 if let bridge {
@@ -428,11 +432,15 @@ public final class AIModel {
                 }
             }
             guard turnID == id, !Task.isCancelled else { return }
-            let allowedProposal = reply.proposal.flatMap { proposal in
-                !ephemeral && proposal.status == .pending && proposal.isValid(body: proposal.body)
-                    && proposeSet.contains(proposal.kind.module) && scope.modules.contains(proposal.kind.module)
-                    && grantedProposeModules.contains(proposal.kind.module) ? proposal : nil
+            func allowed(_ proposal: AIProposedAction) -> Bool {
+                let reachable = scope.modules.contains(proposal.kind.module)
+                    || (selected != nil && !readOnce && AIProposedActionKind.creating.contains(proposal.kind))
+                return !ephemeral && proposal.status == .pending && proposal.isValid(body: proposal.body)
+                    && proposeSet.contains(proposal.kind.module) && reachable
+                    && grantedProposeModules.contains(proposal.kind.module)
             }
+            let allowedProposal = reply.proposal.flatMap { allowed($0) ? $0 : nil }
+            let allowedChoices = allowedProposal == nil ? reply.choices.filter(allowed) : []
             if let proposal = allowedProposal {
                 await appendActivity(AIActivityEntry(
                     id: proposal.id, date: now, moduleName: grants[proposal.module]?.name ?? proposal.module.rawValue,
@@ -447,7 +455,9 @@ public final class AIModel {
             }
             await appendMessage(AIMessage(
                 role: .assistant, text: reply.answer, date: now, conversationID: conversationID,
-                sourcesRead: reply.readSummary, proposal: allowedProposal
+                sourcesRead: reply.readSummary, proposal: allowedProposal,
+                choices: allowedChoices.isEmpty ? nil : allowedChoices,
+                choicePrompt: allowedChoices.isEmpty ? nil : reply.choicePrompt
             ), ephemeral: ephemeral)
         } catch {
             guard turnID == id, !Task.isCancelled else { return }
@@ -455,7 +465,7 @@ public final class AIModel {
         }
     }
 
-    private func answerAboutItem(_ selection: AIAskContext, question: String, readOnce: Bool,
+    private func answerAboutItem(_ selection: AIAskContext, question: String, readOnce: Bool, propose: Set<ModuleID>,
                                  id: UUID, now: Date) async throws -> (AIEngineReply, Bool) {
         let module = selection.module
         guard turnID == id, !Task.isCancelled, let grant = grants[module], readOnce || grant.read else {
@@ -492,7 +502,7 @@ public final class AIModel {
         }
         guard turnID == id, !Task.isCancelled else { throw CancellationError() }
         let reply = try await engine.answer(question: question, about: item, grantedRead: [module],
-                                            grantedPropose: [], context: [:], now: now)
+                                            grantedPropose: readOnce ? [] : propose, context: [:], now: now)
         return (reply, selection.isEphemeral || item.isEphemeral == true)
     }
 
@@ -527,6 +537,23 @@ public final class AIModel {
         } catch {
             notice = error.localizedDescription
         }
+    }
+
+    /// Picks one of the candidates Ask offered. It becomes an ordinary proposal that still needs approval.
+    public func choose(messageID: UUID, choiceID: UUID) async {
+        guard !closed, let index = messages.firstIndex(where: { $0.id == messageID }),
+              messages[index].proposal == nil,
+              let choice = messages[index].choices?.first(where: { $0.id == choiceID }),
+              choice.status == .pending, choice.isValid(body: choice.body),
+              grantedProposeModules.contains(choice.kind.module) else { return }
+        messages[index].proposal = choice
+        messages[index].choices = nil
+        await persistMessages()
+        await appendActivity(AIActivityEntry(
+            id: choice.id, date: clock(), moduleName: grants[choice.module]?.name ?? choice.module.rawValue,
+            module: choice.module, kind: .proposed, what: "\(choice.title) \(choice.body.prefix(80))",
+            result: "Waiting for you", outcome: .info
+        ))
     }
 
     public func decline(messageID: UUID) async {

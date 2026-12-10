@@ -495,6 +495,7 @@ struct AITests {
         )
 
         #expect(reply.answer.contains("Here's what I drafted for your review:") == hasSenderAddress)
+        #expect((reply.proposal != nil) == hasSenderAddress)
         if hasSenderAddress {
             let proposal = try #require(reply.proposal)
             #expect(proposal.isValid(body: proposal.body))
