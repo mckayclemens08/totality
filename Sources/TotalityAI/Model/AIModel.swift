@@ -403,6 +403,14 @@ public final class AIModel {
         do {
             let reply: AIEngineReply
             var ephemeral = about?.isEphemeral == true
+            if scope.denial == nil, selected == nil, scope.modules.contains(.web), grants[.web]?.read == true,
+               let search = AIWebSearch.request(in: question) {
+                // Nothing leaves the iPhone until the person approves the exact query.
+                await appendMessage(AIMessage(role: .assistant, text: "Review the query before it goes to web search.",
+                                              date: now, conversationID: conversationID, webSearch: search),
+                                    ephemeral: about?.isEphemeral == true)
+                return
+            }
             if let denied = scope.denial {
                 reply = denied
             } else if let selected {
@@ -556,6 +564,58 @@ public final class AIModel {
         } catch {
             notice = error.localizedDescription
         }
+    }
+
+    // MARK: Web search
+
+    /// Runs the search the person approved, with the query exactly as they left it, then answers from the results.
+    public func runWebSearch(messageID: UUID, query rawQuery: String) async {
+        let query = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !closed, !query.isEmpty, query.count <= 300,
+              let index = messages.firstIndex(where: { $0.id == messageID }),
+              var search = messages[index].webSearch, search.status == .pending else { return }
+        guard grants[.web]?.read == true, let bridge else {
+            notice = "Allow Ask Totality to use Web before searching."
+            return
+        }
+        search.query = query
+        search.status = .searched
+        messages[index].webSearch = search
+        await persistMessages()
+        let conversation = messages[index].conversationID
+        let now = clock()
+        phase = .thinking
+        defer { if phase == .thinking { phase = .ready } }
+        do {
+            let results = try await bridge.webSearch(query).filter { $0.module == .web }
+            await appendActivity(AIActivityEntry(
+                date: now, moduleName: grants[.web]?.name ?? "Web", module: .web, kind: .read,
+                what: "Searched the web for “\(query.prefix(80))”", result: "\(results.count) results", outcome: .ok
+            ))
+            guard !results.isEmpty else {
+                await appendMessage(AIMessage(role: .assistant, text: "The search found nothing for “\(query)”.", date: now,
+                                              conversationID: conversation), ephemeral: false)
+                return
+            }
+            // Pages can't propose anything: they're answered from, never acted on.
+            let reply = try await engine.answer(question: search.question, about: nil, grantedRead: [.web], grantedPropose: [],
+                                                context: [.web: results], now: now)
+            await appendMessage(AIMessage(role: .assistant, text: reply.answer, date: now, conversationID: conversation,
+                                          sourcesRead: reply.readSummary), ephemeral: false)
+        } catch {
+            if let current = messages.firstIndex(where: { $0.id == messageID }) {
+                messages[current].webSearch?.status = .failed
+                await persistMessages()
+            }
+            notice = error.localizedDescription
+        }
+    }
+
+    public func cancelWebSearch(messageID: UUID) async {
+        guard let index = messages.firstIndex(where: { $0.id == messageID }),
+              messages[index].webSearch?.status == .pending else { return }
+        messages[index].webSearch?.status = .cancelled
+        await persistMessages()
     }
 
     // MARK: Plans

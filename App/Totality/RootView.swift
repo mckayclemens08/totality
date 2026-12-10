@@ -1097,7 +1097,7 @@ struct RootView: View {
                 onClose: { if askTarget?.id == target.id { clearAsk() } }
             )
             // Half height over the module, so the item stays in view; drag up for the full conversation.
-            .presentationDetents([.medium, .large])
+            .presentationDetents(target.context == nil ? [.large] : [.medium, .large])
             .presentationBackground { Backdrop() }
         } else {
             contentMessage { if askTarget?.id == target.id { clearAsk() } }

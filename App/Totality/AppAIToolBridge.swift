@@ -292,7 +292,8 @@ final class AppAIToolBridge: AISourceBridge {
                         detail: event.location.isEmpty ? when : "\(when) · \(event.location)",
                         body: event.notes,
                         date: event.start,
-                        metadata: event.repeatRule == nil ? [:] : ["repeats": "1"]
+                        metadata: ["end": String(event.end.timeIntervalSince1970)]
+                            .merging(event.repeatRule == nil ? [:] : ["repeats": "1"]) { $1 }
                     )
                 }
         case .mail:
@@ -495,6 +496,17 @@ final class AppAIToolBridge: AISourceBridge {
                 throw AISourceBridgeError.failed("Reader couldn't save that note right now.")
             }
             return AIExecution(result: "Approved · saved", undo: ["created": note.id.uuidString])
+        }
+    }
+
+    func webSearch(_ query: String) async throws -> [AIContextItem] {
+        do {
+            return try await web.searchForAsk(query).prefix(6).map { result in
+                AIContextItem(id: result.url.absoluteString, module: .web, title: result.title, detail: result.site,
+                              body: result.snippet, metadata: ["url": result.url.absoluteString])
+            }
+        } catch {
+            throw AISourceBridgeError.failed("Web search isn't available right now. Nothing else was sent.")
         }
     }
 
