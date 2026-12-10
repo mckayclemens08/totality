@@ -108,6 +108,7 @@ public final class WebModel {
     @ObservationIgnored public var onOpenInReader: ((ContentRef) -> Void)?
 
     @ObservationIgnored private let client: WebSearchClient?
+    var askClient: WebSearchClient? { client }
     @ObservationIgnored private let vault: WebVault?
     @ObservationIgnored private let blocker: WebBlocker?
     @ObservationIgnored private let downloadsRoot: URL?

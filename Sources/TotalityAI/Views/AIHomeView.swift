@@ -22,6 +22,9 @@ public struct AIHomeView: View {
     @State private var showingModel = false
     @State private var editingProposalID: UUID?
     @State private var editedBody = ""
+    @State private var dictation = AIDictation()
+    @State private var reviewingSearch: UUID?
+    @State private var searchQuery = ""
     @State private var atBottom = true
     @State private var startedAtBottom = false
 
@@ -145,6 +148,10 @@ public struct AIHomeView: View {
             .sheet(isPresented: $showingModel) {
                 AIModelView(model: model) { showingModel = false }
             }
+            .sheet(isPresented: Binding(get: { reviewingSearch != nil }, set: { if !$0 { reviewingSearch = nil } })) {
+                if let id = reviewingSearch { searchSheet(messageID: id) }
+            }
+            .onDisappear { dictation.stop() }
             .alert("Ask Totality", isPresented: Binding(get: { model.notice != nil }, set: { if !$0 { model.notice = nil } })) {
                 Button("OK", role: .cancel) { model.notice = nil }
             } message: {
@@ -303,6 +310,9 @@ public struct AIHomeView: View {
                 replyCard(message)
                 if let brief = message.brief {
                     briefCard(brief)
+                }
+                if let search = message.webSearch {
+                    searchCard(messageID: message.id, search: search)
                 }
                 if let plan = message.plan {
                     planCard(messageID: message.id, plan: plan)
@@ -545,6 +555,97 @@ public struct AIHomeView: View {
         }
     }
 
+    /// A web search waiting for the person to review the exact query.
+    private func searchCard(messageID: UUID, search: AIWebSearch) -> some View {
+        let theme = Theme.current
+        return VStack(alignment: .leading, spacing: Space.s2) {
+            HStack(spacing: Space.s2) {
+                Text("Web search")
+                    .font(Typeface.tileLabel)
+                    .tracking(Typeface.tileLabelTracking)
+                    .textCase(.uppercase)
+                    .foregroundStyle(theme.textSecondary.color)
+                Spacer(minLength: 0)
+                GlassChip(searchBadge(search.status))
+            }
+            Text("“\(search.query)”")
+                .font(Typeface.body)
+                .foregroundStyle(theme.textPrimary.color)
+                .fixedSize(horizontal: false, vertical: true)
+            if search.status == .pending {
+                HeaderPill("Review web search", systemImage: "magnifyingglass", isProminent: true, expands: true) {
+                    searchQuery = search.query
+                    reviewingSearch = messageID
+                }
+            }
+        }
+        .padding(Metric.tileGap)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.tile))
+    }
+
+    private func searchBadge(_ status: AIWebSearch.Status) -> String {
+        switch status {
+        case .pending: "Needs approval"
+        case .searched: "Searched"
+        case .cancelled: "Cancelled"
+        case .failed: "Didn't run"
+        }
+    }
+
+    /// The disclosure sheet: the exact query, the provider, and what leaves the iPhone.
+    private func searchSheet(messageID: UUID) -> some View {
+        let theme = Theme.current
+        return VStack(alignment: .leading, spacing: Space.s3) {
+            Text("Review web search")
+                .font(Typeface.headline)
+                .foregroundStyle(theme.textPrimary.color)
+            VStack(alignment: .leading, spacing: Space.s1) {
+                Text("Search provider")
+                    .font(Typeface.tileLabel)
+                    .tracking(Typeface.tileLabelTracking)
+                    .textCase(.uppercase)
+                    .foregroundStyle(theme.textSecondary.color)
+                Text("Totality Web Search · SearXNG")
+                    .font(Typeface.body)
+                    .foregroundStyle(theme.textPrimary.color)
+            }
+            Text("Query sent to the provider")
+                .font(Typeface.caption)
+                .foregroundStyle(theme.textSecondary.color)
+            TextEditor(text: $searchQuery)
+                .font(Typeface.body)
+                .foregroundStyle(theme.textPrimary.color)
+                .scrollContentBackground(.hidden)
+                .frame(minHeight: Space.s8 * 2)
+                .raisedField(.block)
+                .accessibilityLabel("Query sent to the provider")
+            Text("This text leaves your iPhone when you approve. Private module content is included only if you add it to the query.")
+                .font(Typeface.caption)
+                .foregroundStyle(theme.textSecondary.color)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: Space.s2) {
+                HeaderPill("Approve search", isProminent: true, expands: true) {
+                    let query = searchQuery
+                    reviewingSearch = nil
+                    Task {
+                        guard canUse() else { return }
+                        await model.runWebSearch(messageID: messageID, query: query)
+                    }
+                }
+                .disabled(searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || searchQuery.count > 300)
+                HeaderPill("Cancel", expands: true) {
+                    reviewingSearch = nil
+                    Task { await model.cancelWebSearch(messageID: messageID) }
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(Space.s4)
+        .presentationDetents([.medium])
+        .presentationBackground { Backdrop() }
+    }
+
     /// The day at a glance. Every row names the module it came from.
     private func briefCard(_ brief: AIBrief) -> some View {
         let theme = Theme.current
@@ -769,6 +870,22 @@ public struct AIHomeView: View {
                 .foregroundStyle(theme.textPrimary.color)
                 .raisedField()
                 .onSubmit { sendPrompt() }
+            if dictation.isAvailable {
+                HeaderPill(dictation.isListening ? "Stop dictation" : "Start on-device dictation",
+                           systemImage: dictation.isListening ? "stop.fill" : "mic", isProminent: dictation.isListening,
+                           iconOnly: true) {
+                    if dictation.isListening {
+                        dictation.stop()
+                    } else {
+                        let before = prompt
+                        Task {
+                            await dictation.start { text in
+                                prompt = before.isEmpty ? text : before + " " + text
+                            }
+                        }
+                    }
+                }
+            }
             HeaderPill("Send", systemImage: "arrow.up", isProminent: true, iconOnly: true, action: sendPrompt)
                 .disabled(!canSend)
                 .opacity(canSend ? 1 : 0.5)
@@ -781,6 +898,7 @@ public struct AIHomeView: View {
     private func sendPrompt() {
         let text = prompt
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        if dictation.isListening { dictation.stop() }
         prompt = ""
         Task {
             guard canUse() else { return }

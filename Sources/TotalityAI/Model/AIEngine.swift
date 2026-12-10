@@ -291,6 +291,12 @@ public struct LocalOpenModelEngine: AIInferenceEngine {
                                  choices: resolution.choices, choicePrompt: resolution.choicePrompt, proposals: drafted)
         }
 
+        if focusedItem == nil, grantedRead.contains(.calendar),
+           let request = AIFindTime.request(in: question, now: now, calendar: .current) {
+            return Self.findTime(request, question: question, context: authorizedContext,
+                                 canMessage: grantedPropose.contains(.messages), usages: usages, now: now)
+        }
+
         if focusedItem == nil, AIBriefBuilder.isBriefRequest(question) {
             let brief = AIBriefBuilder.build(context: authorizedContext, now: now)
             var note: String?
@@ -338,6 +344,32 @@ public struct LocalOpenModelEngine: AIInferenceEngine {
 
         let body = lines.joined(separator: "\n\n") + notes
         return AIEngineReply(answer: body.trimmingCharacters(in: .whitespacesAndNewlines), readSummary: usages)
+    }
+
+    static func findTime(_ request: AIFindTime.Request, question: String, context: [ModuleID: [AIContextItem]],
+                         canMessage: Bool, usages: [AIToolUsage], now: Date, calendar: Calendar = .current) -> AIEngineReply {
+        let slots = AIFindTime.openings(for: request, events: context[.calendar] ?? [], now: now, calendar: calendar)
+        let day = AIFindTime.dayText(request.day, calendar: calendar)
+        guard !slots.isEmpty else {
+            return AIEngineReply(answer: "Your calendar has no open \(request.minutes)-minute slot between 9 AM and 6 PM on \(day).",
+                                 readSummary: usages)
+        }
+        let list = slots.map { AIFindTime.text($0, calendar: calendar) }
+        let joined = list.count == 1 ? list[0] : list.dropLast().joined(separator: ", ") + " or " + list[list.count - 1]
+        var answer = "You're free \(day): \(joined)."
+        guard let person = request.person else { return AIEngineReply(answer: answer, readSummary: usages) }
+        answer += " \(person) hasn't shared availability with you, so I can only see your calendar."
+        let chats = (context[.messages] ?? []).filter { AIIntentGuard.mentions(person, in: $0.title) }
+        let exact = chats.filter { AIIntentGuard.mentionsAll($0.title, in: question) }
+        guard canMessage, let chat = (exact.isEmpty ? chats : exact).first, (exact.isEmpty ? chats : exact).count == 1 else {
+            return AIEngineReply(answer: answer, readSummary: usages)
+        }
+        let request = AIProposedAction(
+            kind: .sendMessage, module: .messages, title: "Ask \(person) for availability?", recipientOrTarget: chat.title,
+            subtitle: "Messages", body: "Are you free \(day), \(joined)?",
+            metadata: ["chat": chat.id, "reason": "You chose to draft a request using openings in your calendar."]
+        )
+        return AIEngineReply(answer: answer, readSummary: usages, choices: [request], choicePrompt: "Draft an availability request?")
     }
 
     /// Whether the request already says what to write ("saying …", "tell her: …").
@@ -406,7 +438,8 @@ public struct LocalOpenModelEngine: AIInferenceEngine {
             (.messages, ["message", "messages", "chat", "group", "text", "dm", "missed"]),
             (.contacts, ["contact", "contacts", "phone", "address", "number"]),
             (.hiking, ["hike", "hiking", "trail", "trails", "climb", "elevation"]),
-            (.web, ["browser", "bookmark", "web page"]),
+            (.web, ["browser", "bookmark", "web page", "look up", "search the web", "search online", "web search",
+                    "search the internet", "google ", "find online"]),
             (.clock, ["clock", "alarm", "timer"]),
             (.photos, ["photo library", "photos"]),
             (.calls, ["calls", "call history"]),
@@ -488,6 +521,14 @@ struct AIReadScope {
         }
         var requested = focusedModule.map { [$0] }
             ?? LocalOpenModelEngine.modulesMatching(question.lowercased()).filter { supported[$0] != nil }
+        // A web search reads nothing on the iPhone: its words are only the query.
+        if focusedModule == nil, AIWebSearch.request(in: question) != nil { requested = [.web] }
+        // Finding a time reads the calendar, and the person's chat if Messages is already allowed.
+        if focusedModule == nil, AIFindTime.request(in: question, now: Date(), calendar: .current) != nil {
+            if !requested.contains(.calendar) { requested.append(.calendar) }
+            if granted.contains(.messages), AIIntentGuard.person(after: ["with "], in: question) != nil,
+               !requested.contains(.messages) { requested.append(.messages) }
+        }
         // Naming someone to tell or email means the chat or address has to be looked up too.
         if focusedModule == nil, !requested.isEmpty {
             if AIIntentGuard.person(after: ["tell ", "message ", "text ", "let "], in: question) != nil,

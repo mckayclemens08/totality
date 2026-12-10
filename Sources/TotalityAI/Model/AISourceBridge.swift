@@ -13,6 +13,8 @@ public protocol AISourceBridge: AnyObject {
     func perform(_ action: AIProposedAction, editedBody: String?) async throws -> AIExecution
     /// Reverses an action `perform` applied, using the details it returned.
     func undo(_ action: AIProposedAction, info: [String: String]) async throws
+    /// Runs one web search the person approved, with exactly this query, through Totality's search server.
+    func webSearch(_ query: String) async throws -> [AIContextItem]
 }
 
 /// The result of an approved action, with what Undo needs for reversible ones.
@@ -34,6 +36,10 @@ public extension AISourceBridge {
     }
 
     func undo(_ action: AIProposedAction, info: [String: String]) async throws {
+        throw AISourceBridgeError.notSupported
+    }
+
+    func webSearch(_ query: String) async throws -> [AIContextItem] {
         throw AISourceBridgeError.notSupported
     }
 

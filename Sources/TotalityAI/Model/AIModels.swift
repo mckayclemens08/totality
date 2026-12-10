@@ -366,6 +366,32 @@ public struct AIBrief: Codable, Sendable, Equatable {
     public let note: String?
 }
 
+/// A web search Ask wants to run. The exact query is shown, and can be edited, before it leaves the iPhone.
+public struct AIWebSearch: Codable, Sendable, Equatable {
+    public enum Status: String, Codable, Sendable { case pending, searched, cancelled, failed }
+    public var query: String
+    public var status: Status
+    /// The question it answers, kept so the results can be summarized for it.
+    public let question: String
+
+    public init(query: String, question: String) {
+        self.query = query
+        self.question = question
+        self.status = .pending
+    }
+
+    static func request(in question: String) -> AIWebSearch? {
+        let lower = question.lowercased()
+        let markers = ["search the web for ", "search online for ", "search the internet for ", "look up ", "google ",
+                       "search the web ", "web search for ", "find online "]
+        guard let marker = markers.first(where: { lower.hasPrefix($0) || lower.contains(" " + $0) }),
+              let range = lower.range(of: marker) else { return nil }
+        let query = question[range.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: ".?!")))
+        guard !query.isEmpty else { return nil }
+        return AIWebSearch(query: String(query.prefix(300)), question: question)
+    }
+}
+
 /// One turn in the Ask Totality sheet.
 public struct AIMessage: Codable, Sendable, Equatable, Identifiable {
     public enum Role: String, Codable, Sendable {
@@ -385,6 +411,7 @@ public struct AIMessage: Codable, Sendable, Equatable, Identifiable {
     public var choicePrompt: String?
     public var plan: AIPlan?
     public var brief: AIBrief?
+    public var webSearch: AIWebSearch?
 
     public init(
         id: UUID = UUID(),
@@ -398,7 +425,8 @@ public struct AIMessage: Codable, Sendable, Equatable, Identifiable {
         choices: [AIProposedAction]? = nil,
         choicePrompt: String? = nil,
         plan: AIPlan? = nil,
-        brief: AIBrief? = nil
+        brief: AIBrief? = nil,
+        webSearch: AIWebSearch? = nil
     ) {
         self.id = id
         self.role = role
@@ -412,6 +440,7 @@ public struct AIMessage: Codable, Sendable, Equatable, Identifiable {
         self.choicePrompt = choicePrompt
         self.plan = plan
         self.brief = brief
+        self.webSearch = webSearch
     }
 }
 
