@@ -295,7 +295,9 @@ enum AIStepResolver {
         return AIProposedAction(
             kind: .moveCalendarEvent, module: .calendar, title: "Move this event?", recipientOrTarget: "Calendar",
             subtitle: "\(from) → \(timeText(newStart, calendar: calendar))", body: event.title,
-            metadata: ["itemID": eventID, "when": String(newStart.timeIntervalSince1970), "reason": reason + " · Event: \(event.title)"]
+            metadata: ["itemID": eventID, "when": String(newStart.timeIntervalSince1970),
+                       "from": event.date.map { String($0.timeIntervalSince1970) } ?? "",
+                       "reason": reason + " · Event: \(event.title)"].filter { !$0.value.isEmpty }
         )
     }
 

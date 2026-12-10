@@ -301,7 +301,12 @@ public struct AIHomeView: View {
         } else {
             VStack(alignment: .leading, spacing: Metric.tileGap) {
                 replyCard(message)
-                if let proposal = message.proposal {
+                if let brief = message.brief {
+                    briefCard(brief)
+                }
+                if let plan = message.plan {
+                    planCard(messageID: message.id, plan: plan)
+                } else if let proposal = message.proposal {
                     proposalCard(messageID: message.id, proposal: proposal)
                 } else if let choices = message.choices, !choices.isEmpty {
                     choiceCard(messageID: message.id, prompt: message.choicePrompt, choices: choices)
@@ -444,6 +449,132 @@ public struct AIHomeView: View {
                         Task { await model.decline(messageID: messageID) }
                     }
                 }
+            }
+        }
+        .padding(Metric.tileGap)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.tile))
+    }
+
+    /// Reversible steps approved together, then a receipt with a short Undo.
+    private func planCard(messageID: UUID, plan: AIPlan) -> some View {
+        let theme = Theme.current
+        return VStack(alignment: .leading, spacing: Space.s2) {
+            HStack(spacing: Space.s2) {
+                Text("Guided plan")
+                    .font(Typeface.tileLabel)
+                    .tracking(Typeface.tileLabelTracking)
+                    .textCase(.uppercase)
+                    .foregroundStyle(theme.textSecondary.color)
+                Spacer(minLength: 0)
+                GlassChip(planBadge(plan.status))
+            }
+            ForEach(plan.steps) { step in
+                VStack(alignment: .leading, spacing: Space.s1) {
+                    Text("\(model.grants[step.module]?.name ?? step.module.rawValue.capitalized) · \(step.body)")
+                        .font(Typeface.body)
+                        .foregroundStyle(theme.textPrimary.color)
+                    if let detail = step.subtitle {
+                        Text(detail)
+                            .font(Typeface.caption)
+                            .foregroundStyle(theme.textSecondary.color)
+                    }
+                }
+                .fixedSize(horizontal: false, vertical: true)
+            }
+            if let reason = plan.steps.first?.reason {
+                Text(reason)
+                    .font(Typeface.caption)
+                    .foregroundStyle(theme.textSecondary.color)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if !plan.followUps.isEmpty {
+                Text(plan.followUps.count == 1
+                     ? "Review the \(plan.followUps[0].kind == .sendMessage ? "message" : "email") to \(plan.followUps[0].recipientOrTarget ?? "them") separately once these are applied."
+                     : "Review the \(plan.followUps.count) sends separately once these are applied.")
+                    .font(Typeface.caption)
+                    .foregroundStyle(theme.textPrimary.color)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let receipt = plan.receipt {
+                Text(receipt)
+                    .font(Typeface.callout)
+                    .foregroundStyle(theme.textPrimary.color)
+                    .accessibilityAddTraits(.updatesFrequently)
+            }
+            switch plan.status {
+            case .pending:
+                let actions = dynamicTypeSize.isAccessibilitySize
+                    ? AnyLayout(VStackLayout(spacing: Space.s2)) : AnyLayout(HStackLayout(spacing: Space.s2))
+                actions {
+                    HeaderPill("Approve reversible steps", isProminent: true, expands: true) {
+                        Task {
+                            guard canUse() else { return }
+                            await model.approvePlan(messageID: messageID)
+                        }
+                    }
+                    HeaderPill("Decline", expands: true) { Task { await model.declinePlan(messageID: messageID) } }
+                }
+            case .applied:
+                if let until = plan.undoUntil {
+                    TimelineView(.periodic(from: .now, by: 1)) { context in
+                        let left = Int(until.timeIntervalSince(context.date).rounded(.up))
+                        if left > 0 {
+                            HeaderPill("Undo · \(left) s", isProminent: true, expands: true) {
+                                Task { await model.undoPlan(messageID: messageID) }
+                            }
+                        }
+                    }
+                }
+            default:
+                EmptyView()
+            }
+        }
+        .padding(Metric.tileGap)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.tile))
+    }
+
+    private func planBadge(_ status: AIPlan.Status) -> String {
+        switch status {
+        case .pending: "Needs approval"
+        case .applied: "Applied"
+        case .undone: "Undone"
+        case .declined: "Declined"
+        case .failed: "Not applied"
+        }
+    }
+
+    /// The day at a glance. Every row names the module it came from.
+    private func briefCard(_ brief: AIBrief) -> some View {
+        let theme = Theme.current
+        return VStack(alignment: .leading, spacing: Space.s2) {
+            Text(brief.date.formatted(.dateTime.weekday(.wide).month(.wide).day()))
+                .font(Typeface.tileLabel)
+                .tracking(Typeface.tileLabelTracking)
+                .textCase(.uppercase)
+                .foregroundStyle(theme.textSecondary.color)
+            Text("Your daily brief")
+                .font(Typeface.headline)
+                .foregroundStyle(theme.textPrimary.color)
+            ForEach(Array(brief.rows.enumerated()), id: \.offset) { _, row in
+                HStack(alignment: .firstTextBaseline, spacing: Space.s3) {
+                    Text(row.time)
+                        .font(Typeface.caption)
+                        .foregroundStyle(theme.textSecondary.color)
+                        .frame(minWidth: Space.s8 * 2, alignment: .leading)
+                    Text("\(row.text) · \(model.grants[row.module]?.name ?? row.module.rawValue.capitalized)")
+                        .font(Typeface.body)
+                        .foregroundStyle(theme.textPrimary.color)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .accessibilityElement(children: .combine)
+            }
+            if let note = brief.note {
+                Text(note)
+                    .font(Typeface.body)
+                    .foregroundStyle(theme.textPrimary.color)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
         .padding(Metric.tileGap)

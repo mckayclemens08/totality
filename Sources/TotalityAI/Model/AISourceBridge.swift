@@ -9,10 +9,33 @@ public protocol AISourceBridge: AnyObject {
     func fetchItems(for module: ModuleID, limit: Int, access: AIReadAccess) async throws -> [AIContextItem]
     func fetchItem(_ selection: AIAskContext, access: AIReadAccess) async throws -> AIContextItem?
     func execute(_ action: AIProposedAction, editedBody: String?) async throws -> String
+    /// Runs an approved action and returns what Undo needs to put things back, if it can.
+    func perform(_ action: AIProposedAction, editedBody: String?) async throws -> AIExecution
+    /// Reverses an action `perform` applied, using the details it returned.
+    func undo(_ action: AIProposedAction, info: [String: String]) async throws
+}
+
+/// The result of an approved action, with what Undo needs for reversible ones.
+public struct AIExecution: Sendable, Equatable {
+    public let result: String
+    public let undo: [String: String]?
+
+    public init(result: String, undo: [String: String]? = nil) {
+        self.result = result
+        self.undo = undo
+    }
 }
 
 public extension AISourceBridge {
     var outsideMailboxes: [AIOutsideMailbox] { [] }
+
+    func perform(_ action: AIProposedAction, editedBody: String?) async throws -> AIExecution {
+        AIExecution(result: try await execute(action, editedBody: editedBody))
+    }
+
+    func undo(_ action: AIProposedAction, info: [String: String]) async throws {
+        throw AISourceBridgeError.notSupported
+    }
 
     func fetchItem(_ selection: AIAskContext, access: AIReadAccess) async throws -> AIContextItem? {
         throw AISourceBridgeError.notSupported

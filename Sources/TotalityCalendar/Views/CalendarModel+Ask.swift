@@ -14,8 +14,10 @@ extension CalendarModel {
     public func canAskChange(_ id: UUID) -> Bool { askOccurrence(id) != nil }
 
     /// Moves the event to start at `start`, keeping its length. Returns the old start for Undo.
-    public func moveForAsk(_ id: UUID, to start: Date) async -> Date? {
+    /// With `expecting`, it refuses if the event no longer starts then, so a stale plan never applies.
+    public func moveForAsk(_ id: UUID, to start: Date, expecting: Date? = nil) async -> Date? {
         guard let occurrence = askOccurrence(id) else { return nil }
+        if let expecting, abs(occurrence.start.timeIntervalSince(expecting)) > 1 { return nil }
         var draft = draft(for: occurrence)
         let length = draft.end.timeIntervalSince(draft.start)
         draft.start = start
@@ -28,5 +30,14 @@ extension CalendarModel {
         guard let occurrence = askOccurrence(id) else { return false }
         await delete(occurrence, scope: .allOccurrences)
         return !events.contains { $0.id == id }
+    }
+
+    /// Adds a one-hour event and returns its ID, so Undo can remove it.
+    public func createForAsk(title: String, start: Date) async -> UUID? {
+        let before = Set(events.map(\.id))
+        var draft = EventDraft(start: start, end: start.addingTimeInterval(3600))
+        draft.title = title
+        guard await create(draft) else { return nil }
+        return events.first { !before.contains($0.id) && $0.start == start }?.id
     }
 }
