@@ -4,7 +4,7 @@ import TotalityUI
 /// The Reader's home tile at each size, on the soft accent (redesign, 2026-11-17). Small is the front
 /// item and a Listen button. Medium is what's being heard, where you are, and play or pause beside a
 /// bar of how far along it is. Large adds the item's mark and, under it, the rest of the shelf as far
-/// as fits. Linked Google Drive folders and files sit on the shelf too, by when they were last opened.
+/// as fits. Linked Google Drive folders and files sit in the same list, by when they were last opened.
 public struct ReaderHomeTile: View {
     private static let mostRows = 8
 
@@ -111,8 +111,8 @@ public struct ReaderHomeTile: View {
     private var large: some View {
         let theme = Theme.current
         let front = model.frontOfShelf
-        let rest = Array(model.readingShelf.filter { $0.id != front?.id }.prefix(Self.mostRows))
-        let folders = model.driveFolderShelf.filter { $0.id != front?.id }
+        // One recent list, Drive folders included, so the rows run to the bottom edge.
+        let rest = Array(model.homeList(depth: Self.mostRows + 1).filter { $0.id != front?.id }.prefix(Self.mostRows))
         return VStack(alignment: .leading, spacing: Space.s3) {
             TileHeader(header, systemImage: "book", isTinted: true)
             if let front {
@@ -136,16 +136,6 @@ public struct ReaderHomeTile: View {
                 TileList(rest, spacing: Space.s2) { entry in
                     ShelfRow(entry: entry, model: model)
                         .tileLink(entry.title) { open(entry) }
-                }
-                if !folders.isEmpty {
-                    Text("Google Drive folders")
-                        .font(Typeface.micro)
-                        .foregroundStyle(theme.textSecondary.color)
-                        .accessibilityAddTraits(.isHeader)
-                    TileList(folders, spacing: Space.s2) { entry in
-                        ShelfRow(entry: entry, model: model)
-                            .tileLink(entry.title) { open(entry) }
-                    }
                 }
             } else {
                 empty

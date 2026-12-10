@@ -162,6 +162,20 @@ private let start = Date(timeIntervalSince1970: 1_794_000_000)
         #expect(model.glance?.lines == ["Essay", "Lease", "School notes", "1 item"])
     }
 
+    @Test("The large tile keeps one recent list, Drive folders included, cut at its depth")
+    func theLargeTileListsFoldersWithFiles() async throws {
+        let now = Date()
+        let shelf = try await shelf(start: now - day)
+        let (model, drive) = try reader(shelf)
+        let note = try #require(await model.newNote())
+        #expect(await model.saveNote(note.id, title: "Lease", body: "Rent is due on the first."))
+        shelf.clock.set(now + day)
+        _ = try await drive.openFile(DriveEntry(id: "1essay", name: "Essay.md", mime: "text/markdown"), in: "1notes", account: driveOwner)
+        await model.load()
+        #expect(model.homeList(depth: 8).map(\.title) == ["Essay", "Lease", "School notes"])
+        #expect(model.homeList(depth: 2).map(\.title) == ["Essay", "Lease"])
+    }
+
     @Test("With only Drive, the home tile still shows")
     func onlyDrive() async throws {
         let (model, _) = try reader(try await shelf())

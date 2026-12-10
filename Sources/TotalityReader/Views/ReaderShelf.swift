@@ -66,6 +66,19 @@ extension ReaderModel {
         return (items + files).sorted { $0.at > $1.at }.prefix(Self.shelfDepth).map(\.entry)
     }
 
+    /// The large tile's list: files, notes and Drive folders together, most recent first, deep enough
+    /// to reach the tile's bottom edge.
+    func homeList(depth: Int) -> [ShelfEntry] {
+        let items = library.lastOpened.prefix(depth).map {
+            (entry: ShelfEntry.item($0), at: library.date(of: $0, sortedBy: .opened))
+        }
+        let drive = drive?.recent.prefix(depth).map { recent in
+            (entry: ShelfEntry.drive(recent, needsConnecting: self.drive?.needsConnecting(recent.account) ?? false),
+             at: recent.openedAt)
+        } ?? []
+        return (items + drive).sorted { $0.at > $1.at }.prefix(depth).map(\.entry)
+    }
+
     /// The in-Reader shelf only shows files that were actually opened.
     var recentlyOpenedShelf: [ShelfEntry] {
         let items = library.items.compactMap { item -> (entry: ShelfEntry, at: Date)? in
