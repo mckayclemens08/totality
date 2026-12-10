@@ -133,7 +133,7 @@ public struct ReaderHomeTile: View {
                     }
                 }
                 // As much of the shelf as fits, spread to the bottom edge.
-                TileList(rest, spacing: Space.s2, spreads: true) { entry in
+                TileList(rest, spacing: Space.s2, pinsToBottom: true) { entry in
                     ShelfRow(entry: entry, model: model)
                         .tileLink(entry.title) { open(entry) }
                 }

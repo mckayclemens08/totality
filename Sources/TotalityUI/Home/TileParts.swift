@@ -244,8 +244,9 @@ public struct TileList<Item: Identifiable, Row: View>: View {
     let items: [Item]
     let spacing: CGFloat
     let isCentered: Bool
-    /// Shares the room left under the rows that fit between them, so the last row meets the bottom edge.
-    let spreads: Bool
+    /// Keeps the rows at `spacing` and puts the room they don't use above them, so the last row sits
+    /// on the tile's bottom padding and its corner nests in the tile's.
+    let pinsToBottom: Bool
     let sparseDetail: String?
     let row: (Item) -> Row
 
@@ -253,14 +254,14 @@ public struct TileList<Item: Identifiable, Row: View>: View {
         _ items: [Item],
         spacing: CGFloat = Metric.tileRowGap,
         isCentered: Bool = false,
-        spreads: Bool = false,
+        pinsToBottom: Bool = false,
         sparseDetail: String? = nil,
         @ViewBuilder row: @escaping (Item) -> Row
     ) {
         self.items = items
         self.spacing = spacing
         self.isCentered = isCentered
-        self.spreads = spreads
+        self.pinsToBottom = pinsToBottom
         self.sparseDetail = sparseDetail
         self.row = row
     }
@@ -293,23 +294,14 @@ public struct TileList<Item: Identifiable, Row: View>: View {
         }
     }
 
-    @ViewBuilder private func rows(_ count: Int) -> some View {
-        if spreads {
-            // Fitting measures each gap at `spacing`; once chosen, the gaps grow to fill the height.
-            VStack(alignment: .leading, spacing: 0) {
-                ForEach(Array(items.prefix(count).enumerated()), id: \.element.id) { index, item in
-                    if index > 0 { Spacer(minLength: spacing) }
-                    row(item)
-                }
+    private func rows(_ count: Int) -> some View {
+        VStack(alignment: .leading, spacing: spacing) {
+            ForEach(Array(items.prefix(count))) { item in
+                row(item)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        } else {
-            VStack(alignment: .leading, spacing: spacing) {
-                ForEach(Array(items.prefix(count))) { item in
-                    row(item)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
         }
+        // Pinned to the bottom, the last row sits as far from the tile's bottom edge as from its side.
+        .frame(maxWidth: .infinity, maxHeight: pinsToBottom ? .infinity : nil,
+               alignment: pinsToBottom ? .bottomLeading : .leading)
     }
 }
