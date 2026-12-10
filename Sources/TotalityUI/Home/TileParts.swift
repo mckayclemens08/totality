@@ -244,6 +244,8 @@ public struct TileList<Item: Identifiable, Row: View>: View {
     let items: [Item]
     let spacing: CGFloat
     let isCentered: Bool
+    /// Shares the room left under the rows that fit between them, so the last row meets the bottom edge.
+    let spreads: Bool
     let sparseDetail: String?
     let row: (Item) -> Row
 
@@ -251,12 +253,14 @@ public struct TileList<Item: Identifiable, Row: View>: View {
         _ items: [Item],
         spacing: CGFloat = Metric.tileRowGap,
         isCentered: Bool = false,
+        spreads: Bool = false,
         sparseDetail: String? = nil,
         @ViewBuilder row: @escaping (Item) -> Row
     ) {
         self.items = items
         self.spacing = spacing
         self.isCentered = isCentered
+        self.spreads = spreads
         self.sparseDetail = sparseDetail
         self.row = row
     }
@@ -289,12 +293,23 @@ public struct TileList<Item: Identifiable, Row: View>: View {
         }
     }
 
-    private func rows(_ count: Int) -> some View {
-        VStack(alignment: .leading, spacing: spacing) {
-            ForEach(Array(items.prefix(count))) { item in
-                row(item)
+    @ViewBuilder private func rows(_ count: Int) -> some View {
+        if spreads {
+            // Fitting measures each gap at `spacing`; once chosen, the gaps grow to fill the height.
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(Array(items.prefix(count).enumerated()), id: \.element.id) { index, item in
+                    if index > 0 { Spacer(minLength: spacing) }
+                    row(item)
+                }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        } else {
+            VStack(alignment: .leading, spacing: spacing) {
+                ForEach(Array(items.prefix(count))) { item in
+                    row(item)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
