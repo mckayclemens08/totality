@@ -165,6 +165,57 @@ enum AIStepResolver {
                     kind: .saveReaderNote, module: .reader, title: "Save note to Reader?", recipientOrTarget: "Reader",
                     subtitle: "New note", body: String(body.prefix(4000)), metadata: ["title": String(title.prefix(120)), "reason": reason]
                 ))
+            case "set_alarm":
+                guard propose.contains(.clock) else { continue }
+                guard let found = AIDateResolver.find(in: question, now: now, calendar: calendar), found.hasTime else {
+                    result.notes.append("Tell me what time the alarm should ring.")
+                    continue
+                }
+                let label = step.arg(0).isEmpty || !question.lowercased().contains(step.arg(0).lowercased()) ? "Alarm" : step.arg(0)
+                result.proposals.append(AIProposedAction(
+                    kind: .setAlarm, module: .clock, title: "Set an alarm?", recipientOrTarget: "Clock",
+                    subtitle: timeText(found.date, calendar: calendar), body: String(label.prefix(60)),
+                    metadata: ["when": String(found.date.timeIntervalSince1970), "reason": reason]))
+            case "start_timer":
+                guard propose.contains(.clock) else { continue }
+                guard let seconds = timerSeconds(in: question) else {
+                    result.notes.append("Tell me how long the timer should run.")
+                    continue
+                }
+                let label = step.arg(1).isEmpty || !question.lowercased().contains(step.arg(1).lowercased()) ? "Timer" : step.arg(1)
+                let minutes = seconds / 60
+                result.proposals.append(AIProposedAction(
+                    kind: .startTimer, module: .clock, title: "Start a timer?", recipientOrTarget: "Clock",
+                    subtitle: minutes >= 1 ? "\(minutes) min\(seconds % 60 == 0 ? "" : " \(seconds % 60) s")" : "\(seconds) s",
+                    body: String(label.prefix(40)), metadata: ["seconds": String(seconds), "reason": reason]))
+            case "queue_track":
+                guard propose.contains(.player) else { continue }
+                let tracks = match(step.arg(0), in: context[.player] ?? [], question: question, about: about)
+                if let proposal = pick(tracks, prompt: "Which track?", into: &result, make: { track in
+                    AIProposedAction(kind: .queueTrack, module: .player, title: "Play next?", recipientOrTarget: "Music",
+                                     subtitle: track.detail.isEmpty ? nil : track.detail, body: track.title,
+                                     metadata: ["itemID": track.id, "reason": reason])
+                }) {
+                    result.proposals.append(proposal)
+                } else if tracks.isEmpty {
+                    result.notes.append("I couldn't find that in your Music library.")
+                }
+            case "draft_post":
+                guard propose.contains(.social) else { continue }
+                var text = messageText(step.arg(0), question: question)
+                if text.isEmpty { text = postText(question) }
+                guard !text.isEmpty else {
+                    result.notes.append("Tell me what the post should say.")
+                    continue
+                }
+                let lower = question.lowercased()
+                let audience = lower.contains("close friends") ? "close_friends"
+                    : (lower.contains("public") || lower.contains("everyone")) ? "public" : "friends"
+                let name = ["public": "Public", "friends": "Friends", "close_friends": "Close friends"][audience] ?? "Friends"
+                result.proposals.append(AIProposedAction(
+                    kind: .draftPost, module: .social, title: "Post to Social?", recipientOrTarget: name,
+                    subtitle: audience == "public" ? "Anyone can see it" : "End-to-end encrypted", body: String(text.prefix(2000)),
+                    metadata: ["audience": audience, "reason": reason]))
             case "schedule_review":
                 guard propose.contains(.messages) else { continue }
                 guard let person = AIIntentGuard.person(after: ["send ", "message ", "text ", "tell "], in: question) else {
@@ -372,6 +423,31 @@ enum AIStepResolver {
             if let found = text.lowercased().range(of: cut) { text = String(text[..<found.lowerBound]) }
         }
         return text.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters)).capitalizedFirst
+    }
+
+    /// "10 minutes", "1 hour", "90 seconds", "an hour and a half" is not supported and asks instead.
+    static func timerSeconds(in question: String) -> Int? {
+        let lower = question.lowercased()
+        var total = 0
+        for match in lower.matches(of: /(\d{1,3})\s*(hours?|hrs?|h\b|minutes?|mins?|m\b|seconds?|secs?|s\b)/) {
+            guard let value = Int(match.1) else { continue }
+            let unit = match.2
+            total += unit.hasPrefix("h") ? value * 3600 : unit.hasPrefix("m") ? value * 60 : value
+        }
+        if total == 0, lower.contains("an hour") { total = 3600 }
+        if total == 0, lower.contains("half an hour") { total = 1800 }
+        return (1...86_400).contains(total) ? total : nil
+    }
+
+    /// The words after "post" in "post that the trail is icy" or "post to social: …".
+    static func postText(_ question: String) -> String {
+        let lower = question.lowercased()
+        for marker in ["post that ", "post to social that ", "post saying ", "post: ", "publish "] {
+            if let range = lower.range(of: marker) {
+                return String(question[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines).capitalizedFirst
+            }
+        }
+        return ""
     }
 
     static func weekdayText(_ date: Date, calendar: Calendar) -> String {

@@ -369,6 +369,14 @@ public final class MusicModel {
         queue.insert(track, at: insertIndex)
     }
 
+    /// Undo for Ask's Play next: takes the queued copy back out, unless it's already playing.
+    public func unqueueForAsk(_ id: UUID) {
+        guard player.currentTrack?.id != id, let index = queue.indices.last(where: { queue[$0].id == id }),
+              index != queueIndex else { return }
+        queue.remove(at: index)
+        if index < queueIndex { queueIndex -= 1 }
+    }
+
     public func enqueue(_ track: MusicTrack) {
         if queue.isEmpty && player.currentTrack == nil {
             Task { await play(track) }

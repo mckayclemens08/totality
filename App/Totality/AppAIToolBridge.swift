@@ -496,6 +496,40 @@ final class AppAIToolBridge: AISourceBridge {
                 throw AISourceBridgeError.failed("Reader couldn't save that note right now.")
             }
             return AIExecution(result: "Approved · saved", undo: ["created": note.id.uuidString])
+        case .setAlarm:
+            guard let when = action.metadata["when"].flatMap(Double.init) else {
+                throw AISourceBridgeError.failed("This alarm is incomplete.")
+            }
+            do {
+                let made = try await clock.make(AlarmDraft(label: body.isEmpty ? "Alarm" : body, fireDate: Date(timeIntervalSince1970: when)))
+                return AIExecution(result: made.isRealAlarm ? "Approved · alarm set" : "Approved · set as a notification",
+                                   undo: ["alarm": made.id.uuidString])
+            } catch {
+                throw AISourceBridgeError.failed("Clock couldn't set that alarm. Check Clock's alarm permission.")
+            }
+        case .startTimer:
+            guard let seconds = action.metadata["seconds"].flatMap(Int.init) else {
+                throw AISourceBridgeError.failed("This timer is incomplete.")
+            }
+            let before = Set(clock.timers.map(\.id))
+            await clock.startTimer(seconds: seconds, label: body.isEmpty ? "Timer" : body)
+            guard let started = clock.timers.first(where: { !before.contains($0.id) }) else {
+                throw AISourceBridgeError.failed("Clock couldn't start that timer.")
+            }
+            return AIExecution(result: "Approved · started", undo: ["timer": started.id.uuidString])
+        case .queueTrack:
+            guard let id = action.metadata["itemID"].flatMap(UUID.init), music.playNextForAsk(id) else {
+                throw AISourceBridgeError.failed("That track isn't in your Music library anymore.")
+            }
+            return AIExecution(result: "Approved · playing next", undo: ["track": id.uuidString])
+        case .draftPost:
+            guard let audience = action.metadata["audience"].flatMap(Audience.init(rawValue:)), let social = social() else {
+                throw AISourceBridgeError.failed("Social isn't available right now.")
+            }
+            guard await social.publish(audience, title: "", body: body) else {
+                throw AISourceBridgeError.failed(social.notice ?? "Social couldn't post that right now.")
+            }
+            return AIExecution(result: "Approved · posted")
         case .scheduleReview, .watchReply:
             // Ask keeps these itself; they never reach a module.
             throw AISourceBridgeError.notSupported
@@ -551,7 +585,16 @@ final class AppAIToolBridge: AISourceBridge {
                 throw AISourceBridgeError.failed("Reader couldn't remove that note.")
             }
             await reader.delete(note)
-        case .replyEmail, .newEmail, .sendMessage, .deleteCalendarEvent, .scheduleReview, .watchReply:
+        case .setAlarm:
+            guard let id = info["alarm"].flatMap(UUID.init) else { throw AISourceBridgeError.notSupported }
+            await clock.deleteAlarm(id)
+        case .startTimer:
+            guard let id = info["timer"].flatMap(UUID.init) else { throw AISourceBridgeError.notSupported }
+            await clock.cancel(id)
+        case .queueTrack:
+            guard let id = info["track"].flatMap(UUID.init) else { throw AISourceBridgeError.notSupported }
+            music.unqueueForAsk(id)
+        case .replyEmail, .newEmail, .sendMessage, .deleteCalendarEvent, .draftPost, .scheduleReview, .watchReply:
             throw AISourceBridgeError.notSupported
         }
     }
