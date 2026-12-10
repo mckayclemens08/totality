@@ -61,6 +61,22 @@ private final class FakeAIBridge: AISourceBridge {
         return sensitiveSourceByItem[item.id].map { access.allows($0) } ?? true
     }
 
+    var failingKind: AIProposedActionKind?
+    private(set) var undoneActions: [AIProposedAction] = []
+
+    func perform(_ action: AIProposedAction, editedBody: String?) async throws -> AIExecution {
+        if action.kind == failingKind {
+            throw AISourceBridgeError.failed("That event changed.")
+        }
+        let result = try await execute(action, editedBody: editedBody)
+        return AIExecution(result: result, undo: action.kind.isReversible ? ["id": action.id.uuidString] : nil)
+    }
+
+    func undo(_ action: AIProposedAction, info: [String: String]) async throws {
+        #expect(info["id"] == action.id.uuidString)
+        undoneActions.append(action)
+    }
+
     func execute(_ action: AIProposedAction, editedBody: String?) async throws -> String {
         executedActions.append((action, editedBody))
         await beforeExecution?()
@@ -1066,4 +1082,149 @@ private func sealFixture<T: Encodable>(_ value: T, label: String, suffix: String
 private func modelRequirement(_ bytes: Data) -> GGUFVerification {
     let hash = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
     return GGUFVerification(byteCount: Int64(bytes.count), sha256: hash)
+}
+
+
+private final class TestClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var current = Date(timeIntervalSince1970: 1_795_000_000)
+    var now: Date { lock.withLock { current } }
+    func advance(_ seconds: TimeInterval) { lock.withLock { current = current.addingTimeInterval(seconds) } }
+}
+
+@MainActor
+@Suite("Ask guided plans")
+struct AIPlanTests {
+    static let move = AIProposedAction(kind: .moveCalendarEvent, module: .calendar, title: "Move?", body: "Budget review",
+                                       metadata: ["itemID": UUID().uuidString, "when": "1795100000"])
+    static let task = AIProposedAction(kind: .createTask, module: .tasks, title: "Add task?", body: "Send the slides")
+    static let send = AIProposedAction(kind: .sendMessage, module: .messages, title: "Send?", recipientOrTarget: "Jules Reyes",
+                                       body: "Moved to tomorrow", metadata: ["chat": "!jules:usetotality.com"])
+
+    private func makeModel(_ proposals: [AIProposedAction], act: [ModuleID] = [.calendar, .tasks, .messages],
+                           clock: TestClock = TestClock()) async throws -> (AIModel, FakeAIBridge) {
+        let bridge = FakeAIBridge()
+        let engine = RecordingAIEngine(reply: AIEngineReply(answer: "Plan", proposal: proposals.first, proposals: proposals))
+        let model = AIModel(vault: AIVault(store: AIMemoryStore(), rootKey: try ContentRootKey.generate()), engine: engine,
+                            modelStore: LocalOpenModelStore(directory: nil), bridge: bridge, clock: { clock.now })
+        await model.load()
+        for module in act { await model.setAccessMode(module, to: .act) }
+        for module in [ModuleID.calendar, .tasks, .messages] where !act.contains(module) {
+            await model.setAccessMode(module, to: .read)
+        }
+        return (model, bridge)
+    }
+
+    @Test func reversibleStepsBecomeOnePlanAndSendsWait() async throws {
+        let (model, bridge) = try await makeModel([Self.move, Self.task, Self.send])
+        await model.ask("Move my 3pm to tomorrow, add a task to send the slides, and tell Jules")
+        let message = try #require(model.messages.last)
+        let plan = try #require(message.plan)
+        #expect(plan.steps.map(\.kind) == [.moveCalendarEvent, .createTask])
+        #expect(plan.followUps.map(\.kind) == [.sendMessage])
+        #expect(message.proposal == nil)
+        #expect(bridge.executedActions.isEmpty)
+
+        await model.approvePlan(messageID: message.id)
+        let applied = try #require(model.messages.first { $0.id == message.id }?.plan)
+        #expect(applied.status == .applied)
+        #expect(applied.undoUntil != nil)
+        // The send was never run as part of the plan.
+        #expect(bridge.executedActions.map(\.0.kind) == [.moveCalendarEvent, .createTask])
+
+        await model.finishUndoWindow(messageID: message.id)
+        let followUp = try #require(model.messages.last)
+        #expect(followUp.proposal?.kind == .sendMessage)
+        #expect(followUp.proposal?.status == .pending)
+        #expect(bridge.executedActions.count == 2)
+    }
+
+    @Test func undoReversesEveryStepAndDropsTheSend() async throws {
+        let (model, bridge) = try await makeModel([Self.move, Self.task, Self.send])
+        await model.ask("Move my 3pm, add a task and tell Jules")
+        let id = try #require(model.messages.last?.id)
+        await model.approvePlan(messageID: id)
+        await model.undoPlan(messageID: id)
+        let plan = try #require(model.messages.first { $0.id == id }?.plan)
+        #expect(plan.status == .undone)
+        #expect(plan.followUps.isEmpty)
+        #expect(bridge.undoneActions.map(\.kind) == [.createTask, .moveCalendarEvent])
+        await model.finishUndoWindow(messageID: id)
+        #expect(model.messages.last?.id == id)
+    }
+
+    @Test func undoEndsWithItsWindow() async throws {
+        let clock = TestClock()
+        let (model, bridge) = try await makeModel([Self.move, Self.task], clock: clock)
+        await model.ask("Move my 3pm and add a task")
+        let id = try #require(model.messages.last?.id)
+        await model.approvePlan(messageID: id)
+        clock.advance(AIPlan.undoWindow + 2)
+        await model.undoPlan(messageID: id)
+        #expect(bridge.undoneActions.isEmpty)
+        #expect(model.messages.first { $0.id == id }?.plan?.status == .applied)
+    }
+
+    @Test func aFailingStepPutsTheOthersBack() async throws {
+        let (model, bridge) = try await makeModel([Self.task, Self.move, Self.send])
+        bridge.failingKind = .moveCalendarEvent
+        await model.ask("Add a task, move my 3pm and tell Jules")
+        let id = try #require(model.messages.last?.id)
+        await model.approvePlan(messageID: id)
+        let plan = try #require(model.messages.first { $0.id == id }?.plan)
+        #expect(plan.status == .failed)
+        #expect(plan.receipt?.hasPrefix("Nothing was changed.") == true)
+        #expect(plan.followUps.isEmpty)
+        #expect(bridge.undoneActions.map(\.kind) == [.createTask])
+    }
+
+    @Test func stepsWithoutActAccessAreLeftOut() async throws {
+        let (model, _) = try await makeModel([Self.move, Self.task, Self.send], act: [.calendar, .messages])
+        await model.ask("Move my 3pm, add a task and tell Jules")
+        let plan = try #require(model.messages.last?.plan)
+        #expect(plan.steps.map(\.kind) == [.moveCalendarEvent])
+        #expect(plan.followUps.map(\.kind) == [.sendMessage])
+    }
+
+    @Test func severalSendsEachGetTheirOwnCard() async throws {
+        let other = AIProposedAction(kind: .sendMessage, module: .messages, title: "Send?", recipientOrTarget: "Sam",
+                                     body: "Hi", metadata: ["chat": "!sam:usetotality.com"])
+        let (model, bridge) = try await makeModel([Self.send, other])
+        await model.ask("Tell Jules and Sam")
+        #expect(model.messages.suffix(2).compactMap(\.proposal).map(\.recipientOrTarget) == ["Jules Reyes", "Sam"])
+        #expect(model.messages.allSatisfy { $0.plan == nil })
+        #expect(bridge.executedActions.isEmpty)
+    }
+
+    @Test func declineRunsNothing() async throws {
+        let (model, bridge) = try await makeModel([Self.move, Self.task, Self.send])
+        await model.ask("Move my 3pm and add a task and tell Jules")
+        let id = try #require(model.messages.last?.id)
+        await model.declinePlan(messageID: id)
+        await model.approvePlan(messageID: id)
+        #expect(bridge.executedActions.isEmpty)
+        #expect(model.messages.first { $0.id == id }?.plan?.status == .declined)
+    }
+
+    @Test func briefRowsComeFromAllowedItemsOnly() {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .gmt
+        let now = Date(timeIntervalSince1970: 1_796_724_000)
+        let today = calendar.startOfDay(for: now)
+        let brief = AIBriefBuilder.build(context: [
+            .calendar: [
+                AIContextItem(id: "e2", module: .calendar, title: "Budget review", date: today.addingTimeInterval(15 * 3600)),
+                AIContextItem(id: "e1", module: .calendar, title: "Standup", date: today.addingTimeInterval(9 * 3600)),
+                AIContextItem(id: "e3", module: .calendar, title: "Next week", date: today.addingTimeInterval(7 * 86_400)),
+            ],
+            .tasks: [
+                AIContextItem(id: "t1", module: .tasks, title: "Renew permit", date: today.addingTimeInterval(-86_400)),
+                AIContextItem(id: "t2", module: .tasks, title: "Someday", date: nil),
+            ],
+        ], now: now, calendar: calendar)
+        #expect(brief.rows.map(\.text) == ["Standup", "Budget review", "Renew permit"])
+        #expect(brief.rows.last?.time == "Overdue")
+        #expect(AIBriefBuilder.isBriefRequest("What does my day look like?"))
+        #expect(!AIBriefBuilder.isBriefRequest("Move my 3pm"))
+    }
 }

@@ -47,6 +47,7 @@ public final class AIModel {
     @ObservationIgnored private var turnID: UUID?
     @ObservationIgnored private var ephemeralMessageIDs: Set<UUID> = []
     @ObservationIgnored private var approving: Set<UUID> = []
+    @ObservationIgnored private var undoTasks: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored private var closed = false
 
     public init(
@@ -129,6 +130,12 @@ public final class AIModel {
             if let proposal = message.proposal, !proposal.isValid(body: proposal.body) { message.proposal = nil }
             message.choices = message.choices?.filter { $0.status == .pending && $0.isValid(body: $0.body) }
             if message.choices?.isEmpty == true { message.choices = nil }
+            if let plan = message.plan, plan.status == .pending, !plan.isValid { message.plan = nil }
+            // A plan whose Undo window ended while Ask was closed keeps its changes; held-back sends are dropped.
+            if message.plan?.status == .applied, message.plan?.undoUntil != nil {
+                message.plan?.undoUntil = nil
+                message.plan?.followUps = []
+            }
             return message
         }
         localModelStatus = modelStore.status()
@@ -439,9 +446,15 @@ public final class AIModel {
                     && proposeSet.contains(proposal.kind.module) && reachable
                     && grantedProposeModules.contains(proposal.kind.module)
             }
-            let allowedProposal = reply.proposal.flatMap { allowed($0) ? $0 : nil }
-            let allowedChoices = allowedProposal == nil ? reply.choices.filter(allowed) : []
-            if let proposal = allowedProposal {
+            let steps = reply.proposals.filter(allowed)
+            let reversible = steps.filter(\.kind.isReversible)
+            let outward = steps.filter(\.kind.isOutward)
+            // Two or more steps with something reversible become a plan; sends wait until it's approved.
+            let plan = steps.count > 1 && !reversible.isEmpty ? AIPlan(steps: reversible, followUps: outward) : nil
+            let allowedProposal = plan == nil ? steps.first : nil
+            let separate = plan == nil ? Array(steps.dropFirst()) : []
+            let allowedChoices = steps.isEmpty ? reply.choices.filter(allowed) : []
+            for proposal in plan?.steps ?? (allowedProposal.map { [$0] } ?? []) + separate {
                 await appendActivity(AIActivityEntry(
                     id: proposal.id, date: now, moduleName: grants[proposal.module]?.name ?? proposal.module.rawValue,
                     module: proposal.module, kind: .proposed, what: "\(proposal.title) \(proposal.body.prefix(80))",
@@ -457,8 +470,14 @@ public final class AIModel {
                 role: .assistant, text: reply.answer, date: now, conversationID: conversationID,
                 sourcesRead: reply.readSummary, proposal: allowedProposal,
                 choices: allowedChoices.isEmpty ? nil : allowedChoices,
-                choicePrompt: allowedChoices.isEmpty ? nil : reply.choicePrompt
+                choicePrompt: allowedChoices.isEmpty ? nil : reply.choicePrompt,
+                plan: plan, brief: reply.brief
             ), ephemeral: ephemeral)
+            // Each further send gets its own card.
+            for proposal in separate {
+                await appendMessage(AIMessage(role: .assistant, text: "Also for your review:", date: now,
+                                              conversationID: conversationID, proposal: proposal), ephemeral: ephemeral)
+            }
         } catch {
             guard turnID == id, !Task.isCancelled else { return }
             notice = "Ask Totality couldn't finish answering on this iPhone. Nothing was sent or changed."
@@ -537,6 +556,124 @@ public final class AIModel {
         } catch {
             notice = error.localizedDescription
         }
+    }
+
+    // MARK: Plans
+
+    /// Applies every reversible step of a plan together. If one fails, the ones already applied are
+    /// put back, so a plan changes everything or nothing.
+    public func approvePlan(messageID: UUID) async {
+        guard !closed, let index = messages.firstIndex(where: { $0.id == messageID }),
+              var plan = messages[index].plan, plan.status == .pending, plan.isValid,
+              !approving.contains(messageID) else { return }
+        guard plan.steps.allSatisfy({ grantedProposeModules.contains($0.kind.module) }) else {
+            notice = "Allow proposals for each module in this plan before approving it."
+            return
+        }
+        guard let bridge else {
+            notice = "That module isn't ready right now."
+            return
+        }
+        approving.insert(messageID)
+        defer { approving.remove(messageID) }
+        var applied: [AIPlan.Applied] = []
+        for step in plan.steps {
+            do {
+                let execution = try await bridge.perform(step, editedBody: nil)
+                applied.append(AIPlan.Applied(stepID: step.id, result: execution.result, undo: execution.undo))
+            } catch {
+                let restored = await reverse(applied, in: plan, bridge: bridge)
+                plan.status = .failed
+                plan.followUps = []
+                plan.receipt = restored
+                    ? "Nothing was changed. \(error.localizedDescription)"
+                    : "Some changes couldn't be put back. Check the modules in this plan. \(error.localizedDescription)"
+                await save(plan, messageID: messageID)
+                for step in plan.steps { await updateActivity(id: step.id, result: "Not applied", outcome: .declined) }
+                return
+            }
+        }
+        plan.applied = applied
+        plan.status = .applied
+        plan.undoUntil = clock().addingTimeInterval(AIPlan.undoWindow)
+        plan.receipt = applied.count == 1 ? "1 change applied" : "\(applied.count) changes applied"
+        await save(plan, messageID: messageID)
+        for item in applied { await updateActivity(id: item.stepID, result: item.result, outcome: .ok) }
+        undoTasks[messageID]?.cancel()
+        undoTasks[messageID] = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(AIPlan.undoWindow))
+            guard !Task.isCancelled else { return }
+            await self?.finishUndoWindow(messageID: messageID)
+        }
+    }
+
+    /// Undo puts back every change the plan applied, and drops the sends that were waiting on it.
+    public func undoPlan(messageID: UUID) async {
+        guard !closed, let index = messages.firstIndex(where: { $0.id == messageID }),
+              var plan = messages[index].plan, plan.status == .applied,
+              let until = plan.undoUntil, clock() <= until.addingTimeInterval(1),
+              let bridge, !approving.contains(messageID) else { return }
+        approving.insert(messageID)
+        defer { approving.remove(messageID) }
+        undoTasks[messageID]?.cancel()
+        undoTasks[messageID] = nil
+        let restored = await reverse(plan.applied, in: plan, bridge: bridge)
+        plan.status = .undone
+        plan.undoUntil = nil
+        let dropped = plan.followUps.count
+        plan.followUps = []
+        plan.receipt = (restored ? "Undone. Nothing from this plan is left." : "Undone where possible. Check the modules in this plan.")
+            + (dropped > 0 ? " The \(dropped == 1 ? "message wasn't" : "messages weren't") drafted." : "")
+        await save(plan, messageID: messageID)
+        for step in plan.steps { await updateActivity(id: step.id, result: "Undone", outcome: .declined) }
+    }
+
+    public func declinePlan(messageID: UUID) async {
+        guard let index = messages.firstIndex(where: { $0.id == messageID }),
+              var plan = messages[index].plan, plan.status == .pending, !approving.contains(messageID) else { return }
+        plan.status = .declined
+        plan.followUps = []
+        await save(plan, messageID: messageID)
+        for step in plan.steps { await updateActivity(id: step.id, result: "Declined", outcome: .declined) }
+    }
+
+    /// When Undo ends, each send the plan held back is offered on its own card.
+    func finishUndoWindow(messageID: UUID) async {
+        undoTasks[messageID] = nil
+        guard !closed, let index = messages.firstIndex(where: { $0.id == messageID }),
+              var plan = messages[index].plan, plan.status == .applied, plan.undoUntil != nil else { return }
+        let followUps = plan.followUps.filter { grantedProposeModules.contains($0.kind.module) && $0.isValid(body: $0.body) }
+        let conversation = messages[index].conversationID
+        plan.undoUntil = nil
+        plan.followUps = []
+        await save(plan, messageID: messageID)
+        for proposal in followUps {
+            await appendActivity(AIActivityEntry(
+                id: proposal.id, date: clock(), moduleName: grants[proposal.module]?.name ?? proposal.module.rawValue,
+                module: proposal.module, kind: .proposed, what: "\(proposal.title) \(proposal.body.prefix(80))",
+                result: "Waiting for you", outcome: .info
+            ))
+            await appendMessage(AIMessage(role: .assistant, text: "Now review this separately:", date: clock(),
+                                          conversationID: conversation, proposal: proposal), ephemeral: false)
+        }
+    }
+
+    private func reverse(_ applied: [AIPlan.Applied], in plan: AIPlan, bridge: any AISourceBridge) async -> Bool {
+        var restored = true
+        for item in applied.reversed() {
+            guard let step = plan.steps.first(where: { $0.id == item.stepID }), let info = item.undo else {
+                restored = false
+                continue
+            }
+            do { try await bridge.undo(step, info: info) } catch { restored = false }
+        }
+        return restored
+    }
+
+    private func save(_ plan: AIPlan, messageID: UUID) async {
+        guard let index = messages.firstIndex(where: { $0.id == messageID }) else { return }
+        messages[index].plan = plan
+        await persistMessages()
     }
 
     /// Picks one of the candidates Ask offered. It becomes an ordinary proposal that still needs approval.

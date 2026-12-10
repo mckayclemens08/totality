@@ -8,6 +8,9 @@ public struct AIEngineReply: Sendable, Equatable {
     public let missingPermission: ModuleID?
     public let choices: [AIProposedAction]
     public let choicePrompt: String?
+    /// Every step of a multi-step request, in order. `proposal` is the first.
+    public let proposals: [AIProposedAction]
+    public let brief: AIBrief?
 
     public init(
         answer: String,
@@ -15,7 +18,9 @@ public struct AIEngineReply: Sendable, Equatable {
         proposal: AIProposedAction? = nil,
         missingPermission: ModuleID? = nil,
         choices: [AIProposedAction] = [],
-        choicePrompt: String? = nil
+        choicePrompt: String? = nil,
+        proposals: [AIProposedAction]? = nil,
+        brief: AIBrief? = nil
     ) {
         self.answer = answer
         self.readSummary = readSummary
@@ -23,6 +28,8 @@ public struct AIEngineReply: Sendable, Equatable {
         self.missingPermission = missingPermission
         self.choices = choices
         self.choicePrompt = choicePrompt
+        self.proposals = proposals ?? proposal.map { [$0] } ?? []
+        self.brief = brief
     }
 }
 
@@ -262,27 +269,42 @@ public struct LocalOpenModelEngine: AIInferenceEngine {
                                                 propose: proposable, now: now)
         }
         try Task.checkCancellation()
-        let proposal = resolution.proposals.first
-        // An email or message body is written by the model only when the person didn't say what to write.
-        var draftedProposal = proposal
-        if let current = proposal, [.replyEmail, .newEmail].contains(current.kind), current.metadata["drafted"] == nil,
-           let file, !Self.personGaveText(question) {
+        // An email body is written by the model only when the person didn't say what to write.
+        var drafted = resolution.proposals
+        for index in drafted.indices where [.replyEmail, .newEmail].contains(drafted[index].kind) {
+            guard let file, !Self.personGaveText(question) else { break }
+            try Task.checkCancellation()
             let prompts = Self.buildLLMPrompts(question: "Write only the body of this email. \(question)", blocks: contextBlocks, now: now)
             if let body = try? await generate(file, prompts.system, prompts.user, true)
                 .trimmingCharacters(in: .whitespacesAndNewlines), !body.isEmpty {
-                draftedProposal?.body = String(body.prefix(4000))
+                drafted[index].body = String(body.prefix(4000))
             }
         }
         try Task.checkCancellation()
 
-        if draftedProposal != nil || !resolution.choices.isEmpty {
-            var text = resolution.choicePrompt ?? "Here's what I drafted for your review: nothing happens until you approve it."
-            if resolution.proposals.count > 1 {
-                text += "\n\nI can take one step at a time for now: approve this one, then ask for the next."
-            }
+        if !drafted.isEmpty || !resolution.choices.isEmpty {
+            var text = resolution.choicePrompt ?? (drafted.count > 1
+                ? "Here's the plan for your review: nothing changes until you approve it."
+                : "Here's what I drafted for your review: nothing happens until you approve it.")
             if !resolution.notes.isEmpty { text += "\n\n" + resolution.notes.joined(separator: "\n") }
-            return AIEngineReply(answer: text, readSummary: usages, proposal: draftedProposal,
-                                 choices: resolution.choices, choicePrompt: resolution.choicePrompt)
+            return AIEngineReply(answer: text, readSummary: usages, proposal: drafted.first,
+                                 choices: resolution.choices, choicePrompt: resolution.choicePrompt, proposals: drafted)
+        }
+
+        if focusedItem == nil, AIBriefBuilder.isBriefRequest(question) {
+            let brief = AIBriefBuilder.build(context: authorizedContext, now: now)
+            var note: String?
+            if let file, !contextBlocks.isEmpty {
+                let prompts = Self.buildLLMPrompts(
+                    question: "In one or two short sentences, say who is waiting on the person in Mail or Messages. Say nothing else.",
+                    blocks: contextBlocks, now: now)
+                note = try? await generate(file, prompts.system, prompts.user, true).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            let full = AIBrief(date: brief.date, rows: brief.rows, note: note?.isEmpty == false ? note : nil)
+            let answer = full.rows.isEmpty && full.note == nil
+                ? "Nothing is scheduled or due today in the modules you've allowed."
+                : "Here's your day from the modules you've allowed."
+            return AIEngineReply(answer: answer, readSummary: usages, brief: full.rows.isEmpty && full.note == nil ? nil : full)
         }
 
         var llmAnswer: String?
@@ -399,6 +421,12 @@ public struct LocalOpenModelEngine: AIInferenceEngine {
             add(module)
         }
         if !words.isDisjoint(with: ["rain", "wind", "sun", "temp"]) { add(.weather) }
+        // "Move my 3pm" or "cancel the 10:30" names an event by its time.
+        let namesATime = AIDateResolver.timeOfDay(in: lower) != nil
+        let changesSomething = !words.isDisjoint(with: ["move", "reschedule", "cancel", "postpone", "push"])
+        if namesATime && (changesSomething || result.isEmpty) || changesSomething && words.contains("my") && !words.contains("task") {
+            add(.calendar)
+        }
         if result.isEmpty, !words.isDisjoint(with: ["free", "dinner", "tomorrow", "today", "saturday", "sunday", "monday",
                                                    "tuesday", "wednesday", "thursday", "friday", "week", "plan"]) {
             add(.calendar)

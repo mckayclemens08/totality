@@ -315,6 +315,57 @@ public struct AIProposedAction: Codable, Sendable, Equatable, Identifiable {
     }
 }
 
+/// Several reversible steps approved together, with a short Undo window. Sends and deletes in the same
+/// request are never part of it: they're offered one at a time once the window ends.
+public struct AIPlan: Codable, Sendable, Equatable {
+    public struct Applied: Codable, Sendable, Equatable {
+        public let stepID: UUID
+        public let result: String
+        public let undo: [String: String]?
+    }
+
+    public enum Status: String, Codable, Sendable {
+        case pending, applied, undone, declined, failed
+    }
+
+    public var steps: [AIProposedAction]
+    public var followUps: [AIProposedAction]
+    public var status: Status
+    public var applied: [Applied]
+    public var undoUntil: Date?
+    public var receipt: String?
+
+    public init(steps: [AIProposedAction], followUps: [AIProposedAction]) {
+        self.steps = steps
+        self.followUps = followUps
+        self.status = .pending
+        self.applied = []
+        self.undoUntil = nil
+        self.receipt = nil
+    }
+
+    /// Seconds Undo stays available after approval.
+    public static let undoWindow: TimeInterval = 5
+
+    public var isValid: Bool {
+        !steps.isEmpty && steps.allSatisfy { $0.kind.isReversible && $0.isValid(body: $0.body) }
+            && followUps.allSatisfy { $0.kind.isOutward && $0.isValid(body: $0.body) }
+    }
+}
+
+/// The day at a glance, built from what Ask was allowed to read. Each row names its module.
+public struct AIBrief: Codable, Sendable, Equatable {
+    public struct Row: Codable, Sendable, Equatable {
+        public let time: String
+        public let text: String
+        public let module: ModuleID
+    }
+
+    public let date: Date
+    public let rows: [Row]
+    public let note: String?
+}
+
 /// One turn in the Ask Totality sheet.
 public struct AIMessage: Codable, Sendable, Equatable, Identifiable {
     public enum Role: String, Codable, Sendable {
@@ -332,6 +383,8 @@ public struct AIMessage: Codable, Sendable, Equatable, Identifiable {
     /// When a request could mean more than one item, Ask offers these and proposes nothing until one is picked.
     public var choices: [AIProposedAction]?
     public var choicePrompt: String?
+    public var plan: AIPlan?
+    public var brief: AIBrief?
 
     public init(
         id: UUID = UUID(),
@@ -343,7 +396,9 @@ public struct AIMessage: Codable, Sendable, Equatable, Identifiable {
         sourcesRead: [AIToolUsage] = [],
         proposal: AIProposedAction? = nil,
         choices: [AIProposedAction]? = nil,
-        choicePrompt: String? = nil
+        choicePrompt: String? = nil,
+        plan: AIPlan? = nil,
+        brief: AIBrief? = nil
     ) {
         self.id = id
         self.role = role
@@ -355,6 +410,8 @@ public struct AIMessage: Codable, Sendable, Equatable, Identifiable {
         self.proposal = proposal
         self.choices = choices
         self.choicePrompt = choicePrompt
+        self.plan = plan
+        self.brief = brief
     }
 }
 

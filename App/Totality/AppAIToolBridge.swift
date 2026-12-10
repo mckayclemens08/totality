@@ -331,7 +331,7 @@ final class AppAIToolBridge: AISourceBridge {
                     title: task.title,
                     detail: whenText,
                     body: task.notes,
-                    date: nil
+                    date: (task.deadline ?? task.when)?.start(in: .current)
                 )
             }
         case .reader:
@@ -423,6 +423,10 @@ final class AppAIToolBridge: AISourceBridge {
     }
 
     func execute(_ action: AIProposedAction, editedBody: String?) async throws -> String {
+        try await perform(action, editedBody: editedBody).result
+    }
+
+    func perform(_ action: AIProposedAction, editedBody: String?) async throws -> AIExecution {
         let body = (editedBody ?? action.body).trimmingCharacters(in: .whitespacesAndNewlines)
         guard action.status == .pending, action.isValid(body: body) else {
             throw AISourceBridgeError.failed("This draft is incomplete or has an invalid destination.")
@@ -433,62 +437,99 @@ final class AppAIToolBridge: AISourceBridge {
             let subject = action.metadata["subject"] ?? action.subtitle ?? "Reply"
             let draft = MailDraft(to: [MailAddress(address: recipient)], subject: subject, body: body)
             _ = try await mail.current.send(draft)
-            return "Approved · sent"
+            return AIExecution(result: "Approved · sent")
         case .sendMessage:
             if let problem = await messages.sendForAsk(body, to: action.metadata["chat"] ?? "") {
                 throw AISourceBridgeError.failed(problem)
             }
-            return "Approved · sent"
+            return AIExecution(result: "Approved · sent")
         case .createTask:
-            // Quick add would read words like "tomorrow" or "#tag" in the title, so the task is added
-            // plainly and the day Ask resolved is set after.
+            // Quick add would read words like "tomorrow" or "#tag" in the title, so the day Ask resolved is set after.
             let created = await tasks.add(body.replacingOccurrences(of: "\n", with: " "), in: .inbox)
             guard let task = created.first else { throw AISourceBridgeError.failed("Tasks couldn't add that right now.") }
             if let when = action.metadata["when"].flatMap(Double.init) {
                 await tasks.schedule(task.id, .day(TaskDay(Date(timeIntervalSince1970: when), in: .current), evening: false))
             }
-            return "Approved · added"
+            return AIExecution(result: "Approved · added", undo: ["created": task.id.uuidString])
         case .completeTask, .rescheduleTask:
             guard let id = action.metadata["itemID"].flatMap(UUID.init),
                   let task = tasks.tasks.first(where: { $0.id == id }), task.isAvailableToAsk else {
                 throw AISourceBridgeError.failed("That task isn't available anymore.")
             }
             if action.kind == .completeTask {
-                guard task.completedAt == nil else { return "Already done" }
+                guard task.completedAt == nil else { return AIExecution(result: "Already done") }
                 await tasks.complete([id])
-                return "Approved · done"
+                return AIExecution(result: "Approved · done", undo: ["completed": id.uuidString])
             }
             guard let when = action.metadata["when"].flatMap(Double.init) else {
                 throw AISourceBridgeError.failed("This draft is incomplete.")
             }
+            let snapshot = (try? JSONEncoder().encode(task)).flatMap { String(data: $0, encoding: .utf8) }
             await tasks.schedule(id, .day(TaskDay(Date(timeIntervalSince1970: when), in: .current), evening: false))
-            return "Approved · rescheduled"
+            return AIExecution(result: "Approved · rescheduled", undo: snapshot.map { ["task": $0] })
+        case .createCalendarEvent:
+            let start = action.metadata["when"].flatMap(Double.init).map { Date(timeIntervalSince1970: $0) }
+                ?? Date().addingTimeInterval(3600)
+            guard let id = await calendar.createForAsk(title: body, start: start) else {
+                throw AISourceBridgeError.failed("Calendar couldn't add that event right now.")
+            }
+            return AIExecution(result: "Approved · scheduled", undo: ["created": id.uuidString])
         case .moveCalendarEvent:
             guard let id = action.metadata["itemID"].flatMap(UUID.init),
-                  let when = action.metadata["when"].flatMap(Double.init),
-                  await calendar.moveForAsk(id, to: Date(timeIntervalSince1970: when)) != nil else {
-                throw AISourceBridgeError.failed("Calendar couldn't move that event. Repeating events and invites change in Calendar.")
+                  let when = action.metadata["when"].flatMap(Double.init) else {
+                throw AISourceBridgeError.failed("This draft is incomplete.")
             }
-            return "Approved · moved"
+            let expected = action.metadata["from"].flatMap(Double.init).map { Date(timeIntervalSince1970: $0) }
+            guard let old = await calendar.moveForAsk(id, to: Date(timeIntervalSince1970: when), expecting: expected) else {
+                throw AISourceBridgeError.failed("That event changed or can't be moved here. Repeating events and invites change in Calendar.")
+            }
+            return AIExecution(result: "Approved · moved",
+                               undo: ["event": id.uuidString, "from": String(old.timeIntervalSince1970), "to": String(when)])
         case .deleteCalendarEvent:
             guard let id = action.metadata["itemID"].flatMap(UUID.init), await calendar.deleteForAsk(id) else {
                 throw AISourceBridgeError.failed("Calendar couldn't delete that event. Repeating events and invites change in Calendar.")
             }
-            return "Approved · deleted"
-        case .createCalendarEvent:
-            let start = action.metadata["when"].flatMap(Double.init).map { Date(timeIntervalSince1970: $0) }
-                ?? Date().addingTimeInterval(3600)
-            var draft = EventDraft(start: start, end: start.addingTimeInterval(3600))
-            draft.title = body
-            guard await calendar.create(draft) else {
-                throw AISourceBridgeError.failed("Calendar couldn't add that event right now.")
-            }
-            return "Approved · scheduled"
+            return AIExecution(result: "Approved · deleted")
         case .saveReaderNote:
-            guard await reader.newNote(title: action.metadata["title"] ?? "Note", body: body) != nil else {
+            guard let note = await reader.newNote(title: action.metadata["title"] ?? "Note", body: body) else {
                 throw AISourceBridgeError.failed("Reader couldn't save that note right now.")
             }
-            return "Approved · saved"
+            return AIExecution(result: "Approved · saved", undo: ["created": note.id.uuidString])
+        }
+    }
+
+    func undo(_ action: AIProposedAction, info: [String: String]) async throws {
+        switch action.kind {
+        case .createTask:
+            guard let id = info["created"].flatMap(UUID.init) else { throw AISourceBridgeError.notSupported }
+            await tasks.delete(id)
+        case .completeTask:
+            guard let id = info["completed"].flatMap(UUID.init) else { throw AISourceBridgeError.notSupported }
+            if tasks.tasks.first(where: { $0.id == id })?.isCompleted == true { await tasks.toggle(id) }
+        case .rescheduleTask:
+            guard let data = info["task"]?.data(using: .utf8), let old = try? JSONDecoder().decode(TaskItem.self, from: data),
+                  await tasks.change(old.id, { task in
+                      task.when = old.when
+                      task.isEvening = old.isEvening
+                      task.time = old.time
+                      task.place = old.place
+                  }) else { throw AISourceBridgeError.failed("Tasks couldn't put that back.") }
+        case .createCalendarEvent:
+            guard let id = info["created"].flatMap(UUID.init), await calendar.deleteForAsk(id) else {
+                throw AISourceBridgeError.failed("Calendar couldn't remove that event.")
+            }
+        case .moveCalendarEvent:
+            guard let id = info["event"].flatMap(UUID.init), let from = info["from"].flatMap(Double.init),
+                  let to = info["to"].flatMap(Double.init),
+                  await calendar.moveForAsk(id, to: Date(timeIntervalSince1970: from), expecting: Date(timeIntervalSince1970: to)) != nil
+            else { throw AISourceBridgeError.failed("Calendar couldn't move that event back.") }
+        case .saveReaderNote:
+            guard let id = info["created"].flatMap(UUID.init), let note = reader.items.first(where: { $0.id == id }) else {
+                throw AISourceBridgeError.failed("Reader couldn't remove that note.")
+            }
+            await reader.delete(note)
+        case .replyEmail, .newEmail, .sendMessage, .deleteCalendarEvent:
+            throw AISourceBridgeError.notSupported
         }
     }
 }
