@@ -6,17 +6,23 @@ public struct AIEngineReply: Sendable, Equatable {
     public let readSummary: [AIToolUsage]
     public let proposal: AIProposedAction?
     public let missingPermission: ModuleID?
+    public let choices: [AIProposedAction]
+    public let choicePrompt: String?
 
     public init(
         answer: String,
         readSummary: [AIToolUsage] = [],
         proposal: AIProposedAction? = nil,
-        missingPermission: ModuleID? = nil
+        missingPermission: ModuleID? = nil,
+        choices: [AIProposedAction] = [],
+        choicePrompt: String? = nil
     ) {
         self.answer = answer
         self.readSummary = readSummary
         self.proposal = proposal
         self.missingPermission = missingPermission
+        self.choices = choices
+        self.choicePrompt = choicePrompt
     }
 }
 
@@ -165,6 +171,8 @@ public struct LocalOpenModelEngine: AIInferenceEngine {
     private let runner: LlamaRunner
     private let readerIsPlaying: @MainActor @Sendable () -> Bool
     private let generate: @Sendable (VerifiedGGUF, String, String, Bool) async throws -> String
+    /// Grammar-constrained planning: the output is always a JSON array of planner steps.
+    private let plan: @Sendable (VerifiedGGUF, String, String) async throws -> String
 
     public init(
         modelStore: LocalOpenModelStore = LocalOpenModelStore(), runner: LlamaRunner = LlamaRunner(),
@@ -176,13 +184,20 @@ public struct LocalOpenModelEngine: AIInferenceEngine {
         self.generate = { file, system, user, preservePlayback in
             try await runner.generate(file: file, systemPrompt: system, userPrompt: user, preservePlayback: preservePlayback)
         }
+        self.plan = { file, system, user in
+            try await runner.generate(file: file, systemPrompt: system, userPrompt: user, maxTokens: 256,
+                                      preservePlayback: true, grammar: PlanGrammar.gbnf)
+        }
     }
 
-    init(modelStore: LocalOpenModelStore, generate: @escaping @Sendable (VerifiedGGUF, String, String, Bool) async throws -> String) {
+    init(modelStore: LocalOpenModelStore,
+         plan: @escaping @Sendable (VerifiedGGUF, String, String) async throws -> String = { _, _, _ in "[]" },
+         generate: @escaping @Sendable (VerifiedGGUF, String, String, Bool) async throws -> String) {
         self.modelStore = modelStore
         self.runner = LlamaRunner()
         self.readerIsPlaying = { false }
         self.generate = generate
+        self.plan = plan
     }
 
     public func unload() async {
@@ -227,8 +242,51 @@ public struct LocalOpenModelEngine: AIInferenceEngine {
             }
         }
 
+        // With an item selected, Ask may also draft new things from it, such as a task from an email.
+        let proposable = grantedPropose.intersection(grantedRead)
+            .union(focusedItem == nil ? [] : grantedPropose.intersection(AIProposedActionKind.creationModules))
+        let file = await modelStore.verifiedModel()
+        var resolution = AIResolution()
+        if !proposable.isEmpty, AIIntentGuard.looksActionable(question) {
+            var steps: [AIPlanStep] = []
+            if let file {
+                try Task.checkCancellation()
+                let output = try? await plan(file, AIPlanner.systemPrompt(now: now),
+                                             AIPlanner.userPrompt(question: question, focused: focusedItem, context: authorizedContext))
+                steps = output.map(AIPlanner.parse) ?? []
+            }
+            if steps.isEmpty { steps = AIPlanner.heuristicSteps(question: question, about: focusedItem) }
+            var resolveContext = authorizedContext
+            if let focusedItem { resolveContext[focusedItem.module, default: []].insert(focusedItem, at: 0) }
+            resolution = AIStepResolver.resolve(steps, question: question, about: focusedItem, context: resolveContext,
+                                                propose: proposable, now: now)
+        }
+        try Task.checkCancellation()
+        let proposal = resolution.proposals.first
+        // An email or message body is written by the model only when the person didn't say what to write.
+        var draftedProposal = proposal
+        if let current = proposal, [.replyEmail, .newEmail].contains(current.kind), current.metadata["drafted"] == nil,
+           let file, !Self.personGaveText(question) {
+            let prompts = Self.buildLLMPrompts(question: "Write only the body of this email. \(question)", blocks: contextBlocks, now: now)
+            if let body = try? await generate(file, prompts.system, prompts.user, true)
+                .trimmingCharacters(in: .whitespacesAndNewlines), !body.isEmpty {
+                draftedProposal?.body = String(body.prefix(4000))
+            }
+        }
+        try Task.checkCancellation()
+
+        if draftedProposal != nil || !resolution.choices.isEmpty {
+            var text = resolution.choicePrompt ?? "Here's what I drafted for your review: nothing happens until you approve it."
+            if resolution.proposals.count > 1 {
+                text += "\n\nI can take one step at a time for now: approve this one, then ask for the next."
+            }
+            if !resolution.notes.isEmpty { text += "\n\n" + resolution.notes.joined(separator: "\n") }
+            return AIEngineReply(answer: text, readSummary: usages, proposal: draftedProposal,
+                                 choices: resolution.choices, choicePrompt: resolution.choicePrompt)
+        }
+
         var llmAnswer: String?
-        if let file = await modelStore.verifiedModel() {
+        if let file {
             let promptBundle = Self.buildLLMPrompts(question: question, blocks: contextBlocks, now: now)
             let preservePlayback = await readerIsPlaying()
             try Task.checkCancellation()
@@ -242,32 +300,28 @@ public struct LocalOpenModelEngine: AIInferenceEngine {
             }
         }
         try Task.checkCancellation()
-
-        let proposal = Self.buildProposal(
-            question: question,
-            lower: question.lowercased(),
-            about: focusedItem,
-            grantedPropose: grantedPropose.intersection(grantedRead),
-            context: authorizedContext,
-            llmAnswer: llmAnswer,
-            now: now
-        )
-        let draftLine = proposal.map { $0.isValid(body: $0.body) } == true
-            ? "\n\nHere's what I drafted for your review:" : ""
+        let notes = resolution.notes.isEmpty ? "" : "\n\n" + resolution.notes.joined(separator: "\n")
 
         if let llmAnswer, !llmAnswer.isEmpty {
-            return AIEngineReply(answer: llmAnswer + draftLine, readSummary: usages, proposal: proposal)
+            return AIEngineReply(answer: llmAnswer + notes, readSummary: usages)
         }
 
-        if lines.isEmpty && proposal == nil {
+        if lines.isEmpty {
+            if !resolution.notes.isEmpty { return AIEngineReply(answer: resolution.notes.joined(separator: "\n"), readSummary: usages) }
             let answer = grantedRead.isEmpty
                 ? "Turn on Read access for at least one module so Ask Totality can help locally on this iPhone."
                 : "I checked your granted modules on this iPhone and didn't find anything matching that yet."
             return AIEngineReply(answer: answer, readSummary: usages)
         }
 
-        let body = lines.joined(separator: "\n\n") + draftLine
-        return AIEngineReply(answer: body.trimmingCharacters(in: .whitespacesAndNewlines), readSummary: usages, proposal: proposal)
+        let body = lines.joined(separator: "\n\n") + notes
+        return AIEngineReply(answer: body.trimmingCharacters(in: .whitespacesAndNewlines), readSummary: usages)
+    }
+
+    /// Whether the request already says what to write ("saying …", "tell her: …").
+    static func personGaveText(_ question: String) -> Bool {
+        let lower = question.lowercased()
+        return [" saying ", " that says ", ": ", " say "].contains { lower.contains($0) }
     }
 
     private static func buildLLMPrompts(question: String, blocks: [String], now: Date) -> (system: String, user: String) {
@@ -390,106 +444,6 @@ public struct LocalOpenModelEngine: AIInferenceEngine {
         let extra = items.count > 3 ? "\n…and \(items.count - 3) more" : ""
         return "\(name):\n\(preview)\(extra)"
     }
-
-    private static func buildProposal(
-        question: String,
-        lower: String,
-        about: AIContextItem?,
-        grantedPropose: Set<ModuleID>,
-        context: [ModuleID: [AIContextItem]],
-        llmAnswer: String? = nil,
-        now: Date
-    ) -> AIProposedAction? {
-        if (lower.contains("reply") || lower.contains("draft an email") || lower.contains("draft an email response")),
-           grantedPropose.contains(.mail),
-           let mailItem = (about?.module == .mail ? about : nil) ?? context[.mail]?.first {
-            let sender = mailItem.metadata["sender"] ?? mailItem.detail
-            let subject = mailItem.title
-            let recipientEmail = mailItem.metadata["email"] ?? mailItem.metadata["from"] ?? sender
-            let calSummary = context[.calendar]?.first.map { " I noted \($0.title) (\($0.detail))." } ?? ""
-            let cleanedLLM = llmAnswer?.trimmingCharacters(in: .whitespacesAndNewlines)
-            let draft = (cleanedLLM?.isEmpty == false)
-                ? cleanedLLM!
-                : "Hi \(sender),\n\nThanks for reaching out about \(subject).\(calSummary) That works on my end."
-            return AIProposedAction(
-                kind: .replyEmail,
-                module: .mail,
-                title: "Send this reply?",
-                recipientOrTarget: recipientEmail,
-                subtitle: "Re: \(subject)",
-                body: draft,
-                metadata: [
-                    "subject": "Re: \(subject)",
-                    "to": recipientEmail,
-                    "itemID": mailItem.id,
-                ]
-            )
-        }
-        if (lower.contains("add task") || lower.contains("create task") || lower.contains("add to tasks") || lower.contains("turn this into a task") || lower.contains("remind me") || lower.contains("todo")),
-           grantedPropose.contains(.tasks) {
-            let isDeictic = about != nil && (lower.contains("turn this into a task") || lower.contains("add this to tasks") || lower == "add task" || lower == "create task")
-            let taskTitle = isDeictic ? (about?.title ?? "Follow up") : cleanedTaskTitle(from: question)
-            return AIProposedAction(
-                kind: .createTask,
-                module: .tasks,
-                title: "Add this task?",
-                recipientOrTarget: "Tasks",
-                subtitle: "New task",
-                body: taskTitle,
-                metadata: ["title": taskTitle]
-            )
-        }
-        if (lower.hasPrefix("schedule ") || lower.hasPrefix("add event") || lower.hasPrefix("create calendar event")
-            || lower.hasPrefix("add a calendar event") || lower.hasPrefix("book a meeting")),
-           grantedPropose.contains(.calendar) {
-            let eventTitle = cleanedEventTitle(from: question)
-            return AIProposedAction(
-                kind: .createCalendarEvent,
-                module: .calendar,
-                title: "Add calendar event?",
-                recipientOrTarget: "Calendar",
-                subtitle: "Tomorrow · 9:00 AM",
-                body: eventTitle,
-                metadata: ["title": eventTitle, "when": String(now.addingTimeInterval(24 * 3600).timeIntervalSince1970)]
-            )
-        }
-        if (lower.contains("save note") || lower.contains("create note") || lower.contains("new note")),
-           grantedPropose.contains(.reader) {
-            let noteTitle = cleanedTaskTitle(from: question)
-            return AIProposedAction(
-                kind: .saveReaderNote,
-                module: .reader,
-                title: "Save note to Reader?",
-                recipientOrTarget: "Reader",
-                subtitle: "New doc",
-                body: noteTitle,
-                metadata: ["title": noteTitle]
-            )
-        }
-        return nil
-    }
-
-    private static func cleanedTaskTitle(from raw: String) -> String {
-        var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        for prefix in ["add a task to ", "add task to ", "add task ", "create a task to ", "create task ", "remind me to ", "save a note about ", "create a note about ", "save note "] {
-            if text.lowercased().hasPrefix(prefix) {
-                text = String(text.dropFirst(prefix.count))
-                break
-            }
-        }
-        return text.isEmpty ? "Follow up" : text.prefix(1).uppercased() + text.dropFirst()
-    }
-
-    private static func cleanedEventTitle(from raw: String) -> String {
-        var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        for prefix in ["schedule ", "add event ", "add a calendar event for ", "create calendar event "] {
-            if text.lowercased().hasPrefix(prefix) {
-                text = String(text.dropFirst(prefix.count))
-                break
-            }
-        }
-        return text.isEmpty ? "Planned event" : text.prefix(1).uppercased() + text.dropFirst()
-    }
 }
 
 /// Resolve a turn's read scope before any source is fetched, including when multiple modules are named.
@@ -504,8 +458,16 @@ struct AIReadScope {
             denial = AIEngineReply(answer: "Ask Totality isn’t available for this module.")
             return
         }
-        let requested = focusedModule.map { [$0] }
+        var requested = focusedModule.map { [$0] }
             ?? LocalOpenModelEngine.modulesMatching(question.lowercased()).filter { supported[$0] != nil }
+        // Naming someone to tell or email means the chat or address has to be looked up too.
+        if focusedModule == nil, !requested.isEmpty {
+            if AIIntentGuard.person(after: ["tell ", "message ", "text ", "let "], in: question) != nil,
+               !requested.contains(.messages) { requested.append(.messages) }
+            if AIIntentGuard.person(after: ["email ", "mail ", "write to "], in: question) != nil {
+                for module in [ModuleID.mail, .contacts] where !requested.contains(module) { requested.append(module) }
+            }
+        }
         if let missing = requested.first(where: { !granted.contains($0) }), let grant = supported[missing] {
             modules = []
             let answer = focusedModule == nil

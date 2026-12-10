@@ -1,0 +1,365 @@
+import Foundation
+import TotalityCore
+
+/// What the resolved steps came to: proposals to review, a set of candidates to pick from when the
+/// request could mean more than one item, and plain notes for steps that couldn't be resolved.
+struct AIResolution: Equatable {
+    var proposals: [AIProposedAction] = []
+    var choices: [AIProposedAction] = []
+    var choicePrompt: String?
+    var notes: [String] = []
+}
+
+/// Turns planner steps into proposals. Targets come only from items Ask was allowed to read, dates
+/// come only from the person's own words, and recipients must be named by the person.
+enum AIStepResolver {
+    static func resolve(
+        _ steps: [AIPlanStep], question: String, about: AIContextItem?, context: [ModuleID: [AIContextItem]],
+        propose: Set<ModuleID>, now: Date, calendar: Calendar = .current
+    ) -> AIResolution {
+        var result = AIResolution()
+        let reason = "You asked: “\(question.prefix(160))”"
+        for step in steps where AIIntentGuard.allows(step, question: question) {
+            guard result.choices.isEmpty else { break }
+            switch step.tool {
+            case "clarify":
+                let ask = step.arg(0)
+                if !ask.isEmpty { result.notes.append(String(ask.prefix(200))) }
+            case "reply_email":
+                guard propose.contains(.mail) else { continue }
+                let candidates = about?.module == .mail ? [about!]
+                    : (context[.mail] ?? []).filter { AIIntentGuard.mentions($0.metadata["sender"] ?? $0.detail, in: question) }
+                guard let mail = pick(candidates, prompt: "Which email should I reply to?", into: &result, make: { item in
+                    replyProposal(to: item, body: step.arg(0), reason: reason)
+                }) else {
+                    if candidates.isEmpty { result.notes.append("Open the email you want to answer, then ask again.") }
+                    continue
+                }
+                result.proposals.append(mail)
+            case "draft_email":
+                guard propose.contains(.mail) else { continue }
+                let typed = emailAddress(in: question)
+                let person = step.arg(0)
+                let contacts = (context[.contacts] ?? []).filter {
+                    $0.detail.contains("@") && AIIntentGuard.mentions($0.title, in: question)
+                        && (person.isEmpty || AIIntentGuard.mentions(person, in: $0.title))
+                }
+                if let typed {
+                    result.proposals.append(newEmail(to: typed, name: typed, step: step, question: question, reason: reason))
+                } else if let proposal = pick(contacts, prompt: "Which \(person.isEmpty ? "person" : person) do you mean?", into: &result, make: { card in
+                    newEmail(to: card.detail, name: card.title, step: step, question: question, reason: reason)
+                }) {
+                    result.proposals.append(proposal)
+                } else if contacts.isEmpty {
+                    result.notes.append("I couldn't find an email address for \(person.isEmpty ? "that person" : person) in Contacts.")
+                }
+            case "draft_message":
+                guard propose.contains(.messages) else { continue }
+                let person = step.arg(0)
+                guard !person.isEmpty, AIIntentGuard.mentions(person, in: question) else {
+                    result.notes.append("Tell me who the message is for.")
+                    continue
+                }
+                let named = (context[.messages] ?? []).filter { AIIntentGuard.mentions(person, in: $0.title) }
+                // A chat whose whole name the person typed wins over chats that only share a first name.
+                let exact = named.filter { AIIntentGuard.mentionsAll($0.title, in: question) }
+                let chats = exact.isEmpty ? named : exact
+                let text = messageText(step.arg(1), question: question)
+                if let proposal = pick(chats, prompt: "Which chat with \(person)?", into: &result, make: { chat in
+                    AIProposedAction(
+                        kind: .sendMessage, module: .messages, title: "Send message?", recipientOrTarget: chat.title,
+                        subtitle: "Messages", body: text,
+                        metadata: ["chat": chat.id, "reason": reason + " · Chat: \(chat.title)"]
+                    )
+                }) {
+                    result.proposals.append(proposal)
+                } else if chats.isEmpty {
+                    result.notes.append("I couldn't find a chat with \(person) in Messages.")
+                }
+            case "add_task":
+                guard propose.contains(.tasks) else { continue }
+                var title = step.arg(0)
+                if title.isEmpty || !question.lowercased().contains(title.lowercased().prefix(4)) {
+                    if let about, contextual(question) { title = about.title } else { title = cleanedTitle(from: question) }
+                }
+                guard !title.isEmpty else { continue }
+                var metadata = ["title": title, "reason": reason]
+                if let found = AIDateResolver.find(in: question, now: now, calendar: calendar), found.hasDay {
+                    metadata["when"] = String(found.date.timeIntervalSince1970)
+                }
+                result.proposals.append(AIProposedAction(
+                    kind: .createTask, module: .tasks, title: "Add task?", recipientOrTarget: "Tasks",
+                    subtitle: metadata["when"] == nil ? "Inbox" : "Inbox · \(dayText(metadata["when"], calendar: calendar))",
+                    body: String(title.prefix(200)), metadata: metadata
+                ))
+            case "complete_task", "reschedule_task":
+                guard propose.contains(.tasks) else { continue }
+                let tasks = match(step.arg(0), in: context[.tasks] ?? [], question: question, about: about)
+                let reschedule = step.tool == "reschedule_task"
+                let when = AIDateResolver.find(in: target(of: question), now: now, calendar: calendar)
+                if reschedule, when?.hasDay != true {
+                    result.notes.append("Tell me which day to move it to.")
+                    continue
+                }
+                if let proposal = pick(tasks, prompt: "Which task do you mean?", into: &result, make: { task in
+                    reschedule
+                        ? AIProposedAction(
+                            kind: .rescheduleTask, module: .tasks, title: "Reschedule task?", recipientOrTarget: "Tasks",
+                            subtitle: "To \(dayText(String(when!.date.timeIntervalSince1970), calendar: calendar))", body: task.title,
+                            metadata: ["itemID": task.id, "when": String(when!.date.timeIntervalSince1970), "reason": reason])
+                        : AIProposedAction(
+                            kind: .completeTask, module: .tasks, title: "Mark task done?", recipientOrTarget: "Tasks",
+                            subtitle: task.detail, body: task.title, metadata: ["itemID": task.id, "reason": reason])
+                }) {
+                    result.proposals.append(proposal)
+                } else if tasks.isEmpty {
+                    result.notes.append("I couldn't find that task in Tasks.")
+                }
+            case "create_event":
+                guard propose.contains(.calendar) else { continue }
+                guard let found = AIDateResolver.find(in: question, now: now, calendar: calendar) else {
+                    result.notes.append("Tell me when the event is, and I'll draft it.")
+                    continue
+                }
+                var title = step.arg(0)
+                if title.isEmpty || !question.lowercased().contains(title.lowercased().prefix(4)) { title = cleanedTitle(from: question) }
+                result.proposals.append(AIProposedAction(
+                    kind: .createCalendarEvent, module: .calendar, title: "Add event?", recipientOrTarget: "Calendar",
+                    subtitle: timeText(found.date, calendar: calendar), body: title,
+                    metadata: ["title": title, "when": String(found.date.timeIntervalSince1970), "reason": reason]
+                ))
+            case "move_event", "delete_event":
+                guard propose.contains(.calendar) else { continue }
+                let deleting = step.tool == "delete_event"
+                let events = match(step.arg(0), in: context[.calendar] ?? [], question: deleting ? question : source(of: question),
+                                   about: about, now: now, calendar: calendar)
+                var newStart: Date?
+                if !deleting {
+                    guard let found = AIDateResolver.find(in: target(of: question), now: now, calendar: calendar) else {
+                        result.notes.append("Tell me when to move it to.")
+                        continue
+                    }
+                    newStart = found.date
+                    if events.count == 1, let old = events.first?.date {
+                        // "to Friday" keeps the event's time; "to 4pm" keeps its day.
+                        if !found.hasTime { newStart = keepingTime(of: old, on: found.date, calendar: calendar) }
+                        if !found.hasDay { newStart = keepingTime(of: found.date, on: old, calendar: calendar) }
+                    }
+                }
+                if let proposal = pick(events, prompt: deleting ? "Which event should I cancel?" : "Which event should I move?",
+                                       into: &result, make: { event in
+                    eventProposal(event, deleting: deleting, newStart: newStart, found: newStart, calendar: calendar, reason: reason)
+                }) {
+                    result.proposals.append(proposal)
+                } else if events.isEmpty {
+                    result.notes.append("I couldn't find that event in your calendar.")
+                } else if events.count == 1 {
+                    result.notes.append("Repeating events, invites and events from other calendars change in Calendar itself.")
+                }
+            case "save_note":
+                guard propose.contains(.reader) else { continue }
+                var title = step.arg(0)
+                if title.isEmpty { title = cleanedTitle(from: question) }
+                let body = step.arg(1).isEmpty ? title : step.arg(1)
+                result.proposals.append(AIProposedAction(
+                    kind: .saveReaderNote, module: .reader, title: "Save note to Reader?", recipientOrTarget: "Reader",
+                    subtitle: "New note", body: String(body.prefix(4000)), metadata: ["title": String(title.prefix(120)), "reason": reason]
+                ))
+            default:
+                continue
+            }
+        }
+        // Anything without a valid destination is dropped, never shown as ready to approve.
+        let before = result.proposals.count
+        result.proposals = result.proposals.filter { $0.isValid(body: $0.body) }
+        result.choices = result.choices.filter { $0.isValid(body: $0.body) }
+        if result.proposals.count < before { result.notes.append("I couldn't find where that should go, so I didn't draft it.") }
+        if result.choices.isEmpty { result.choicePrompt = nil }
+        // A step that names an item it couldn't find must not leave a half plan behind.
+        if !result.choices.isEmpty { result.proposals = [] }
+        return result
+    }
+
+    // MARK: Matching
+
+    /// One candidate becomes the proposal; several become choices; none returns nil.
+    private static func pick(_ candidates: [AIContextItem], prompt: String, into result: inout AIResolution,
+                             make: (AIContextItem) -> AIProposedAction?) -> AIProposedAction? {
+        if candidates.count == 1 { return make(candidates[0]) }
+        if candidates.count > 1 {
+            result.choices = candidates.prefix(4).compactMap(make)
+            result.choicePrompt = prompt
+        }
+        return nil
+    }
+
+    /// Items the step points at: an exact ID from the context, the selected item, or items whose title
+    /// or time the person mentioned.
+    static func match(_ hint: String, in items: [AIContextItem], question: String, about: AIContextItem?,
+                      now: Date = Date(), calendar: Calendar = .current) -> [AIContextItem] {
+        if !hint.isEmpty, let exact = items.first(where: { $0.id == hint }) {
+            // The model's ID is only a hint: it must still be what the person described.
+            if describes(question, exact, now: now, calendar: calendar) || about?.id == exact.id { return [exact] }
+        }
+        if let about, contextual(question), let selected = items.first(where: { $0.id == about.id }) { return [selected] }
+        let lower = question.lowercased()
+        if let time = AIDateResolver.timeOfDay(in: lower) {
+            let atTime = items.filter { item in
+                guard let date = item.date else { return false }
+                let parts = calendar.dateComponents([.hour, .minute], from: date)
+                return parts.hour == time.hour && parts.minute == time.minute && date >= calendar.startOfDay(for: now)
+            }
+            if !atTime.isEmpty {
+                let byTitle = atTime.filter { titleWords($0.title).contains { lower.contains($0) } }
+                return byTitle.isEmpty ? atTime : byTitle
+            }
+        }
+        return items.filter { titleWords($0.title).contains { lower.contains($0) } }
+    }
+
+    private static func describes(_ question: String, _ item: AIContextItem, now: Date, calendar: Calendar) -> Bool {
+        let lower = question.lowercased()
+        if titleWords(item.title).contains(where: { lower.contains($0) }) { return true }
+        if let time = AIDateResolver.timeOfDay(in: lower), let date = item.date {
+            let parts = calendar.dateComponents([.hour, .minute], from: date)
+            return parts.hour == time.hour && parts.minute == time.minute
+        }
+        return false
+    }
+
+    private static func titleWords(_ title: String) -> [String] {
+        let stop: Set<String> = ["the", "and", "with", "for", "from", "about", "event", "task", "meeting", "call", "my"]
+        return title.lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber })
+            .map(String.init).filter { $0.count > 2 && !stop.contains($0) }
+    }
+
+    /// "this", "it" and "that" refer to the item Ask was opened on.
+    private static func contextual(_ question: String) -> Bool {
+        let lower = " " + question.lowercased() + " "
+        return [" this ", " it ", " that ", " this.", " it.", "this task", "this event", "this email"].contains { lower.contains($0) }
+    }
+
+    /// The part of the request that names the item, before "to …".
+    private static func source(of question: String) -> String {
+        let lower = question.lowercased()
+        guard let range = lower.range(of: " to ", options: .backwards) else { return question }
+        return String(question[..<range.lowerBound])
+    }
+
+    /// The part of the request that names the new time, after the last "to".
+    private static func target(of question: String) -> String {
+        let lower = question.lowercased()
+        let clause = lower.components(separatedBy: " and ").first { $0.contains(" to ") || $0.contains("move") || $0.contains("reschedule") } ?? lower
+        guard let range = clause.range(of: " to ", options: .backwards) else { return clause }
+        return String(clause[range.upperBound...])
+    }
+
+    // MARK: Building proposals
+
+    private static func replyProposal(to item: AIContextItem, body: String, reason: String) -> AIProposedAction? {
+        let email = item.metadata["email"] ?? ""
+        let sender = item.metadata["sender"] ?? item.detail
+        let draft = body.isEmpty ? "Hi \(sender),\n\nThanks for your note about \(item.title)." : body
+        return AIProposedAction(
+            kind: .replyEmail, module: .mail, title: "Send this reply?", recipientOrTarget: email,
+            subtitle: "Re: \(item.title)", body: String(draft.prefix(4000)),
+            metadata: ["subject": "Re: \(item.title)", "to": email, "itemID": item.id, "reason": reason + " · Email: \(item.title)"]
+        )
+    }
+
+    private static func newEmail(to address: String, name: String, step: AIPlanStep, question: String, reason: String) -> AIProposedAction {
+        let subject = step.arg(1).isEmpty ? cleanedTitle(from: question) : step.arg(1)
+        let body = step.arg(2).isEmpty ? messageText("", question: question) : step.arg(2)
+        return AIProposedAction(
+            kind: .newEmail, module: .mail, title: "Send this email?", recipientOrTarget: address,
+            subtitle: String(subject.prefix(120)).replacingOccurrences(of: "\n", with: " "), body: String(body.prefix(4000)),
+            metadata: ["subject": String(subject.prefix(120)).replacingOccurrences(of: "\n", with: " "), "to": address,
+                       "reason": reason + " · To: \(name)"]
+        )
+    }
+
+    private static func eventProposal(_ event: AIContextItem, deleting: Bool, newStart: Date?, found: Date?,
+                                      calendar: Calendar, reason: String) -> AIProposedAction? {
+        // Repeating events, invites and device calendars change in Calendar itself.
+        guard event.metadata["repeats"] != "1",
+              let eventID = event.metadata["eventID"] ?? (UUID(uuidString: event.id) != nil ? event.id : nil) else { return nil }
+        if deleting {
+            return AIProposedAction(
+                kind: .deleteCalendarEvent, module: .calendar, title: "Delete this event?", recipientOrTarget: "Calendar",
+                subtitle: event.detail, body: event.title,
+                metadata: ["itemID": eventID, "reason": reason + " · Event: \(event.title)"]
+            )
+        }
+        guard let newStart else { return nil }
+        let from = event.date.map { timeText($0, calendar: calendar) } ?? event.detail
+        return AIProposedAction(
+            kind: .moveCalendarEvent, module: .calendar, title: "Move this event?", recipientOrTarget: "Calendar",
+            subtitle: "\(from) → \(timeText(newStart, calendar: calendar))", body: event.title,
+            metadata: ["itemID": eventID, "when": String(newStart.timeIntervalSince1970), "reason": reason + " · Event: \(event.title)"]
+        )
+    }
+
+    private static func keepingTime(of old: Date, on day: Date, calendar: Calendar) -> Date {
+        var parts = calendar.dateComponents([.year, .month, .day], from: day)
+        let time = calendar.dateComponents([.hour, .minute], from: old)
+        parts.hour = time.hour
+        parts.minute = time.minute
+        return calendar.date(from: parts) ?? day
+    }
+
+    static func emailAddress(in text: String) -> String? {
+        text.firstMatch(of: /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/).map { String($0.0) }
+    }
+
+    /// The words after "saying", "that" or a colon in the person's request.
+    static func messageText(_ hint: String, question: String) -> String {
+        let lower = question.lowercased()
+        for marker in [" saying ", " that says ", ": ", " say "] {
+            if let range = lower.range(of: marker) {
+                let text = question[range.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "\"“”")))
+                if !text.isEmpty { return String(text.prefix(2000)) }
+            }
+        }
+        if !hint.isEmpty { return String(hint.prefix(2000)) }
+        if let range = lower.range(of: " it ") ?? lower.range(of: " that ") {
+            return String(question[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines).capitalizedFirst
+        }
+        return ""
+    }
+
+    static func cleanedTitle(from question: String) -> String {
+        var text = question.trimmingCharacters(in: .whitespacesAndNewlines)
+        let prefixes = ["add a task called ", "add a task to ", "add task ", "create task ", "add to tasks ", "remind me to ",
+                        "add a calendar event called ", "add an event called ", "add event ", "schedule ", "create calendar event ",
+                        "book a meeting ", "save a note titled ", "save a note ", "save note ", "create note ", "new note ",
+                        "add a task ", "add ", "create ", "make "]
+        for prefix in prefixes where text.lowercased().hasPrefix(prefix) {
+            text = String(text.dropFirst(prefix.count))
+            break
+        }
+        for cut in [" tomorrow", " today", " tonight", " next week", " on ", " at ", " by ", " for "] {
+            if let range = text.lowercased().range(of: cut) { text = String(text[..<range.lowerBound]) }
+        }
+        return text.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters)).capitalizedFirst
+    }
+
+    static func timeText(_ date: Date, calendar: Calendar) -> String {
+        var style = Date.FormatStyle(date: .abbreviated, time: .shortened)
+        style.timeZone = calendar.timeZone
+        return date.formatted(style)
+    }
+
+    private static func dayText(_ when: String?, calendar: Calendar) -> String {
+        guard let when, let seconds = TimeInterval(when) else { return "" }
+        var style = Date.FormatStyle(date: .abbreviated, time: .omitted)
+        style.timeZone = calendar.timeZone
+        return Date(timeIntervalSince1970: seconds).formatted(style)
+    }
+}
+
+private extension String {
+    var capitalizedFirst: String {
+        guard let first else { return self }
+        return first.uppercased() + dropFirst()
+    }
+}

@@ -85,7 +85,13 @@ final class AppAIToolBridge: AISourceBridge {
             let start = entry.start.formatted(date: .abbreviated, time: entry.isAllDay ? .omitted : .shortened)
             let end = entry.end.formatted(date: .abbreviated, time: entry.isAllDay ? .omitted : .shortened)
             let details = [entry.isAllDay ? "All day" : "", "\(start) – \(end)", entry.location, entry.notes]
+            // Ask may only move or delete the person's own single events; others are marked fixed.
+            var metadata = ["repeats": "1"]
+            if case .own(let occurrence) = entry.source, occurrence.event.repeatRule == nil {
+                metadata = ["eventID": occurrence.event.id.uuidString]
+            }
             return selection(id, module, entry.title, body: details.filter { !$0.isEmpty }.joined(separator: "\n"), date: entry.start,
+                             metadata: metadata,
                              reference: SearchHit(module: module, itemID: id, title: entry.title, date: entry.start))
         case .mail:
             let mailbox = mail.current
@@ -285,7 +291,8 @@ final class AppAIToolBridge: AISourceBridge {
                         title: event.title,
                         detail: event.location.isEmpty ? when : "\(when) · \(event.location)",
                         body: event.notes,
-                        date: event.start
+                        date: event.start,
+                        metadata: event.repeatRule == nil ? [:] : ["repeats": "1"]
                     )
                 }
         case .mail:
@@ -421,16 +428,53 @@ final class AppAIToolBridge: AISourceBridge {
             throw AISourceBridgeError.failed("This draft is incomplete or has an invalid destination.")
         }
         switch action.kind {
-        case .replyEmail:
+        case .replyEmail, .newEmail:
             let recipient = action.recipientEmail
             let subject = action.metadata["subject"] ?? action.subtitle ?? "Reply"
             let draft = MailDraft(to: [MailAddress(address: recipient)], subject: subject, body: body)
             _ = try await mail.current.send(draft)
             return "Approved · sent"
+        case .sendMessage:
+            if let problem = await messages.sendForAsk(body, to: action.metadata["chat"] ?? "") {
+                throw AISourceBridgeError.failed(problem)
+            }
+            return "Approved · sent"
         case .createTask:
-            let created = await tasks.add(body, in: .inbox)
-            guard !created.isEmpty else { throw AISourceBridgeError.failed("Tasks couldn't add that right now.") }
+            // Quick add would read words like "tomorrow" or "#tag" in the title, so the task is added
+            // plainly and the day Ask resolved is set after.
+            let created = await tasks.add(body.replacingOccurrences(of: "\n", with: " "), in: .inbox)
+            guard let task = created.first else { throw AISourceBridgeError.failed("Tasks couldn't add that right now.") }
+            if let when = action.metadata["when"].flatMap(Double.init) {
+                await tasks.schedule(task.id, .day(TaskDay(Date(timeIntervalSince1970: when), in: .current), evening: false))
+            }
             return "Approved · added"
+        case .completeTask, .rescheduleTask:
+            guard let id = action.metadata["itemID"].flatMap(UUID.init),
+                  let task = tasks.tasks.first(where: { $0.id == id }), task.isAvailableToAsk else {
+                throw AISourceBridgeError.failed("That task isn't available anymore.")
+            }
+            if action.kind == .completeTask {
+                guard task.completedAt == nil else { return "Already done" }
+                await tasks.complete([id])
+                return "Approved · done"
+            }
+            guard let when = action.metadata["when"].flatMap(Double.init) else {
+                throw AISourceBridgeError.failed("This draft is incomplete.")
+            }
+            await tasks.schedule(id, .day(TaskDay(Date(timeIntervalSince1970: when), in: .current), evening: false))
+            return "Approved · rescheduled"
+        case .moveCalendarEvent:
+            guard let id = action.metadata["itemID"].flatMap(UUID.init),
+                  let when = action.metadata["when"].flatMap(Double.init),
+                  await calendar.moveForAsk(id, to: Date(timeIntervalSince1970: when)) != nil else {
+                throw AISourceBridgeError.failed("Calendar couldn't move that event. Repeating events and invites change in Calendar.")
+            }
+            return "Approved · moved"
+        case .deleteCalendarEvent:
+            guard let id = action.metadata["itemID"].flatMap(UUID.init), await calendar.deleteForAsk(id) else {
+                throw AISourceBridgeError.failed("Calendar couldn't delete that event. Repeating events and invites change in Calendar.")
+            }
+            return "Approved · deleted"
         case .createCalendarEvent:
             let start = action.metadata["when"].flatMap(Double.init).map { Date(timeIntervalSince1970: $0) }
                 ?? Date().addingTimeInterval(3600)

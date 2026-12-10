@@ -174,24 +174,68 @@ public struct AIToolUsage: Codable, Sendable, Equatable, Identifiable {
     }
 }
 
-public enum AIProposedActionKind: String, Codable, Sendable {
+public enum AIProposedActionKind: String, Codable, Sendable, CaseIterable {
     case replyEmail
+    case newEmail
+    case sendMessage
     case createTask
+    case completeTask
+    case rescheduleTask
     case createCalendarEvent
+    case moveCalendarEvent
+    case deleteCalendarEvent
     case saveReaderNote
 
     public var module: ModuleID {
         switch self {
-        case .replyEmail: .mail
-        case .createTask: .tasks
-        case .createCalendarEvent: .calendar
+        case .replyEmail, .newEmail: .mail
+        case .sendMessage: .messages
+        case .createTask, .completeTask, .rescheduleTask: .tasks
+        case .createCalendarEvent, .moveCalendarEvent, .deleteCalendarEvent: .calendar
         case .saveReaderNote: .reader
         }
     }
 
+    /// Sends and deletes reach other people or can't be taken back. Each one gets its own approval
+    /// card with the exact recipient and full text, is never grouped and never has Undo.
+    public var isOutward: Bool {
+        switch self {
+        case .replyEmail, .newEmail, .sendMessage, .deleteCalendarEvent: true
+        case .createTask, .completeTask, .rescheduleTask, .createCalendarEvent, .moveCalendarEvent, .saveReaderNote: false
+        }
+    }
+
+    /// Kinds that only add something new, so they need no read of the module they add to.
+    public static let creating: Set<AIProposedActionKind> = [.createTask, .createCalendarEvent, .saveReaderNote]
+    static let creationModules: Set<ModuleID> = Set(creating.map(\.module))
+
+    /// Inward changes the person can take back for five seconds after approving.
+    public var isReversible: Bool { !isOutward }
+
     /// Outward-facing sends/posts/deletes always carry explicit warning labels.
-    public var requiresExplicitSendWarning: Bool {
-        self == .replyEmail
+    public var requiresExplicitSendWarning: Bool { isOutward }
+
+    /// Actions that change an existing item need that item's ID.
+    public var needsItemID: Bool {
+        switch self {
+        case .completeTask, .rescheduleTask, .moveCalendarEvent, .deleteCalendarEvent: true
+        default: false
+        }
+    }
+
+    /// The approve button's words.
+    public var approveLabel: String {
+        switch self {
+        case .replyEmail, .newEmail: "Approve and send"
+        case .sendMessage: "Approve and send"
+        case .deleteCalendarEvent: "Delete event"
+        case .createTask: "Approve task"
+        case .completeTask: "Mark done"
+        case .rescheduleTask: "Reschedule"
+        case .createCalendarEvent: "Add event"
+        case .moveCalendarEvent: "Move event"
+        case .saveReaderNote: "Save note"
+        }
     }
 }
 
@@ -219,7 +263,7 @@ public struct AIProposedAction: Codable, Sendable, Equatable, Identifiable {
         guard module == kind.module, !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
         switch kind {
-        case .replyEmail:
+        case .replyEmail, .newEmail:
             let parts = recipientEmail.split(separator: "@", omittingEmptySubsequences: false)
             return parts.count == 2 && parts.allSatisfy { !$0.isEmpty }
                 && recipientEmail.rangeOfCharacter(from: .whitespacesAndNewlines.union(.controlCharacters)) == nil
@@ -235,8 +279,18 @@ public struct AIProposedAction: Codable, Sendable, Equatable, Identifiable {
             return metadata["title"].map { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } ?? true
         case .createTask:
             return true
+        case .sendMessage:
+            return !(metadata["chat"] ?? "").isEmpty
+        case .completeTask, .deleteCalendarEvent:
+            return !(metadata["itemID"] ?? "").isEmpty
+        case .rescheduleTask, .moveCalendarEvent:
+            guard !(metadata["itemID"] ?? "").isEmpty, let when = metadata["when"].flatMap(TimeInterval.init) else { return false }
+            return (Date.distantPast.timeIntervalSince1970...Date.distantFuture.timeIntervalSince1970).contains(when)
         }
     }
+
+    /// Why Ask proposed this: the person's own request and the items it resolved against.
+    public var reason: String? { metadata["reason"] }
 
     public init(
         id: UUID = UUID(),
@@ -275,6 +329,9 @@ public struct AIMessage: Codable, Sendable, Equatable, Identifiable {
     public let conversationID: UUID?
     public let sourcesRead: [AIToolUsage]
     public var proposal: AIProposedAction?
+    /// When a request could mean more than one item, Ask offers these and proposes nothing until one is picked.
+    public var choices: [AIProposedAction]?
+    public var choicePrompt: String?
 
     public init(
         id: UUID = UUID(),
@@ -284,7 +341,9 @@ public struct AIMessage: Codable, Sendable, Equatable, Identifiable {
         aboutLabel: String? = nil,
         conversationID: UUID? = nil,
         sourcesRead: [AIToolUsage] = [],
-        proposal: AIProposedAction? = nil
+        proposal: AIProposedAction? = nil,
+        choices: [AIProposedAction]? = nil,
+        choicePrompt: String? = nil
     ) {
         self.id = id
         self.role = role
@@ -294,6 +353,8 @@ public struct AIMessage: Codable, Sendable, Equatable, Identifiable {
         self.conversationID = conversationID
         self.sourcesRead = sourcesRead
         self.proposal = proposal
+        self.choices = choices
+        self.choicePrompt = choicePrompt
     }
 }
 

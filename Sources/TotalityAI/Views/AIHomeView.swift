@@ -242,8 +242,8 @@ public struct AIHomeView: View {
         case .mail: ["Summarize this email", "Draft a reply", "Add task from this"]
         case .messages: ["Summarize this message", "Add task from this"]
         case .reader, .web: ["Summarize this", "Save a note", "Add task from this"]
-        case .calendar: ["Check my schedule", "Add task for this"]
-        case .tasks: ["Schedule this tomorrow", "What else is due?"]
+        case .calendar: ["Check my schedule", "Move this to tomorrow", "Add task for this"]
+        case .tasks: ["Mark this done", "Move this to tomorrow", "What else is due?"]
         case .social: ["Summarize this post", "Add task from this"]
         default: ["Summarize this", "Add task from this"]
         }
@@ -303,6 +303,8 @@ public struct AIHomeView: View {
                 replyCard(message)
                 if let proposal = message.proposal {
                     proposalCard(messageID: message.id, proposal: proposal)
+                } else if let choices = message.choices, !choices.isEmpty {
+                    choiceCard(messageID: message.id, prompt: message.choicePrompt, choices: choices)
                 }
             }
             .padding(.trailing, dynamicTypeSize.isAccessibilitySize ? Space.s3 : Space.s6 + Space.s2)
@@ -380,7 +382,7 @@ public struct AIHomeView: View {
             HStack(spacing: Space.s2) {
                 VStack(alignment: .leading, spacing: Space.s1) {
                     Text(proposal.title)
-                    if proposal.kind == .replyEmail {
+                    if proposal.kind == .replyEmail || proposal.kind == .newEmail {
                         let subject = proposal.metadata["subject"] ?? proposal.subtitle ?? "Reply"
                         Text("To \(proposal.recipientEmail) · \(subject)")
                     } else if let recipient = proposal.recipientOrTarget {
@@ -393,7 +395,7 @@ public struct AIHomeView: View {
                 .foregroundStyle(theme.textSecondary.color)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                if proposal.status == .pending {
+                if proposal.status == .pending, !proposal.kind.needsItemID {
                     Button {
                         if isEditing {
                             editingProposalID = nil
@@ -411,12 +413,25 @@ public struct AIHomeView: View {
                     .buttonStyle(SoftPress())
                 }
             }
+            if let reason = proposal.reason {
+                Text(reason)
+                    .font(Typeface.caption)
+                    .foregroundStyle(theme.textSecondary.color)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if proposal.status == .pending, proposal.kind.isOutward {
+                Label(proposal.kind == .deleteCalendarEvent ? "Deletes when you approve. This can't be undone here."
+                      : "Sends when you approve. It can't be unsent.", systemImage: "exclamationmark.circle")
+                    .font(Typeface.caption)
+                    .foregroundStyle(theme.textPrimary.color)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if proposal.status == .pending {
                 let actions = dynamicTypeSize.isAccessibilitySize || proposal.kind.requiresExplicitSendWarning
                     ? AnyLayout(VStackLayout(spacing: Space.s2))
                     : AnyLayout(HStackLayout(spacing: Space.s2))
                 actions {
-                    HeaderPill(proposal.kind.requiresExplicitSendWarning ? "Approve and send" : "Approve", isProminent: true, expands: true) {
+                    HeaderPill(proposal.kind.approveLabel, isProminent: true, expands: true) {
                         let overrideBody = isEditing ? editedBody : nil
                         editingProposalID = nil
                         Task {
@@ -429,6 +444,42 @@ public struct AIHomeView: View {
                         Task { await model.decline(messageID: messageID) }
                     }
                 }
+            }
+        }
+        .padding(Metric.tileGap)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.tile))
+    }
+
+    /// Ask found more than one item that fits. Picking one turns it into a normal proposal to approve.
+    private func choiceCard(messageID: UUID, prompt: String?, choices: [AIProposedAction]) -> some View {
+        let theme = Theme.current
+        return VStack(alignment: .leading, spacing: Space.s2) {
+            Text(prompt ?? "Which one do you mean?")
+                .font(Typeface.tileLabel)
+                .tracking(Typeface.tileLabelTracking)
+                .textCase(.uppercase)
+                .foregroundStyle(theme.textSecondary.color)
+            ForEach(choices) { choice in
+                Button {
+                    Task { await model.choose(messageID: messageID, choiceID: choice.id) }
+                } label: {
+                    VStack(alignment: .leading, spacing: Space.s1) {
+                        Text(choice.kind == .sendMessage ? (choice.recipientOrTarget ?? choice.body) : choice.body)
+                            .font(Typeface.body)
+                            .foregroundStyle(theme.textPrimary.color)
+                        if let subtitle = choice.kind == .sendMessage ? choice.body : choice.subtitle {
+                            Text(subtitle)
+                                .font(Typeface.caption)
+                                .foregroundStyle(theme.textSecondary.color)
+                        }
+                    }
+                    .multilineTextAlignment(.leading)
+                    .frame(maxWidth: .infinity, minHeight: Metric.headerButton, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(SoftPress())
+                .accessibilityHint("Drafts this for your approval")
             }
         }
         .padding(Metric.tileGap)

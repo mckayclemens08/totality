@@ -18,8 +18,8 @@ struct PlanGrammarTests {
         let toolRule = try #require(grammar.split(separator: "\n").first { $0.hasPrefix("tool ::= ") })
         let tools = toolRule.dropFirst("tool ::= ".count).components(separatedBy: " | ")
         let expected = [
-            "move_event", "draft_message", "add_task", "create_event", "save_note", "draft_post",
-            "set_alarm", "schedule_review", "watch_reply", "find_time", "clarify",
+            "reply_email", "draft_email", "draft_message", "add_task", "complete_task", "reschedule_task",
+            "create_event", "move_event", "delete_event", "save_note", "clarify",
         ]
         #expect(tools == expected.map { #""\""# + $0 + #"\"""# })
     }
