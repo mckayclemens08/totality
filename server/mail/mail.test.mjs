@@ -8,8 +8,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
   AT_ONCE, Arrivals, MAILBOX_LIMIT, MAX_DELETE, MAX_MESSAGE, MAX_SEALED_REQUEST, Mailboxes, NEW_ACCOUNT_DAYS, OUTSIDE_PER_DAY,
-  OUTSIDE_PER_MONTH, SendLedger, accountFrom, aead, keySchedule, mailName, outsideMessage, readBody, seal, sealedForm, serve, verdict,
-} from './mail.mjs'
+  OUTSIDE_PER_MONTH, SendLedger, accountFrom, aead, keySchedule, mailName, outsideMessage, readBody, seal, sealedForm, serve, verdict, DELIVER_PER_DAY, INSIDE_SHARE } from './mail.mjs'
 import worker from '../mail-worker/worker.mjs'
 import sender from '../send-worker/worker.mjs'
 
@@ -718,6 +717,30 @@ describe('mail between accounts', () => {
     const line = form.indexOf(10)
     return [JSON.parse(form.subarray(0, line)), form.subarray(line + 1)]
   }
+
+  test('one sender can deliver only so many messages a day to other accounts', async () => {
+    const [user1, user2] = [await person(), await person()]
+    for (let i = 0; i < DELIVER_PER_DAY; i++) assert.equal((await deliver(user1, letter(user2))).status, 201)
+    assert.equal((await deliver(user1, letter(user2))).status, 429)
+    // Someone else can still write to them.
+    const user3 = await person()
+    assert.equal((await deliver(user3, letter(user2))).status, 201)
+  })
+
+  test('mail from other accounts leaves the last tenth of a mailbox for outside mail', async () => {
+    const [user1, user2] = [await person(), await person()]
+    const nearlyFull = new Arrivals({
+      secret: SECRET,
+      checkSignIn: async (token) => accounts.get(token) ?? null,
+      checkSpam: async () => null,
+      mailboxes: Object.assign(Object.create(mailboxes), {
+        size: async () => MAILBOX_LIMIT * INSIDE_SHARE,
+        add: async () => assert.fail('stored past the inside share'),
+      }),
+    })
+    assert.equal(await nearlyFull.handle('POST', '/mail/deliver', `Bearer ${user1.token}`, undefined,
+      async () => Buffer.from(JSON.stringify(letter(user2)))), 507)
+  })
 
   test('user 1 finds user 2\'s key by name, and never their mailbox', async () => {
     const [user1, user2] = [await person(), await person()]

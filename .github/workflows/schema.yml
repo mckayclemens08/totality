@@ -1,0 +1,24 @@
+name: schema
+# Non-negotiable 1: every migration is checked against scripts/check-schema-invariants.sql. It runs
+# only when the schema or the check changes, to save Actions minutes.
+on:
+  pull_request:
+    paths: ['supabase/**', 'scripts/check-schema-invariants.sql', '.github/workflows/schema.yml']
+  push:
+    branches: [main]
+    paths: ['supabase/**', 'scripts/check-schema-invariants.sql', '.github/workflows/schema.yml']
+jobs:
+  schema-invariants:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: supabase/setup-cli@v1
+        with:
+          version: 2.122.0
+      # A local Postgres with every migration applied, as on the real project.
+      - run: supabase db start
+      - name: Check every table
+        run: |
+          out=$(psql "postgresql://postgres:postgres@127.0.0.1:54322/postgres" -v ON_ERROR_STOP=1 -At -f scripts/check-schema-invariants.sql)
+          if [ -n "$out" ]; then echo "$out"; exit 1; fi
+          echo "Every table passes."

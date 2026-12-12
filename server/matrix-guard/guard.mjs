@@ -23,6 +23,12 @@ import { createServer, request as httpRequest } from 'node:http'
 import { pathToFileURL } from 'node:url'
 
 export const MAX_BODY = 256 * 1024
+/// To-device types that carry encryption keys and may go to anyone the sender shares a room with.
+/// Tuwunel itself only delivers them; they are encrypted or carry nothing a person sees.
+export const TO_ANYONE = new Set([
+  'm.room.encrypted', 'm.room_key', 'm.room_key_request', 'm.room_key.withheld', 'm.forwarded_room_key',
+  'm.secret.request', 'm.secret.send', 'm.dummy',
+])
 const HANDLE = /^[a-z0-9_]{3,24}$/
 const HOP = new Set(['connection', 'keep-alive', 'proxy-connection', 'transfer-encoding', 'upgrade', 'te', 'trailer', 'host', 'content-length'])
 /// What a room's events_default must reach for it to be a broadcast channel. Matches ChannelPower.post in the app.
@@ -49,6 +55,19 @@ export function classify(method, url) {
     return decoded
   })
   const lower = segments.map((s) => s.toLowerCase())
+  // Messages straight to someone's devices. Encryption's own types pass; anything else may only go to
+  // the sender's own devices, so no one can put prompts in front of a person who hasn't let them in.
+  const toDeviceAt = lower.indexOf('sendtodevice')
+  if (toDeviceAt >= 0 && method === 'PUT') {
+    const type = segments[toDeviceAt + 1] ?? ''
+    return TO_ANYONE.has(type) ? { gated: false } : { gated: true, toDevice: type }
+  }
+  // Power levels that would turn an ordinary room into a channel, after its members were let in.
+  const levelsAt = lower.findIndex((s, i) => s === 'state' && lower[i + 1] === 'm.room.power_levels')
+  if (levelsAt >= 0 && method === 'PUT') {
+    const roomAt = lower.indexOf('rooms')
+    return { gated: true, powerLevels: true, room: roomAt >= 0 ? (segments[roomAt + 1] ?? null) : null }
+  }
   const createRoom = lower.includes('createroom')
   const invite = lower.includes('invite')
   const stateAt = lower.findIndex((s, i) => s === 'state' && lower[i + 1] === 'm.room.member')
@@ -180,6 +199,60 @@ export function guard({ upstream, serverName, gate }) {
     return postsNeedLevel(await answer.json())
   }
 
+  /// Raising the level posts need turns a room into a channel, which only followers may be in. Everyone
+  /// already joined is checked as if they were being invited to a channel now.
+  async function becomingChannel(req, res, room, body) {
+    const checked = JSON.stringify(body)
+    let already
+    try {
+      if (!postsNeedLevel(body)) return pass(req, res, checked)
+      already = await roomIsChannel(req, room)
+    } catch { throw new Refusal(503, 'M_UNKNOWN', 'Try again in a moment.') }
+    if (already) return pass(req, res, checked)
+    const who = await whoami(req)
+    if (who.status) {
+      res.writeHead(who.status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
+      return res.end(who.text)
+    }
+    const sender = localpart(who.user, serverName)
+    if (!sender) throw new Refusal(403, 'M_FORBIDDEN', 'Only Totality accounts can make channels.')
+    let names, allowed
+    try {
+      names = (await joinedMembers(req, room)).map((id) => localpart(id, serverName)).filter((n) => n && n !== sender)
+      allowed = names.length ? await gate(sender, names, true) : {}
+    } catch { throw new Refusal(503, 'M_UNKNOWN', 'Try again in a moment.') }
+    if (!names.every((n) => allowed[n] === true)) {
+      throw new Refusal(403, 'M_FORBIDDEN', 'Only people who follow you can be in a channel.')
+    }
+    pass(req, res, checked)
+  }
+
+  async function joinedMembers(req, room) {
+    const query = new URLSearchParams(req.url.split('?')[1] ?? '')
+    const token = query.get('access_token')
+    const path = `/_matrix/client/v3/rooms/${encodeURIComponent(room)}/joined_members` + (token ? `?access_token=${encodeURIComponent(token)}` : '')
+    const headers = {}
+    if (req.headers.authorization) headers.authorization = req.headers.authorization
+    const answer = await fetch(new URL(path, target), { headers, signal: AbortSignal.timeout(8_000) })
+    if (!answer.ok) throw new Error('members unreadable')
+    return Object.keys((await answer.json()).joined ?? {})
+  }
+
+  /// A to-device message of any other type goes through only when every recipient is the sender.
+  async function toOwnDevices(req, res, body) {
+    const messages = body?.messages
+    if (messages === null || typeof messages !== 'object' || Array.isArray(messages)) throw new Refusal(400, 'M_BAD_JSON', 'Expected messages.')
+    const who = await whoami(req)
+    if (who.status) {
+      res.writeHead(who.status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
+      return res.end(who.text)
+    }
+    if (!Object.keys(messages).every((user) => user === who.user)) {
+      throw new Refusal(403, 'M_FORBIDDEN', 'This kind of message can only go to your own devices.')
+    }
+    pass(req, res, JSON.stringify(body))
+  }
+
   async function whoami(req) {
     const query = new URLSearchParams(req.url.split('?')[1] ?? '')
     const token = query.get('access_token')
@@ -211,6 +284,8 @@ export function guard({ upstream, serverName, gate }) {
     const text = await readBody(req)
     let body
     try { body = JSON.parse(text) } catch { throw new Refusal(400, 'M_NOT_JSON', 'Expected JSON.') }
+    if (kind.toDevice !== undefined) return toOwnDevices(req, res, body)
+    if (kind.powerLevels) return becomingChannel(req, res, kind.room, body)
     const names = invitees(kind, body, serverName)
     // The body Tuwunel gets is the one checked, written out again, so no trick in the original survives.
     const checked = JSON.stringify(body)

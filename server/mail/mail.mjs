@@ -31,6 +31,13 @@ const ADDRESS = /^([a-z0-9_]{3,24})(\+[^@\s]{0,64})?@usetotality\.com$/
 // Sending to outside addresses, agreed in issue 37. Every account shares one domain's reputation and one
 // Cloudflare quota, so these aren't optional.
 export const OUTSIDE_PER_DAY = 20
+// Mail between accounts: what one sender can deliver in a day, far past any person's use, so no one
+// account can fill someone's mailbox. Counted in memory: a restart starts the day afresh.
+export const DELIVER_PER_DAY = 300
+export const DELIVER_BYTES_PER_DAY = 256 * 1024 * 1024
+// Mail from other accounts stops at 90% of a mailbox, so outside mail always has room and never
+// bounces because someone filled the box from inside.
+export const INSIDE_SHARE = 0.9
 export const OUTSIDE_PER_MESSAGE = 10
 export const NEW_ACCOUNT_DAYS = 7
 // Workers Paid includes 3,000 outside emails a month and charges past that. The cost rule allows none
@@ -331,6 +338,8 @@ export class Arrivals {
     if (!secret) throw new Error('no secret')
     Object.assign(this, { secret, checkSignIn, checkSpam, mailboxes, clock, newID, sendOutside })
     this.working = 0
+    // Per sender: the day being counted, and how many messages and bytes went to other accounts.
+    this.delivered = new Map()
   }
 
   /** The status alone, for callers that only need to know how it went. */
@@ -463,13 +472,26 @@ export class Arrivals {
       const recipient = NAME.test(request.to) ? await this.mailboxes.recipient(request.to) : null
       if (!recipient) return 404
       if (bytes.length > MAX_MESSAGE) return 413
+      const day = Math.floor(this.clock() / DAY)
+      let mine = this.delivered.get(account.name)
+      if (!mine || mine.day !== day) mine = { day, count: 0, bytes: 0 }
+      if (mine.count + 1 > DELIVER_PER_DAY || mine.bytes + bytes.length > DELIVER_BYTES_PER_DAY) return 429
       const stored = await this.mailboxes.size(recipient.mailbox)
-      if (stored >= MAILBOX_LIMIT) return 507
+      const room = MAILBOX_LIMIT * INSIDE_SHARE
+      if (stored >= room) return 507
       const plain = sealedForm(bytes, null, this.clock(), account.name, request.to)
       const sealed = seal(plain, recipient.publicKey, recipient.mailbox, id)
       plain.fill(0)
-      if (stored + sealed.length > MAILBOX_LIMIT) return 507
-      return (await this.mailboxes.add(recipient.mailbox, id, sealed)) ? 201 : 409
+      if (stored + sealed.length > room) return 507
+      const added = await this.mailboxes.add(recipient.mailbox, id, sealed)
+      if (added) {
+        mine.count += 1
+        mine.bytes += bytes.length
+        this.delivered.set(account.name, mine)
+        // Yesterday's counts go, so the map never grows past a day's senders.
+        for (const [name, counted] of this.delivered) if (counted.day !== day) this.delivered.delete(name)
+      }
+      return added ? 201 : 409
     } finally {
       bytes.fill(0)
     }

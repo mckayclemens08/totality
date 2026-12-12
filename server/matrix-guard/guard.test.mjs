@@ -17,6 +17,14 @@ before(async () => {
       res.writeHead(user ? 200 : 401, { 'Content-Type': 'application/json' })
       return res.end(JSON.stringify(user ? { user_id: user } : { errcode: 'M_UNKNOWN_TOKEN' }))
     }
+    if (req.method === 'GET' && req.url.includes('/joined_members')) {
+      const room = decodeURIComponent(req.url.split('/rooms/')[1].split('/')[0])
+      const joined = room === '!club:usetotality.com'
+        ? { '@leo_m:usetotality.com': {}, '@ana_k:usetotality.com': {} }
+        : { '@leo_m:usetotality.com': {}, '@bo_t:usetotality.com': {} }
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      return res.end(JSON.stringify({ joined }))
+    }
     if (req.method === 'GET' && req.url.includes('/state/m.room.power_levels')) {
       const room = decodeURIComponent(req.url.split('/rooms/')[1].split('/')[0])
       const status = room === '!broken:usetotality.com' ? 500 : room === '!gone:usetotality.com' ? 404 : 200
@@ -269,5 +277,53 @@ describe('pieces', () => {
     assert.notEqual(allowed.ana_k, true)
     const refused = liveGate({ url: 'x', secret: 's', fetcher: async () => ({ ok: false }) })
     await assert.rejects(refused('leo_m', ['mia_r']))
+  })
+})
+
+describe('to-device messages', () => {
+  test('encryption keys go to anyone, untouched and unchecked', async () => {
+    const body = '{"messages":{"@mia_r:usetotality.com":{"DEV":{"x":1}}}}'
+    const r = await send('PUT', '/_matrix/client/v3/sendToDevice/m.room.encrypted/t1', { body })
+    assert.equal(r.status, 200)
+    assert.equal(seen[0].body, body)
+  })
+
+  test('a verification prompt to someone else is refused', async () => {
+    const r = await send('PUT', '/_matrix/client/v3/sendToDevice/m.key.verification.request/t2', {
+      body: { messages: { '@mia_r:usetotality.com': { '*': { from_device: 'A' } } } },
+    })
+    assert.equal(r.status, 403)
+    assert.equal(seen.length, 0)
+  })
+
+  test("verifying one's own devices still works", async () => {
+    const r = await send('PUT', '/_matrix/client/v3/sendToDevice/m.key.verification.request/t3', {
+      body: { messages: { '@leo_m:usetotality.com': { '*': { from_device: 'A' } } } },
+    })
+    assert.equal(r.status, 200)
+    assert.equal(seen.length, 1)
+  })
+})
+
+describe('turning a room into a channel', () => {
+  const levels = (n) => ({ events_default: n, users: { '@leo_m:usetotality.com': 100 } })
+
+  test('is refused when someone already in it does not follow the sender', async () => {
+    const r = await send('PUT', '/_matrix/client/v3/rooms/!club:usetotality.com/state/m.room.power_levels/', { body: levels(50) })
+    assert.equal(r.status, 403)
+    assert.deepEqual(gateCalls, [{ sender: 'leo_m', recipients: ['ana_k'], channel: true }])
+    assert.equal(seen.length, 0)
+  })
+
+  test('goes through when everyone in it follows the sender', async () => {
+    const r = await send('PUT', '/_matrix/client/v3/rooms/!a:usetotality.com/state/m.room.power_levels/', { body: levels(50) })
+    assert.equal(r.status, 200)
+    assert.deepEqual(gateCalls, [{ sender: 'leo_m', recipients: ['bo_t'], channel: true }])
+  })
+
+  test('other power level changes are not checked', async () => {
+    const r = await send('PUT', '/_matrix/client/v3/rooms/!club:usetotality.com/state/m.room.power_levels/', { body: levels(0) })
+    assert.equal(r.status, 200)
+    assert.deepEqual(gateCalls, [])
   })
 })
