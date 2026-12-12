@@ -36,6 +36,11 @@ public actor ServerMailStore: MailStore {
     private var fetchedIDs = Set<UUID>()
     /// Downloaded mail already read and parsed this session, by the ID it shows under.
     private var fetchedCache: [UUID: FetchedEntry] = [:]
+    /// Totality mail already opened and parsed this session, by ID. A stored message never changes (its
+    /// marks live apart), so only a new username or a changed pin list means parsing again. Strings are
+    /// shared with the mailbox the model holds, so this costs little memory.
+    private var parsedCache: [UUID: MailMessage] = [:]
+    private var parsedFor: (me: String?, pins: MailPins)?
     /// The last change sync with outside accounts, so the next waits for it instead of interleaving.
     private var outsideSync: Task<Void, Never>?
     /// Whether this store has offered its Gmail sign-ins to the shared Google connections yet.
@@ -206,6 +211,7 @@ public actor ServerMailStore: MailStore {
                 )
             }
             try await vault.keep(stored)
+            parsedCache[stored.id] = nil
             progress(MailDownload(done: index + 1, total: missing.count))
         }
         return true
@@ -272,8 +278,14 @@ public actor ServerMailStore: MailStore {
         let pins = try await vault.pins()
         var sources: [UUID: UUID] = [:]
         var messages: [MailMessage] = []
+        if let parsedFor, parsedFor.me != me || parsedFor.pins != pins { parsedCache.removeAll() }
+        parsedFor = (me, pins)
+        var parsed: [UUID: MailMessage] = [:]
+        defer { parsedCache = parsed }
         for stored in try await vault.messages() {
-            var message = read(stored, me: me, pins: pins).message
+            let known = parsedCache[stored.id] ?? read(stored, me: me, pins: pins).message
+            parsed[stored.id] = known
+            var message = known
             if let synced = marks[stored.id] {
                 message.marks = synced
             } else if message.marks.folder == .inbox, settings.blockedSenders.contains(message.from.key) {
@@ -735,6 +747,7 @@ public actor ServerMailStore: MailStore {
             do {
                 try await server.keep(id: id, sealed: try sentKey.seal(opened, account: mailboxID, message: id))
                 try await vault.keep(stored)
+                parsedCache[stored.id] = nil
                 keptCopy = true
                 StorageActivity.didChange()
             } catch is MailServerError {
