@@ -144,15 +144,9 @@ private struct MailAttachmentPreview: View {
     var body: some View {
         switch kind {
         case .image:
-            if let image = Image(mailData: data) {
-                image
-                    .resizable()
-                    .scaledToFit()
-                    .clipShape(RoundedRectangle(cornerRadius: Radius.sm))
-                    .accessibilityLabel("Attached image")
-            } else {
-                unreadable
-            }
+            DownsampledImage(data: data) { unreadable }
+                .clipShape(RoundedRectangle(cornerRadius: Radius.sm))
+                .accessibilityLabel("Attached image")
         case .pdf:
             if let document = PDFDocument(data: data) {
                 MailPDFView(document: document)
