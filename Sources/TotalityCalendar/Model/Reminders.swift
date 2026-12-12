@@ -98,7 +98,7 @@ public struct SystemReminders: ReminderScheduler {
     public init(owner: String? = nil) { self.owner = owner }
 
     public func requestPermission() async -> Bool {
-        (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])) ?? false
+        (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])) ?? false
     }
 
     /// Alerts are replaced as a set, so an edited or deleted event can't fire an old one.
@@ -127,6 +127,8 @@ public struct SystemReminders: ReminderScheduler {
                 content.interruptionLevel = .passive
             } else {
                 content.sound = .default
+                // An event's alert comes through Focus; quiet hours above still keep it silent.
+                content.interruptionLevel = .timeSensitive
             }
             let parts = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute, .second], from: reminder.fireDate)
             let trigger = UNCalendarNotificationTrigger(dateMatching: parts, repeats: false)

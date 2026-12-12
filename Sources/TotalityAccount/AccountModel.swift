@@ -33,6 +33,9 @@ public final class AccountModel {
     /// the app keeps per account (Social, shared lists, Messages' connection) must drop it here, so the
     /// next account never sees or acts as this one.
     public var onAccountLeft: (@MainActor (String) -> Void)?
+    /// Runs just before signing out, while the session can still reach the server: this phone stops
+    /// being registered for the account's pushes.
+    @ObservationIgnored public var willSignOut: (@MainActor () async -> Void)?
     public private(set) var isWorking = false
     /// False after sign-in if this device could not be added. Signing in still counts.
     public private(set) var deviceRegistered = false
@@ -174,6 +177,7 @@ public final class AccountModel {
     }
 
     public func signOut() async {
+        await willSignOut?()
         await sync?.stopForSignOut()
         await run {
             let result = try await service.signOut()

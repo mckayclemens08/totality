@@ -189,6 +189,8 @@ public final class SystemTaskReminders: NSObject, TaskReminderScheduling, @unche
         content.subtitle = NotificationWording.subtitle(for: .tasks)
         content.body = body
         content.sound = .default
+        // A reminder the person set for a time comes through Focus.
+        content.interruptionLevel = .timeSensitive
         content.categoryIdentifier = ReminderAction.category
         content.threadIdentifier = "tasks"
         var info = NotificationTarget(module: .tasks, kind: "task", item: taskID.uuidString, owner: owner).userInfo

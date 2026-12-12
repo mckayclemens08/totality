@@ -51,7 +51,7 @@ public struct SystemWeatherAlertNotices: WeatherAlertNotifying {
     public init(owner: String? = nil) { self.owner = owner }
 
     public func requestPermission() async -> Bool {
-        (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])) ?? false
+        (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])) ?? false
     }
 
     public func notify(title: String, body: String, target: NotificationTarget) async {
