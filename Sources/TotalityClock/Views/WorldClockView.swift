@@ -78,7 +78,7 @@ private struct CityRow: View {
             }
             Spacer(minLength: 0)
             HStack(alignment: .firstTextBaseline, spacing: Space.s1) {
-                Text(parts.time).font(.system(.title, weight: .medium)).monospacedDigit()
+                Text(parts.time).font(Typeface.statNumber).monospacedDigit()
                 Text(parts.suffix).font(Typeface.callout)
             }
             .foregroundStyle(theme.textPrimary.color)

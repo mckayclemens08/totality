@@ -74,7 +74,7 @@ private struct Dial: View {
         let side = Space.s8 * 4
         VStack(spacing: Space.s1) {
             Text(ClockMath.duration(elapsed, hundredths: true))
-                .font(.system(size: Space.s7, weight: .semibold))
+                .font(Typeface.number)
                 .monospacedDigit()
                 .foregroundStyle(theme.textPrimary.color)
                 .minimumScaleFactor(0.6)

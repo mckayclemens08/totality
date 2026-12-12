@@ -11,6 +11,7 @@ struct TrailDetailView: View {
     @Environment(\.openURL) private var openURL
     @Environment(\.chatSharePresenter) private var chatSharePresenter
     @State private var chatShare: ShareRequest?
+    @State private var confirmsRemoval = false
 
     var body: some View {
         let theme = Theme.current
@@ -71,9 +72,17 @@ struct TrailDetailView: View {
                 Label("Saved on this iPhone. The route and details open with no signal.", systemImage: "checkmark.circle.fill")
                     .font(Typeface.caption)
                     .foregroundStyle(theme.success.color)
-                Button("Remove from saved") { Task { await model.forget(trail) } }
+                Button("Remove from saved") { confirmsRemoval = true }
                     .font(Typeface.callout)
                     .foregroundStyle(theme.danger.color)
+                    .confirmationDialog(
+                        "Remove “\(trail.name)” from saved trails?",
+                        isPresented: $confirmsRemoval,
+                        titleVisibility: .visible
+                    ) {
+                        Button("Remove from saved", role: .destructive) { Task { await model.forget(trail) } }
+                        Button("Cancel", role: .cancel) {}
+                    }
             } else {
                 Button {
                     Task { await model.save(trail) }

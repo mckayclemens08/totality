@@ -8,16 +8,21 @@ struct AlarmEditor: View {
     let model: ClockModel
     let isNew: Bool
     let onDone: () -> Void
+    private let originalLabel: String
     @State private var alarm: ClockAlarm
     @State private var time: Date
     @State private var editingTime = false
     @State private var editingBedtime = false
     @State private var confirmingDelete = false
+    @State private var confirmsDiscard = false
+
+    private var hasLabelChanges: Bool { alarm.label != originalLabel }
 
     init(model: ClockModel, alarm: ClockAlarm, isNew: Bool, onDone: @escaping () -> Void) {
         self.model = model
         self.isNew = isNew
         self.onDone = onDone
+        originalLabel = alarm.label
         _alarm = State(initialValue: alarm)
         _time = State(initialValue: alarm.date ?? timeDate(hour: alarm.hour, minute: alarm.minute, calendar: model.calendar))
     }
@@ -26,8 +31,13 @@ struct AlarmEditor: View {
         let theme = Theme.current
         NavigationStack {
             VStack(spacing: Space.s2) {
-                ModuleHeader(isNew ? "New alarm" : "Edit alarm", backTitle: "Cancel", onBack: onDone) {
+                ModuleHeader(isNew ? "New alarm" : "Edit alarm", onBack: nil) {
                     HeaderPill("Save", isProminent: true, action: save)
+                }
+                .overlay(alignment: .leading) {
+                    HeaderButton("Cancel", systemImage: "xmark") {
+                        if hasLabelChanges { confirmsDiscard = true } else { onDone() }
+                    }
                 }
                 .padding(.horizontal, Space.s4)
                 .padding(.top, Space.s2)
@@ -54,10 +64,11 @@ struct AlarmEditor: View {
                         if !isNew {
                             HeaderPill("Delete alarm…", expands: true) { confirmingDelete = true }
                                 .confirmationDialog("Delete this alarm?", isPresented: $confirmingDelete, titleVisibility: .visible) {
-                                    Button("Delete alarm", role: .destructive) {
+                                    Button("Delete permanently", role: .destructive) {
                                         Task { await model.deleteAlarm(alarm.id) }
                                         onDone()
                                     }
+                                    Button("Cancel", role: .cancel) {}
                                 }
                         }
                     }
@@ -68,6 +79,11 @@ struct AlarmEditor: View {
             #if os(iOS)
             .toolbar(.hidden, for: .navigationBar)
             #endif
+        }
+        .interactiveDismissDisabled(hasLabelChanges)
+        .confirmationDialog("Discard changes to the alarm?", isPresented: $confirmsDiscard, titleVisibility: .visible) {
+            Button("Discard changes", role: .destructive, action: onDone)
+            Button("Cancel", role: .cancel) {}
         }
         .sheet(isPresented: $editingTime) {
             VStack(spacing: Space.s3) {

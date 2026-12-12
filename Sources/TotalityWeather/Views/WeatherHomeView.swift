@@ -155,7 +155,7 @@ public struct WeatherHomeView: View {
             ForEach(model.shown) { shown in
                 Circle()
                     .fill(shown.key == current ? theme.accent.color : theme.textTertiary.color)
-                    .frame(width: 8, height: 8)
+                    .frame(width: Space.s2, height: Space.s2)
             }
         }
         .frame(maxWidth: .infinity, minHeight: Space.s5 + Space.s2)

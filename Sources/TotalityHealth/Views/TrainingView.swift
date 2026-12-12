@@ -9,6 +9,19 @@ struct TrainingView: View {
     @Binding var showsWorkout: Bool
     @State private var editingRoutine: Routine?
     @State private var viewing: Workout?
+    @State private var pendingDeletion: Deletion?
+
+    private enum Deletion {
+        case routine(Routine)
+        case workout(Workout)
+
+        var title: String {
+            switch self {
+            case .routine(let routine): "Delete the routine “\(routine.name)”?"
+            case .workout(let workout): "Delete the workout “\(workout.title)”?"
+            }
+        }
+    }
 
     var body: some View {
         let theme = Theme.current
@@ -88,6 +101,25 @@ struct TrainingView: View {
         .sheet(item: $viewing) { workout in
             WorkoutSummaryView(model: model, workout: workout, isNew: false) { viewing = nil }
         }
+        .confirmationDialog(
+            pendingDeletion?.title ?? "Delete from training?",
+            isPresented: Binding(
+                get: { pendingDeletion != nil },
+                set: { if !$0 { pendingDeletion = nil } }
+            ),
+            titleVisibility: .visible,
+            presenting: pendingDeletion
+        ) { deletion in
+            Button("Delete permanently", role: .destructive) {
+                Task {
+                    switch deletion {
+                    case .routine(let routine): await model.deleteRoutine(routine)
+                    case .workout(let workout): await model.delete(workout)
+                    }
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        }
     }
 
     private func start(_ routine: Routine?) {
@@ -126,7 +158,8 @@ struct TrainingView: View {
         .itemCard()
         .contextMenu {
             Button("Edit", systemImage: "pencil") { editingRoutine = routine }
-            Button("Delete", systemImage: "trash", role: .destructive) { Task { await model.deleteRoutine(routine) } }
+            Divider()
+            Button("Delete permanently", systemImage: "trash", role: .destructive) { pendingDeletion = .routine(routine) }
         }
     }
 
@@ -165,7 +198,7 @@ struct TrainingView: View {
             }
             .buttonStyle(SoftPress())
             .contextMenu {
-                Button("Delete workout", systemImage: "trash", role: .destructive) { Task { await model.delete(workout) } }
+                Button("Delete permanently", systemImage: "trash", role: .destructive) { pendingDeletion = .workout(workout) }
             }
         case .activity(let hike):
             row(
