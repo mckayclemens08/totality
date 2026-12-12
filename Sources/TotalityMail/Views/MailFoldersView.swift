@@ -68,7 +68,7 @@ struct MailFoldersView: View {
                     typed = ""
                     naming = FolderName()
                 } label: {
-                    Label("New Folder", systemImage: "folder.badge.plus")
+                    Label("New folder", systemImage: "folder.badge.plus")
                         .font(Typeface.callout)
                         .foregroundStyle(theme.accent.color)
                         .padding(Space.s3)
@@ -91,7 +91,7 @@ struct MailFoldersView: View {
                     Button {
                         editingOutside = true
                     } label: {
-                        Label("Outside Accounts", systemImage: "person.crop.circle.badge.plus")
+                        Label("Outside accounts", systemImage: "person.crop.circle.badge.plus")
                             .font(Typeface.callout)
                             .foregroundStyle(theme.textPrimary.color)
                             .padding(Space.s3)
@@ -118,13 +118,13 @@ struct MailFoldersView: View {
                     #endif
             }
         }
-        .alert(naming?.folder == nil ? "New Folder" : "Rename Folder", isPresented: isNaming) {
+        .alert(naming?.folder == nil ? "New folder" : "Rename folder", isPresented: isNaming) {
             TextField("Folder name", text: $typed)
             Button("Save") { save() }
             Button("Cancel", role: .cancel) {}
         }
         .confirmationDialog("Remove \(removing?.name ?? "this folder")?", isPresented: isRemoving, titleVisibility: .visible, presenting: removing) { folder in
-            Button("Remove Folder", role: .destructive) {
+            Button("Remove folder", role: .destructive) {
                 Task { await model.remove(folder) }
             }
         } message: { _ in
@@ -191,7 +191,7 @@ struct MailFoldersView: View {
                     typed = folder.name
                     naming = FolderName(folder: folder)
                 }
-                Button("Remove Folder", systemImage: "folder.badge.minus", role: .destructive) { removing = folder }
+                Button("Remove folder", systemImage: "folder.badge.minus", role: .destructive) { removing = folder }
             }
         }
     }

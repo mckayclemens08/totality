@@ -56,7 +56,7 @@ public enum OutsideWording {
         switch provider {
         case .icloud: [
             "Apple doesn't let other apps sign in to iCloud Mail with your Apple Account, so it takes an app-specific password made for Totality.",
-            "Tap Make an App Password, sign in to Apple, then choose Sign-In and Security, App-Specific Passwords, and name it Totality. Copy it, come back, and paste it here.",
+            "Tap Make an app password, sign in to Apple, then choose Sign-In and Security, App-Specific Passwords, and name it Totality. Copy it, come back, and paste it here.",
             "Your iPhone or Mac talks to Apple directly. Totality's server never sees the password or your mail.",
         ]
         case .gmail: [

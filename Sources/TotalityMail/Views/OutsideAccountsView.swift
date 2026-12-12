@@ -42,7 +42,7 @@ struct OutsideAccountsView: View {
                         Button {
                             adding = true
                         } label: {
-                            Label("Add Account", systemImage: "plus")
+                            Label("Add account", systemImage: "plus")
                                 .font(Typeface.callout)
                                 .foregroundStyle(theme.accent.color)
                                 .padding(Space.s3)
@@ -59,7 +59,7 @@ struct OutsideAccountsView: View {
                 .padding(Space.s4)
             }
             .background(Backdrop())
-            .navigationTitle("Outside Accounts")
+            .navigationTitle("Outside accounts")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
@@ -78,7 +78,7 @@ struct OutsideAccountsView: View {
                 #endif
         }
         .confirmationDialog("Remove \(removing?.address ?? "this account")?", isPresented: isRemoving, titleVisibility: .visible, presenting: removing) { account in
-            Button("Remove Account", role: .destructive) {
+            Button("Remove account", role: .destructive) {
                 Task { await model.remove(account) }
             }
         } message: { account in
@@ -102,7 +102,7 @@ struct OutsideAccountsView: View {
                 Text("Your outside accounts couldn't be opened on this device.")
                     .font(Typeface.body)
                     .foregroundStyle(theme.textPrimary.color)
-                Button("Try Again") { Task { await model.load() } }
+                Button("Try again") { Task { await model.load() } }
                     .font(Typeface.callout)
             }
         case .ready:
@@ -144,7 +144,7 @@ struct OutsideAccountsView: View {
                     .font(Typeface.caption)
                     .foregroundStyle(theme.textPrimary.color)
                     .fixedSize(horizontal: false, vertical: true)
-                Button("Allow Instant Gmail") {
+                Button("Allow instant Gmail") {
                     let signIn = webSignIn(webAuthenticationSession)
                     Task { await model.allowInstant(account, signingIn: signIn) }
                 }
@@ -158,7 +158,7 @@ struct OutsideAccountsView: View {
                     .font(Typeface.caption)
                     .foregroundStyle(theme.textSecondary.color)
                     .fixedSize(horizontal: false, vertical: true)
-                Button("Allow Changes") {
+                Button("Allow changes") {
                     let signIn = webSignIn(webAuthenticationSession)
                     Task { await model.allowChanges(account, signingIn: signIn) }
                 }
@@ -181,7 +181,7 @@ struct OutsideAccountsView: View {
                 .font(Typeface.caption)
                 .foregroundStyle(theme.textSecondary.color)
                 .fixedSize(horizontal: false, vertical: true)
-            Button("Remove Account", role: .destructive) {
+            Button("Remove account", role: .destructive) {
                 Task {
                     removingAlsoEnds = await model.alsoEnds(account)
                     removing = account
@@ -219,10 +219,9 @@ struct OutsideAddAccountView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.s4) {
-                    Picker("Provider", selection: $provider) {
-                        ForEach(OutsideProvider.allCases, id: \.self) { Text($0.name).tag($0) }
-                    }
-                    .pickerStyle(.segmented)
+                    FilterPills(OutsideProvider.allCases, selection: $provider) { $0.name }
+                    .accessibilityElement(children: .contain)
+                    .accessibilityLabel("Provider")
                     .disabled(model.isAdding)
                     VStack(alignment: .leading, spacing: Space.s2) {
                         ForEach(OutsideWording.howToAdd(provider), id: \.self) { line in
@@ -261,7 +260,7 @@ struct OutsideAddAccountView: View {
                 .padding(Space.s4)
             }
             .background(Backdrop())
-            .navigationTitle("Add Account")
+            .navigationTitle("Add account")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
@@ -300,7 +299,7 @@ struct OutsideAddAccountView: View {
     private var appPasswordFields: some View {
         if let page = provider.appPasswordPage {
             Link(destination: page) {
-                Label("Make an App Password", systemImage: "key")
+                Label("Make an app password", systemImage: "key")
                     .font(Typeface.callout)
                     .padding(Space.s3)
                     .frame(maxWidth: .infinity)

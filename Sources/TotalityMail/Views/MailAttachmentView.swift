@@ -58,6 +58,7 @@ struct MailAttachmentView: View {
                             .font(Typeface.body)
                             .foregroundStyle(theme.accent.color)
                             .frame(width: Space.s6, height: Space.s6)
+                            .frame(minWidth: Metric.headerButton, minHeight: Metric.headerButton)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
