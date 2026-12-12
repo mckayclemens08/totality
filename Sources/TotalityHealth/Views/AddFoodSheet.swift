@@ -201,6 +201,7 @@ struct ServingPicker: View {
 
     @State private var unit = Unit.grams
     @State private var amount = ""
+    @State private var confirmsRemoval = false
 
     init(model: HealthModel, food: FoodItem, meal: Meal, existing: FoodEntry?, date: Date, onDone: @escaping () -> Void) {
         self.model = model
@@ -289,12 +290,20 @@ struct ServingPicker: View {
                 }
                 .disabled(grams <= 0)
                 if let existing {
-                    HeaderPill("Remove", systemImage: "trash", expands: true) {
-                        Task {
-                            await model.removeFood(existing, on: date)
-                            onDone()
+                    HeaderPill("Delete permanently", systemImage: "trash", expands: true) { confirmsRemoval = true }
+                        .confirmationDialog(
+                            "Delete the food entry for “\(food.name)”?",
+                            isPresented: $confirmsRemoval,
+                            titleVisibility: .visible
+                        ) {
+                            Button("Delete permanently", role: .destructive) {
+                                Task {
+                                    await model.removeFood(existing, on: date)
+                                    onDone()
+                                }
+                            }
+                            Button("Cancel", role: .cancel) {}
                         }
-                    }
                 }
                 if food.source == .custom, existing == nil {
                     HealthNote("Your own food. It's kept with your Health items and synced, sealed.")
@@ -365,6 +374,12 @@ struct CustomFoodSheet: View {
     @State private var protein = ""
     @State private var carbs = ""
     @State private var fat = ""
+    @State private var confirmsDiscard = false
+
+    private var hasChanges: Bool {
+        !name.isEmpty || servingName != "1 serving" || grams != "100"
+            || !energy.isEmpty || !protein.isEmpty || !carbs.isEmpty || !fat.isEmpty
+    }
 
     var body: some View {
         NavigationStack {
@@ -400,8 +415,17 @@ struct CustomFoodSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             #endif
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { onDone(nil) } }
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") {
+                        if hasChanges { confirmsDiscard = true } else { onDone(nil) }
+                    }
+                }
             }
+        }
+        .interactiveDismissDisabled(hasChanges)
+        .confirmationDialog("Discard this custom food draft?", isPresented: $confirmsDiscard, titleVisibility: .visible) {
+            Button("Discard changes", role: .destructive) { onDone(nil) }
+            Button("Cancel", role: .cancel) {}
         }
     }
 

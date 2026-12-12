@@ -147,6 +147,7 @@ struct RoutineEditor: View {
     @State var routine: Routine
     let onDone: () -> Void
     @State private var picking = false
+    @State private var confirmsDeletion = false
 
     var body: some View {
         let theme = Theme.current
@@ -167,12 +168,7 @@ struct RoutineEditor: View {
                 }
                 if !isNew {
                     Section {
-                        Button("Delete routine", role: .destructive) {
-                            Task {
-                                await model.deleteRoutine(routine)
-                                onDone()
-                            }
-                        }
+                        Button("Delete permanently", role: .destructive) { confirmsDeletion = true }
                     }
                 }
             }
@@ -195,6 +191,19 @@ struct RoutineEditor: View {
                     }
                     .disabled(routine.name.trimmingCharacters(in: .whitespaces).isEmpty)
                 }
+            }
+            .confirmationDialog(
+                "Delete the routine “\(routine.name)”?",
+                isPresented: $confirmsDeletion,
+                titleVisibility: .visible
+            ) {
+                Button("Delete permanently", role: .destructive) {
+                    Task {
+                        await model.deleteRoutine(routine)
+                        onDone()
+                    }
+                }
+                Button("Cancel", role: .cancel) {}
             }
             .sheet(isPresented: $picking) {
                 ExercisePicker(model: model, multiple: true) { ids in

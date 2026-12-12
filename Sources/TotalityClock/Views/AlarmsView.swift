@@ -130,6 +130,7 @@ private struct AlarmRow: View {
     let alarm: ClockAlarm
     let isSelected: Bool
     let onEdit: () -> Void
+    @State private var confirmsDeletion = false
 
     var body: some View {
         let theme = Theme.current
@@ -139,7 +140,7 @@ private struct AlarmRow: View {
             Button(action: onEdit) {
                 VStack(alignment: .leading, spacing: Space.s1 / 2) {
                     HStack(alignment: .firstTextBaseline, spacing: Space.s1) {
-                        Text(parts.time).font(.system(size: Space.s6 - Space.s1 / 2, weight: .semibold)).monospacedDigit()
+                        Text(parts.time).font(Typeface.statNumber).monospacedDigit()
                         Text(parts.suffix).font(Typeface.callout)
                     }
                     .foregroundStyle(alarm.isOn ? theme.textPrimary.color : theme.textSecondary.color)
@@ -174,7 +175,15 @@ private struct AlarmRow: View {
         .modifier(AlarmRowSurface(isSelected: isSelected))
         .accessibilityAddTraits(isSelected ? .isSelected : [])
         .contextMenu {
-            Button("Delete", systemImage: "trash", role: .destructive) { Task { await model.deleteAlarm(alarm.id) } }
+            Button("Delete permanently", systemImage: "trash", role: .destructive) { confirmsDeletion = true }
+        }
+        .confirmationDialog(
+            alarm.label.isEmpty ? "Delete the \(parts.time) \(parts.suffix) alarm?" : "Delete the alarm “\(alarm.label)”?",
+            isPresented: $confirmsDeletion,
+            titleVisibility: .visible
+        ) {
+            Button("Delete permanently", role: .destructive) { Task { await model.deleteAlarm(alarm.id) } }
+            Button("Cancel", role: .cancel) {}
         }
     }
 

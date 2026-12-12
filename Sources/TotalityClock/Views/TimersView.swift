@@ -120,7 +120,7 @@ private struct BigTimer: View {
             ProgressRing(progress: 1 - timer.progress(at: now), diameter: Space.s8 * 4) {
                 VStack(spacing: Space.s1) {
                     Text(ClockMath.duration(timer.remaining(at: now)))
-                        .font(.system(size: Space.s7, weight: .semibold))
+                        .font(Typeface.number)
                         .monospacedDigit()
                         .foregroundStyle(theme.textPrimary.color)
                     Text("of \(ClockMath.length(timer.seconds))").font(Typeface.callout).foregroundStyle(theme.textSecondary.color)

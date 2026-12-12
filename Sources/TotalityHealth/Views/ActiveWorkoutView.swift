@@ -38,7 +38,7 @@ struct ActiveWorkoutView: View {
         let theme = Theme.current
         return VStack(spacing: 0) {
             HStack(alignment: .center, spacing: Space.s3) {
-                HeaderButton("Close", systemImage: "chevron.down") { save(); onClose() }
+                HeaderButton("Close", systemImage: "xmark") { save(); onClose() }
                 VStack(spacing: 2) {
                     TextField("Workout", text: Binding(get: { draft?.title ?? "" }, set: { draft?.title = $0 }))
                         .font(Typeface.headline)
