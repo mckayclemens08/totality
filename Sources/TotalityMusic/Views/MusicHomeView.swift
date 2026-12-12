@@ -1112,7 +1112,6 @@ private struct AddOpenSubsonicSheet: View {
     @State private var password = ""
 
     var body: some View {
-        let theme = Theme.current
         NavigationStack {
             Form {
                 Section("OpenSubsonic / Navidrome Server") {
@@ -1311,7 +1310,6 @@ private struct PlaylistPickerSheet: View {
     @State private var customName = ""
 
     var body: some View {
-        let theme = Theme.current
         NavigationStack {
             List {
                 Section("New Playlist") {

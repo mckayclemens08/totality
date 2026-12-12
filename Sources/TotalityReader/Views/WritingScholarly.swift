@@ -82,7 +82,6 @@ struct CrossReferencePicker: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        let theme = Theme.current
         let labelled = Set(labels.filter { $0.kind == "sec" }.map(\.caption))
         let unlabelled = headings.filter { !labelled.contains($0.text) }
         NavigationStack {

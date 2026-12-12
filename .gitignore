@@ -49,3 +49,8 @@ server/social-media-data/
 server/push-data/
 server/cloudflared/
 .wrangler/
+
+# Stray compiler output at the repo root
+/*.o
+/*.d
+/*.swiftdeps
