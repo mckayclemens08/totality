@@ -23,6 +23,10 @@ import { createServer, request as httpRequest } from 'node:http'
 import { pathToFileURL } from 'node:url'
 
 export const MAX_BODY = 256 * 1024
+/// How many people one account can invite in an hour, counting each person in a new room. Far past a
+/// person's use; it stops one account from flooding everyone with invites. Counted in memory.
+export const INVITES_PER_HOUR = 30
+const HOUR = 60 * 60 * 1000
 /// To-device types that carry encryption keys and may go to anyone the sender shares a room with.
 /// Tuwunel itself only delivers them; they are encrypted or carry nothing a person sees.
 export const TO_ANYONE = new Set([
@@ -160,8 +164,24 @@ export function liveGate({ url, secret, fetcher = fetch, timeoutMs = 8_000 }) {
   }
 }
 
-export function guard({ upstream, serverName, gate }) {
+export function guard({ upstream, serverName, gate, clock = Date.now }) {
   const target = new URL(upstream)
+  // Per sender, when each of their invites in the last hour went out.
+  const invited = new Map()
+
+  /// Counts these invites against the sender's hour, or refuses them all if they'd go past it.
+  function spendInvites(sender, count) {
+    const now = clock()
+    const recent = (invited.get(sender) ?? []).filter((at) => now - at < HOUR)
+    if (recent.length + count > INVITES_PER_HOUR) {
+      invited.set(sender, recent)
+      throw new Refusal(429, 'M_LIMIT_EXCEEDED', 'Too many invites. Try again later.')
+    }
+    for (let i = 0; i < count; i++) recent.push(now)
+    invited.set(sender, recent)
+    // Senders with nothing in the last hour go, so the map stays small.
+    if (invited.size > 1000) for (const [name, times] of invited) if (!times.some((at) => now - at < HOUR)) invited.delete(name)
+  }
 
   function pass(req, res, body) {
     const headers = forwardHeaders(req.headers)
@@ -297,6 +317,7 @@ export function guard({ upstream, serverName, gate }) {
     }
     const sender = localpart(who.user, serverName)
     if (!sender) throw new Refusal(403, 'M_FORBIDDEN', 'Only Totality accounts can invite.')
+    spendInvites(sender, names.length)
     let channel
     try {
       channel = kind.createRoom ? createsChannel(body) : await roomIsChannel(req, kind.room)

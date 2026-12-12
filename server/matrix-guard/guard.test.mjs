@@ -1,7 +1,7 @@
 import { after, before, describe, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createServer, request } from 'node:http'
-import { classify, guard, invitees, liveGate, localpart, MAX_BODY } from './guard.mjs'
+import { classify, guard, invitees, liveGate, localpart, MAX_BODY, INVITES_PER_HOUR } from './guard.mjs'
 
 const SERVER = 'usetotality.com'
 const TOKENS = { 'token-leo': '@leo_m:usetotality.com', 'token-mia': '@mia_r:usetotality.com' }
@@ -325,5 +325,37 @@ describe('turning a room into a channel', () => {
     const r = await send('PUT', '/_matrix/client/v3/rooms/!club:usetotality.com/state/m.room.power_levels/', { body: levels(0) })
     assert.equal(r.status, 200)
     assert.deepEqual(gateCalls, [])
+  })
+})
+
+describe('invite limits', () => {
+  test('one account can invite only so many people an hour', async () => {
+    let now = 1_000_000
+    const gate = async (sender, recipients) => Object.fromEntries(recipients.map((r) => [r, true]))
+    const up = createServer((req, res) => {
+      if (req.url.startsWith('/_matrix/client/v3/account/whoami')) {
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        return res.end(JSON.stringify({ user_id: '@zed_q:usetotality.com' }))
+      }
+      req.resume()
+      req.on('end', () => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end('{}') })
+    }).listen(0)
+    await new Promise((r) => up.once('listening', r))
+    const limited = createServer(guard({ upstream: `http://127.0.0.1:${up.address().port}`, serverName: SERVER, gate, clock: () => now })).listen(0)
+    await new Promise((r) => limited.once('listening', r))
+    const invite = () => new Promise((resolve, reject) => {
+      const req = request({ port: limited.address().port, method: 'POST', path: '/_matrix/client/v3/rooms/!a:usetotality.com/invite',
+        headers: { authorization: 'Bearer z', 'content-type': 'application/json' } }, (res) => { res.resume(); res.on('end', () => resolve(res.statusCode)) })
+      req.on('error', reject)
+      req.end(JSON.stringify({ user_id: '@ana_k:usetotality.com' }))
+    })
+    try {
+      for (let i = 0; i < INVITES_PER_HOUR; i++) assert.equal(await invite(), 200)
+      assert.equal(await invite(), 429)
+      now += 60 * 60 * 1000
+      assert.equal(await invite(), 200)
+    } finally {
+      up.close(); limited.close()
+    }
   })
 })
