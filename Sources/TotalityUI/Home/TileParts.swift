@@ -1,4 +1,5 @@
 import SwiftUI
+import TotalityCore
 
 /// Pieces the big home tiles share, so Mail and Messages draw faces, counts and buttons alike without
 /// importing each other (issue 127).
@@ -244,9 +245,11 @@ public struct TileList<Item: Identifiable, Row: View>: View {
     let items: [Item]
     let spacing: CGFloat
     let isCentered: Bool
-    /// Keeps the rows at `spacing` and puts the room they don't use above them, so the last row sits
-    /// on the tile's bottom padding and its corner nests in the tile's.
-    let pinsToBottom: Bool
+    /// Lets a full-width tile end under its last row, so it has no empty band and the last row's
+    /// corner nests in the tile's. Home moves the tiles below up.
+    let shrinksTile: Bool
+    /// With `shrinksTile`, the tile keeps room for this many rows when fewer are filled.
+    let holdsRows: Int
     let sparseDetail: String?
     let row: (Item) -> Row
 
@@ -254,14 +257,16 @@ public struct TileList<Item: Identifiable, Row: View>: View {
         _ items: [Item],
         spacing: CGFloat = Metric.tileRowGap,
         isCentered: Bool = false,
-        pinsToBottom: Bool = false,
+        shrinksTile: Bool = false,
+        holdsRows: Int = 0,
         sparseDetail: String? = nil,
         @ViewBuilder row: @escaping (Item) -> Row
     ) {
         self.items = items
         self.spacing = spacing
         self.isCentered = isCentered
-        self.pinsToBottom = pinsToBottom
+        self.shrinksTile = shrinksTile
+        self.holdsRows = holdsRows
         self.sparseDetail = sparseDetail
         self.row = row
     }
@@ -276,6 +281,9 @@ public struct TileList<Item: Identifiable, Row: View>: View {
                 }
                 rows(1)
             }
+        } else if shrinksTile, holdsRows > 0 {
+            // A fixed number of rows: the tile is always as tall as they are.
+            rows(min(items.count, holdsRows))
         } else {
             fittingRows
         }
@@ -299,9 +307,30 @@ public struct TileList<Item: Identifiable, Row: View>: View {
             ForEach(Array(items.prefix(count))) { item in
                 row(item)
             }
+            // Empty slots the size of a row, so the tile's height doesn't follow how many there are.
+            if let first = items.first, count < holdsRows {
+                ForEach(count..<holdsRows, id: \.self) { _ in
+                    row(first).hidden().accessibilityHidden(true)
+                }
+            }
         }
-        // Pinned to the bottom, the last row sits as far from the tile's bottom edge as from its side.
-        .frame(maxWidth: .infinity, maxHeight: pinsToBottom ? .infinity : nil,
-               alignment: pinsToBottom ? .bottomLeading : .leading)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .anchorPreference(key: TileUsedKey.self, value: .bounds) { shrinksTile ? $0 : nil }
+    }
+}
+
+/// Where a tile's content ends, for a tile that ends there instead of at its grid height.
+struct TileUsedKey: PreferenceKey {
+    static let defaultValue: Anchor<CGRect>? = nil
+    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
+        value = value ?? nextValue()
+    }
+}
+
+/// The height each shrinking tile needs, measured from its top: its content plus the bottom padding.
+struct TileNeedsKey: PreferenceKey {
+    static let defaultValue: [ModuleID: CGFloat] = [:]
+    static func reduce(value: inout [ModuleID: CGFloat], nextValue: () -> [ModuleID: CGFloat]) {
+        value.merge(nextValue()) { $1 }
     }
 }

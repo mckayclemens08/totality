@@ -6,7 +6,8 @@ import TotalityUI
 /// bar of how far along it is. Large adds the item's mark and, under it, the rest of the shelf as far
 /// as fits. Linked Google Drive folders and files sit in the same list, by when they were last opened.
 public struct ReaderHomeTile: View {
-    private static let mostRows = 8
+    /// The large tile always holds the front book and this many rows, and ends under them.
+    private static let mostRows = 4
 
     private let model: ReaderModel
     private let size: TileSize
@@ -117,23 +118,28 @@ public struct ReaderHomeTile: View {
             TileHeader(header, systemImage: "book", isTinted: true)
             if let front {
                 HStack(alignment: .top, spacing: Space.s3) {
-                    ShelfMark(entry: front, model: model, width: Space.s7 + Space.s5)
+                    ShelfMark(entry: front, model: model, width: Space.s8 + Space.s4 + Space.s1)
                         .tileLink(front.title) { open(front) }
+                    // As tall as the cover: the title at its top, the button's bottom on its bottom, and
+                    // the same space between title, detail and button.
                     VStack(alignment: .leading, spacing: 0) {
                         Text(front.title)
                             .font(Typeface.headline)
                             .foregroundStyle(theme.textPrimary.color)
                             .lineLimit(2)
+                        Spacer(minLength: Space.s1)
                         Text(detail(front))
                             .font(Typeface.tileDetail)
                             .foregroundStyle(theme.textSecondary.color)
                             .lineLimit(1)
+                        Spacer(minLength: Space.s1)
                         listenRow(diameter: Space.s6 + Space.s1 / 2)
-                            .padding(.top, Space.s3)
                     }
+                    .frame(maxHeight: .infinity, alignment: .topLeading)
                 }
-                // As much of the shelf as fits, spread to the bottom edge.
-                TileList(rest, spacing: Space.s2, pinsToBottom: true) { entry in
+                .fixedSize(horizontal: false, vertical: true)
+                // Four rows, and the tile ends under the fourth even when fewer are filled.
+                TileList(rest, spacing: Space.s2, shrinksTile: true, holdsRows: Self.mostRows) { entry in
                     ShelfRow(entry: entry, model: model)
                         .tileLink(entry.title) { open(entry) }
                 }

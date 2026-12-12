@@ -21,6 +21,8 @@ struct BentoGrid: View {
     /// The module waiting for the person to confirm it comes off Home.
     @State private var removing: ModuleEntry?
     @State private var holds = 0
+    /// What each tile that ends under its content needs, measured at its full grid height.
+    @State private var needs: [ModuleID: CGFloat] = [:]
     #if os(iOS)
     @State private var touched: ModuleID?
     #else
@@ -30,13 +32,13 @@ struct BentoGrid: View {
     private static let space = "bento"
 
     var body: some View {
-        let metrics = BentoMetrics(width: width)
         let placements = layout.placements
+        let metrics = BentoMetrics(width: width, trims: trims(for: placements))
         ZStack(alignment: .topLeading) {
             ZStack(alignment: .topLeading) {
                 ForEach(placements) { placement in
                     if let module = modules.first(where: { $0.id == placement.id }) {
-                        tile(module, at: metrics.frame(of: placement), metrics: metrics)
+                        tile(module, at: metrics.frame(of: placement, among: placements), metrics: metrics)
                     }
                 }
             }
@@ -72,7 +74,7 @@ struct BentoGrid: View {
                 // they leave while one is carried, or they'd show through it.
                 ForEach(placements) { placement in
                     if let module = modules.first(where: { $0.id == placement.id }) {
-                        let frame = metrics.frame(of: placement)
+                        let frame = metrics.frame(of: placement, among: placements)
                         RemoveTileButton(module: module) { removing = module }
                             .transition(.scale(scale: 0.6).combined(with: .opacity))
                             .position(x: frame.minX + Space.s2, y: frame.minY + Space.s2)
@@ -96,6 +98,7 @@ struct BentoGrid: View {
         }
         .frame(width: width, height: metrics.height(of: placements), alignment: .topLeading)
         .coordinateSpace(.named(Self.space))
+        .onPreferenceChange(TileNeedsKey.self) { needs = $0 }
         // No implicit animation on the layout: Home re-reading it, say when a module closes, must not
         // set tiles sliding. Edits animate where they happen.
         .sensoryFeedback(.selection, trigger: holds)
@@ -113,6 +116,22 @@ struct BentoGrid: View {
         }
     }
 
+    /// While arranging, every tile keeps its grid height, so the grid under a finger is the one it sees.
+    private func trims(for placements: [TilePlacement]) -> [ModuleID: CGFloat] {
+        guard !isEditing else { return [:] }
+        let full = BentoMetrics(width: width)
+        var trims: [ModuleID: CGFloat] = [:]
+        for placement in placements where placement.columns == HomeLayout.columns {
+            guard let need = needs[placement.id] else { continue }
+            trims[placement.id] = max(0, full.frame(of: placement).height - need)
+        }
+        return trims
+    }
+
+    private func layoutHeight(of id: ModuleID) -> CGFloat? {
+        layout.placements.first { $0.id == id }.map { BentoMetrics(width: width).frame(of: $0).height }
+    }
+
     private func tile(_ module: ModuleEntry, at frame: CGRect, metrics: BentoMetrics) -> some View {
         let dragged = drag?.id == module.id ? drag : nil
         return Button {
@@ -122,7 +141,8 @@ struct BentoGrid: View {
             TileLabel(
                 module: module, glance: glances[module.id], size: size,
                 content: size.flatMap { bigTile(module.id, $0) }, isEditing: isEditing,
-                lineLink: { lineLink(module.id, $0) }
+                lineLink: { lineLink(module.id, $0) },
+                layoutHeight: layoutHeight(of: module.id)
             )
         }
         #if os(iOS)
@@ -225,7 +245,8 @@ struct BentoGrid: View {
             holds += 1
             isEditing = true
             selected = placement.id
-            let frame = metrics.frame(of: placement)
+            // Arranging shows every tile at its grid height, so the carried one starts from that.
+            let frame = BentoMetrics(width: width).frame(of: placement)
             drag = TileDrag(
                 id: placement.id, position: CGPoint(x: frame.midX, y: frame.midY),
                 grab: CGSize(width: point.x - frame.midX, height: point.y - frame.midY)
@@ -345,14 +366,30 @@ struct TileLabel: View {
     let content: AnyView?
     let isEditing: Bool
     var lineLink: (Int) -> (@MainActor () -> Void)? = { _ in nil }
+    /// The grid height. A tile that ends under its content still lays it out at this height, so what
+    /// fits never changes with where the tile ends.
+    var layoutHeight: CGFloat? = nil
 
     var body: some View {
         let lines = glance?.lines ?? []
         let isQuiet = glance?.isQuiet ?? false
         Group {
             if let content {
-                content
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                // In an overlay, so the content's own height never sizes the tile.
+                Color.clear.overlay(alignment: .top) {
+                    content
+                        .frame(maxWidth: .infinity, maxHeight: layoutHeight ?? .infinity, alignment: .topLeading)
+                        .frame(height: layoutHeight)
+                }
+                    // Rows keep their place from the top, so where they end is the same at any trim.
+                    .backgroundPreferenceValue(TileUsedKey.self) { used in
+                        GeometryReader { proxy in
+                            Color.clear.preference(
+                                key: TileNeedsKey.self,
+                                value: used.map { [module.id: proxy[$0].maxY + Metric.tileGap] } ?? [:]
+                            )
+                        }
+                    }
             } else {
                 lineTile(lines: lines, isQuiet: isQuiet)
             }

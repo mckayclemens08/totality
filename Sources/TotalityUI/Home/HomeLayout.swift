@@ -241,28 +241,44 @@ public struct BentoMetrics: Equatable, Sendable {
     let gap: CGFloat
     let columnWidth: CGFloat
     let rowHeight: CGFloat
+    /// How much shorter than its grid height a full-width tile ends. The tiles below move up by it.
+    let trims: [ModuleID: CGFloat]
 
-    public init(width: CGFloat, gap: CGFloat = Metric.tileGap) {
+    public init(width: CGFloat, gap: CGFloat = Metric.tileGap, trims: [ModuleID: CGFloat] = [:]) {
         self.gap = gap
+        self.trims = trims
         columnWidth = max(0, (width - gap) / CGFloat(HomeLayout.columns))
         rowHeight = max(0, (columnWidth - gap) / 2)
     }
 
     public func frame(of placement: TilePlacement) -> CGRect {
-        CGRect(
+        frame(of: placement, among: [])
+    }
+
+    /// The frame, with full-width tiles above it in `placements` ending early and this one too.
+    public func frame(of placement: TilePlacement, among placements: [TilePlacement]) -> CGRect {
+        let above = placements
+            .filter { $0.columns == HomeLayout.columns && $0.row + $0.rows <= placement.row }
+            .reduce(0) { $0 + trim(of: $1) }
+        return CGRect(
             x: CGFloat(placement.column) * (columnWidth + gap),
-            y: CGFloat(placement.row) * (rowHeight + gap),
+            y: CGFloat(placement.row) * (rowHeight + gap) - above,
             width: CGFloat(placement.columns) * columnWidth + CGFloat(placement.columns - 1) * gap,
             height: CGFloat(placement.rows) * rowHeight + CGFloat(placement.rows - 1) * gap
+                - (placement.columns == HomeLayout.columns ? trim(of: placement) : 0)
         )
+    }
+
+    private func trim(of placement: TilePlacement) -> CGFloat {
+        max(0, trims[placement.id] ?? 0)
     }
 
     /// The tile under a point, for a hold or a drag.
     public func placement(at point: CGPoint, among placements: [TilePlacement]) -> TilePlacement? {
-        placements.first { frame(of: $0).contains(point) }
+        placements.first { frame(of: $0, among: placements).contains(point) }
     }
 
     public func height(of placements: [TilePlacement]) -> CGFloat {
-        placements.map { frame(of: $0).maxY }.max() ?? 0
+        placements.map { frame(of: $0, among: placements).maxY }.max() ?? 0
     }
 }
