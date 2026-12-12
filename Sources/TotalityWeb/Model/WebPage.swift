@@ -410,13 +410,13 @@ extension WebPage: WKUIDelegate {
         guard let url = elementInfo.linkURL else { return nil }
         return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
             UIMenu(children: [
-                UIAction(title: "Open in New Tab", image: UIImage(systemName: "plus.square.on.square")) { _ in
+                UIAction(title: "Open in new tab", image: UIImage(systemName: "plus.square.on.square")) { _ in
                     self?.onOpenInTab?(url, false)
                 },
-                UIAction(title: "Open in Private Tab", image: UIImage(systemName: "eye.slash")) { _ in
+                UIAction(title: "Open in private tab", image: UIImage(systemName: "eye.slash")) { _ in
                     self?.onOpenInTab?(url, true)
                 },
-                UIAction(title: "Copy Link", image: UIImage(systemName: "doc.on.doc")) { _ in
+                UIAction(title: "Copy link", image: UIImage(systemName: "doc.on.doc")) { _ in
                     UIPasteboard.general.url = url
                 },
                 UIAction(title: "Share", image: UIImage(systemName: "square.and.arrow.up")) { _ in

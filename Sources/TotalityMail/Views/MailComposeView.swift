@@ -68,12 +68,13 @@ struct MailComposeView: View {
             ReaderAttachmentSheet(composer: composer)
         }
         .confirmationDialog("Discard this draft?", isPresented: $confirmingDiscard, titleVisibility: .visible) {
-            Button("Discard Draft", role: .destructive) {
+            Button("Discard draft", role: .destructive) {
                 Task {
                     await composer.discard()
                     onClose()
                 }
             }
+            Button("Cancel", role: .cancel) {}
         } message: {
             Text("Its words and files are deleted from this device and your others.")
         }
@@ -103,7 +104,7 @@ struct MailComposeView: View {
         HStack(spacing: Space.s2) {
             Group {
                 if composer.phase == .writing {
-                    HeaderButton("Close", systemImage: "chevron.left", action: onClose)
+                    HeaderButton("Close", systemImage: "xmark", action: onClose)
                 } else {
                     Spacer(minLength: 0)
                 }
@@ -386,6 +387,7 @@ struct MailComposeView: View {
                     .font(Typeface.body)
                     .foregroundStyle(theme.textSecondary.color)
                     .frame(width: Space.s6, height: Space.s6)
+                    .frame(minWidth: Metric.headerButton, minHeight: Metric.headerButton)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -425,7 +427,7 @@ struct MailComposeView: View {
     }
 
     @ViewBuilder private var fileAndPhotoTools: some View {
-        TileButton("Attach a File", systemImage: "paperclip") { importing = true }
+        TileButton("Attach a file", systemImage: "paperclip") { importing = true }
         TileButton("Photos", systemImage: "photo.on.rectangle") { choosingPhotos = true }
     }
 
@@ -491,7 +493,7 @@ struct MailComposeView: View {
             .padding(.vertical, Space.s3)
             .neumorphic(.raised, in: Capsule())
             .padding(Space.s4)
-            .transition(.move(edge: .bottom).combined(with: .opacity))
+            .transition(Motion.isReduced ? .opacity : .move(edge: .bottom).combined(with: .opacity))
         case .sending:
             HStack(spacing: Space.s3) {
                 ProgressView()
@@ -641,7 +643,7 @@ struct MailSendOutcomeView: View {
                         .foregroundStyle(theme.textSecondary.color)
                 }
                 if result.remaining != nil {
-                    Button("Back to the Draft", systemImage: "square.and.pencil", action: onKeepWriting)
+                    Button("Back to the draft", systemImage: "square.and.pencil", action: onKeepWriting)
                         .font(Typeface.callout)
                         .foregroundStyle(theme.accent.color)
                         .buttonStyle(.plain)

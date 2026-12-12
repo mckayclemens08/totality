@@ -11,6 +11,7 @@ public struct WebHomeView: View {
     @FocusState private var isTyping: Bool
     @State private var showingTabs = false
     @State private var showingLibrary = false
+    @State private var bookmarkToRemove: WebBookmark?
     @State private var showingSettings = false
     @State private var showingDownloads = false
     @State private var finding = false
@@ -64,6 +65,18 @@ public struct WebHomeView: View {
             showAddress()
         }
         .modifier(WebPageAlerts(page: page))
+        .confirmationDialog(
+            bookmarkToRemove.map { "Remove bookmark “\($0.displayTitle)”?" } ?? "",
+            isPresented: Binding(
+                get: { bookmarkToRemove != nil },
+                set: { if !$0 { bookmarkToRemove = nil } }
+            ),
+            titleVisibility: .visible,
+            presenting: bookmarkToRemove
+        ) { bookmark in
+            Button("Remove bookmark", role: .destructive) { Task { await model.remove(bookmark) } }
+            Button("Cancel", role: .cancel) {}
+        }
         .task(id: model.requestedPanel) {
             switch model.requestedPanel {
             case .tabs: showingTabs = true
@@ -83,15 +96,15 @@ public struct WebHomeView: View {
     /// The Mac's usual keys, in one place. A keyboard on an iPhone gets them too.
     private var shortcuts: some View {
         ZStack {
-            Button("New Tab") { startTab() }.keyboardShortcut("t", modifiers: .command)
-            Button("New Private Tab") { startTab(isPrivate: true) }.keyboardShortcut("n", modifiers: [.command, .shift])
-            Button("Close Tab") { model.close(tab) }.keyboardShortcut("w", modifiers: .command)
-            Button("Go to Address") { isTyping = true }.keyboardShortcut("l", modifiers: .command)
+            Button("New tab") { startTab() }.keyboardShortcut("t", modifiers: .command)
+            Button("New private tab") { startTab(isPrivate: true) }.keyboardShortcut("n", modifiers: [.command, .shift])
+            Button("Close tab") { model.close(tab) }.keyboardShortcut("w", modifiers: .command)
+            Button("Go to address") { isTyping = true }.keyboardShortcut("l", modifiers: .command)
             Button("Reload") { page?.reload() }.keyboardShortcut("r", modifiers: .command)
-            Button("Find on Page") { startFinding() }.keyboardShortcut("f", modifiers: .command)
+            Button("Find on page") { startFinding() }.keyboardShortcut("f", modifiers: .command)
             Button("Back", action: model.goBack).keyboardShortcut("[", modifiers: .command)
             Button("Forward", action: model.goForward).keyboardShortcut("]", modifiers: .command)
-            Button("Bookmarks and History") { showingLibrary = true }.keyboardShortcut("y", modifiers: .command)
+            Button("Bookmarks and history") { showingLibrary = true }.keyboardShortcut("y", modifiers: .command)
         }
         .opacity(0)
         .frame(width: 0, height: 0)
@@ -297,7 +310,7 @@ public struct WebHomeView: View {
                 }
             }
             .padding(.horizontal, Space.s3)
-            .frame(minHeight: 44)
+            .frame(minHeight: Metric.headerButton)
             .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.sm, style: .continuous))
             AskTotalityButton(context: currentAskContext)
         }
@@ -332,7 +345,7 @@ public struct WebHomeView: View {
                 if let failure = page.failure {
                     WebMessage(
                         systemImage: failure == .insecure ? "lock.slash" : "exclamationmark.triangle",
-                        title: failure.title, detail: failure.detail,
+                        title: failure.title, detail: failure.detail, isProblem: true,
                         action: failure.canRetry ? WebMessageAction(label: "Try again") { page.reload() } : nil
                     )
                 } else {
@@ -382,16 +395,16 @@ public struct WebHomeView: View {
 
     private var menu: some View {
         Menu {
-            Button("New Tab", systemImage: "plus.square") { startTab() }
-            Button("New Private Tab", systemImage: "eye.slash") { startTab(isPrivate: true) }
-            Button("Close Tab", systemImage: "xmark.square") { model.close(tab) }
+            Button("New tab", systemImage: "plus.square") { startTab() }
+            Button("New private tab", systemImage: "eye.slash") { startTab(isPrivate: true) }
+            Button("Close tab", systemImage: "xmark.square") { model.close(tab) }
             if let page, let url = page.url {
                 Divider()
                 pageMenu(page, url: url)
             }
             Divider()
             Button("Downloads", systemImage: "arrow.down.circle") { showingDownloads = true }
-            Button("Web Settings", systemImage: "gearshape") { showingSettings = true }
+            Button("Web settings", systemImage: "gearshape") { showingSettings = true }
         } label: {
             ToolbarGlyph(systemImage: "ellipsis")
         }
@@ -406,9 +419,11 @@ public struct WebHomeView: View {
             Button("Share to Messages…", systemImage: "bubble.left") { chatShare = request }
         }
         if let saved = model.bookmark(for: url) {
-            Button("Remove Bookmark", systemImage: "bookmark.slash") { Task { await model.remove(saved) } }
+            Button("Remove bookmark", systemImage: "bookmark.slash", role: .destructive) {
+                bookmarkToRemove = saved
+            }
         } else {
-            Button("Add Bookmark", systemImage: "bookmark") {
+            Button("Add bookmark", systemImage: "bookmark") {
                 Task { await model.addBookmark(title: page.title, url: url) }
             }
         }
@@ -425,13 +440,13 @@ public struct WebHomeView: View {
                 Task { await model.saveToReader(in: tabID, document: document) }
             }
         }
-        Button("Find on Page", systemImage: "magnifyingglass") { startFinding() }
-        Menu("Text Size", systemImage: "textformat.size") {
+        Button("Find on page", systemImage: "magnifyingglass") { startFinding() }
+        Menu("Text size", systemImage: "textformat.size") {
             Button("Larger", systemImage: "plus") { page.zoom(in: true) }
             Button("Smaller", systemImage: "minus") { page.zoom(in: false) }
         }
         #if os(iOS)
-        Button(page.wantsDesktopSite ? "Request Mobile Site" : "Request Desktop Site", systemImage: "desktopcomputer") {
+        Button(page.wantsDesktopSite ? "Request mobile site" : "Request desktop site", systemImage: "desktopcomputer") {
             page.wantsDesktopSite.toggle()
             page.reload()
         }
@@ -442,7 +457,7 @@ public struct WebHomeView: View {
         }
         if let site = WebSite.key(url) {
             let isOn = model.isBlocking(url)
-            Button(isOn ? "Turn Off Blocking Here" : "Turn On Blocking Here", systemImage: "shield.lefthalf.filled") {
+            Button(isOn ? "Turn off blocking here" : "Turn on blocking here", systemImage: "shield.lefthalf.filled") {
                 model.setBlocking(!isOn, for: site)
             }
         }

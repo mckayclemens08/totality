@@ -231,7 +231,7 @@ struct OpenSettingsButton: View {
 
     var body: some View {
         #if os(iOS)
-        TileButton("Open Settings", systemImage: "gear") {
+        TileButton("Open settings", systemImage: "gear") {
             if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
         }
         #endif

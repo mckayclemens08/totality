@@ -84,10 +84,7 @@ public struct AccountView: View {
         VStack(alignment: .leading, spacing: Space.s4) {
             switch model.phase {
             case .loading:
-                ProgressView("Loading your account")
-                    .font(Typeface.callout)
-                    .foregroundStyle(Theme.current.textSecondary.color)
-                    .frame(maxWidth: .infinity)
+                LoadingCard("Account", status: "Loading your account")
             case .signedOut:
                 SignInForm(model: model, creating: $creating)
             case .signedIn:

@@ -53,7 +53,7 @@ struct ShareSheet: View {
                     Section { Text("Sent. It's in your chat with \(username) in Messages.").foregroundStyle(theme.textPrimary.color) }
                 }
             }
-            .navigationTitle(albumName == nil ? "Share" : "Share Album")
+            .navigationTitle(albumName == nil ? "Share" : "Share album")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif

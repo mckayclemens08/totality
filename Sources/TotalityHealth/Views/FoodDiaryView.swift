@@ -7,6 +7,7 @@ struct FoodDiaryView: View {
     @Bindable var model: HealthModel
     @State private var adding: Meal?
     @State private var editing: FoodEntry?
+    @State private var pendingRemoval: (entry: FoodEntry, date: Date)?
 
     var body: some View {
         let theme = Theme.current
@@ -43,6 +44,20 @@ struct FoodDiaryView: View {
             NavigationStack {
                 ServingPicker(model: model, food: entry.food, meal: entry.meal, existing: entry, date: model.foodDate) { editing = nil }
             }
+        }
+        .confirmationDialog(
+            pendingRemoval.map { "Delete the food entry for “\($0.entry.food.name)”?" } ?? "Delete this food entry?",
+            isPresented: Binding(
+                get: { pendingRemoval != nil },
+                set: { if !$0 { pendingRemoval = nil } }
+            ),
+            titleVisibility: .visible,
+            presenting: pendingRemoval
+        ) { removal in
+            Button("Delete permanently", role: .destructive) {
+                Task { await model.removeFood(removal.entry, on: removal.date) }
+            }
+            Button("Cancel", role: .cancel) {}
         }
     }
 
@@ -85,8 +100,8 @@ struct FoodDiaryView: View {
                 Button { editing = entry } label: { row(entry) }
                     .buttonStyle(SoftPress())
                     .contextMenu {
-                        Button("Remove", systemImage: "trash", role: .destructive) {
-                            Task { await model.removeFood(entry, on: model.foodDate) }
+                        Button("Delete permanently", systemImage: "trash", role: .destructive) {
+                            pendingRemoval = (entry, model.foodDate)
                         }
                     }
             }

@@ -38,6 +38,7 @@ struct SocialProfileView: View {
     var isTab = false
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var refresher = Refresher()
     @State private var profile: SocialProfile?
     @State private var fetched: [SocialPost] = []
     @State private var postsLoaded = false
@@ -92,6 +93,7 @@ struct SocialProfileView: View {
                 if let profile {
                     header(profile)
                         .padding(.horizontal, Space.s4)
+                    RefreshStatusLine(refresher)
                     profileTabs
                     profilePosts(profile)
                 } else if let problem {
@@ -119,8 +121,12 @@ struct SocialProfileView: View {
         }
         .background(Backdrop().ignoresSafeArea())
         .hidesNavigationBar()
-        .refreshable { await load() }
-        .task(id: username) { await load() }
+        .pullsToRefresh(with: refresher)
+        .task(id: username) {
+            refresher.add("profile") { await load(reportProblem: false) }
+            await load()
+        }
+        .onDisappear { refresher.remove("profile") }
         .task(id: "\(username)/\(profile?.backgroundKey ?? "")/\(model.backgroundStore != nil)/\(backgroundRetry)") { await loadBackground() }
         .sheet(isPresented: $editingBackground, onDismiss: { Task { await load() } }) {
             if let store = model.backgroundStore, let profile {
@@ -522,7 +528,8 @@ struct SocialProfileView: View {
         }
     }
 
-    private func load() async {
+    @discardableResult
+    private func load(reportProblem: Bool = true) async -> RefreshOutcome {
         do {
             if profile?.backgroundKey != nil && backgroundFailed { backgroundRetry += 1 }
             profile = try await model.profile(username)
@@ -532,16 +539,21 @@ struct SocialProfileView: View {
             hasMore = model.hasMore(after: fetched)
             model.remember(fetched)
             problem = nil
+            return .done
         } catch SocialError.noSuchPerson(_) {
             // The same response is used for a missing profile and for a block.
             profile = nil
             backgroundImage = nil
             loadedBackgroundKey = nil
-            problem = "This profile is unavailable."
+            let message = "This profile is unavailable."
+            problem = message
+            return .failed(message)
         } catch is CancellationError {
             // A newer load replaced this one; it shows the result.
+            return .done
         } catch {
-            problem = SocialModel.message(error)
+            if reportProblem || profile == nil { problem = SocialModel.message(error) }
+            return SocialModel.refreshFailure(error)
         }
     }
 
@@ -596,7 +608,7 @@ struct PeopleSearchView: View {
                         GlassGroup {
                             ForEach(Array(results.enumerated()), id: \.element.username) { index, person in
                                 if index > 0 {
-                                    Rectangle().fill(theme.textSecondary.color.opacity(0.12)).frame(height: Space.hairline)
+                                    Rectangle().fill(theme.textSecondary.color.opacity(Glass.chip)).frame(height: Space.hairline)
                                 }
                                 Button { onPick(person.username) } label: {
                                     HStack(spacing: Space.s3) {

@@ -226,9 +226,20 @@ public struct MailHomeView: View {
             }
     }
 
-    private func refreshArticles() async {
-        guard let loadArticles else { return }
-        if let items = try? await loadArticles(), !Task.isCancelled { articles = items }
+    @discardableResult
+    private func refreshArticles() async -> RefreshOutcome {
+        guard let loadArticles else { return .done }
+        do {
+            let items = try await loadArticles()
+            if !Task.isCancelled { articles = items }
+            return .done
+        } catch is CancellationError {
+            return .done
+        } catch let error as URLError where error.code == .notConnectedToInternet {
+            return .offline
+        } catch {
+            return .failed("Couldn’t refresh subscribed articles. Pull down to try again.")
+        }
     }
 
     private func unsubscribe(_ handle: String) async {
@@ -253,7 +264,7 @@ public struct MailHomeView: View {
                     } else {
                         HeaderMenu("More", systemImage: "ellipsis") {
                             Button("Mailboxes", systemImage: "tray.2") { showingFolders = true }
-                            Button(searching ? "Close Search" : "Search", systemImage: "magnifyingglass") {
+                            Button(searching ? "Close search" : "Search", systemImage: "magnifyingglass") {
                                 withMotion(Motion.snappy) {
                                     if searching { model.query = "" }
                                     searching.toggle()
@@ -264,7 +275,7 @@ public struct MailHomeView: View {
                             }
                             AskTotalityMenuButton(context: AIAskContext(module: .mail))
                         }
-                        HeaderButton("New Message", systemImage: "square.and.pencil") { composing = .new(in: model) }
+                        HeaderButton("New message", systemImage: "square.and.pencil") { composing = .new(in: model) }
                     }
                 }
             }
@@ -323,7 +334,7 @@ public struct MailHomeView: View {
         if ready {
             ToolbarItem(placement: .primaryAction) {
                 HStack(spacing: Space.s3) {
-                    ToolbarIcon("New Message", systemImage: "square.and.pencil", isEnabled: !model.isSelecting) {
+                    ToolbarIcon("New message", systemImage: "square.and.pencil", isEnabled: !model.isSelecting) {
                         composing = .new(in: model)
                     }
                     if model.isSelecting {
@@ -369,6 +380,6 @@ public struct MailHomeView: View {
         }
         .padding(.horizontal, Space.s4)
         .padding(.bottom, Space.s8)
-        .transition(.move(edge: .bottom).combined(with: .opacity))
+        .transition(Motion.isReduced ? .opacity : .move(edge: .bottom).combined(with: .opacity))
     }
 }

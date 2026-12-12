@@ -37,7 +37,7 @@ struct GoogleImportSheet: View {
                             Button("Choose with \(connection.address)") { start(connection.address) }
                                 .disabled(model.isGoogleBusy)
                         }
-                        Button(connections.isEmpty ? "Choose in Google Photos" : "Use Another Google Account") { start(nil) }
+                        Button(connections.isEmpty ? "Choose in Google Photos" : "Use another Google account") { start(nil) }
                             .disabled(model.isGoogleBusy)
                     } footer: {
                         Text("You pick photos, videos or albums in Google Photos, up to 2,000 at a time. They come from Google straight to this device and are sealed here before they upload. Google removes where photos were taken, and videos come as Google's re-encoded copy. Your Google Photos library isn't changed, and Totality keeps nothing else from Google.")

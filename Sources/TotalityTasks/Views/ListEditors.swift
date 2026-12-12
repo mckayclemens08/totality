@@ -7,9 +7,11 @@ private struct SheetFrame<Content: View>: View {
     let title: String
     let confirm: String
     let canConfirm: Bool
+    var hasChanges = false
     let onCancel: () -> Void
     let onConfirm: () -> Void
     @ViewBuilder let content: Content
+    @State private var confirmingDiscard = false
 
     var body: some View {
         let theme = Theme.current
@@ -24,12 +26,21 @@ private struct SheetFrame<Content: View>: View {
             .navigationBarTitleDisplayMode(.inline)
             #endif
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel", action: onCancel) }
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") {
+                        if hasChanges { confirmingDiscard = true } else { onCancel() }
+                    }
+                }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(confirm, action: onConfirm).disabled(!canConfirm)
                 }
             }
+            .confirmationDialog("Discard changes?", isPresented: $confirmingDiscard, titleVisibility: .visible) {
+                Button("Discard changes", role: .destructive, action: onCancel)
+                Button("Cancel", role: .cancel) {}
+            }
         }
+        .interactiveDismissDisabled(hasChanges)
         .tint(theme.accent.color)
     }
 }
@@ -64,6 +75,7 @@ struct NewListSheet: View {
         let theme = Theme.current
         SheetFrame(
             title: kind == .area ? "New area" : "New project", confirm: "Make", canConfirm: !trimmed.isEmpty,
+            hasChanges: !name.isEmpty || chosenArea != area || hasDeadline,
             onCancel: { onDone(nil) }, onConfirm: make
         ) {
             FieldLabel("Name")
@@ -132,7 +144,7 @@ struct DeadlineSheet: View {
 
     var body: some View {
         let theme = Theme.current
-        SheetFrame(title: "Deadline", confirm: "Done", canConfirm: true, onCancel: onDone) {
+        SheetFrame(title: "Deadline", confirm: "Save", canConfirm: true, onCancel: onDone) {
             let chosen = TaskDay(day, in: model.calendar)
             Task {
                 await model.changeList(project.id) { $0.deadline = chosen }
@@ -181,7 +193,8 @@ struct SmartListEditor: View {
         let theme = Theme.current
         let found = model.tasks(matching: rules)
         SheetFrame(
-            title: "Smart list", confirm: "Save", canConfirm: !trimmed.isEmpty, onCancel: onDone, onConfirm: save
+            title: "Smart list", confirm: "Save", canConfirm: !trimmed.isEmpty,
+            hasChanges: hasChanges, onCancel: onDone, onConfirm: save
         ) {
             FieldLabel("Name")
             TextField("Due this week, School", text: $name)
@@ -250,6 +263,11 @@ struct SmartListEditor: View {
     }
 
     private var trimmed: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    private var hasChanges: Bool {
+        name != (existing?.name ?? "") || rules != (existing?.rules ?? SmartRules()) ||
+            isPinned != (existing?.isPinned ?? true)
+    }
 
     private func save() {
         guard !trimmed.isEmpty else { return }
@@ -485,7 +503,10 @@ struct TagSheet: View {
 
     var body: some View {
         let theme = Theme.current
-        SheetFrame(title: "Add a tag", confirm: "Add", canConfirm: !tag.trimmingCharacters(in: .whitespaces).isEmpty, onCancel: onDone) {
+        SheetFrame(
+            title: "Add a tag", confirm: "Add", canConfirm: !tag.trimmingCharacters(in: .whitespaces).isEmpty,
+            hasChanges: !tag.isEmpty, onCancel: onDone
+        ) {
             apply(tag)
         } content: {
             TextField("errands", text: $tag)

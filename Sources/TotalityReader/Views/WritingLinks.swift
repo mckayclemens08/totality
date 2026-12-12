@@ -322,7 +322,7 @@ struct TagBrowserSheet: View {
                                                         .foregroundStyle(theme.textSecondary.color)
                                                         .padding(.horizontal, Space.s2)
                                                         .padding(.vertical, Space.s1)
-                                                        .background(theme.surfaceSunken.color, in: Capsule())
+                                                        .background(theme.textPrimary.color.opacity(Glass.chip), in: Capsule())
                                                 }
                                             }
                                             Text(docSubtitle(doc, folderName: folderName))

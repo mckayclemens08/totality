@@ -25,9 +25,7 @@ struct AIUpcomingView: View {
                             detail: followUpDetail(followUp), cancel: followUp.status == .watching ? followUp.id : nil)
                     }
                     if model.schedules.reviews.isEmpty && model.schedules.followUps.isEmpty {
-                        Text("Nothing scheduled.")
-                            .font(Typeface.body)
-                            .foregroundStyle(theme.textSecondary.color)
+                        EmptyCard("Nothing scheduled", systemImage: "bell")
                     }
                 }
                 .padding(Space.s4)

@@ -69,19 +69,22 @@ struct SealedVideoView: View {
     @State private var failed = false
 
     var body: some View {
-        let theme = Theme.current
         ZStack {
             if let player {
                 VideoPlayer(player: player)
             } else if failed {
-                PhotosMessage(systemImage: "video.slash", title: "This video couldn't be opened",
-                              detail: "It may still be downloading on another device, or the connection dropped. Try again in a moment.")
+                ProblemCard(
+                    "This video couldn't be opened", systemImage: "video.slash",
+                    detail: "It may still be downloading on another device, or the connection dropped. Try again in a moment."
+                )
+                .padding(.horizontal, Space.s4)
             } else {
                 VStack(spacing: Space.s3) {
                     if let thumbnail = model.cachedThumbnail(item) {
                         Image(decorative: thumbnail, scale: 1).resizable().scaledToFit()
                     }
-                    ProgressView("Opening the video").foregroundStyle(theme.textSecondary.color)
+                    LoadingCard("Photos", status: "Opening the video")
+                        .padding(.horizontal, Space.s4)
                 }
             }
         }

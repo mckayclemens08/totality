@@ -509,16 +509,42 @@ public final class MusicModel {
         isSyncing = true
         defer { isSyncing = false }
         do {
-            let fetched = try await subsonic.fetchTracks(server: server)
-            mergeRemoteTracks(fetched, source: .openSubsonic, serverID: server.id)
-            if let idx = catalog.servers.firstIndex(where: { $0.id == server.id }) {
-                catalog.servers[idx].lastSyncedAt = Date()
-                catalog.servers[idx].updatedAt = Date()
-            }
-            _ = try? await vault.saveCatalog(catalog)
+            try await updateOpenSubsonicServer(server)
         } catch {
             notice = error.localizedDescription
         }
+    }
+
+    func refreshOpenSubsonicServers() async -> RefreshOutcome {
+        guard !catalog.servers.isEmpty, !isSyncing else { return .done }
+        isSyncing = true
+        defer { isSyncing = false }
+        var outcome = RefreshOutcome.done
+        for server in catalog.servers {
+            do {
+                try Task.checkCancellation()
+                try await updateOpenSubsonicServer(server)
+            } catch is CancellationError {
+                return outcome
+            } catch let error as URLError where error.code == .notConnectedToInternet {
+                return .offline
+            } catch {
+                if outcome == .done {
+                    outcome = .failed("Couldn’t refresh \(server.name). \(error.localizedDescription)")
+                }
+            }
+        }
+        return outcome
+    }
+
+    private func updateOpenSubsonicServer(_ server: OpenSubsonicServer) async throws {
+        let fetched = try await subsonic.fetchTracks(server: server)
+        try Task.checkCancellation()
+        guard let index = catalog.servers.firstIndex(where: { $0.id == server.id }) else { return }
+        mergeRemoteTracks(fetched, source: .openSubsonic, serverID: server.id)
+        catalog.servers[index].lastSyncedAt = Date()
+        catalog.servers[index].updatedAt = Date()
+        try await vault.saveCatalog(catalog)
     }
 
     public func removeOpenSubsonicServer(_ server: OpenSubsonicServer) async {

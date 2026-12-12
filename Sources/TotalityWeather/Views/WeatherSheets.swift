@@ -449,12 +449,9 @@ struct PlacesMapSheet: View {
             #if canImport(MapKit)
             .safeAreaInset(edge: .top, spacing: 0) {
                 if !pins.isEmpty {
-                    Picker("Forecast view", selection: $showsMap) {
-                        Text("Map").tag(true)
-                        Text("Places").tag(false)
-                    }
-                    .pickerStyle(.segmented)
-                    .padding(Space.s3)
+                    FilterPills([true, false], selection: $showsMap) { $0 ? "Map" : "Places" }
+                    .accessibilityLabel("Forecast view")
+                    .padding(Space.s1)
                     .background(Backdrop())
                 }
             }

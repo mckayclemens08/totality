@@ -35,7 +35,7 @@ public struct ListenBar: View {
                         .foregroundStyle(theme.textSecondary.color)
                         .lineLimit(2)
                     if voiceStore.naturalFailureNotice != nil, !voiceStore.isNaturalStorageFull {
-                        Button("Retry") {
+                        Button("Try again") {
                             voiceStore.retryNaturalVoice()
                             if listen.current != nil {
                                 listen.setSpeed(listen.speed)

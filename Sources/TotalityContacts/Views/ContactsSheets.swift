@@ -94,11 +94,11 @@ struct RecentlyDeletedSheet: View {
 
     var body: some View {
         let theme = Theme.current
-        ContactsSheet(title: "Recently Deleted", cancel: "Done", onCancel: onDone) {
+        ContactsSheet(title: "Recently deleted", cancel: "Done", onCancel: onDone) {
             Button("Empty") { confirmEmpty = true }
                 .disabled(model.deleted.isEmpty)
         } content: {
-            Text("Cards stay here for 30 days, on every device, then they're gone for good.")
+            Text("Cards stay here for 30 days, on every device, then they're permanently deleted.")
                 .font(Typeface.caption)
                 .foregroundStyle(theme.textSecondary.color)
             if model.deleted.isEmpty {
@@ -125,7 +125,7 @@ struct RecentlyDeletedSheet: View {
                         }
                         .frame(minHeight: Space.s7 + Space.s1)
                         .contextMenu {
-                            Button("Delete now", systemImage: "trash", role: .destructive) { forever = card }
+                            Button("Delete permanently", systemImage: "trash", role: .destructive) { forever = card }
                         }
                     }
                 }
@@ -134,15 +134,17 @@ struct RecentlyDeletedSheet: View {
                     .foregroundStyle(theme.textSecondary.color)
             }
         }
-        .confirmationDialog("Delete \(model.deleted.count) for good?", isPresented: $confirmEmpty, titleVisibility: .visible) {
-            Button("Delete for good", role: .destructive) { Task { await model.deleteForever(model.deleted.map(\.id)) } }
+        .confirmationDialog("Permanently delete \(model.deleted.count) contacts?", isPresented: $confirmEmpty, titleVisibility: .visible) {
+            Button("Delete permanently", role: .destructive) { Task { await model.deleteForever(model.deleted.map(\.id)) } }
+            Button("Cancel", role: .cancel) {}
         } message: {
             Text("They'll be gone from every device. This can't be undone.")
         }
-        .confirmationDialog("Delete \(forever?.shownName ?? "") for good?", isPresented: Binding(get: { forever != nil }, set: { if !$0 { forever = nil } }), titleVisibility: .visible) {
-            Button("Delete for good", role: .destructive) {
+        .confirmationDialog("Delete \(forever?.shownName ?? "") permanently?", isPresented: Binding(get: { forever != nil }, set: { if !$0 { forever = nil } }), titleVisibility: .visible) {
+            Button("Delete permanently", role: .destructive) {
                 if let forever { Task { await model.deleteForever([forever.id]) } }
             }
+            Button("Cancel", role: .cancel) {}
         } message: {
             Text("It'll be gone from every device. This can't be undone.")
         }
@@ -372,7 +374,7 @@ struct MergeSheet: View {
                     if !preview.labels.isEmpty { FieldRow(row: .init(key: "Labels", value: preview.labels.joined(separator: " · "))) }
                     if !preview.notes.isEmpty { FieldRow(row: .init(key: "Notes", value: preview.notes)) }
                 }
-                Text("The other card goes to Recently Deleted, so a wrong merge can be undone.")
+                Text("The other card goes to Recently deleted, so a wrong merge can be undone.")
                     .font(Typeface.micro)
                     .foregroundStyle(theme.textSecondary.color)
             } else {

@@ -128,6 +128,7 @@ struct SavedPostsView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: Space.s4) {
                 ScreenTitle("Saved")
+                RefreshStatusLine(model.savedRefresher)
                 HStack(spacing: Space.s4) {
                     ForEach(Filter.allCases, id: \.self) { option in
                         Button { filter = option } label: {
@@ -160,7 +161,7 @@ struct SavedPostsView: View {
             .padding(Space.s4)
         }
         .background(Backdrop().ignoresSafeArea())
-        .refreshable { await model.loadSaved() }
+        .pullsToRefresh(with: model.savedRefresher)
         .task { await model.loadSaved() }
     }
 }

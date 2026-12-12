@@ -167,7 +167,7 @@ private struct DayColumn: View {
                             Spacer(minLength: 0)
                         }
                         .frame(height: hourHeight)
-                        .background(dropHour == hour ? theme.accent.color.opacity(0.12) : Color.clear)
+                        .background(dropHour == hour ? theme.accent.color.opacity(Glass.chip) : Color.clear)
                         .accessibilityLabel("New event on \(model.written(day, .dateTime.weekday(.wide).month(.wide).day())) at \(hour):00")
                         .tappable { onNew(hour) }
                         // A task dragged from the tray gets this time (step 4).

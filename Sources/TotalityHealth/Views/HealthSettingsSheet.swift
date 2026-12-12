@@ -136,7 +136,7 @@ struct HealthSettingsSheet: View {
                 .font(Typeface.callout)
                 .foregroundStyle(theme.textPrimary.color)
             Spacer(minLength: Space.s2)
-            TextField(name, text: text)
+            TextField(name, text: text, prompt: placeholder(name))
                 .font(Typeface.body)
                 .monospacedDigit()
                 .multilineTextAlignment(.trailing)
@@ -319,7 +319,7 @@ struct GoalCalculatorView: View {
 
     private func number(text: Binding<String>, width: CGFloat) -> some View {
         // A faint 0 until typed in, so an empty row still reads as a field.
-        TextField("", text: text, prompt: Text("0").foregroundStyle(Theme.current.textSecondary.color))
+        TextField("", text: text, prompt: placeholder("0"))
             .font(Typeface.body)
             .monospacedDigit()
             .multilineTextAlignment(.trailing)

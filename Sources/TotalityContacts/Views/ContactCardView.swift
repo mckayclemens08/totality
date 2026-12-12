@@ -50,7 +50,7 @@ struct ContactCardView: View {
                                 }
                             }
                         } message: {
-                            Text("It stays in Recently Deleted for 30 days, on every device.")
+                            Text("It stays in Recently deleted for 30 days, on every device.")
                         }
                 } else {
                     ContactsMessage(systemImage: "person.crop.circle.badge.questionmark", title: "This card is gone", detail: "It may have been deleted on another device.")
@@ -76,7 +76,7 @@ struct ContactCardView: View {
             AskTotalityMenuButton(context: AIAskContext(
                 id: card.id.uuidString, module: .contacts
             ))
-            Button(card.isFavourite ? "Remove from Favourites" : "Add to Favourites", systemImage: card.isFavourite ? "star.slash" : "star") {
+            Button(card.isFavourite ? "Remove from favourites" : "Add to favourites", systemImage: card.isFavourite ? "star.slash" : "star") {
                 Task { await model.toggleFavourite(card) }
             }
             Button("Share card", systemImage: "square.and.arrow.up") { sharing = true }
@@ -138,7 +138,7 @@ struct ContactCardView: View {
             }
             if card.isDeleted {
                 VStack(spacing: Space.s2) {
-                    Text("In Recently Deleted, \(model.daysLeft(card)) days left.")
+                    Text("In Recently deleted, \(model.daysLeft(card)) days left.")
                         .font(Typeface.caption)
                         .foregroundStyle(theme.textSecondary.color)
                     TileButton("Restore", systemImage: "arrow.uturn.backward", isProminent: true) { Task { await model.restore(card) } }

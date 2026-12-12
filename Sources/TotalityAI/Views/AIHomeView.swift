@@ -171,7 +171,7 @@ public struct AIHomeView: View {
     }
 
     private var header: some View {
-        ModuleHeader("Ask Totality", backTitle: "Back", onBack: onClose) {
+        ModuleHeader("Ask Totality", backTitle: "Home", onBack: onClose) {
             HeaderButton("Access settings", systemImage: "lock") { showingAccess = true }
         }
         .padding(.horizontal, Space.s4)
@@ -204,15 +204,7 @@ public struct AIHomeView: View {
     }
 
     private var loadingCard: some View {
-        HStack(spacing: Space.s2) {
-            ProgressView()
-                .tint(Theme.current.accent.color)
-                .accessibilityHidden(true)
-            Text("Loading your conversation…")
-                .font(Typeface.callout)
-                .foregroundStyle(Theme.current.textSecondary.color)
-        }
-        .itemCard()
+        LoadingCard("Ask Totality", status: "Loading your conversation")
     }
 
     private func aboutChip(_ item: AIAskContext) -> some View {
@@ -273,17 +265,10 @@ public struct AIHomeView: View {
     }
 
     private var readyEmptyState: some View {
-        let theme = Theme.current
-        return VStack(alignment: .leading, spacing: Space.s2) {
-            Text("No messages yet")
-                .font(Typeface.headline)
-                .foregroundStyle(theme.textPrimary.color)
-            Text("Ask about the modules you've allowed, get a summary, or draft a reply or task for approval.")
-                .font(Typeface.body)
-                .foregroundStyle(theme.textSecondary.color)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .itemCard()
+        EmptyCard(
+            "No messages yet", systemImage: "bubble.left",
+            detail: "Ask about the modules you've allowed, get a summary, or draft a reply or task for approval."
+        )
     }
 
     @ViewBuilder

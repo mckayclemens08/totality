@@ -77,11 +77,20 @@ public struct AIModelView: View {
                     .font(Typeface.headline)
                     .foregroundStyle(theme.textPrimary.color)
                 Spacer(minLength: 0)
-                Circle()
-                    .strokeBorder(isSelected ? theme.accent.color : theme.textSecondary.color, lineWidth: 2)
-                    .background(Circle().fill(isSelected ? theme.accent.color : Color.clear).padding(4))
-                    .frame(width: 18, height: 18)
-                    .accessibilityHidden(true)
+                Group {
+                    if isSelected {
+                        Image(systemName: "checkmark")
+                            .font(Typeface.micro.weight(.heavy))
+                            .foregroundStyle(theme.accentOn.color)
+                            .frame(width: Metric.choiceMark, height: Metric.choiceMark)
+                            .background(Circle().fill(theme.accent.color))
+                    } else {
+                        Circle()
+                            .strokeBorder(theme.textTertiary.color, lineWidth: Metric.selectionOutline)
+                            .frame(width: Metric.choiceMark, height: Metric.choiceMark)
+                    }
+                }
+                .accessibilityHidden(true)
             }
             Text(subtitle)
                 .font(Typeface.body)

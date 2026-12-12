@@ -629,7 +629,7 @@ public final class PhotosModel {
         case .library: "Library"
         case .favourites: "Favourites"
         case .videos: "Videos"
-        case .recentlyDeleted: "Recently Deleted"
+        case .recentlyDeleted: "Recently deleted"
         case .album(let id): album(id)?.name ?? "Album"
         }
     }
@@ -678,7 +678,7 @@ public final class PhotosModel {
         guard waitingCount > 0 else { return nil }
         let count = waitingCount == 1 ? "1 photo" : "\(waitingCount) photos"
         if isFull {
-            return "\(count) waiting. Your space is full, so nothing more can upload. Delete photos or videos you don't need and empty Recently Deleted to make room."
+            return "\(count) waiting. Your space is full, so nothing more can upload. Delete photos or videos you don't need and empty Recently deleted to make room."
         }
         if isOffline { return "\(count) waiting to upload when you're back online." }
         return "Uploading \(count)…"

@@ -62,6 +62,7 @@ public struct HealthHomeView: View {
 
     private var header: some View {
         ModuleHeader(model.tab == .today ? "Health" : model.tab.name, onBack: onClose) {
+            AskTotalityButton(context: AIAskContext(module: .health))
             if model.phase == .ready {
                 HeaderMenu("More", systemImage: "ellipsis") {
                     if model.isAvailable {

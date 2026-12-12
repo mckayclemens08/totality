@@ -40,7 +40,7 @@ public struct ThemePickerView: View {
                 ForEach(ThemeChoice.allCases) { choice in
                     if choice != ThemeChoice.allCases.first {
                         Rectangle()
-                            .fill(theme.textSecondary.color.opacity(0.16))
+                            .fill(theme.textSecondary.color.opacity(Glass.chip))
                             .frame(height: Space.hairline)
                             .padding(.horizontal, Space.s4)
                             .accessibilityHidden(true)

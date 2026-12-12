@@ -163,6 +163,8 @@ public struct MusicHomeTile: View {
                 .foregroundStyle(theme.accentOn.color)
                 .frame(width: Space.s6, height: Space.s6)
                 .background(theme.accent.color, in: Circle())
+                .frame(minWidth: Metric.headerButton, minHeight: Metric.headerButton)
+                .contentShape(Rectangle())
         }
         .buttonStyle(SoftPress())
         .accessibilityLabel(playing.isPlaying ? "Pause \(playing.title)" : "Play \(playing.title)")
@@ -182,6 +184,8 @@ public struct MusicHomeTile: View {
                 .foregroundStyle(theme.accentOn.color)
                 .frame(width: Space.s6, height: Space.s6)
                 .background(theme.accent.color, in: Circle())
+                .frame(minWidth: Metric.headerButton, minHeight: Metric.headerButton)
+                .contentShape(Rectangle())
         }
         .buttonStyle(SoftPress())
         .accessibilityLabel(isCurrentPlaying ? "Pause \(track.title)" : "Play \(track.title)")

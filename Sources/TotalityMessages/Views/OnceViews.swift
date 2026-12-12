@@ -472,7 +472,7 @@ struct OnceFullscreenViewer: View {
                     if value.translation.height > Space.s8 + Space.s4 || value.predictedEndTranslation.height > Space.s8 * 3 + Space.s2 {
                         dismissViewer()
                     } else {
-                        withAnimation(.snappy) { dragOffset = 0 }
+                        withMotion(Motion.snappy) { dragOffset = 0 }
                     }
                 }
         )
@@ -1127,7 +1127,7 @@ struct OnceSendToSheet: View {
                                 ForEach(chats) { chat in
                                     if chat.id != chats.first?.id {
                                         Rectangle()
-                                            .fill(theme.surfaceSunken.color)
+                                            .fill(theme.textSecondary.color.opacity(Glass.chip))
                                             .frame(height: Space.hairline)
                                             .accessibilityHidden(true)
                                     }

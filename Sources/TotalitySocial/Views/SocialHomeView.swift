@@ -241,6 +241,7 @@ public struct SocialHomeView: View {
     private var content: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: Space.s5) {
+                RefreshStatusLine(model.feedRefresher)
                 if model.me != nil {
                     StoryRowView(model: model, onOpen: openStories) { newStory = true }
                 }
@@ -249,7 +250,7 @@ public struct SocialHomeView: View {
             .padding(.horizontal, Space.s4)
             .padding(.vertical, Space.s3)
         }
-        .refreshable { await model.refresh() }
+        .pullsToRefresh(with: model.feedRefresher)
     }
 
     @ViewBuilder
@@ -259,14 +260,20 @@ public struct SocialHomeView: View {
             FeedLoadingCard()
         case .failed(let message) where model.posts.isEmpty:
             ProblemView(systemImage: "exclamationmark.triangle", title: "Social didn't load", detail: message) {
-                Task { await model.refresh() }
+                Task { await model.feedRefresher.refresh(.pulled) }
             }
             .frame(maxWidth: .infinity)
         case .unavailable(let message):
             ProblemView(systemImage: "person.crop.circle.badge.exclamationmark", title: "Sign in to use Social", detail: message, retry: nil)
                 .frame(maxWidth: .infinity)
         default:
-            if model.phase == .offline { OfflineLine { Task { await model.refresh() } } }
+            if model.phase == .offline {
+                if model.feedRefresher.problem == nil {
+                    OfflineLine { Task { await model.feedRefresher.refresh(.pulled) } }
+                } else {
+                    HeaderPill("Try again") { Task { await model.feedRefresher.refresh(.pulled) } }
+                }
+            }
             if model.feed == .forYou, model.blueskyOn, let problem = model.blueskyProblem {
                 Text(problem)
                     .font(Typeface.caption)
@@ -625,7 +632,7 @@ struct OfflineLine: View {
             Image(systemName: "wifi.slash").foregroundStyle(theme.textSecondary.color)
             Text("You're offline. Showing posts already on this phone.").font(Typeface.caption).foregroundStyle(theme.textPrimary.color)
             Spacer(minLength: 0)
-            Button("Retry", action: retry).font(Typeface.callout).foregroundStyle(theme.accent.color)
+            Button("Try again", action: retry).font(Typeface.callout).foregroundStyle(theme.accent.color)
         }
         .padding(Space.s3)
         .neumorphic(.subtle, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))

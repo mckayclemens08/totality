@@ -70,7 +70,7 @@ struct ComposeView: View {
                         .padding(.vertical, Space.s2)
 
                     Rectangle()
-                        .fill(theme.textSecondary.color.opacity(0.16))
+                        .fill(theme.textSecondary.color.opacity(Glass.chip))
                         .frame(height: Space.hairline)
                         .accessibilityHidden(true)
 
@@ -236,9 +236,11 @@ struct ComposeView: View {
                                     .foregroundStyle(theme.textPrimary.color)
                                     .frame(width: Space.s6, height: Space.s6)
                                     .neumorphic(.subtle, in: Circle())
+                                    .padding(Space.s1)
+                                    .frame(minWidth: Metric.headerButton, minHeight: Metric.headerButton, alignment: .topTrailing)
+                                    .contentShape(Rectangle())
                             }
                             .buttonStyle(SoftPress())
-                            .padding(Space.s1)
                             .accessibilityLabel("Remove this photo")
                         }
                     }

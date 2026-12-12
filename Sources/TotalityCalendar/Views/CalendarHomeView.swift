@@ -162,7 +162,7 @@ public struct CalendarHomeView: View {
                 GoogleSyncNote(model: model)
                 page
                     .id(model.title)
-                    .transition(.push(from: movingForward ? .trailing : .leading))
+                    .transition(Motion.isReduced ? .opacity : .push(from: movingForward ? .trailing : .leading))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .clipped()
             }

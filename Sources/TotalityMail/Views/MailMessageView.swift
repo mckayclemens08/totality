@@ -246,7 +246,7 @@ struct MailBodyView: View {
                 .font(Typeface.caption)
                 .foregroundStyle(theme.textSecondary.color)
             HStack(spacing: Space.s4) {
-                Button("Load Images") { loadedImages = true }
+                Button("Load images") { loadedImages = true }
                 if model.mailbox.allowsAlwaysLoad(for: message) {
                     Button("Always load") {
                         Task { await model.alwaysLoadImages(from: message.from) }

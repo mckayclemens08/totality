@@ -87,7 +87,7 @@ struct StorageBar: View {
     }
 }
 
-/// The track sits sunken into the page and the used part rises out of it. Grey while there's room, the
+/// The used part fills a flat track. Grey while there's room, the
 /// accent from 80%, and the danger colour from 95%. With nothing read yet it's an empty track that pulses.
 struct StorageTrack: View {
     let fraction: Double?
@@ -98,7 +98,7 @@ struct StorageTrack: View {
         let theme = Theme.current
         GeometryReader { geometry in
             ZStack(alignment: .leading) {
-                Capsule().fill(theme.surfaceSunken.color)
+                Capsule().fill(theme.highlight.color)
                 if let fraction {
                     Capsule()
                         .fill(fill)
@@ -109,7 +109,7 @@ struct StorageTrack: View {
                         .fill(theme.surface.color)
                         .opacity(pulsing ? 0.9 : 0.3)
                         .onAppear {
-                            withAnimation(Motion.pulse) { pulsing = true }
+                            withMotion(Motion.pulse) { pulsing = true }
                         }
                 }
             }

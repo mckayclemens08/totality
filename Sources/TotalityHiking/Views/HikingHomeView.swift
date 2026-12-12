@@ -20,6 +20,7 @@ public struct HikingHomeView: View {
     @State private var showsImporter = false
     @State private var importing: ImportChoice?
     @State private var moving: Trail?
+    @State private var pendingRemoval: Trail?
     @State private var groupChoice = GroupChoice.all
     @State private var newGroupName = ""
     @State private var makingGroup = false
@@ -90,6 +91,18 @@ public struct HikingHomeView: View {
         }
         .sheet(item: $importing) { choice in
             GPXImportView(model: model, url: choice.url) { importing = nil }
+        }
+        .confirmationDialog(
+            pendingRemoval.map { "Remove “\($0.name)” from saved trails?" } ?? "Remove this saved trail?",
+            isPresented: Binding(
+                get: { pendingRemoval != nil },
+                set: { if !$0 { pendingRemoval = nil } }
+            ),
+            titleVisibility: .visible,
+            presenting: pendingRemoval
+        ) { trail in
+            Button("Remove from saved", role: .destructive) { Task { await model.forget(trail) } }
+            Button("Cancel", role: .cancel) {}
         }
         .sheet(item: $moving) { trail in
             MoveToGroupView(model: model, trail: trail) { moving = nil }
@@ -237,7 +250,6 @@ public struct HikingHomeView: View {
 
     @ViewBuilder
     private var content: some View {
-        let theme = Theme.current
         switch model.phase {
         case .loading:
             ScrollView { loadingCards.padding(Space.s4) }
@@ -248,44 +260,52 @@ public struct HikingHomeView: View {
             )
             .frame(maxHeight: .infinity)
         case .ready:
-            ScrollView {
-                VStack(alignment: .leading, spacing: Space.s4) {
-                    recordCard
-                        .padding(.top, Space.s3)
-                    monthlyStats
-                    if model.unreadableHikes > 0 {
-                        Text("Totals only include hikes that could be opened.")
-                            .font(Typeface.caption)
-                            .foregroundStyle(theme.textSecondary.color)
-                    }
-                    FilterPills(Section.allCases, selection: $section) { $0.rawValue }
-                        .padding(.horizontal, -Space.s2)
-                    ScreenTitle(title, subtitle: subtitle)
-                    if let notice = model.notice {
-                        Text(notice)
-                            .font(Typeface.caption)
-                            .foregroundStyle(theme.textSecondary.color)
-                            .task(id: notice) {
-                                try? await Task.sleep(for: .seconds(4))
-                                if model.notice == notice { model.notice = nil }
-                            }
-                    }
-                    switch section {
-                    case .nearby:
-                        nearby.task(id: model.nearbyState) {
-                            nearbyTakingLonger = false
-                            guard model.nearbyState == .loading else { return }
-                            do { try await Task.sleep(for: .seconds(4)) } catch { return }
-                            if model.nearbyState == .loading, !Task.isCancelled { nearbyTakingLonger = true }
-                        }
-                    case .saved: savedList
-                    case .hikes: hikeList
-                    }
-                }
-                .padding(.horizontal, Space.s4)
-                .padding(.bottom, Space.s7)
+            if section == .nearby {
+                sectionScroll.refreshable { await model.pull() }
+            } else {
+                sectionScroll
             }
-            .refreshable { if section == .nearby { await model.pull() } }
+        }
+    }
+
+    private var sectionScroll: some View {
+        let theme = Theme.current
+        return ScrollView {
+            VStack(alignment: .leading, spacing: Space.s4) {
+                recordCard
+                    .padding(.top, Space.s3)
+                monthlyStats
+                if model.unreadableHikes > 0 {
+                    Text("Totals only include hikes that could be opened.")
+                        .font(Typeface.caption)
+                        .foregroundStyle(theme.textSecondary.color)
+                }
+                FilterPills(Section.allCases, selection: $section) { $0.rawValue }
+                    .padding(.horizontal, -Space.s2)
+                ScreenTitle(title, subtitle: subtitle)
+                if let notice = model.notice {
+                    Text(notice)
+                        .font(Typeface.caption)
+                        .foregroundStyle(theme.textSecondary.color)
+                        .task(id: notice) {
+                            try? await Task.sleep(for: .seconds(4))
+                            if model.notice == notice { model.notice = nil }
+                        }
+                }
+                switch section {
+                case .nearby:
+                    nearby.task(id: model.nearbyState) {
+                        nearbyTakingLonger = false
+                        guard model.nearbyState == .loading else { return }
+                        do { try await Task.sleep(for: .seconds(4)) } catch { return }
+                        if model.nearbyState == .loading, !Task.isCancelled { nearbyTakingLonger = true }
+                    }
+                case .saved: savedList
+                case .hikes: hikeList
+                }
+            }
+            .padding(.horizontal, Space.s4)
+            .padding(.bottom, Space.s7)
         }
     }
 
@@ -422,7 +442,8 @@ public struct HikingHomeView: View {
                 trailRow(trail)
                     .contextMenu {
                         Button("Move to group", systemImage: "folder") { moving = trail }
-                        Button("Remove from saved", systemImage: "trash", role: .destructive) { Task { await model.forget(trail) } }
+                        Divider()
+                        Button("Remove from saved", systemImage: "trash", role: .destructive) { pendingRemoval = trail }
                     }
             }
             credit

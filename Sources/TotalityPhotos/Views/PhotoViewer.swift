@@ -70,11 +70,12 @@ struct PhotoViewer: View {
             Text("The copy in your device's Photos isn't sealed by Totality, and Photos may back it up to iCloud.")
         }
         .confirmationDialog(deleteTitle, isPresented: $confirmingDelete, titleVisibility: .visible) {
-            Button(scope == .recentlyDeleted ? "Delete for Good" : "Delete", role: .destructive) { delete() }
+            Button(scope == .recentlyDeleted ? "Delete permanently" : "Delete", role: .destructive) { delete() }
+            Button("Cancel", role: .cancel) {}
         } message: {
             Text(scope == .recentlyDeleted
                 ? "It's removed from every device and the server. This can't be undone."
-                : "It goes to Recently Deleted for \(PhotoLibrary.trashDays) days, on every device.")
+                : "It goes to Recently deleted for \(PhotoLibrary.trashDays) days, on every device.")
         }
     }
 
@@ -87,7 +88,7 @@ struct PhotoViewer: View {
     }
 
     private var deleteTitle: String {
-        scope == .recentlyDeleted ? "Delete this photo for good?" : "Delete this photo?"
+        scope == .recentlyDeleted ? "Permanently delete this photo?" : "Delete this photo?"
     }
 
     private func bar(_ items: [PhotoItem]) -> some View {
@@ -144,7 +145,7 @@ struct PhotoViewer: View {
                         actionButton("Restore", systemImage: "arrow.uturn.backward") {
                             Task { await model.restore(item); closeIfGone() }
                         }
-                        actionButton("Delete for Good", systemImage: "trash") { confirmingDelete = true }
+                        actionButton("Delete permanently", systemImage: "trash") { confirmingDelete = true }
                     } else {
                         actionButton(item.details.favourite ? "Unfavourite" : "Favourite",
                                      systemImage: item.details.favourite ? "heart.fill" : "heart",
@@ -225,7 +226,7 @@ struct PhotoViewer: View {
         .menuStyle(.button)
         .buttonStyle(.plain)
         .menuIndicator(.hidden)
-        .accessibilityLabel("Add to Album")
+        .accessibilityLabel("Add to album")
     }
 
     private func delete() {
@@ -315,7 +316,8 @@ struct ZoomablePhoto: View {
                         .offset(offset)
                         .accessibilityLabel("Photo from \(item.date.formatted(date: .long, time: .shortened))")
                 } else {
-                    ProgressView()
+                    LoadingCard("Photos", status: "Opening the photo")
+                        .padding(.horizontal, Space.s4)
                 }
                 if playingLive {
                     LiveMotionView(model: model, item: item)
