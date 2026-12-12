@@ -22,7 +22,7 @@ enum ActivityMetric {
 }
 
 private enum ActivityRange: String, CaseIterable, Identifiable {
-    case week = "Week", month = "Month", halfYear = "6 Months", year = "Year"
+    case week = "Week", month = "Month", halfYear = "6 months", year = "Year"
 
     var id: Self { self }
     var months: Int { self == .halfYear ? 6 : 12 }
@@ -158,11 +158,8 @@ private struct AccountActivityDetail: View {
         ScrollView {
             VStack(alignment: .leading, spacing: Space.s5) {
                 Text(metric.detail).font(Typeface.title)
-                if typeSize.isAccessibilitySize {
-                    rangePicker.pickerStyle(.menu)
-                } else {
-                    rangePicker.pickerStyle(.segmented)
-                }
+                FilterPills(ActivityRange.allCases, selection: $range) { $0.rawValue }
+                    .accessibilityLabel("Time range")
 
                 if total == 0 {
                     Label(metric.firstUse, systemImage: metric.icon)
@@ -237,11 +234,5 @@ private struct AccountActivityDetail: View {
             }
         }
         .padding(.top, Space.s2)
-    }
-
-    private var rangePicker: some View {
-        Picker("Time range", selection: $range) {
-            ForEach(ActivityRange.allCases) { Text($0.rawValue).tag($0) }
-        }
     }
 }

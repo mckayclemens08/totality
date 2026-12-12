@@ -192,35 +192,23 @@ public struct PhotosHomeView: View {
         }
     }
 
-    private func addButton(label: String) -> some View {
-        let isAdding = model.isAdding
-        return PhotosPicker(selection: $picked, matching: .any(of: [.images, .videos, .livePhotos]), preferredItemEncoding: .current, photoLibrary: .shared()) {
-            if isAdding {
-                ProgressView().accessibilityLabel("Adding photos")
-            } else {
-                Label(label, systemImage: "plus")
-            }
-        }
-        .disabled(isAdding)
-    }
-
     @ViewBuilder private var content: some View {
         switch model.phase {
         case .loading:
-            PhotosMessage(systemImage: nil, title: "Opening your photos", detail: nil)
+            LoadingCard("Photos", status: "Opening your photos")
+                .padding(.horizontal, Space.s4)
         case .unavailable(let title, let detail):
-            VStack(spacing: Space.s5) {
-                PhotosMessage(systemImage: model.fix == .tryAgain ? "exclamationmark.triangle" : "lock.slash", title: title, detail: detail)
+            let image = model.fix == .tryAgain ? "exclamationmark.triangle" : "lock.slash"
+            Group {
                 if let fix = fixButton {
-                    Button(fix.label, action: fix.action)
-                        .font(Typeface.callout)
-                        .padding(.horizontal, Space.s5)
-                        .padding(.vertical, Space.s3)
-                        .neumorphic(.raised, in: Capsule())
-                        .buttonStyle(.plain)
-                        .foregroundStyle(Theme.current.accent.color)
+                    ProblemCard(title, systemImage: image, detail: detail) {
+                        HeaderPill(fix.label, action: fix.action)
+                    }
+                } else {
+                    ProblemCard(title, systemImage: image, detail: detail)
                 }
             }
+            .padding(.horizontal, Space.s4)
         case .ready where tab == .albums:
             AlbumsScreen(model: model) { path.append($0) }
         case .ready where tab == .videos || tab == .favourites:
@@ -235,21 +223,17 @@ public struct PhotosHomeView: View {
                 PhotoGrid(model: model, scope: scope) { open($0, in: scope) } footer: { EmptyView() }
             }
         case .ready where model.items(in: .library).isEmpty:
-            VStack(spacing: Space.s5) {
-                PhotosMessage(
-                    systemImage: "photo.on.rectangle",
-                    title: "No photos yet",
-                    detail: "Add photos and videos from this device. They're sealed here before they upload, so only your devices can see them."
-                )
-                .frame(maxHeight: nil)
-                addButton(label: "Add photos")
-                    .font(Typeface.callout)
-                    .padding(.horizontal, Space.s5)
-                    .padding(.vertical, Space.s3)
-                    .neumorphic(.raised, in: Capsule())
-                    .buttonStyle(.plain)
-                    .foregroundStyle(Theme.current.accent.color)
+            EmptyCard(
+                "No photos yet", systemImage: "photo.on.rectangle",
+                detail: "Add photos and videos from this device. They're sealed here before they upload, so only your devices can see them."
+            ) {
+                if model.isAdding {
+                    ProgressView().accessibilityLabel("Adding photos")
+                } else {
+                    HeaderPill("Add photos", systemImage: "plus") { showingPicker = true }
+                }
             }
+            .padding(.horizontal, Space.s4)
         case .ready:
             PhotoGrid(model: model, scope: .library) { open($0, in: .library) } footer: { LibraryFooter(model: model) }
         }
@@ -464,34 +448,14 @@ struct PhotoCell: View {
     }
 }
 
-/// A short message in the middle of the screen, for empty and error states.
+/// An empty state for a photo grid.
 struct PhotosMessage: View {
-    let systemImage: String?
+    let systemImage: String
     let title: String
     let detail: String?
 
     var body: some View {
-        let theme = Theme.current
-        VStack(spacing: Space.s3) {
-            if let systemImage {
-                Image(systemName: systemImage)
-                    .font(Typeface.display)
-                    .foregroundStyle(theme.textSecondary.color)
-                    .accessibilityHidden(true)
-            } else {
-                ProgressView()
-            }
-            Text(title)
-                .font(Typeface.title)
-                .foregroundStyle(theme.textPrimary.color)
-            if let detail {
-                Text(detail)
-                    .font(Typeface.body)
-                    .foregroundStyle(theme.textSecondary.color)
-            }
-        }
-        .multilineTextAlignment(.center)
-        .frame(maxWidth: 420)
-        .padding(Space.s5)
+        EmptyCard(title, systemImage: systemImage, detail: detail)
+            .padding(.horizontal, Space.s4)
     }
 }

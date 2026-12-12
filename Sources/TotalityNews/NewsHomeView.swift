@@ -45,7 +45,7 @@ public struct NewsHomeView: View {
                             discover
                         case .saved:
                             if model.record.saved.isEmpty {
-                                Text("Articles you save will appear here.").foregroundStyle(theme.textSecondary.color)
+                                EmptyCard("No saved articles", systemImage: "bookmark", detail: "Articles you save will appear here.")
                             }
                             rows(model.record.saved)
                         case .following:
@@ -90,7 +90,7 @@ public struct NewsHomeView: View {
 
     private var headerTitle: some View {
         HStack(spacing: Space.s2) {
-            HeaderButton(section == .today ? "Back" : "Back to Today", systemImage: "chevron.left") {
+            HeaderButton(section == .today ? "Home" : "Back to Today", systemImage: "chevron.left") {
                 if section == .today { onClose() } else { section = .today }
             }
             Text(section == .today ? "News" : section.rawValue).font(Typeface.title).accessibilityAddTraits(.isHeader)
@@ -135,10 +135,9 @@ public struct NewsHomeView: View {
                     rows(remaining)
                 }
             } else if model.loading || model.loadingTopStories {
-                ProgressView().accessibilityLabel("Loading headlines")
+                LoadingCard("News", status: "Loading headlines")
             } else if model.notice == nil {
-                Text("Follow a publisher to see its latest stories here.")
-                    .foregroundStyle(Theme.current.textSecondary.color)
+                EmptyCard("No stories yet", systemImage: "newspaper", detail: "Follow a publisher to see its latest stories here.")
                 HeaderPill("Following") { section = .following }
             }
             if model.notice != nil && !model.loading {
@@ -160,16 +159,22 @@ public struct NewsHomeView: View {
 
     private var discover: some View {
         VStack(alignment: .leading, spacing: Space.s3) {
-            TextField("Search a topic", text: $topic).raisedField()
+            SearchBox("Search a topic", text: $topic)
                 .onSubmit { Task { await model.discover(topic) } }
-            HeaderPill("Search", systemImage: "magnifyingglass") { Task { await model.discover(topic) } }
-                .disabled(model.discovering)
             Link("Discovery by the GDELT Project", destination: URL(string: "https://www.gdeltproject.org/")!)
                 .font(Typeface.caption).foregroundStyle(Theme.current.accent.color)
             Text("Topics go directly to GDELT.").font(Typeface.caption)
-            if model.discovering { ProgressView().accessibilityLabel("Searching GDELT") }
+            if model.discovering {
+                if !model.discoveryLoaded {
+                    LoadingCard("News", status: "Searching GDELT")
+                } else {
+                    ProgressView().accessibilityLabel("Searching GDELT")
+                }
+            }
             if let notice = model.discoveryNotice { Text(notice).foregroundStyle(Theme.current.danger.color) }
-            if model.discoveryLoaded && model.discovered.isEmpty && !model.discovering { Text("No stories found.") }
+            if model.discoveryLoaded && model.discovered.isEmpty && !model.discovering {
+                EmptyCard("No stories found", systemImage: "magnifyingglass")
+            }
             rows(model.discovered)
         }
     }
@@ -192,8 +197,7 @@ public struct NewsHomeView: View {
             Text("Publisher name search uses Wikidata as you type.")
                 .font(Typeface.caption)
                 .foregroundStyle(Theme.current.textSecondary.color)
-            TextField("Publisher name or website", text: $publisherQuery)
-                .raisedField()
+            SearchBox("Publisher name or website", text: $publisherQuery)
                 .submitLabel(.done)
                 .onChange(of: query) { _, _ in model.clearPublisherSearch() }
                 .task(id: query) {
@@ -206,7 +210,7 @@ public struct NewsHomeView: View {
             if let notice = model.publisherNotice {
                 Text(notice).foregroundStyle(Theme.current.textSecondary.color)
             } else if matching.isEmpty && !model.searchingPublishers {
-                Text("Search by name or enter the publisher’s website.").foregroundStyle(Theme.current.textSecondary.color)
+                EmptyCard("No publishers found", systemImage: "magnifyingglass", detail: "Search by name or enter the publisher’s website.")
             }
             ForEach(matching) { source in
                 let followed = model.record.sources.contains { $0.url == source.url }
@@ -328,7 +332,7 @@ public struct NewsHomeView: View {
                     .foregroundStyle(severity == "Extreme" || severity == "Severe" ? theme.danger.color : theme.textSecondary.color)
             }
             Text(article.title)
-                .font(.system(featured ? .title : .headline, design: .serif, weight: .semibold))
+                .font(featured ? Typeface.title : Typeface.headline)
                 .foregroundStyle(theme.textPrimary.color)
                 .accessibilityAddTraits(.isHeader)
             let summary = article.trimmedSummary

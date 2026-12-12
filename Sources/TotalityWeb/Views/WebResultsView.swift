@@ -47,7 +47,7 @@ struct WebResultsView: View {
         let search = tab.search
         switch search.phase {
         case .searching:
-            ProgressView().accessibilityLabel("Searching")
+            LoadingCard("Web", status: "Searching").padding(.horizontal, Space.s4)
         case .failed(let error):
             failure(error)
         case .done where search.results.isEmpty:
@@ -55,6 +55,7 @@ struct WebResultsView: View {
                 systemImage: "magnifyingglass",
                 title: search.partial ? "Search isn't answering" : "No matches",
                 detail: search.partial ? "A search engine stopped answering, so there's nothing to show." : "Nothing came back for this search.",
+                isProblem: search.partial,
                 action: search.partial ? tryAgain : nil,
                 alternative: publicSearch
             )
@@ -71,7 +72,7 @@ struct WebResultsView: View {
         case .unavailable: ("exclamationmark.magnifyingglass", "Search isn't answering", "Your server didn't respond. It may be down.")
         }
         return WebMessage(
-            systemImage: shown.image, title: shown.title, detail: shown.detail,
+            systemImage: shown.image, title: shown.title, detail: shown.detail, isProblem: true,
             action: error == .signedOut ? nil : tryAgain,
             alternative: error == .offline ? nil : publicSearch
         )

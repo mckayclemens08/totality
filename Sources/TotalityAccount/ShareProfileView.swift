@@ -18,7 +18,7 @@ struct ShareProfileView: View {
                     ProfileHeader(profile: profile)
                     content(for: profile)
                 } else {
-                    ProgressView().frame(maxWidth: .infinity)
+                    LoadingCard("Share profile", status: "Loading your profile")
                 }
             }
             .padding(Space.s5)
@@ -52,11 +52,7 @@ struct ShareProfileView: View {
             Button("Try again") { Task { await model.setWebPage(published: true) } }
                 .font(Typeface.callout)
         } else {
-            VStack(spacing: Space.s3) {
-                ProgressView()
-                AccountDetail(text: "Putting your page on the web.")
-            }
-            .frame(maxWidth: .infinity)
+            LoadingCard("Share profile", status: "Putting your page on the web")
         }
     }
 }

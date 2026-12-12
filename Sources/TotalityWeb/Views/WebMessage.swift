@@ -13,46 +13,40 @@ struct WebMessage: View {
     let systemImage: String
     let title: String
     let detail: String
+    var isProblem = false
     var action: WebMessageAction?
     var alternative: WebMessageAction?
 
     var body: some View {
-        let theme = Theme.current
-        VStack(spacing: Space.s3) {
-            Image(systemName: systemImage)
-                .font(Typeface.display)
-                .foregroundStyle(theme.textSecondary.color)
-                .accessibilityHidden(true)
-            Text(title)
-                .font(Typeface.title)
-                .foregroundStyle(theme.textPrimary.color)
-                .multilineTextAlignment(.center)
-            Text(detail)
-                .font(Typeface.body)
-                .foregroundStyle(theme.textSecondary.color)
-                .multilineTextAlignment(.center)
-            if let action {
-                Button(action.label, action: action.run)
-                    .font(Typeface.callout)
-                    .foregroundStyle(theme.accent.color)
-                    .buttonStyle(.plain)
-                    .padding(.top, Space.s3)
+        Group {
+            if isProblem, action == nil && alternative == nil {
+                ProblemCard(title, systemImage: systemImage, detail: detail)
+            } else if isProblem {
+                ProblemCard(title, systemImage: systemImage, detail: detail) { actions }
+            } else if action != nil || alternative != nil {
+                EmptyCard(title, systemImage: systemImage, detail: detail) { actions }
+            } else {
+                EmptyCard(title, systemImage: systemImage, detail: detail)
             }
-            if let alternative {
-                Button(alternative.label, action: alternative.run)
-                    .font(Typeface.callout)
-                    .foregroundStyle(theme.accent.color)
-                    .buttonStyle(.plain)
-                    .padding(.top, Space.s2)
+        }
+        .padding(Space.s4)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    @ViewBuilder private var actions: some View {
+        if let action {
+            HeaderPill(action.label, action: action.run)
+        }
+        if let alternative {
+            VStack(spacing: Space.s2) {
+                HeaderPill(alternative.label, action: alternative.run)
                 if let note = alternative.note {
                     Text(note)
                         .font(Typeface.caption)
-                        .foregroundStyle(theme.textSecondary.color)
+                        .foregroundStyle(Theme.current.textSecondary.color)
                         .multilineTextAlignment(.center)
                 }
             }
         }
-        .padding(Space.s6)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }

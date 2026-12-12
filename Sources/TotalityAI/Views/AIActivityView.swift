@@ -48,7 +48,7 @@ public struct AIActivityView: View {
     public var body: some View {
         let theme = Theme.current
         VStack(spacing: Metric.tileGap) {
-            ModuleHeader("Activity", backTitle: "Ask Totality", onBack: onDone)
+            ModuleHeader("Activity", backTitle: "Back to Ask Totality", onBack: onDone)
                 .padding(.horizontal, Space.s4)
                 .padding(.top, Space.s3)
 
@@ -91,7 +91,7 @@ public struct AIActivityView: View {
                             }
                         }
                     } else {
-                        ProgressView()
+                        LoadingCard("Activity", status: "Loading entries")
                     }
 
                     Text("Activity is sealed on your devices and kept until you clear it.")

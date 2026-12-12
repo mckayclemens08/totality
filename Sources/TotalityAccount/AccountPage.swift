@@ -13,7 +13,7 @@ struct AccountPage: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            ModuleHeader("Account", backTitle: "Close Account", onBack: onClose) {
+            ModuleHeader("Account", backTitle: "Home", onBack: onClose) {
                 HeaderButton("Edit profile", systemImage: "pencil") { editing = true }
                     .disabled(model.profile == nil)
             }
@@ -357,10 +357,7 @@ private struct BrowsersSection: View {
                 AccountSectionLabel("Browsers")
                 switch model.phase {
                 case .loading:
-                    ProgressView("Loading connected browsers")
-                        .font(Typeface.callout)
-                        .foregroundStyle(Theme.current.textSecondary.color)
-                        .frame(maxWidth: .infinity)
+                    LoadingCard("Browsers", status: "Loading connected browsers")
                 case .failed(let text):
                     AccountDetail(text: text)
                 case .loaded(let list) where list.isEmpty:
