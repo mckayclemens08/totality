@@ -464,7 +464,7 @@ struct EmptyProject: View {
                     .multilineTextAlignment(.center)
             }
             HStack(spacing: Space.s2) {
-                HeaderPill("Add a task", systemImage: "plus", isProminent: true, action: onAdd)
+                HeaderPill("New task", systemImage: "plus", isProminent: true, action: onAdd)
                 HeaderPill("Add a heading", systemImage: "text.badge.plus", action: onHeading)
             }
             if !inbox.isEmpty {
@@ -516,7 +516,7 @@ struct EmptyArea: View {
                 .multilineTextAlignment(.center)
             HStack(spacing: Space.s2) {
                 HeaderPill("New project", systemImage: "circle", isProminent: true, action: onProject)
-                HeaderPill("Add a task", systemImage: "plus", action: onTask)
+                HeaderPill("New task", systemImage: "plus", action: onTask)
             }
         }
         .frame(maxWidth: .infinity)

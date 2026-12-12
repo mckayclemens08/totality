@@ -221,7 +221,7 @@ struct DriveRetryButton: View {
     var body: some View {
         // A solid pill with text in the accent's own on-colour; a system prominent button put white on white
         // in dark mode (2026-12-03).
-        HeaderPill("Try Again", isProminent: true) {
+        HeaderPill("Try again", isProminent: true) {
             Task { await drive.load() }
         }
     }

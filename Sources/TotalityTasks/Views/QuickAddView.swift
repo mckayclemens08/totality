@@ -9,9 +9,12 @@ public struct QuickAddView: View {
     /// A project or area to add into, and a heading in it.
     var list: UUID?
     var heading: UUID?
+    private let addShared: ((String) async -> Bool)?
     let onDone: () -> Void
     @State private var text = ""
     @State private var added = 0
+    @State private var confirmingDiscard = false
+    @State private var isAddingShared = false
     @FocusState private var isFocused: Bool
 
     public init(model: TasksModel, bucket: TaskBucket, list: UUID? = nil, heading: UUID? = nil, onDone: @escaping () -> Void) {
@@ -19,8 +22,18 @@ public struct QuickAddView: View {
         self.bucket = bucket
         self.list = list
         self.heading = heading
+        self.addShared = nil
         self.onDone = onDone
     }
+
+    init(model: TasksModel, addShared: @escaping (String) async -> Bool, onDone: @escaping () -> Void) {
+        self.model = model
+        self.bucket = .anytime
+        self.addShared = addShared
+        self.onDone = onDone
+    }
+
+    private var hasText: Bool { !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
     private var parsed: [ParsedTask] {
         QuickAddParser.parseLines(text, now: model.now, calendar: model.calendar)
@@ -31,20 +44,29 @@ public struct QuickAddView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.s4) {
-                    TextField("Email Dr. Lee about chapter 2 tomorrow 9am #thesis", text: $text, axis: .vertical)
+                    TextField(
+                        addShared == nil ? "Email Dr. Lee about chapter 2 tomorrow 9am #thesis" : "Title",
+                        text: $text, axis: addShared == nil ? .vertical : .horizontal
+                    )
                         .font(Typeface.body)
                         .foregroundStyle(theme.textPrimary.color)
                         .focused($isFocused)
+                        .disabled(isAddingShared)
                         .lineLimit(1...8)
                         .raisedField()
+                        .onSubmit {
+                            if addShared != nil { Task { await add(keepOpen: false) } }
+                        }
                         .onChange(of: text) { old, new in
                             // Return at the end adds the task and starts the next. A pasted list stays to be checked.
-                            if new.hasSuffix("\n"), new.count == old.count + 1 {
+                            if addShared == nil, new.hasSuffix("\n"), new.count == old.count + 1 {
                                 text = String(new.dropLast())
                                 Task { await add(keepOpen: true) }
                             }
                         }
-                    QuickAddPreview(parsed: parsed, text: text, model: model)
+                    if addShared == nil {
+                        QuickAddPreview(parsed: parsed, text: text, model: model)
+                    }
                     if added > 0 {
                         Text(added == 1 ? "1 task added" : "\(added) tasks added")
                             .font(Typeface.caption)
@@ -59,23 +81,41 @@ public struct QuickAddView: View {
             .navigationBarTitleDisplayMode(.inline)
             #endif
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button(added > 0 ? "Done" : "Cancel", action: onDone) }
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(added > 0 && !hasText ? "Done" : "Cancel") {
+                        if hasText { confirmingDiscard = true } else { onDone() }
+                    }
+                    .disabled(isAddingShared)
+                }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(parsed.count > 1 ? "Add \(parsed.count)" : "Add") { Task { await add(keepOpen: false) } }
-                        .disabled(parsed.isEmpty)
+                    Button(addShared == nil && parsed.count > 1 ? "Add \(parsed.count)" : "Add") { Task { await add(keepOpen: false) } }
+                        .disabled(addShared == nil ? parsed.isEmpty : !hasText || isAddingShared)
                 }
             }
+            .confirmationDialog("Discard this draft?", isPresented: $confirmingDiscard, titleVisibility: .visible) {
+                Button("Discard draft", role: .destructive, action: onDone)
+                Button("Cancel", role: .cancel) {}
+            }
         }
+        .interactiveDismissDisabled(hasText || isAddingShared)
         .tint(theme.accent.color)
         .onAppear { isFocused = true }
     }
 
     private func add(keepOpen: Bool) async {
+        if let addShared {
+            guard hasText, !isAddingShared else { return }
+            isAddingShared = true
+            defer { isAddingShared = false }
+            if await addShared(text) { onDone() }
+            return
+        }
         guard !parsed.isEmpty else { return }
-        let made = await model.add(text, in: bucket, list: list, heading: heading)
+        let submitted = text
+        let made = await model.add(submitted, in: bucket, list: list, heading: heading)
         added += made.count
-        text = ""
-        if !keepOpen, !made.isEmpty { onDone() }
+        if text == submitted { text = "" }
+        if !keepOpen, !made.isEmpty, !hasText { onDone() }
     }
 }
 

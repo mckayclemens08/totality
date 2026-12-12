@@ -66,7 +66,7 @@ struct VoicePickerSheet: View {
                                             .foregroundStyle(theme.textSecondary.color)
                                         Spacer(minLength: 0)
                                         if !store.isNaturalStorageFull {
-                                            Button("Retry") {
+                                            Button("Try again") {
                                                 store.selectVoice(ListenVoiceOption.naturalID)
                                                 if listen.current != nil {
                                                     listen.setSpeed(listen.speed)

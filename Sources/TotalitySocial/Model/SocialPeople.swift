@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import TotalityCore
 
 /// One person on someone's Followers or Following list, with how you relate to them.
 public struct SocialPerson: Hashable, Sendable, Identifiable {
@@ -112,6 +113,10 @@ public final class FollowList {
 
     /// Loads the first page for the tab and search showing now.
     public func reload(query: String) async {
+        _ = await reload(query: query, reportNotice: true)
+    }
+
+    func reload(query: String, reportNotice: Bool) async -> RefreshOutcome {
         let query = query.trimmingCharacters(in: .whitespaces)
         if query != self.query { people = [] }
         self.query = query
@@ -122,9 +127,15 @@ public final class FollowList {
             hasMore = page.count == Self.pageSize
             phase = .ready
             await loadPhotos(page)
+            return .done
         } catch {
             // A refresh that fails keeps what's on screen, with a note; a first load shows the error.
-            if people.isEmpty { phase = .failed(SocialModel.message(error)) } else { social.notice = SocialModel.message(error) }
+            if people.isEmpty {
+                phase = .failed(SocialModel.message(error))
+            } else if reportNotice {
+                social.notice = SocialModel.message(error)
+            }
+            return SocialModel.refreshFailure(error)
         }
     }
 

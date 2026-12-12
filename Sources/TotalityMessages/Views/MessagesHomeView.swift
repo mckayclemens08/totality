@@ -263,7 +263,8 @@ public struct MessagesHomeView: View {
                     .font(Typeface.micro)
                     .foregroundStyle(theme.textPrimary.color)
                     .padding(.horizontal, Space.s3)
-                    .frame(height: Space.s5)
+                    .padding(.vertical, Space.s1)
+                    .frame(minHeight: Space.s5)
                     .background(theme.textPrimary.color.opacity(Glass.chip), in: Capsule())
                     .frame(maxWidth: .infinity)
             }

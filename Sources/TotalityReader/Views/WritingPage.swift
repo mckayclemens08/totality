@@ -32,7 +32,7 @@ enum WritingPage {
     /// Every value the stylesheet uses, from the design tokens.
     static func variables(theme: Theme = .current) -> String {
         let colours: [(String, ColorToken)] = [
-            ("bg", theme.bg), ("surface", theme.surface), ("sunken", theme.surfaceSunken),
+            ("bg", theme.bg), ("surface", theme.surface), ("sunken", theme.highlight),
             ("text", theme.textPrimary), ("text2", theme.textSecondary), ("text3", theme.textTertiary),
             ("accent", theme.accent), ("highlight", theme.highlight), ("highlight-strong", theme.highlightStrong),
             ("shadow-dark", theme.shadowDark),

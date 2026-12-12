@@ -38,11 +38,11 @@ struct ReaderTrashView: View {
                                     .tint(theme.accent.color)
                             }
                             .swipeActions {
-                                Button("Delete now", systemImage: "trash", role: .destructive) { deleting = entry.item }
+                                Button("Delete permanently", systemImage: "trash", role: .destructive) { deleting = entry.item }
                             }
                             .contextMenu {
                                 Button("Restore", systemImage: "arrow.uturn.backward") { restore(entry) }
-                                Button("Delete now", systemImage: "trash", role: .destructive) { deleting = entry.item }
+                                Button("Delete permanently", systemImage: "trash", role: .destructive) { deleting = entry.item }
                             }
                     }
                 }
@@ -59,19 +59,21 @@ struct ReaderTrashView: View {
                 }
             }
         }
-        .confirmationDialog("Delete everything here now?", isPresented: $confirmingEmpty, titleVisibility: .visible) {
-            Button("Delete now", role: .destructive) {
+        .confirmationDialog("Permanently delete everything in Recently Deleted?", isPresented: $confirmingEmpty, titleVisibility: .visible) {
+            Button("Delete permanently", role: .destructive) {
                 Task { await model.emptyTrash() }
             }
+            Button("Cancel", role: .cancel) {}
         } message: {
             Text(Self.reach)
         }
         .confirmationDialog(
-            "Delete \(deleting?.displayTitle ?? "this") now?", isPresented: isDeleting, titleVisibility: .visible, presenting: deleting
+            "Delete \(deleting?.displayTitle ?? "this") permanently?", isPresented: isDeleting, titleVisibility: .visible, presenting: deleting
         ) { item in
-            Button("Delete now", role: .destructive) {
+            Button("Delete permanently", role: .destructive) {
                 Task { await model.deleteForever(item) }
             }
+            Button("Cancel", role: .cancel) {}
         } message: { _ in
             Text(Self.reach)
         }

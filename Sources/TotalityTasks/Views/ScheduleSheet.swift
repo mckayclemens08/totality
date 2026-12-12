@@ -78,7 +78,7 @@ struct ScheduleSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel", action: onDone) }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") {
+                    Button("Save") {
                         let chosen = TaskDay(day, in: calendar)
                         Task {
                             if target.kind == .when {

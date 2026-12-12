@@ -76,7 +76,7 @@ struct TaskListView: View {
                 systemImage: hasUnreadable ? "exclamationmark.triangle" : "checkmark",
                 detail: hasUnreadable ? "Some tasks couldn’t be opened on this device." : hasShared ? nil : "You’re all caught up."
             ) {
-                HeaderPill("Add a task", isProminent: true, action: onAddToday)
+                HeaderPill("New task", isProminent: true, action: onAddToday)
                 HeaderPill("See upcoming", action: onSeeUpcoming)
             }
             .padding(.top, Space.s6 + Space.s2)
@@ -173,6 +173,7 @@ struct TaskListView: View {
 /// Tasks as rows of one glass card in a list: tap to open the task, swipe right to complete or left to schedule,
 /// long press to pick several, and drag by the handle onto a list or above another task.
 struct TaskRows: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let model: TasksModel
     let tasks: [TaskItem]
     /// The list they're shown in. Nil works it out for each task, as in a project.
@@ -214,7 +215,10 @@ struct TaskRows: View {
             .id(task.id)
             // The tasks share one glass card, as on the canvas (2026-12-02).
             .glassGroupRow(GlassGroupPosition(index: index, count: tasks.count))
-            .transition(.asymmetric(insertion: .opacity, removal: .move(edge: .trailing).combined(with: .opacity)))
+            .transition(.asymmetric(
+                insertion: .opacity,
+                removal: reduceMotion ? .opacity : .move(edge: .trailing).combined(with: .opacity)
+            ))
             .swipeActions(edge: .leading, allowsFullSwipe: true) {
                 Button {
                     Task { await model.toggle(task.id) }

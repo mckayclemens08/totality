@@ -209,7 +209,7 @@ struct StoryViewer: View {
         .offset(y: max(0, drag))
         .gesture(DragGesture(minimumDistance: 20)
             .onChanged { drag = $0.translation.height }
-            .onEnded { if $0.translation.height > 120 { onClose() } else { withAnimation(Motion.smooth) { drag = 0 } } })
+            .onEnded { if $0.translation.height > 120 { onClose() } else { withMotion(Motion.smooth) { drag = 0 } } })
         .task(id: story?.id) {
             guard let story else { return }
             progress = 0
@@ -958,7 +958,8 @@ struct StoryComposer: View {
                             .font(Typeface.callout)
                             .foregroundStyle(PhotoOverlay.ink.color)
                             .padding(.horizontal, Space.s5)
-                            .frame(height: Metric.headerButton)
+                            .padding(.vertical, Space.s2)
+                            .frame(minHeight: Metric.headerButton)
                             .background(PhotoOverlay.chip.color, in: Capsule())
                             .overlay { Capsule().stroke(PhotoOverlay.ink.color.opacity(0.2), lineWidth: Space.hairline) }
                     }

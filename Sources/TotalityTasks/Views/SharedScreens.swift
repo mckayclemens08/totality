@@ -4,6 +4,7 @@ import TotalityUI
 
 /// A shared list or project: who's in it, its tasks under their headings, and who has each (step 6).
 struct SharedListScreen: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let shared: SharedListsModel
     let model: TasksModel
     let room: String
@@ -11,7 +12,6 @@ struct SharedListScreen: View {
     @State var openTask: UUID?
     @State private var sheet: Sheet?
     @State private var adding = false
-    @State private var newTitle = ""
     @Environment(\.chatSharePresenter) private var chatSharePresenter
     @State private var chatShare: ShareRequest?
 
@@ -79,7 +79,7 @@ struct SharedListScreen: View {
         .overlay {
             if let id = openTask {
                 SharedTaskScreen(shared: shared, model: model, room: room, taskID: id) { openTask = nil }
-                    .transition(.move(edge: .trailing))
+                    .transition(reduceMotion ? .opacity : .move(edge: .trailing))
             }
         }
         .motion(Motion.smooth, value: openTask)
@@ -90,13 +90,11 @@ struct SharedListScreen: View {
             case .share: ShareSheet(shared: shared, target: .room(room)) { _ in self.sheet = nil }
             }
         }
-        .alert("New task", isPresented: $adding) {
-            TextField("Title", text: $newTitle)
-            Button("Cancel", role: .cancel) { newTitle = "" }
-            Button("Add") {
-                let title = newTitle
-                newTitle = ""
-                Task { await shared.add(title, to: room) }
+        .sheet(isPresented: $adding) {
+            QuickAddView(model: model, addShared: { title in
+                await shared.add(title, to: room)
+            }) {
+                adding = false
             }
         }
     }

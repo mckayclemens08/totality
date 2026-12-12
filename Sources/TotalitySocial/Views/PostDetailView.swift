@@ -425,7 +425,7 @@ struct PostDetailView: View {
             .tint(PhotoOverlay.ink.color)
             .shadow(color: PhotoOverlay.textShadow.color, radius: 2, y: 1)
             if long {
-                Button(captionOpen ? "less" : "more") { withAnimation(Motion.snappy) { captionOpen.toggle() } }
+                Button(captionOpen ? "less" : "more") { withMotion(Motion.snappy) { captionOpen.toggle() } }
                     .font(Typeface.caption.weight(.semibold))
                     .foregroundStyle(PhotoOverlay.secondaryInk.color)
                     .buttonStyle(SoftPress())

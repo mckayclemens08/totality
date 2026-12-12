@@ -218,7 +218,16 @@ public final class SocialModel {
         privatePosts = privateRooms.map(PrivatePosts.init)
         self.profiles = profiles
         self.feedNow = feedNow
+        feedRefresher.add("feed") { [weak self] in
+            await self?.load(excludingShown: false) ?? .done
+        }
+        savedRefresher.add("saved posts") { [weak self] in
+            await self?.reloadSaved(reportNotice: false) ?? .done
+        }
     }
+
+    let feedRefresher = Refresher()
+    let savedRefresher = Refresher()
 
     // MARK: Loading
 
@@ -228,10 +237,11 @@ public final class SocialModel {
         await load(excludingShown: true)
     }
 
-    public func load() async { await load(excludingShown: false) }
+    public func load() async { _ = await load(excludingShown: false) }
 
-    private func load(excludingShown: Bool) async {
-        guard !loadingFeeds else { return }
+    @discardableResult
+    private func load(excludingShown: Bool) async -> RefreshOutcome {
+        guard !loadingFeeds else { return .done }
         loadingFeeds = true
         lastFeedLoad = feedNow()
         loadingCount += 1
@@ -240,6 +250,7 @@ public final class SocialModel {
             loadingFeeds = false
         }
         if forYou.isEmpty && following.isEmpty { phase = .loading }
+        let outcome: RefreshOutcome
         do {
             let me = try await server.me()
             // Someone else signed in since the last load: nothing of the last account's may stay on screen.
@@ -254,12 +265,14 @@ public final class SocialModel {
             settings = (try? await server.settings()) ?? settings
             if settings.privateAccount { followRequests = (try? await server.followRequests()) ?? followRequests }
             async let bluesky: Void = loadBluesky()
-            await loadForYou(excludingShown: excludingShown)
+            let forYouOutcome = await loadForYou(excludingShown: excludingShown)
             try await loadFollowing(forHome: excludingShown)
+            outcome = forYouOutcome
             await bluesky
             phase = .ready
             if !excludingShown { await removeLeftoverMedia() }
         } catch let error as SocialError {
+            outcome = Self.refreshFailure(error)
             switch error {
             case .offline: phase = forYou.isEmpty && following.isEmpty ? .failed(error.message) : .offline
             case .signedOut:
@@ -268,9 +281,12 @@ public final class SocialModel {
             default: phase = .failed(error.message)
             }
         } catch {
-            phase = .failed("Social didn't open. Pull down to try again.")
+            let message = "Social didn't open. Pull down to try again."
+            phase = .failed(message)
+            outcome = .failed(message)
         }
         await loadPhotos()
+        return outcome
     }
 
     /// Drops everything that was the signed-in account's: its feeds, its private posts, its lists of
@@ -320,14 +336,17 @@ public final class SocialModel {
         forgetBlueskyAccount()
     }
 
-    func loadForYou(excludingShown: Bool = false) async {
+    @discardableResult
+    func loadForYou(excludingShown: Bool = false) async -> RefreshOutcome {
         loadingCount += 1
         defer { loadingCount -= 1 }
         do {
             let posts = try await server.forYou(tag: tag)
             forYou = excludingShown ? posts.filter { !seenThisSession.contains($0.id) } : posts
+            return .done
         } catch {
-            if case .ready = phase { notice = (error as? SocialError)?.message }
+            if case .ready = phase, !feedRefresher.isRefreshing { notice = (error as? SocialError)?.message }
+            return Self.refreshFailure(error)
         }
     }
 
@@ -1239,7 +1258,9 @@ public final class SocialModel {
         }
     }
 
-    public func loadSaved() async {
+    public func loadSaved() async { _ = await reloadSaved(reportNotice: true) }
+
+    private func reloadSaved(reportNotice: Bool) async -> RefreshOutcome {
         defer { savedLoaded = true }
         do {
             let native = try await server.saved()
@@ -1251,7 +1272,16 @@ public final class SocialModel {
             let mine = (following + privateFeed).filter { $0.audience != .everyone && savedPrivate.contains($0.id) }
             var seen = Set<UUID>()
             saved = (onServer + mine.map { var p = $0; p.saved = true; return p }).filter { seen.insert($0.id).inserted }
-        } catch { notice = Self.message(error) }
+            return .done
+        } catch {
+            if reportNotice { notice = Self.message(error) }
+            return Self.refreshFailure(error)
+        }
+    }
+
+    static func refreshFailure(_ error: any Error) -> RefreshOutcome {
+        if (error as? SocialError) == .offline { return .offline }
+        return .failed(message(error))
     }
 
     static func message(_ error: any Error) -> String {

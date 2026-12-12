@@ -103,7 +103,7 @@ struct SocialSettingsView: View {
     }
 
     private var divider: some View {
-        Rectangle().fill(Theme.current.textSecondary.color.opacity(0.12)).frame(height: Space.hairline)
+        Rectangle().fill(Theme.current.textSecondary.color.opacity(Glass.chip)).frame(height: Space.hairline)
     }
 
     private func label(_ text: String) -> some View {

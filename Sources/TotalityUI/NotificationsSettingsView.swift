@@ -123,7 +123,7 @@ public struct NotificationsSettingsView: View {
             .padding(.vertical, Space.s3)
             if on.wrappedValue {
                 Rectangle()
-                    .fill(theme.textSecondary.color.opacity(0.16))
+                    .fill(theme.textSecondary.color.opacity(Glass.chip))
                     .frame(height: Space.hairline)
                     .padding(.horizontal, Space.s4)
                     .accessibilityHidden(true)
