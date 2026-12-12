@@ -273,7 +273,9 @@ struct ReaderCover: View {
         .accessibilityHidden(true)
         .task(id: item?.id) {
             guard let model, let item, item.isBook else { return }
-            let image = await CoverThumbnails.shared.image(for: item, in: model.vault)
+            let image = await CoverThumbnails.shared.image(for: item, in: model.vault) { [weak model] in
+                await model?.drive?.keptCopy(forShelf: item.id)
+            }
             guard !Task.isCancelled else { return }
             thumbnail = image
             loadedID = item.id

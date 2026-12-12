@@ -83,17 +83,16 @@ enum AIReminderPlanner {
     static func plan(_ schedules: AISchedules, now: Date) -> [AIPlannedReminder] {
         var planned: [AIPlannedReminder] = []
         for review in schedules.reviews where !review.isFinished {
-            let who = review.template.recipientOrTarget ?? "someone"
             for date in review.upcoming(after: now, count: 4) {
                 planned.append(AIPlannedReminder(
                     id: "\(prefix)review.\(review.id.uuidString).\(Int(date.timeIntervalSince1970))",
-                    title: "Review your message to \(who)", body: "Ask Totality · Waiting for your approval", fireDate: date))
+                    title: "A scheduled message is ready to review", body: "Ask Totality · Waiting for your approval", fireDate: date))
             }
         }
         for followUp in schedules.followUps where followUp.status == .watching && followUp.deadline > now {
             planned.append(AIPlannedReminder(
                 id: "\(prefix)followup.\(followUp.id.uuidString)",
-                title: "Follow-up · \(followUp.subject)", body: "Open Ask Totality to see whether \(followUp.senderName) replied.",
+                title: "A follow-up is due", body: "Open Ask Totality to see whether you got a reply.",
                 fireDate: followUp.deadline))
         }
         return planned.sorted { $0.fireDate < $1.fireDate }.prefix(16).map { $0 }

@@ -149,6 +149,13 @@ public final class DriveModel {
     }
 
     /// The ID the home tile and Listen know a recent entry by. A file's is the one it opens under.
+    /// The kept copy of a Drive file on the home tile, by its shelf ID, for a cover. Offline only.
+    func keptCopy(forShelf id: UUID) async -> ReaderFile? {
+        guard let recent = recent.first(where: { !$0.isFolder && Self.shelfID($0) == id }),
+              !needsConnecting(recent.account) else { return nil }
+        return try? await drive.keptCopy(recent.id, account: recent.account)
+    }
+
     public nonisolated static func shelfID(_ recent: DriveRecent) -> UUID {
         recent.isFolder
             ? UUID(derivedFrom: "totality.reader.drive.folder.\(recent.key)")
@@ -166,6 +173,13 @@ public final class DriveModel {
             // Linked on another device too, so a tap can offer to connect.
             let links = (try? await drive.allLinks()) ?? []
             guard let link = links.first(where: { $0.account == recent.account && $0.folderID == recent.id }) else { return nil }
+            return .folder(account: link.account, folderID: link.folderID, name: link.name)
+        }
+        if needsConnecting(recent.account) {
+            // Its folder can't be read until the account is connected: open the account's linked folder,
+            // which offers to connect.
+            let links = (try? await drive.allLinks()) ?? []
+            guard let link = links.first(where: { $0.account == recent.account }) else { return nil }
             return .folder(account: link.account, folderID: link.folderID, name: link.name)
         }
         var found = try? await drive.whereIs(recent.id, account: recent.account)

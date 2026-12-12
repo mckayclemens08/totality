@@ -141,6 +141,15 @@ extension GoogleDrive {
     }
 
     /// The bytes of a kept copy that's still Drive's latest, or nil. One that won't open is dropped.
+    /// The copy this device kept of a file opened before, for the home tile's cover. Never reaches
+    /// Google: nil when nothing current is kept here.
+    public func keptCopy(_ fileID: String, account: String) throws -> ReaderFile? {
+        guard !isClosed else { throw ReaderError.closed }
+        let account = account.lowercased()
+        guard let found = try whereIs(fileID, account: account) else { return nil }
+        return try keptFile(Self.key(account, fileID), matching: found.entry)
+    }
+
     private func keptFile(_ key: String, matching entry: DriveEntry) throws -> ReaderFile? {
         var state = try loadState()
         guard let cached = state.files[key], let cache else { return nil }

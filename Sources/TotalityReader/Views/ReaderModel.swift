@@ -149,9 +149,10 @@ public final class ReaderModel {
     public var frontOfShelf: ShelfEntry? {
         let shelf = shelf
         let playing = listen.current?.id
-        // A document, not a folder, goes to the front: the folder is only where it came from.
+        // A document, not a folder, goes to the front: the folder is only where it came from. One this
+        // device can open comes first, so the front book's Listen always works.
         return shelf.first { $0.id == playing } ?? items.first { $0.id == playing }.map(ShelfEntry.item)
-            ?? shelf.first { !$0.isFolder } ?? shelf.first
+            ?? shelf.first { !$0.isFolder && !$0.needsConnecting } ?? shelf.first { !$0.isFolder } ?? shelf.first
     }
 
     /// Stops anything that could write, for when every blob is about to be rewritten under a new key.

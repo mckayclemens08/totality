@@ -28,6 +28,25 @@ public enum ShelfEntry: Identifiable, Equatable {
         }
     }
 
+    /// What the cover is drawn from: the library item, or for a Drive file an item under the ID it
+    /// opens with, so its kept copy can be found. Folders have none.
+    var coverItem: ReaderItem? {
+        switch self {
+        case .item(let item): return item
+        case .drive(let recent, let needsConnecting):
+            guard !recent.isFolder, !needsConnecting else { return nil }
+            return ReaderItem(id: DriveModel.shelfID(recent), kind: .file, title: recent.title, collection: nil,
+                              mime: recent.mime, byteCount: 0, createdAt: recent.openedAt, updatedAt: recent.openedAt,
+                              listenPosition: 0)
+        }
+    }
+
+    /// A Drive entry of an account not connected on this device.
+    var needsConnecting: Bool {
+        if case .drive(_, true) = self { return true }
+        return false
+    }
+
     var localItem: ReaderItem? {
         if case .item(let item) = self { return item }
         return nil
@@ -64,6 +83,19 @@ extension ReaderModel {
         }
         let files = driveShelf(folders: false)
         return (items + files).sorted { $0.at > $1.at }.prefix(Self.shelfDepth).map(\.entry)
+    }
+
+    /// The large tile's list: files, notes and Drive folders together, most recent first, deep enough
+    /// to reach the tile's bottom edge.
+    func homeList(depth: Int) -> [ShelfEntry] {
+        let items = library.lastOpened.prefix(depth).map {
+            (entry: ShelfEntry.item($0), at: library.date(of: $0, sortedBy: .opened))
+        }
+        let drive = drive?.recent.prefix(depth).map { recent in
+            (entry: ShelfEntry.drive(recent, needsConnecting: self.drive?.needsConnecting(recent.account) ?? false),
+             at: recent.openedAt)
+        } ?? []
+        return (items + drive).sorted { $0.at > $1.at }.prefix(depth).map(\.entry)
     }
 
     /// The in-Reader shelf only shows files that were actually opened.

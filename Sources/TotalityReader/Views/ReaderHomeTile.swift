@@ -4,9 +4,10 @@ import TotalityUI
 /// The Reader's home tile at each size, on the soft accent (redesign, 2026-11-17). Small is the front
 /// item and a Listen button. Medium is what's being heard, where you are, and play or pause beside a
 /// bar of how far along it is. Large adds the item's mark and, under it, the rest of the shelf as far
-/// as fits. Linked Google Drive folders and files sit on the shelf too, by when they were last opened.
+/// as fits. Linked Google Drive folders and files sit in the same list, by when they were last opened.
 public struct ReaderHomeTile: View {
-    private static let mostRows = 8
+    /// The large tile always holds the front book and this many rows, and ends under them.
+    private static let mostRows = 4
 
     private let model: ReaderModel
     private let size: TileSize
@@ -111,41 +112,36 @@ public struct ReaderHomeTile: View {
     private var large: some View {
         let theme = Theme.current
         let front = model.frontOfShelf
-        let rest = Array(model.readingShelf.filter { $0.id != front?.id }.prefix(Self.mostRows))
-        let folders = model.driveFolderShelf.filter { $0.id != front?.id }
+        // One recent list, Drive folders included, so the rows run to the bottom edge.
+        let rest = Array(model.homeList(depth: Self.mostRows + 1).filter { $0.id != front?.id }.prefix(Self.mostRows))
         return VStack(alignment: .leading, spacing: Space.s3) {
             TileHeader(header, systemImage: "book", isTinted: true)
             if let front {
                 HStack(alignment: .top, spacing: Space.s3) {
-                    ShelfMark(entry: front, model: model, width: Space.s7 + Space.s5)
+                    ShelfMark(entry: front, model: model, width: Space.s8 + Space.s4 + Space.s1)
                         .tileLink(front.title) { open(front) }
+                    // As tall as the cover: the title at its top, the button's bottom on its bottom, and
+                    // the same space between title, detail and button.
                     VStack(alignment: .leading, spacing: 0) {
                         Text(front.title)
                             .font(Typeface.headline)
                             .foregroundStyle(theme.textPrimary.color)
                             .lineLimit(2)
+                        Spacer(minLength: Space.s1)
                         Text(detail(front))
                             .font(Typeface.tileDetail)
                             .foregroundStyle(theme.textSecondary.color)
                             .lineLimit(1)
+                        Spacer(minLength: Space.s1)
                         listenRow(diameter: Space.s6 + Space.s1 / 2)
-                            .padding(.top, Space.s3)
                     }
+                    .frame(maxHeight: .infinity, alignment: .topLeading)
                 }
-                // As much of the shelf as fits, spread to the bottom edge.
-                TileList(rest, spacing: Space.s2) { entry in
+                .fixedSize(horizontal: false, vertical: true)
+                // Four rows, and the tile ends under the fourth even when fewer are filled.
+                TileList(rest, spacing: Space.s2, shrinksTile: true, holdsRows: Self.mostRows) { entry in
                     ShelfRow(entry: entry, model: model)
                         .tileLink(entry.title) { open(entry) }
-                }
-                if !folders.isEmpty {
-                    Text("Google Drive folders")
-                        .font(Typeface.micro)
-                        .foregroundStyle(theme.textSecondary.color)
-                        .accessibilityAddTraits(.isHeader)
-                    TileList(folders, spacing: Space.s2) { entry in
-                        ShelfRow(entry: entry, model: model)
-                            .tileLink(entry.title) { open(entry) }
-                    }
                 }
             } else {
                 empty
@@ -185,7 +181,7 @@ private struct ShelfMark: View {
 
     var body: some View {
         ReaderCover(systemImage: entry.systemImage, isAccent: true, width: width, height: width * 4 / 3,
-                    toneID: entry.id, item: entry.localItem, model: model)
+                    toneID: entry.id, item: entry.coverItem, model: model)
     }
 }
 

@@ -57,6 +57,8 @@ enum NotificationsSetup {
             guard target.kind == "alarm" || target.kind == "timer" else { return }
             clock.requestRow(target.kind + ":" + target.item)
         })
+        // Ask's scheduled reviews and follow-ups open Ask, where the card waits.
+        hub.register(LocalNotificationRoute(module: .ai) { _ in })
         hub.register(LocalNotificationRoute(module: .weather) { target in
             guard target.kind == "alert" else { return }
             weather.requestedAlert = target.item
