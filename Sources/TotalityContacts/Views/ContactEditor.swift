@@ -8,6 +8,8 @@ struct ContactEditor: View {
     let original: ContactCard?
     let onDone: (ContactCard?) -> Void
     private let isSuggested: Bool
+    @State private var initialCard: ContactCard
+    @State private var confirmingDiscard = false
     @State private var card: ContactCard
     @State private var hasBirthday: Bool
     @State private var birthdayDate: Date
@@ -33,6 +35,7 @@ struct ContactEditor: View {
         } else {
             original ?? ContactCard(phones: [.init(label: "Mobile", value: "")], emails: [.init(label: "Email", value: "")], createdAt: model.now)
         }
+        _initialCard = State(initialValue: start)
         _card = State(initialValue: start)
         _hasBirthday = State(initialValue: start.birthday != nil)
         _knowsYear = State(initialValue: start.birthday?.year != nil)
@@ -148,7 +151,13 @@ struct ContactEditor: View {
             .navigationBarTitleDisplayMode(.inline)
             #endif
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { onDone(nil) } }
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") {
+                        if hasChanges { confirmingDiscard = true }
+                        else { onDone(nil) }
+                    }
+                    .disabled(isSaving)
+                }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") { Task { await save() } }
                         .disabled(isSaving || isBlank || !duplicateCheckPassed)
@@ -163,6 +172,11 @@ struct ContactEditor: View {
             }
         }
         .tint(theme.accent.color)
+        .interactiveDismissDisabled(hasChanges || isSaving)
+        .confirmationDialog("Discard changes to this contact?", isPresented: $confirmingDiscard, titleVisibility: .visible) {
+            Button("Discard changes", role: .destructive) { onDone(nil) }
+            Button("Cancel", role: .cancel) {}
+        }
         .task(id: MatchLookup(identity: identity, retry: retry)) { if isSuggested { await checkMatches() } }
         .sheet(item: $openMatch) { card in
             ContactCardView(model: model, id: card.id) { openMatch = nil }
@@ -357,10 +371,9 @@ struct ContactEditor: View {
         }
     }
 
-    private func save() async {
-        guard !isSaving, duplicateCheckPassed else { return }
-        isSaving = true
-        defer { isSaving = false }
+    private var hasChanges: Bool { editedCard != initialCard || !newLabel.isEmpty }
+
+    private var editedCard: ContactCard {
         var edited = card
         if hasBirthday {
             let parts = model.calendar.dateComponents([.year, .month, .day], from: birthdayDate)
@@ -370,6 +383,14 @@ struct ContactEditor: View {
         } else {
             edited.birthday = nil
         }
+        return edited
+    }
+
+    private func save() async {
+        guard !isSaving, duplicateCheckPassed else { return }
+        isSaving = true
+        defer { isSaving = false }
+        let edited = editedCard
         if isSuggested {
             do {
                 let saved = try await model.saveSuggested(edited, acknowledged: acknowledged)

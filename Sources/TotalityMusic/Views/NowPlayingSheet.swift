@@ -24,7 +24,7 @@ struct NowPlayingSheet: View {
         ScrollView {
             VStack(spacing: Metric.tileGap) {
                 if showingQueue {
-                    ModuleHeader("Queue", backTitle: "Back to Now Playing", onBack: { showingQueue = false })
+                    ModuleHeader("Queue", backTitle: "Back to now playing", onBack: { showingQueue = false })
                     MusicUpNext(model: model) { track in
                         showingQueue = false
                         onPlayQueuedTrack(track)

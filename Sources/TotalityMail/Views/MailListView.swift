@@ -10,10 +10,11 @@ struct MailListView: View {
     let onWrite: (MailComposer) -> Void
     var articles: [ArticleInboxItem] = []
     var openArticle: ((UUID, String) -> Void)?
-    var onRefreshArticles: (() async -> Void)?
+    var onRefreshArticles: (@MainActor @Sendable () async -> RefreshOutcome)?
     var unsubscribeArticle: ((String) async -> Void)?
 
     @State private var discarding: MailDraft?
+    @State private var refresher = Refresher()
 
     /// Drafts aren't messages, so they're listed on their own, above anything else in Drafts.
     private var drafts: [MailDraft] {
@@ -30,13 +31,16 @@ struct MailListView: View {
         let theme = Theme.current
         let conversations = model.conversations
         let drafts = drafts
-        let notes = MailMailboxNotes(model: model)
+        let notes = MailMailboxNotes(model: model, pullProblem: refresher.problem)
         let visibleArticles = model.place == .inbox && !model.isSelecting
             ? articles.filter { model.query.isEmpty || "\($0.title) \($0.handle) \($0.subtitle)".localizedCaseInsensitiveContains(model.query) }
             : []
         VStack(spacing: Space.s2) {
             MailSampleNote(model: model)
             MailAccountChips(model: model)
+            if refresher.problem != Refresher.offlineLine || model.waiting == 0 {
+                RefreshStatusLine(refresher)
+            }
             if conversations.isEmpty, drafts.isEmpty, visibleArticles.isEmpty {
                 // Still a scroll, so a pull checks for mail here too.
                 GeometryReader { space in
@@ -47,7 +51,7 @@ struct MailListView: View {
                         }
                         .frame(minHeight: space.size.height, alignment: .top)
                     }
-                    .refreshable { await model.refresh(); await onRefreshArticles?() }
+                    .pullsToRefresh(with: refresher)
                 }
             } else {
                 List {
@@ -86,7 +90,7 @@ struct MailListView: View {
                             .glassGroupRow(GlassGroupPosition(index: index, count: drafts.count))
                     }
                     if model.place == .folder(.trash) {
-                        Text("Mail here is deleted for good after 30 days.")
+                        Text("Mail here is permanently deleted after 30 days.")
                             .font(Typeface.caption)
                             .foregroundStyle(theme.textSecondary.color)
                             .listRowBackground(Color.clear)
@@ -112,7 +116,19 @@ struct MailListView: View {
                 .scrollContentBackground(.hidden)
                 .contentMargins(.bottom, Space.s6, for: .scrollContent)
                 // The spinner stays until every account has been checked.
-                .refreshable { await model.refresh(); await onRefreshArticles?() }
+                .pullsToRefresh(with: refresher)
+            }
+        }
+        .task(id: ObjectIdentifier(model)) {
+            refresher.add("mail") { [model, onRefreshArticles] in
+                await model.refresh()
+                let articlesOutcome = await onRefreshArticles?() ?? .done
+                if model.isOffline || articlesOutcome == .offline { return .offline }
+                if model.checkFailed || model.phase == .failed {
+                    return .failed("Couldn't check for new mail. Pull down to try again.")
+                }
+                if let problem = model.outsideProblems.first { return .failed(problem) }
+                return articlesOutcome
             }
         }
         .safeAreaInset(edge: .bottom) {
@@ -121,9 +137,10 @@ struct MailListView: View {
             }
         }
         .confirmationDialog("Discard this draft?", isPresented: isDiscarding, titleVisibility: .visible, presenting: discarding) { draft in
-            Button("Discard Draft", role: .destructive) {
+            Button("Discard draft", role: .destructive) {
                 Task { await model.discard(draft) }
             }
+            Button("Cancel", role: .cancel) {}
         } message: { _ in
             Text("Its words and files are deleted from this device and your others.")
         }
@@ -142,7 +159,7 @@ struct MailListView: View {
                     .tint(theme.danger.color)
             }
             .contextMenu {
-                Button("Discard Draft", systemImage: "trash", role: .destructive) { discarding = draft }
+                Button("Discard draft", systemImage: "trash", role: .destructive) { discarding = draft }
             }
     }
 
@@ -192,7 +209,7 @@ struct MailListView: View {
                         MailStrip(systemImage: "exclamationmark.triangle", text: problem, isWarning: true)
                     }
                 } else {
-                    Button("Search \(names) for Older Mail", systemImage: "clock.arrow.circlepath") {
+                    Button("Search \(names) for older mail", systemImage: "clock.arrow.circlepath") {
                         Task { await model.searchOutside() }
                     }
                     .font(Typeface.body)
@@ -235,7 +252,7 @@ struct MailListView: View {
         }
         .swipeActions(edge: .trailing) {
             if model.place != .folder(.trash) {
-                Button("Trash", systemImage: "trash") { run(.trash, conversation) }
+                Button("Trash", systemImage: "trash", role: .destructive) { run(.trash, conversation) }
                     .tint(theme.danger.color)
             }
             if MailActions.canArchive(in: model.place) {
@@ -427,12 +444,17 @@ struct MailDraftRow: View {
 /// Offline, a full mailbox: anything that's true of all the mail at once.
 struct MailMailboxNotes: View {
     let model: MailModel
+    let pullProblem: String?
 
-    private var showsOffline: Bool { model.isOffline && (model.problemHasLasted || model.waiting > 0) }
-    private var showsServerProblem: Bool { model.checkFailed && model.problemHasLasted }
+    private var showsOffline: Bool {
+        model.isOffline && (model.waiting > 0 || (model.problemHasLasted && pullProblem != Refresher.offlineLine))
+    }
+
+    private var showsServerProblem: Bool { model.checkFailed && model.problemHasLasted && pullProblem == nil }
+    private var outsideProblems: [String] { model.lastingOutsideProblems.filter { $0 != pullProblem } }
 
     var isVisible: Bool {
-        showsOffline || showsServerProblem || !model.lastingOutsideProblems.isEmpty || model.mailbox.isFull
+        showsOffline || showsServerProblem || !outsideProblems.isEmpty || model.mailbox.isFull
     }
 
     private var offlineDetail: String {
@@ -458,7 +480,7 @@ struct MailMailboxNotes: View {
                 ) { Task { await model.refresh() } }
                 .padding(.horizontal, Space.s4)
             }
-            ForEach(model.lastingOutsideProblems, id: \.self) { problem in
+            ForEach(outsideProblems, id: \.self) { problem in
                 StateBanner(problem, systemImage: "exclamationmark.triangle") {
                     Task { await model.refresh() }
                 }

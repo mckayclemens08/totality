@@ -54,13 +54,14 @@ struct MailConversationView: View {
                     .safeAreaInset(edge: .bottom, spacing: 0) { actionBar(for: conversation) }
                     .edgeSwipeBack(isPushed ? onClose : nil)
                 }
-                .confirmationDialog("Delete this forever?", isPresented: $confirmingDelete, titleVisibility: .visible) {
-                    Button("Delete Forever", role: .destructive) {
+                .confirmationDialog("Permanently delete this conversation?", isPresented: $confirmingDelete, titleVisibility: .visible) {
+                    Button("Delete permanently", role: .destructive) {
                         Task {
                             await model.deleteForever([conversation])
                             closeIfGone()
                         }
                     }
+                    Button("Cancel", role: .cancel) {}
                 } message: {
                     Text(OutsideWording.deletingForever(conversation.messages))
                 }
@@ -91,7 +92,7 @@ struct MailConversationView: View {
                     let message = conversation.latest
                     let me = model.mailbox.address
                     if MailDraft.replyAll(to: message, me: me).recipients.count > MailDraft.reply(to: message, me: me).recipients.count {
-                        Button("Reply All", systemImage: "arrowshape.turn.up.left.2") {
+                        Button("Reply all", systemImage: "arrowshape.turn.up.left.2") {
                             onWrite(.reply(to: message, all: true, in: model))
                         }
                         Divider()
@@ -148,7 +149,7 @@ struct MailConversationView: View {
             if MailActions.canArchive(in: place) {
                 HeaderButton("Archive", systemImage: "archivebox") { run(.archive, on: conversation) }
             } else if place == .folder(.trash) || place == .folder(.spam) {
-                HeaderButton(place == .folder(.spam) ? "Not Spam" : "Restore", systemImage: "tray.and.arrow.down") {
+                HeaderButton(place == .folder(.spam) ? "Not spam" : "Restore", systemImage: "tray.and.arrow.down") {
                     run(.move(.inbox), on: conversation)
                 }
             }

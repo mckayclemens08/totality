@@ -26,6 +26,7 @@ public struct ContactsHomeView: View {
         let theme = Theme.current
         VStack(spacing: 0) {
             header
+            RefreshStatusLine(model.refresher)
             content
         }
         .background(Backdrop())
@@ -78,7 +79,7 @@ public struct ContactsHomeView: View {
                 HeaderMenu("More", systemImage: "ellipsis") {
                     AskTotalityMenuButton(context: ask)
                     Button("Choose from iPhone Contacts", systemImage: "iphone") { Task { await chooseFromPhone() } }
-                    Button("Recently Deleted", systemImage: "trash") { showsDeleted = true }
+                    Button("Recently deleted", systemImage: "trash") { showsDeleted = true }
                     Button("Contacts settings", systemImage: "slider.horizontal.3") { showsSettings = true }
                 }
                 HeaderButton("New contact", systemImage: "plus") { editing = ContactEditing(card: nil) }
@@ -112,7 +113,7 @@ public struct ContactsHomeView: View {
                 .padding(.top, Space.s3)
                 .padding(.bottom, Space.s6)
             }
-            .refreshable { await model.refresher.refresh(.pulled) }
+            .pullsToRefresh(with: model.refresher)
         }
     }
 
@@ -189,7 +190,7 @@ public struct ContactsHomeView: View {
 
     @ViewBuilder
     private func rowMenu(_ card: ContactCard) -> some View {
-        Button(card.isFavourite ? "Remove from Favourites" : "Add to Favourites", systemImage: card.isFavourite ? "star.slash" : "star") {
+        Button(card.isFavourite ? "Remove from favourites" : "Add to favourites", systemImage: card.isFavourite ? "star.slash" : "star") {
             Task { await model.toggleFavourite(card) }
         }
         Button("Edit", systemImage: "pencil") { editing = ContactEditing(card: card) }

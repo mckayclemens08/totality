@@ -262,7 +262,7 @@ public final class ContactsModel {
         var changed = card
         changed.deletedAt = now
         changed.isFavourite = false
-        if await save(changed, over: card) != nil { notice = "\(card.shownName) is in Recently Deleted for 30 days." }
+        if await save(changed, over: card) != nil { notice = "\(card.shownName) is in Recently deleted for 30 days." }
     }
 
     public func restore(_ card: ContactCard) async {
@@ -294,7 +294,7 @@ public final class ContactsModel {
         gone.deletedAt = now
         gone.isFavourite = false
         await save(gone, over: other)
-        notice = "Merged. The other card is in Recently Deleted."
+        notice = "Merged. The other card is in Recently deleted."
         return saved
     }
 

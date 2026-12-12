@@ -84,12 +84,12 @@ struct MailActionButtons: View {
             Button("Archive", systemImage: "archivebox") { run(.archive) }
         }
         if place == .folder(.trash) || place == .folder(.spam) {
-            Button(place == .folder(.spam) ? "Not Spam" : "Restore", systemImage: "tray.and.arrow.down") { run(.move(.inbox)) }
+            Button(place == .folder(.spam) ? "Not spam" : "Restore", systemImage: "tray.and.arrow.down") { run(.move(.inbox)) }
         }
-        Button(anyUnread ? "Mark as Read" : "Mark as Unread", systemImage: anyUnread ? "envelope.open" : "envelope.badge") {
+        Button(anyUnread ? "Mark as read" : "Mark as unread", systemImage: anyUnread ? "envelope.open" : "envelope.badge") {
             run(anyUnread ? .markRead : .markUnread)
         }
-        Button(anyStarred ? "Remove Star" : "Star", systemImage: anyStarred ? "star.slash" : "star") {
+        Button(anyStarred ? "Remove star" : "Star", systemImage: anyStarred ? "star.slash" : "star") {
             run(anyStarred ? .unstar : .star)
         }
         if MailActions.canMove(in: place) {
@@ -99,7 +99,7 @@ struct MailActionButtons: View {
         }
         Divider()
         if MailActions.canReportSpam(in: place) {
-            Button("Report Spam", systemImage: "exclamationmark.octagon") { run(.reportSpam) }
+            Button("Report spam", systemImage: "exclamationmark.octagon") { run(.reportSpam) }
         }
         if let sender, !model.mailbox.settings.blockedSenders.contains(sender.key) {
             Button("Block \(sender.displayName)", systemImage: "hand.raised") {
@@ -107,10 +107,10 @@ struct MailActionButtons: View {
             }
         }
         if place != .folder(.trash) {
-            Button("Move to Trash", systemImage: "trash", role: .destructive) { run(.trash) }
+            Button("Move to trash", systemImage: "trash", role: .destructive) { run(.trash) }
         }
         if MailActions.canDeleteForever(in: place), let onDeleteForever {
-            Button("Delete Forever", systemImage: "trash.slash", role: .destructive, action: onDeleteForever)
+            Button("Delete permanently", systemImage: "trash.slash", role: .destructive, action: onDeleteForever)
         }
     }
 }
@@ -146,15 +146,15 @@ struct MailActionBar: View {
             if MailActions.canArchive(in: place) {
                 control("archivebox", label: "Archive") { run(.archive) }
             } else if place == .folder(.trash) || place == .folder(.spam) {
-                control("tray.and.arrow.down", label: place == .folder(.spam) ? "Not Spam" : "Restore") { run(.move(.inbox)) }
+                control("tray.and.arrow.down", label: place == .folder(.spam) ? "Not spam" : "Restore") { run(.move(.inbox)) }
             }
             if place != .folder(.trash) {
-                control("trash", label: "Move to Trash") { run(.trash) }
+                control("trash", label: "Move to trash") { run(.trash) }
             } else {
-                control("trash.slash", label: "Delete Forever") { confirmingDelete = true }
+                control("trash.slash", label: "Delete permanently") { confirmingDelete = true }
             }
             let starred = conversations.contains(where: \.isStarred)
-            control(starred ? "star.fill" : "star", label: starred ? "Remove Star" : "Star") { run(starred ? .unstar : .star) }
+            control(starred ? "star.fill" : "star", label: starred ? "Remove star" : "Star") { run(starred ? .unstar : .star) }
             Spacer(minLength: 0)
             Menu {
                 MailActionButtons(model: model, conversations: conversations) { confirmingDelete = true }
@@ -175,15 +175,16 @@ struct MailActionBar: View {
         .padding(.vertical, Space.s1)
         .background(Backdrop())
         .confirmationDialog(
-            conversations.count == 1 ? "Delete this forever?" : "Delete \(conversations.count) conversations forever?",
+            conversations.count == 1 ? "Permanently delete this conversation?" : "Delete \(conversations.count) conversations permanently?",
             isPresented: $confirmingDelete, titleVisibility: .visible
         ) {
-            Button("Delete Forever", role: .destructive) {
+            Button("Delete permanently", role: .destructive) {
                 Task {
                     await model.deleteForever(conversations)
                     onDone()
                 }
             }
+            Button("Cancel", role: .cancel) {}
         } message: {
             Text(OutsideWording.deletingForever(conversations.flatMap(\.messages)))
         }
