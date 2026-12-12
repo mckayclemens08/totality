@@ -9,8 +9,8 @@ import BackgroundTasks
 /// while it's in front, and `runInBackground()` when iOS grants a background refresh.
 ///
 /// iOS decides when a background refresh runs, usually a few times an hour at most, and only while the
-/// content key can open, which is while the phone is unlocked. Mail arriving the moment it's sent with the
-/// app closed needs push notifications, and those need a paid Apple Developer account, so they wait.
+/// content key can open, which is while the phone is unlocked. Instant alerts with the app closed come
+/// through push (`PushSetup`); this is the fallback.
 @MainActor
 public final class AppRefresh {
     public static let shared = AppRefresh()
@@ -58,7 +58,8 @@ public final class AppRefresh {
             }
         }
         running = task
-        await task.value
+        // When iOS ends a background refresh, the work it was waiting on stops too.
+        await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
         running = nil
     }
 
@@ -72,8 +73,10 @@ public final class AppRefresh {
     }
 
     /// One background refresh. The next is asked for first, so one iOS cuts short still leads to another.
+    /// Alerts are collected first, so a window iOS cuts short has still posted what's new.
     public func runInBackground() async {
         scheduleBackground()
+        if let notify = extras["notifications"] { await notify() }
         await refresh()
     }
 }

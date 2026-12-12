@@ -1,5 +1,6 @@
 import Foundation
 import TotalityCore
+import UserNotifications
 
 /// Messages' part of the notifications system (issue 232). The homeserver wakes the phone through
 /// `server/push` with nothing but "look again"; this reads the chats on the phone, where the messages are
@@ -85,7 +86,31 @@ public final class MessagesNotifications: NotificationSource {
         return notes
     }
 
-    public func badgeCount() -> Int { model.chats.reduce(0) { $0 + $1.unread } }
+    /// Unread chats, not counting muted ones. Alerts for chats that have since been read, here or on
+    /// another device, leave the lock screen as the badge is worked out.
+    public func badgeCount() -> Int {
+        let muted = MutedChats.all(defaults)
+        let read = Set(model.chats.filter { $0.unread == 0 }.map(\.id))
+        if !read.isEmpty { Task { await Self.clearDelivered(readChats: read) } }
+        return model.chats.filter { !muted.contains($0.id) }.reduce(0) { $0 + $1.unread }
+    }
+
+    /// The chat a delivered alert belongs to: its identifier is `totality.messages.<chat>.<milliseconds>`.
+    nonisolated static func chat(ofAlert identifier: String) -> String? {
+        let prefix = "totality.messages."
+        guard identifier.hasPrefix(prefix), !identifier.hasPrefix(prefix + "request."),
+              let dot = identifier.lastIndex(of: "."), dot > identifier.index(identifier.startIndex, offsetBy: prefix.count),
+              Int(identifier[identifier.index(after: dot)...]) != nil else { return nil }
+        return String(identifier[identifier.index(identifier.startIndex, offsetBy: prefix.count)..<dot])
+    }
+
+    private nonisolated static func clearDelivered(readChats: Set<String>) async {
+        let center = UNUserNotificationCenter.current()
+        let stale = await center.deliveredNotifications().map(\.request.identifier).filter {
+            chat(ofAlert: $0).map(readChats.contains) ?? false
+        }
+        if !stale.isEmpty { center.removeDeliveredNotifications(withIdentifiers: stale) }
+    }
 
     public func prepareToOpen(_ target: NotificationTarget) {
         guard target.kind == "chat", !target.item.isEmpty else { return }

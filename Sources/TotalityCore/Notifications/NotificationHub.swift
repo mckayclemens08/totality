@@ -174,19 +174,36 @@ public final class NotificationHub: NSObject {
         var posted = 0
         let revision = accountRevision
         guard let owner else { return 0 }
-        let ordered = sources.values.sorted { a, b in
-            if a.module == .messages { return b.module != .messages }
-            if b.module == .messages { return false }
-            return a.module.rawValue < b.module.rawValue
+        // Every module fetches at once, and each posts as soon as it's ready, so a slow one (a Matrix
+        // sync, say) doesn't use up a background wake's time before the others are even asked.
+        let modules = sources.keys.sorted { $0.rawValue < $1.rawValue }
+        let (results, finish) = AsyncStream.makeStream(of: (ModuleID, [AppNotification]).self)
+        for module in modules {
+            Task { @MainActor in finish.yield((module, await self.sources[module]?.newNotifications() ?? [])) }
         }
-        for source in ordered {
-            guard accountRevision == revision else { return posted }
-            let notes = await source.newNotifications()
-            guard accountRevision == revision else { return posted }
+        var heard = 0
+        if modules.isEmpty { finish.finish() }
+        for await (_, notes) in results {
+            heard += 1
+            if accountRevision == revision {
+                posted += await post(notes, revision: revision, owner: owner, poster: poster)
+            }
+            if heard == modules.count { break }
+        }
+        finish.finish()
+        guard accountRevision == revision else { return posted }
+        await updateBadge(poster)
+        return posted
+    }
+
+    /// Posts what one module found, or in front only marks it seen, so it isn't alerted later.
+    private func post(_ notes: [AppNotification], revision: UUID, owner: String, poster: any AlertPoster) async -> Int {
+        var posted = 0
+        do {
             // Fetched even in front, so what's seen there isn't alerted later.
             guard !isInFront() else {
                 seen.add(notes.map(\.id))
-                continue
+                return 0
             }
             for note in notes.sorted(by: { $0.date < $1.date }) where !seen.contains(note.id) {
                 seen.add([note.id])
@@ -196,7 +213,6 @@ public final class NotificationHub: NSObject {
                 posted += 1
             }
         }
-        await updateBadge(poster)
         return posted
     }
 

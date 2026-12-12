@@ -172,6 +172,8 @@ public struct NotificationAlarms: AlarmScheduling {
             content.userInfo = target.userInfo
         }
         content.sound = sound.map { UNNotificationSound(named: UNNotificationSoundName($0)) } ?? .default
+        // Alarms and timers ring through Focus and Sleep, as the Clock app's do.
+        content.interruptionLevel = .timeSensitive
         return content
     }
 

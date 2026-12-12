@@ -492,6 +492,8 @@ struct RootView: View {
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in dockedKeyboard = false }
         // Mail seen, going in or out, is what the icon's badge counts from.
         .onChange(of: open) { old, new in
+            // Leaving Messages also clears alerts for the chats just read.
+            if old == .messages { Task { await NotificationHub.shared.updateBadge() } }
             guard old == .mail || new == .mail else { return }
             MailBadge.shared.markSeen()
             Task { await NotificationHub.shared.updateBadge() }
@@ -1642,8 +1644,11 @@ struct RootView: View {
     }
 
     private func openSocialForHome() async {
-        guard !homeChoices.removed.contains(.social), case .signedIn = account?.phase else { return }
+        guard case .signedIn = account?.phase else { return }
+        // Made even when its tile is off Home, so likes, follows and comments still notify. It loads
+        // its feed only for the tile, or when opened.
         if social == nil { social = makeSocial() }
+        guard !homeChoices.removed.contains(.social) else { return }
         await social?.load()
     }
 
@@ -1816,6 +1821,9 @@ struct RootView: View {
     /// lists are made again for whoever is next, and Messages stops the last account's connection. The
     /// content key and Messages' stores stay on the device, as the standing rules say.
     private func watchAccountChanges() {
+        #if os(iOS)
+        account?.willSignOut = { await PushSetup.shared.unregister() }
+        #endif
         account?.onAccountLeft = { _ in
             #if os(iOS)
             NotificationsSetup.disconnect()

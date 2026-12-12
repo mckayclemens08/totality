@@ -66,6 +66,13 @@ final class PushSetup {
         guard await AccountSetup.accountID?() == account, Self.device == device else { throw CancellationError() }
     }
 
+    /// Before signing out: the server forgets this phone for the account, so its Gmail, Matrix and
+    /// Social pushes stop waking it. Best effort; the server also drops a token after 60 days unused.
+    func unregister() async {
+        guard let token = AccountSetup.searchToken, let device = Self.device else { return }
+        try? await PushClient(token: token).remove(device: device)
+    }
+
     /// The watches renew, and notifications are asked for the first time there's something to show.
     func renew() async {
         guard GmailPushSettings.shared.isOn, Self.plan() != nil else {

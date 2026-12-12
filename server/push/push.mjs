@@ -278,7 +278,9 @@ export class APNs {
         'apns-topic': this.topic,
         'apns-push-type': 'background',
         'apns-priority': '5',
-        'apns-expiration': '0',
+        // Kept by Apple for an hour, so a phone out of signal still wakes when it's back. Apple keeps only
+        // the newest wake per phone, so this never piles up.
+        'apns-expiration': String(Math.floor(Date.now() / 1000) + 3600),
         'content-type': 'application/json',
       }, WAKE)
       if (status === 200) return 'sent'
