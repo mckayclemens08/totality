@@ -11,17 +11,18 @@ struct WebSettingsView: View {
 
     var body: some View {
         let theme = Theme.current
-        WebSheet(title: "Web Settings", onClose: onClose) {
+        WebSheet(title: "Web settings", onClose: onClose) {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.s5) {
                     VStack(alignment: .leading, spacing: Space.s2) {
                         Text("Safe search")
                             .font(Typeface.headline)
                             .foregroundStyle(theme.textPrimary.color)
-                        Picker("Safe search", selection: $safety) {
-                            ForEach(SafeSearch.allCases) { Text($0.label).tag($0.rawValue) }
-                        }
-                        .pickerStyle(.segmented)
+                        FilterPills(SafeSearch.allCases, selection: Binding(
+                            get: { SafeSearch(rawValue: safety) ?? .moderate },
+                            set: { safety = $0.rawValue }
+                        )) { $0.label }
+                        .accessibilityLabel("Safe search")
                     }
                     VStack(alignment: .leading, spacing: Space.s2) {
                         Text("Ad and tracker blocking")
@@ -40,7 +41,7 @@ struct WebSettingsView: View {
                                     .foregroundStyle(theme.textPrimary.color)
                                     .lineLimit(1)
                                 Spacer(minLength: 0)
-                                Button("Turn On") { model.setBlocking(true, for: site) }
+                                Button("Turn on") { model.setBlocking(true, for: site) }
                                     .font(Typeface.callout)
                                     .foregroundStyle(theme.accent.color)
                                     .buttonStyle(.plain)
@@ -62,7 +63,7 @@ struct WebSettingsView: View {
                         Text("Sites keep you signed in in normal tabs. This data stays on this device and is protected by the device's own encryption, not by your Totality key.")
                             .font(Typeface.body)
                             .foregroundStyle(theme.textSecondary.color)
-                        Button(clearedSites ? "Cleared" : "Sign Out of All Sites") { clearingSites = true }
+                        Button(clearedSites ? "Cleared" : "Sign out of all sites") { clearingSites = true }
                             .font(Typeface.callout)
                             .foregroundStyle(theme.accent.color)
                             .buttonStyle(.plain)
@@ -74,11 +75,12 @@ struct WebSettingsView: View {
             }
         }
         .confirmationDialog("Sign out of all sites?", isPresented: $clearingSites, titleVisibility: .visible) {
-            Button("Sign Out of All Sites", role: .destructive) {
+            Button("Sign out of all sites", role: .destructive) {
                 Task {
                     clearedSites = await model.clearSiteData()
                 }
             }
+            Button("Cancel", role: .cancel) {}
         } message: {
             Text("This removes cookies and site data for your normal tabs on this device.")
         }

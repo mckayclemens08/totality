@@ -16,11 +16,11 @@ struct WebTabsView: View {
                     .padding(Space.s4)
                 }
                 HStack(spacing: Space.s5) {
-                    Button("New Tab") {
+                    Button("New tab") {
                         model.newTab()
                         onClose()
                     }
-                    Button("New Private Tab") {
+                    Button("New private tab") {
                         model.newTab(isPrivate: true)
                         onClose()
                     }

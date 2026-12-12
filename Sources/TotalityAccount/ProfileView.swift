@@ -24,8 +24,7 @@ struct ProfileSummary: View {
             Button("Try again") { Task { await model.loadProfile() } }
                 .font(Typeface.callout)
         } else {
-            ProgressView()
-                .frame(maxWidth: .infinity)
+            LoadingCard("Profile", status: "Loading your profile")
         }
     }
 }

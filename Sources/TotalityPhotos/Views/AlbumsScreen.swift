@@ -32,7 +32,7 @@ struct AlbumsScreen: View {
                             .frame(maxWidth: .infinity)
                             .aspectRatio(1, contentMode: .fit)
                             .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.md))
-                        Text("New Album").font(Typeface.callout).foregroundStyle(theme.textPrimary.color)
+                        Text("New album").font(Typeface.callout).foregroundStyle(theme.textPrimary.color)
                         Text(" ").font(Typeface.caption)
                     }
                 }
@@ -42,7 +42,7 @@ struct AlbumsScreen: View {
 
             Button { onOpen(.recentlyDeleted) } label: {
                 HStack {
-                    Label("Recently Deleted", systemImage: "trash")
+                    Label("Recently deleted", systemImage: "trash")
                     Spacer()
                     Text("\(model.items(in: .recentlyDeleted).count)").foregroundStyle(theme.textSecondary.color)
                     Image(systemName: "chevron.right").foregroundStyle(theme.textTertiary.color)
@@ -65,7 +65,7 @@ struct AlbumsScreen: View {
                 .padding(.bottom, Space.s5)
         }
         .refreshable { await model.load() }
-        .alert("New Album", isPresented: $naming) {
+        .alert("New album", isPresented: $naming) {
             TextField("Name", text: $newName)
             Button("Cancel", role: .cancel) {}
             Button("Make") {
@@ -137,7 +137,7 @@ struct ScopeScreen: View {
             } else {
                 PhotoGrid(model: model, scope: scope, onOpen: onOpen) {
                     if scope == .recentlyDeleted {
-                        Text("Photos here are deleted for good after \(PhotoLibrary.trashDays) days, from every device.")
+                        Text("Photos here are permanently deleted after \(PhotoLibrary.trashDays) days, from every device.")
                             .font(Typeface.caption)
                             .foregroundStyle(theme.textTertiary.color)
                             .multilineTextAlignment(.center)
@@ -154,13 +154,13 @@ struct ScopeScreen: View {
                 ToolbarItem(placement: .primaryAction) {
                     Menu {
                         if model.sender != nil, !model.items(in: scope).isEmpty {
-                            Button("Share Album", systemImage: "paperplane") { sharingAlbum = true }
+                            Button("Share album", systemImage: "paperplane") { sharingAlbum = true }
                         }
                         Button("Rename", systemImage: "pencil") {
                             newName = album.name
                             renaming = true
                         }
-                        Button("Delete Album", systemImage: "trash", role: .destructive) { confirmingDelete = true }
+                        Button("Delete album", systemImage: "trash", role: .destructive) { confirmingDelete = true }
                     } label: {
                         ToolbarGlyph(systemImage: "ellipsis").accessibilityLabel("Album")
                     }
@@ -168,7 +168,7 @@ struct ScopeScreen: View {
             }
             if scope == .recentlyDeleted, !model.items(in: scope).isEmpty {
                 ToolbarItem(placement: .primaryAction) {
-                    Button("Delete All", role: .destructive) { confirmingEmpty = true }
+                    Button("Delete permanently", role: .destructive) { confirmingEmpty = true }
                 }
             }
         }
@@ -177,7 +177,7 @@ struct ScopeScreen: View {
                 ShareSheet(model: model, items: model.items(in: scope), albumName: album.name)
             }
         }
-        .alert("Rename Album", isPresented: $renaming) {
+        .alert("Rename album", isPresented: $renaming) {
             TextField("Name", text: $newName)
             Button("Cancel", role: .cancel) {}
             Button("Rename") {
@@ -188,18 +188,20 @@ struct ScopeScreen: View {
             .disabled(PhotoAlbum.tidy(newName) == nil)
         }
         .confirmationDialog("Delete this album?", isPresented: $confirmingDelete, titleVisibility: .visible) {
-            Button("Delete Album", role: .destructive) {
+            Button("Delete album", role: .destructive) {
                 guard case .album(let id) = scope, let album = model.album(id) else { return }
                 Task {
                     await model.deleteAlbum(album)
                     if model.album(id) == nil { onAlbumDeleted() }
                 }
             }
+            Button("Cancel", role: .cancel) {}
         } message: {
             Text("The photos stay in your library.")
         }
-        .confirmationDialog("Delete these photos for good?", isPresented: $confirmingEmpty, titleVisibility: .visible) {
-            Button("Delete for Good", role: .destructive) { Task { await model.emptyRecentlyDeleted() } }
+        .confirmationDialog("Permanently delete all recently deleted photos?", isPresented: $confirmingEmpty, titleVisibility: .visible) {
+            Button("Delete permanently", role: .destructive) { Task { await model.emptyRecentlyDeleted() } }
+            Button("Cancel", role: .cancel) {}
         } message: {
             Text("They're removed from every device and the server. This can't be undone.")
         }
@@ -231,7 +233,7 @@ struct ScopeScreen: View {
         case .recentlyDeleted: "Photos you delete wait here for \(PhotoLibrary.trashDays) days, so you can bring them back."
         case .album(let id): model.album(id) == nil
             ? "It was deleted, maybe on another device. Its photos are still in your library."
-            : "Open a photo and choose Add to Album to put it here."
+            : "Open a photo and choose Add to album to put it here."
         case .library: "Add photos from this device."
         }
     }

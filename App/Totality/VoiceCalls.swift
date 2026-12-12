@@ -474,7 +474,7 @@ struct VoiceCallsHome: View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: Space.s4) {
                 HStack {
-                    HeaderButton("Back", systemImage: "chevron.left", action: close)
+                    HeaderButton("Home", systemImage: "chevron.left", action: close)
                     ScreenTitle("Calls")
                     Spacer()
                     AskTotalityButton(context: AIAskContext(module: .calls))
@@ -485,16 +485,11 @@ struct VoiceCallsHome: View {
                         .foregroundStyle(theme.textSecondary.color)
                 }
                 if !ready || chats.isEmpty {
-                    VStack(alignment: .leading, spacing: Space.s2) {
-                        Image(systemName: "phone").font(Typeface.title).foregroundStyle(theme.accent.color)
-                        Text(ready ? "No conversations yet" : "Connect Messages").font(Typeface.headline)
-                        Text(ready ? "Start a chat in Messages to call someone."
-                             : "Sign in to Messages to make a voice call.")
-                            .font(Typeface.callout).foregroundStyle(theme.textSecondary.color)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(Space.s4)
-                    .itemCard()
+                    EmptyCard(
+                        ready ? "No conversations yet" : "Connect Messages", systemImage: "phone",
+                        detail: ready ? "Start a chat in Messages to call someone."
+                            : "Sign in to Messages to make a voice call."
+                    )
                 } else {
                     ForEach(chats) { chat in
                         HStack(spacing: Space.s3) {

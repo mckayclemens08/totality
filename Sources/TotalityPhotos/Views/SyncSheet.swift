@@ -38,19 +38,19 @@ struct SyncSheet: View {
                 } else if access == .limited, record.isOn {
                     Section {
                         Text("You gave access to some photos only, so only those sync.")
-                        Button("Choose Photos") { chooseMore() }
+                        Button("Choose photos") { chooseMore() }
                     }
                 }
                 if record.isOn {
                     Section {
                         if let line = model.syncLine { Text(line) }
                         if let usage = model.usageLine { Text(usage).foregroundStyle(theme.textSecondary.color) }
-                        Button(model.isSyncing ? "Syncing…" : "Sync Now") { Task { await model.runSync() } }
+                        Button(model.isSyncing ? "Syncing…" : "Sync now") { Task { await model.runSync() } }
                             .disabled(model.isSyncing)
                     }
                     Section {
                         Toggle("Videos", isOn: Binding(get: { record.videos }, set: { on in Task { await model.setSyncVideos(on) } }))
-                        Toggle("Use Mobile Data", isOn: Binding(get: { record.mobileData }, set: { on in Task { await model.setSyncMobileData(on) } }))
+                        Toggle("Use mobile data", isOn: Binding(get: { record.mobileData }, set: { on in Task { await model.setSyncMobileData(on) } }))
                     } footer: {
                         Text("Videos are most of a library's size, so they're off at first. Without mobile data, sync waits for Wi-Fi, and photos kept only in iCloud always wait for Wi-Fi.")
                             .font(Typeface.caption)

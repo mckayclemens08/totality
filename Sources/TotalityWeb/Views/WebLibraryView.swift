@@ -16,17 +16,15 @@ struct WebLibraryView: View {
     @State private var filter = ""
     @State private var editing: WebBookmark?
     @State private var clearing = false
+    @State private var bookmarksToRemove: [WebBookmark] = []
     @Environment(\.chatSharePresenter) private var chatSharePresenter
     @State private var chatShare: ShareRequest?
 
     var body: some View {
         WebSheet(title: section.rawValue, onClose: onClose) {
             VStack(spacing: 0) {
-                Picker("Show", selection: $section) {
-                    ForEach(Section.allCases) { Text($0.rawValue).tag($0) }
-                }
-                .pickerStyle(.segmented)
-                .padding(.horizontal, Space.s4)
+                FilterPills(Section.allCases, selection: $section) { $0.rawValue }
+                    .padding(.horizontal, Space.s4)
                 RefreshStatusLine(model.refresher)
                 switch section {
                 case .bookmarks: bookmarks
@@ -39,6 +37,24 @@ struct WebLibraryView: View {
             WebBookmarkEditor(model: model, bookmark: bookmark) { editing = nil }
         }
         .chatShareSheet(item: $chatShare)
+        .confirmationDialog(
+            bookmarksToRemove.count == 1
+                ? "Remove bookmark “\(bookmarksToRemove.first?.displayTitle ?? "")”?"
+                : "Remove these bookmarks?",
+            isPresented: Binding(
+                get: { !bookmarksToRemove.isEmpty },
+                set: { if !$0 { bookmarksToRemove = [] } }
+            ),
+            titleVisibility: .visible,
+            presenting: bookmarksToRemove
+        ) { bookmarks in
+            Button(bookmarks.count == 1 ? "Remove bookmark" : "Remove bookmarks", role: .destructive) {
+                Task {
+                    for bookmark in bookmarks { await model.remove(bookmark) }
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        }
         .confirmationDialog("Clear which history?", isPresented: $clearing, titleVisibility: .visible) {
             ForEach(WebClearing.allCases) { reach in
                 Button(reach.label, role: .destructive) { model.clearHistory(reach) }
@@ -48,7 +64,7 @@ struct WebLibraryView: View {
 
     @ViewBuilder private var bookmarks: some View {
         if model.bookmarks.isEmpty {
-            WebMessage(systemImage: "bookmark", title: "No bookmarks yet", detail: "Open a page, then choose Add Bookmark from the menu. Bookmarks sync between your devices, sealed with your key.")
+            WebMessage(systemImage: "bookmark", title: "No bookmarks yet", detail: "Open a page, then choose Add bookmark from the menu. Bookmarks sync between your devices, sealed with your key.")
         } else {
             List {
                 let folders = [""] + model.folders
@@ -63,13 +79,15 @@ struct WebLibraryView: View {
                                            let request = WebBookmark.messageShare(for: bookmark.url, isPrivate: false) {
                                             Button("Share to Messages…", systemImage: "bubble.left") { chatShare = request }
                                         }
-                                        Button("Edit") { editing = bookmark }
-                                        Button("Remove", role: .destructive) { Task { await model.remove(bookmark) } }
+                                        Button("Edit", systemImage: "pencil") { editing = bookmark }
+                                        Divider()
+                                        Button("Remove bookmark", systemImage: "bookmark.slash", role: .destructive) {
+                                            bookmarksToRemove = [bookmark]
+                                        }
                                     }
                             }
                             .onDelete { rows in
-                                let removed = rows.map { inside[$0] }
-                                Task { for bookmark in removed { await model.remove(bookmark) } }
+                                bookmarksToRemove = rows.map { inside[$0] }
                             }
                         } header: {
                             if !folder.isEmpty { Text(folder) }
@@ -97,11 +115,7 @@ struct WebLibraryView: View {
         if model.history.isEmpty {
             WebMessage(systemImage: "clock", title: "No history", detail: "Pages you open appear here, sealed and kept only on this device. Private tabs never do.")
         } else {
-            TextField("Search history", text: $filter)
-                .font(Typeface.body)
-                .textFieldStyle(.plain)
-                .autocorrectionDisabled()
-                .raisedField()
+            SearchBox("Search history", text: $filter)
                 .padding(Space.s4)
             List {
                 ForEach(visits) { visit in
@@ -116,7 +130,7 @@ struct WebLibraryView: View {
             }
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
-            Button("Clear History") { clearing = true }
+            Button("Clear history") { clearing = true }
                 .font(Typeface.callout)
                 .foregroundStyle(theme.accent.color)
                 .buttonStyle(.plain)
@@ -162,7 +176,7 @@ private struct WebBookmarkEditor: View {
     @State private var folder = ""
 
     var body: some View {
-        WebSheet(title: "Edit Bookmark", onClose: onClose) {
+        WebSheet(title: "Edit bookmark", onClose: onClose) {
             VStack(spacing: Space.s3) {
                 field("Title", text: $title)
                 field("Folder", text: $folder)

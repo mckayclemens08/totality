@@ -16,7 +16,7 @@ public struct AIAccessView: View {
     public var body: some View {
         let theme = Theme.current
         VStack(spacing: Metric.tileGap) {
-            ModuleHeader("Access", backTitle: showingSensitiveAccess ? "Access settings" : "Ask Totality", onBack: {
+            ModuleHeader("Access", backTitle: showingSensitiveAccess ? "Back to Access" : "Back to Ask Totality", onBack: {
                 if showingSensitiveAccess { showingSensitiveAccess = false }
                 else { onDone() }
             })
