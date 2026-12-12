@@ -2,7 +2,7 @@ import CryptoKit
 import Darwin
 import Foundation
 
-struct GGUFFileIdentity: Equatable, Sendable {
+struct GGUFFileIdentity: Equatable, Codable, Sendable {
     let device: Int32
     let inode: UInt64
     let size: Int64
@@ -84,9 +84,40 @@ final class GGUFVerifier: @unchecked Sendable {
     private let queue = DispatchQueue(label: "app.totality.ai.verify-gguf", qos: .utility)
     private var cache: [LocalOpenModel: Cached] = [:]
     private let requirements: [LocalOpenModel: GGUFVerification]
+    /// Where a passed check is remembered across launches, next to the models. A file that's written to
+    /// in any way gets a new change time, which nothing can set back, so it's hashed again.
+    private let record: URL?
 
-    init(requirements: [LocalOpenModel: GGUFVerification] = [:]) {
+    /// One remembered pass: the file as it was, and the hash it matched.
+    private struct Passed: Codable {
+        let filename: String
+        let sha256: String
+        let identity: GGUFFileIdentity
+    }
+
+    init(requirements: [LocalOpenModel: GGUFVerification] = [:], record: URL? = nil) {
         self.requirements = requirements
+        self.record = record
+    }
+
+    private func expected(_ model: LocalOpenModel) -> GGUFVerification {
+        requirements[model] ?? GGUFVerification(model)
+    }
+
+    private func remembered(_ model: LocalOpenModel, _ identity: GGUFFileIdentity) -> Bool {
+        guard let record, let data = try? Data(contentsOf: record),
+              let passed = try? JSONDecoder().decode([Passed].self, from: data) else { return false }
+        return passed.contains {
+            $0.filename == model.filename && $0.sha256 == expected(model).sha256 && $0.identity == identity
+        }
+    }
+
+    private func remember(_ model: LocalOpenModel, _ identity: GGUFFileIdentity) {
+        guard let record else { return }
+        var passed = (try? Data(contentsOf: record)).flatMap { try? JSONDecoder().decode([Passed].self, from: $0) } ?? []
+        passed.removeAll { $0.filename == model.filename }
+        passed.append(Passed(filename: model.filename, sha256: expected(model).sha256, identity: identity))
+        try? JSONEncoder().encode(passed).write(to: record, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
     }
 
     func cachedFile(_ url: URL, model: LocalOpenModel) -> VerifiedGGUF? {
@@ -98,10 +129,11 @@ final class GGUFVerifier: @unchecked Sendable {
         await withCheckedContinuation { continuation in
             queue.async {
                 guard let identity = GGUFFileIdentity(at: url) else { return continuation.resume(returning: nil) }
-                let passed = self.cachedResult(model, identity) ?? Self.verify(url, identity: identity,
-                                                                              against: self.requirements[model] ?? GGUFVerification(model))
+                let known = self.cachedResult(model, identity) ?? (self.remembered(model, identity) ? true : nil)
+                let passed = known ?? Self.verify(url, identity: identity, against: self.expected(model))
                 guard GGUFFileIdentity(at: url) == identity else { return continuation.resume(returning: nil) }
                 self.lock.withLock { self.cache[model] = Cached(identity: identity, passed: passed) }
+                if passed, known == nil { self.remember(model, identity) }
                 continuation.resume(returning: passed ? VerifiedGGUF(url: url, identity: identity) : nil)
             }
         }

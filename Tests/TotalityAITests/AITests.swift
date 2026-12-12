@@ -1096,6 +1096,32 @@ private func sealFixture<T: Encodable>(_ value: T, label: String, suffix: String
     return name
 }
 
+@Suite("Model check across launches")
+struct RememberedModelCheckTests {
+    @Test("A passed model check is remembered on disk, and any write to the file makes it check again")
+    func rememberedUntilWritten() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let weights = Data("GGUF remembered fixture".utf8)
+        let url = directory.appendingPathComponent(LocalOpenModel.qwen1_5B.filename)
+        try weights.write(to: url)
+        let record = directory.appendingPathComponent("verified-models.json")
+        let requirements: [LocalOpenModel: GGUFVerification] = [.qwen1_5B: modelRequirement(weights)]
+
+        #expect(await GGUFVerifier(requirements: requirements, record: record).verify(url, model: .qwen1_5B) != nil)
+        #expect(FileManager.default.fileExists(atPath: record.path))
+        // Next launch: a new verifier finds the pass.
+        #expect(await GGUFVerifier(requirements: requirements, record: record).verify(url, model: .qwen1_5B) != nil)
+
+        // The same size, other bytes: the change time moves, so it's hashed again and fails.
+        let handle = try FileHandle(forWritingTo: url)
+        try handle.write(contentsOf: Data("XXXX".utf8))
+        try handle.close()
+        #expect(await GGUFVerifier(requirements: requirements, record: record).verify(url, model: .qwen1_5B) == nil)
+    }
+}
+
 private func modelRequirement(_ bytes: Data) -> GGUFVerification {
     let hash = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
     return GGUFVerification(byteCount: Int64(bytes.count), sha256: hash)

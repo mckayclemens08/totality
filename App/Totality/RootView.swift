@@ -189,7 +189,9 @@ struct RootView: View {
         }
         .motion(Motion.smooth, value: account?.showsSignInPage)
         .onChange(of: activityContext, initial: true) { activity.update(activityContext) }
-        .task {
+        // The reading and listening times tick only while one of them is going on.
+        .task(id: activityContext.reading || activityContext.listening) {
+            guard activityContext.reading || activityContext.listening else { return }
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .seconds(5)) } catch { return }
                 activity.update(activityContext)
@@ -595,8 +597,12 @@ struct RootView: View {
         await account?.sync?.syncNow()
     }
 
+    /// Launch and Home timings for Instruments (Points of Interest), to compare on a phone before and after.
+    private static let launchTiming = OSSignposter(subsystem: "app.totality", category: "Launch")
+
     private func endLaunch() {
         guard launching else { return }
+        Self.launchTiming.emitEvent("Home shown")
         withMotion(Motion.smooth) { launching = false }
         if let launchGPXURL {
             self.launchGPXURL = nil
@@ -1507,16 +1513,22 @@ struct RootView: View {
     private func openContentForHome(loadPhotos: Bool = true) async {
         if reader == nil { prepareContent(tellOwner: false) }
         guard reader != nil else { return }
+        let interval = Self.launchTiming.beginInterval("Home content")
+        defer { Self.launchTiming.endInterval("Home content", interval) }
         let needsReader = reader?.phase == .loading
         let needsCalendar = calendar?.phase == .loading
         let needsTasks = tasks?.phase == .loading
-        let needsWeather = weather?.phase == .loading
+        // Modules that schedule reminders or alarms always load, and News, which doesn't load on opening.
+        // The rest load here only when their tile is on Home; otherwise they load when opened, so hidden
+        // ones don't slow the first screen.
+        let onHome = { (id: ModuleID) in !homeChoices.removed.contains(id) }
+        let needsWeather = weather?.phase == .loading && onHome(.weather)
         let needsClock = clock?.phase == .loading
-        let needsContacts = contacts?.phase == .loading
-        let needsHiking = hiking?.phase == .loading
-        let needsHealth = health?.phase == .loading
+        let needsContacts = contacts?.phase == .loading && onHome(.contacts)
+        let needsHiking = hiking?.phase == .loading && onHome(.hiking)
+        let needsHealth = health?.phase == .loading && onHome(.health)
         let needsAI = ai?.phase == .idle
-        let needsMusic = music?.phase == .idle
+        let needsMusic = music?.phase == .idle && onHome(.player)
         async let ownerReady: Void = tellWhoIsHere(loadPhotos: loadPhotos)
         async let readerLoad: Void = { @MainActor in if needsReader { await reader?.load() } }()
         async let calendarLoad: Void = { @MainActor in if needsCalendar { await calendar?.load() } }()

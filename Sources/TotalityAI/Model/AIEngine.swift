@@ -70,7 +70,7 @@ public struct LocalOpenModelStore: Sendable {
         self.directory = directory
         self.downloadURL = preferredModel.downloadURL
         self.downloader = downloader
-        self.verifier = GGUFVerifier(requirements: requirements)
+        self.verifier = GGUFVerifier(requirements: requirements, record: directory?.appendingPathComponent("verified-models.json"))
     }
 
     public static func live(

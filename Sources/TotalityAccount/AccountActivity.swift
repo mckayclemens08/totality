@@ -7,8 +7,8 @@ import Observation
 public final class AccountActivity {
     public struct Context: Equatable {
         let username: String?
-        let reading: Bool
-        let listening: Bool
+        public let reading: Bool
+        public let listening: Bool
 
         public init(username: String?, reading: Bool, listening: Bool) {
             self.username = username
