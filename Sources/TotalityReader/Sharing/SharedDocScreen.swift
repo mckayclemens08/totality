@@ -31,7 +31,6 @@ struct SharedDocScreen: View {
     private var canEdit: Bool { shared.canEdit(room) }
 
     var body: some View {
-        let theme = Theme.current
         content
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Backdrop())

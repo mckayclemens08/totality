@@ -75,7 +75,6 @@ struct JournalView: View {
     }
 
     var body: some View {
-        let theme = Theme.current
         Group {
             if failed {
                 ReaderMessage(
@@ -555,7 +554,6 @@ struct JournalEditor: View {
     @State private var failed = false
 
     var body: some View {
-        let theme = Theme.current
         VStack(spacing: 0) {
             if failed {
                 ReaderMessage(systemImage: "lock.slash", title: "Today's entry didn't open", detail: "Go back and try again.")
