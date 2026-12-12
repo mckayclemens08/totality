@@ -25,7 +25,18 @@ public final class MailModel {
     }
 
     public private(set) var phase = Phase.loading(nil)
-    public private(set) var mailbox = Mailbox()
+    public private(set) var mailbox = Mailbox() {
+        // Any change, in place or whole, drops the lists grouped from the old one.
+        didSet { grouped.removeAll(keepingCapacity: true) }
+    }
+    /// Conversations already grouped from `mailbox`, by what was asked for. Grouping 6,000 messages
+    /// takes about 23 ms (76 ms with a search), and a render asks up to three times.
+    @ObservationIgnored private var grouped: [GroupedKey: [MailConversation]] = [:]
+    private struct GroupedKey: Hashable {
+        let place: MailPlace
+        let query: String
+        let filter: MailAccountFilter
+    }
     public private(set) var isOffline = false
     /// Which outside account is downloading, and how far it's got. Nil when none is.
     public private(set) var outsideDownload: OutsideDownload?
@@ -130,7 +141,11 @@ public final class MailModel {
     public var accountFilter = MailAccountFilter.all
 
     public var conversations: [MailConversation] {
-        conversations(in: mailbox)
+        let key = GroupedKey(place: place, query: query, filter: shownFilter)
+        if let known = grouped[key] { return known }
+        let fresh = conversations(in: mailbox)
+        grouped[key] = fresh
+        return fresh
     }
 
     /// Use the normal folder, search and account filters after Ask has removed disallowed messages.
@@ -156,7 +171,16 @@ public final class MailModel {
 
     /// The Inbox's newest conversations, for the home tiles. Nothing outside the Inbox shows there.
     public func homeConversations(_ limit: Int) -> [MailConversation] {
-        Array(mailbox.conversations(in: .inbox).prefix(limit))
+        Array(inboxConversations.prefix(limit))
+    }
+
+    /// The whole Inbox, grouped once per change.
+    var inboxConversations: [MailConversation] {
+        let key = GroupedKey(place: .inbox, query: "\u{0}home", filter: .all)
+        if let known = grouped[key] { return known }
+        let fresh = mailbox.conversations(in: .inbox)
+        grouped[key] = fresh
+        return fresh
     }
 
     /// What's saved on the device, shown without touching the network, so the tile has mail the moment
@@ -194,7 +218,7 @@ public final class MailModel {
     }
 
     private var glanceConversations: [MailConversation] {
-        Array(mailbox.conversations(in: .inbox).filter { !$0.isUnreadable }.prefix(Self.glanceSenders))
+        Array(inboxConversations.filter { !$0.isUnreadable }.prefix(Self.glanceSenders))
     }
 
     /// What a line of the small tile opens. The first line counts, so it opens Mail itself.

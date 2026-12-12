@@ -31,7 +31,7 @@ extension MailModel {
 
     /// The Inbox's unread conversations, newest first. One that can't be opened has nothing to show.
     public var homeUnreadConversations: [MailConversation] {
-        mailbox.conversations(in: .inbox).filter { $0.isUnread && !$0.isUnreadable }
+        inboxConversations.filter { $0.isUnread && !$0.isUnreadable }
     }
 
     /// Up to four people with unread mail, newest first, with how many conversations each has unread.

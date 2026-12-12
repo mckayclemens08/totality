@@ -13,15 +13,7 @@ struct OpenedImage: View {
     let data: Data
 
     var body: some View {
-        #if canImport(UIKit)
-        if let image = UIImage(data: data) {
-            Image(uiImage: image).resizable().scaledToFit()
-        }
-        #elseif canImport(AppKit)
-        if let image = NSImage(data: data) {
-            Image(nsImage: image).resizable().scaledToFit()
-        }
-        #endif
+        DownsampledImage(data: data)
     }
 }
 

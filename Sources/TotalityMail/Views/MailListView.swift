@@ -524,7 +524,7 @@ struct MailStats: View {
     let model: MailModel
 
     var body: some View {
-        let unread = model.mailbox.conversations(in: .inbox).filter(\.isUnread)
+        let unread = model.inboxConversations.filter(\.isUnread)
         let outside = OutsideWording.names(model.mailbox.outsideAccounts.map(\.provider))
         HStack(alignment: .top, spacing: Space.s3) {
             StatTile("Unread", value: "\(unread.count)", detail: unread.isEmpty ? "All caught up" : "In your inbox")
