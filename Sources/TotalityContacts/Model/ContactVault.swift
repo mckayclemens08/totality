@@ -25,6 +25,10 @@ public actor ContactVault {
     private let rootKey: ContentRootKey
     private var isClosed = false
     private var hashes: [UUID: String] = [:]
+    /// What each card opened to last time, with the sealed bytes it came from. Contacts reads everything on
+    /// every refresh, once a minute, so an unchanged file is matched by its bytes instead of opened again.
+    /// Comparing the bytes keeps this right whoever wrote the file.
+    private var opened: [UUID: (sealed: Data, card: ContactCard)] = [:]
     private static let suffix = ".contact"
 
     public init(store: any BlobStore, rootKey: ContentRootKey) {
@@ -86,8 +90,14 @@ public actor ContactVault {
 
     public func card(_ id: UUID) throws -> ContactCard {
         guard !isClosed else { throw ContactVaultError.closed }
-        guard let sealed = try store.read(name(id)) else { throw ContactVaultError.notFound }
-        return try open(sealed, id: id)
+        guard let sealed = try store.read(name(id)) else {
+            opened[id] = nil
+            throw ContactVaultError.notFound
+        }
+        if let known = opened[id], known.sealed == sealed { return known.card }
+        let card = try open(sealed, id: id)
+        opened[id] = (sealed, card)
+        return card
     }
 
     public func everything() throws -> ContactListing {
@@ -97,6 +107,9 @@ public actor ContactVault {
             guard let id = UUID(uuidString: String(file.dropLast(Self.suffix.count))) else { continue }
             do { cards.append(try card(id)) } catch is CryptoError, is DecodingError, is ContactVaultError { unreadable += 1 }
         }
+        // Files gone since the last read leave the cache with them.
+        let present = Set(cards.map(\.id))
+        opened = opened.filter { present.contains($0.key) }
         return ContactListing(cards: cards, unreadable: unreadable)
     }
 

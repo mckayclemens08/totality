@@ -26,6 +26,22 @@ import TotalityCore
         #expect(try blobs.names() == [task.id.uuidString.lowercased() + ".task"])
     }
 
+    @Test("A change written by something else, such as sync, shows on the next read; a removed task goes")
+    func remembersOnlyUnchangedFiles() async throws {
+        let blobs = MemoryBlobs()
+        let key = try ContentRootKey.generate()
+        let vault = TaskVault(store: blobs, rootKey: key)
+        var task = sample()
+        try await vault.save(task)
+        #expect(try await vault.everything().tasks == [task])
+        task.title = "Email Dr. Lee about chapter 3"
+        try await TaskVault(store: blobs, rootKey: key).save(task)
+        #expect(try await vault.task(task.id).title == "Email Dr. Lee about chapter 3")
+        #expect(try await vault.everything().tasks == [task])
+        try await TaskVault(store: blobs, rootKey: key).delete(task.id)
+        #expect(try await vault.everything().tasks.isEmpty)
+    }
+
     @Test("Two-user: user 2's device can't open, accept or merge user 1's sealed task")
     func twoUsers() async throws {
         let one = TaskVault(store: MemoryBlobs(), rootKey: try .generate())

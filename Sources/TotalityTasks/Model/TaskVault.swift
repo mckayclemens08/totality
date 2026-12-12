@@ -26,6 +26,11 @@ public actor TaskVault {
     private let rootKey: ContentRootKey
     private var isClosed = false
     private var hashes: [UUID: String] = [:]
+    /// What each file opened to last time, with the sealed bytes it came from. Tasks reads everything on
+    /// every refresh, once a minute, so an unchanged file is matched by its bytes instead of opened again.
+    /// Comparing the bytes keeps this right whoever wrote the file.
+    private var openedTasks: [UUID: (sealed: Data, task: TaskItem)] = [:]
+    private var openedLists: [UUID: (sealed: Data, list: TaskList)] = [:]
 
     public init(store: any BlobStore, rootKey: ContentRootKey) {
         self.store = store
@@ -72,16 +77,26 @@ public actor TaskVault {
     }
 
     public func task(_ id: UUID) throws -> TaskItem {
-        guard let sealed = try store.read(name(id, .task)) else { throw TaskVaultError.notFound }
+        guard let sealed = try store.read(name(id, .task)) else {
+            openedTasks[id] = nil
+            throw TaskVaultError.notFound
+        }
+        if let known = openedTasks[id], known.sealed == sealed { return known.task }
         let task = try open(sealed, as: TaskItem.self, id: id, .task)
         guard task.id == id else { throw TaskVaultError.mismatched }
+        openedTasks[id] = (sealed, task)
         return task
     }
 
     public func list(_ id: UUID) throws -> TaskList {
-        guard let sealed = try store.read(name(id, .list)) else { throw TaskVaultError.notFound }
+        guard let sealed = try store.read(name(id, .list)) else {
+            openedLists[id] = nil
+            throw TaskVaultError.notFound
+        }
+        if let known = openedLists[id], known.sealed == sealed { return known.list }
         let list = try open(sealed, as: TaskList.self, id: id, .list)
         guard list.id == id else { throw TaskVaultError.mismatched }
+        openedLists[id] = (sealed, list)
         return list
     }
 
@@ -109,6 +124,10 @@ public actor TaskVault {
                 do { lists.append(try list(id)) } catch is CryptoError, is DecodingError, is TaskVaultError { unreadable += 1 }
             }
         }
+        // Files gone since the last read leave the cache with them.
+        let present = Set(tasks.map(\.id)), presentLists = Set(lists.map(\.id))
+        openedTasks = openedTasks.filter { present.contains($0.key) }
+        openedLists = openedLists.filter { presentLists.contains($0.key) }
         return TaskListing(tasks: tasks, lists: lists, unreadable: unreadable)
     }
 
