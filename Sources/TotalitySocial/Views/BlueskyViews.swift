@@ -205,7 +205,7 @@ struct BlueskySettingsSection: View {
                  ? "This is temporary. Once there are enough people on Totality, For you goes back to Totality posts only."
                  : "Bluesky posts are off for everyone right now.")
                 .font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
-            Divider().overlay(theme.highlight.color)
+            Divider().overlay(theme.textSecondary.color.opacity(Glass.chip))
             if let handle = model.blueskyHandle {
                 HStack {
                     VStack(alignment: .leading, spacing: Space.s1) {

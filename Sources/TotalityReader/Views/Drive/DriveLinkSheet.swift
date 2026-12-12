@@ -87,7 +87,7 @@ private struct DriveAccountsPage: View {
                 } else if model.signInUnreadable {
                     Label(DriveModel.signInUnreadableMessage, systemImage: "exclamationmark.lock")
                         .foregroundStyle(theme.danger.color)
-                    Button("Try Again") { Task { await model.load() } }
+                    Button("Try again") { Task { await model.load() } }
                 } else {
                     ForEach(model.accounts) { account in
                         Button {
@@ -239,7 +239,7 @@ private struct DriveChooserPage: View {
                 case .failed(let message):
                     VStack(alignment: .leading, spacing: Space.s2) {
                         Text(message).foregroundStyle(theme.danger.color)
-                        Button("Try Again") { Task { await read() } }
+                        Button("Try again") { Task { await read() } }
                     }
                 case .ready(let folders) where folders.isEmpty:
                     Text(place == .sharedWithMe ? "No one has shared a folder with this account." : "There are no folders here.")

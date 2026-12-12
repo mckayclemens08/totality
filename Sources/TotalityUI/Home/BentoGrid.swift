@@ -519,7 +519,7 @@ private struct TileButtonStyle: ButtonStyle {
             }
             // Picked up, a tile lifts a little toward the finger.
             .scaleEffect(isDragged ? Self.lift : 1)
-            .animation(Motion.bouncy, value: isDragged)
+            .motion(Motion.bouncy, value: isDragged)
             .softPressed(isPressed)
     }
 }

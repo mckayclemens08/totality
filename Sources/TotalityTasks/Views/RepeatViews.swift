@@ -140,7 +140,7 @@ struct RepeatSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel", action: onDone) }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") {
+                    Button("Save") {
                         let chosen = finished
                         Task {
                             await model.setRepeat(taskID, chosen)
@@ -483,7 +483,7 @@ struct RepeatCard: View {
                     ForEach(0..<coming.count, id: \.self) { index in
                         comingRow(index: index, day: coming[index].day, skipped: coming[index].skipped)
                         if index < coming.count - 1 {
-                            Rectangle().fill(theme.shadowDark.color).frame(height: Space.hairline)
+                            Rectangle().fill(theme.textSecondary.color.opacity(Glass.chip)).frame(height: Space.hairline)
                         }
                     }
                 }

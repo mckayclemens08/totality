@@ -80,24 +80,27 @@ public struct SearchView: View {
     @ViewBuilder private var content: some View {
         let results = model.results.filtering(isHitVisible)
         if model.phase == .waiting {
-            SearchMessage(
-                systemImage: "magnifyingglass", title: "Search everything",
+            EmptyCard(
+                "Search everything", systemImage: "magnifyingglass",
                 detail: "Linked Drive folders are searched at Google."
             )
+            .padding(.horizontal, Space.s4)
         } else if results.groups.isEmpty {
             if model.phase == .searching {
                 ProgressView()
                     .accessibilityLabel("Searching")
             } else if results.failed.isEmpty {
-                SearchMessage(
-                    systemImage: "magnifyingglass", title: "No matches",
+                EmptyCard(
+                    "No matches", systemImage: "magnifyingglass",
                     detail: "Nothing in your notes, files, or events has all of these words."
                 )
+                .padding(.horizontal, Space.s4)
             } else {
-                SearchMessage(
-                    systemImage: "exclamationmark.magnifyingglass", title: "Search didn't finish",
+                ProblemCard(
+                    "Search didn't finish", systemImage: "exclamationmark.magnifyingglass",
                     detail: missing(results.failed)
                 )
+                .padding(.horizontal, Space.s4)
             }
         } else {
             ScrollView {
@@ -186,32 +189,5 @@ private struct SearchRow: View {
             attributed[range].foregroundColor = Theme.current.textPrimary.color
         }
         return attributed
-    }
-}
-
-private struct SearchMessage: View {
-    let systemImage: String
-    let title: String
-    var detail: String = ""
-
-    var body: some View {
-        let theme = Theme.current
-        VStack(spacing: Space.s3) {
-            Image(systemName: systemImage)
-                .font(Typeface.display)
-                .foregroundStyle(theme.textSecondary.color)
-                .accessibilityHidden(true)
-            Text(title)
-                .font(Typeface.headline)
-                .foregroundStyle(theme.textPrimary.color)
-            if !detail.isEmpty {
-                Text(detail)
-                    .font(Typeface.caption)
-                    .foregroundStyle(theme.textSecondary.color)
-            }
-        }
-        .multilineTextAlignment(.center)
-        .padding(Space.s6)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }

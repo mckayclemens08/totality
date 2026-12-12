@@ -26,11 +26,11 @@ private struct DoubleTapLike: ViewModifier {
             .contentShape(Rectangle())
             // The double tap is tried first, so a single tap opens as soon as the system knows no second tap is coming.
             .gesture(tap)
-            .scaleEffect(pressed && !reduceMotion ? 0.98 : 1)
+            .scaleEffect(pressed && !reduceMotion ? Motion.pressScale : 1)
             // Press feel, only where a tap opens something. A scroll or drag cancels it.
             .onLongPressGesture(minimumDuration: 60, maximumDistance: 10, perform: {}, onPressingChanged: { down in
                 guard onOpen != nil else { return }
-                withAnimation(.easeOut(duration: 0.12)) { pressed = down }
+                withMotion(Motion.press) { pressed = down }
             })
             .overlay { heart }
             .accessibilityAction(named: "Like", like)
@@ -55,10 +55,10 @@ private struct DoubleTapLike: ViewModifier {
 
     private func like() {
         onLike()
-        withAnimation(reduceMotion ? .easeOut(duration: 0.18) : Motion.bouncy) { popping = true }
+        withMotion(Motion.bouncy) { popping = true }
         Task {
             try? await Task.sleep(for: .milliseconds(650))
-            withAnimation(.easeOut(duration: 0.25)) { popping = false }
+            withMotion(Motion.snappy) { popping = false }
         }
     }
 }

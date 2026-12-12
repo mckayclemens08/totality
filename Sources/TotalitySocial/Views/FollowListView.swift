@@ -10,6 +10,7 @@ struct FollowListView: View {
     let username: String
     let open: (SocialHomeView.Route) -> Void
     @Environment(\.dismiss) private var dismiss
+    @State private var refresher = Refresher()
     @State private var list: FollowList
     @State private var profile: SocialProfile?
     @State private var query = ""
@@ -41,10 +42,12 @@ struct FollowListView: View {
         .hidesNavigationBar()
         .task { profile = try? await model.profile(username) }
         .task(id: Request(followers: list.showingFollowers, query: query)) {
+            refresher.add("follow list") { await list.reload(query: query, reportNotice: false) }
             if !query.isEmpty { try? await Task.sleep(for: .milliseconds(300)) }
             guard !Task.isCancelled else { return }
             await list.reload(query: query)
         }
+        .onDisappear { refresher.remove("follow list") }
         .sheet(item: $acting) { person in
             PersonActionsSheet(list: list, person: person, onFollowers: list.showingFollowers) { acting = nil }
         }
@@ -65,10 +68,11 @@ struct FollowListView: View {
             SearchBox(list.showingFollowers ? "Search followers" : "Search following", text: $query)
             if scrolling {
                 ScrollView {
+                    RefreshStatusLine(refresher)
                     content.padding(.bottom, Space.s5)
                 }
                 .scrollDismissesKeyboard(.interactively)
-                .refreshable { await list.reload(query: query) }
+                .pullsToRefresh(with: refresher)
             } else {
                 content
                 Spacer(minLength: 0)

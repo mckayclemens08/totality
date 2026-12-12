@@ -284,7 +284,7 @@ private struct SoftPressed: ViewModifier {
         content
             .scaleEffect(isPressed && !reduceMotion ? Motion.pressScale : 1)
             .opacity(isPressed ? Motion.pressOpacity : 1)
-            .animation(Motion.press, value: isPressed)
+            .motion(Motion.press, value: isPressed)
     }
 }
 

@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
 /// Tasks' screen: Home, the list's big title, a pill for each list, and the list itself (redesign,
 /// 2026-11-17). Today opens first, with its progress ring.
 public struct TasksHomeView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// Today first, as on the canvas, then the rest in their usual order.
     static let pillOrder: [TaskBucket] = [.today, .inbox, .upcoming, .anytime, .someday, .logbook]
 
@@ -48,7 +49,7 @@ public struct TasksHomeView: View {
             if let id = openList {
                 ListScreen(model: model, listID: id, onBack: closeList, onOpen: { openList = $0 }, openTask: $openTask, onShare: shared?.isAvailable == true ? { startSharing($0) } : nil)
                     .id(id)
-                    .transition(.move(edge: .trailing))
+                    .transition(reduceMotion ? .opacity : .move(edge: .trailing))
                     .zIndex(1)
             }
         }
@@ -56,13 +57,13 @@ public struct TasksHomeView: View {
         .overlay {
             if showsWaiting {
                 WaitingScreen(model: model, onBack: { showsWaiting = false }, openTask: $openTask)
-                    .transition(.move(edge: .trailing))
+                    .transition(reduceMotion ? .opacity : .move(edge: .trailing))
                     .zIndex(1)
             }
             if let open = openShared, let shared {
                 SharedListScreen(shared: shared, model: model, room: open.room, onBack: { openShared = nil }, openTask: open.task)
                     .id(open)
-                    .transition(.move(edge: .trailing))
+                    .transition(reduceMotion ? .opacity : .move(edge: .trailing))
                     .zIndex(2)
             }
         }
@@ -91,16 +92,16 @@ public struct TasksHomeView: View {
         .overlay(alignment: .top) {
             if selection.isOn {
                 SelectionHeader(selection: selection, visible: visibleIDs)
-                    .transition(.move(edge: .top).combined(with: .opacity))
+                    .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
             }
         }
         .overlay(alignment: .bottom) {
             if selection.isOn {
                 SelectionBar(model: model, selection: selection, sheet: $selectionSheet)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
             } else if selection.showsTray {
                 DragTray(model: model, selection: selection)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
             }
         }
         .motion(Motion.snappy, value: selection.isOn)
@@ -117,7 +118,7 @@ public struct TasksHomeView: View {
                     if self.openTask == openTask { self.openTask = nil }
                 }
                 .id(openTask)
-                .transition(.move(edge: .trailing))
+                .transition(reduceMotion ? .opacity : .move(edge: .trailing))
             }
         }
         .motion(Motion.smooth, value: openTask)
@@ -126,12 +127,12 @@ public struct TasksHomeView: View {
                 DeleteUndoBar(pending: pending, onUndo: model.undoDelete)
                     .padding(.horizontal, Space.s4)
                     .padding(.bottom, openTask == nil && selection.isOn ? Space.s8 + Space.s6 : undoBottom)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
             } else if let last = model.lastCompleted {
                 UndoBar(title: last.title, line: last.line, onUndo: { Task { await model.undoCompletion() } }, onDismiss: model.dismissUndo)
                     .padding(.horizontal, Space.s4)
                     .padding(.bottom, undoBottom)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
             }
         }
         .motion(Motion.smooth, value: model.lastCompleted)
@@ -282,7 +283,8 @@ public struct TasksHomeView: View {
                             .monospacedDigit()
                             .foregroundStyle(Theme.current.textPrimary.color)
                             .padding(.horizontal, Space.s2 + Space.s1 / 2)
-                            .frame(height: Space.s5)
+                            .padding(.vertical, Space.s1)
+                            .frame(minHeight: Space.s5)
                             .background(Theme.current.textPrimary.color.opacity(Glass.chip), in: Capsule())
                     }
                     HStack(spacing: Space.s2) {
@@ -335,7 +337,8 @@ public struct TasksHomeView: View {
             }
             .foregroundStyle(theme.accentOn.color)
             .padding(.horizontal, Space.s5)
-            .frame(height: Metric.headerButton)
+            .padding(.vertical, Space.s2)
+            .frame(minHeight: Metric.headerButton)
             .background(theme.accent.color, in: Capsule())
             .contentShape(Capsule())
         }

@@ -14,12 +14,12 @@ public struct ArticleHeading: View {
         let theme = Theme.current
         VStack(alignment: .leading, spacing: Space.s3) {
             Text(title)
-                .font(.system(.largeTitle, design: .serif, weight: .bold))
+                .font(Typeface.display)
                 .foregroundStyle(theme.textPrimary.color)
                 .accessibilityAddTraits(.isHeader)
             if let subtitle, !subtitle.isEmpty {
                 Text(subtitle)
-                    .font(.title3)
+                    .font(Typeface.title)
                     .foregroundStyle(theme.accent.color)
             }
         }
@@ -36,17 +36,19 @@ public struct ArticleMarkdown: View {
     }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: 7) {
+        VStack(alignment: .leading, spacing: Space.s2) {
             ForEach(Array(source.components(separatedBy: .newlines).enumerated()), id: \.offset) { _, line in
                 let text = line.trimmingCharacters(in: .whitespaces)
                 if text.isEmpty {
                     Color.clear.frame(height: Space.s1).accessibilityHidden(true)
                 } else if ["---", "***", "___"].contains(text) {
-                    Divider().padding(.vertical, 6)
+                    Divider()
+                        .overlay(Theme.current.textSecondary.color.opacity(Glass.chip))
+                        .padding(.vertical, Space.s2)
                 } else if text.hasPrefix("#") && text.drop(while: { $0 == "#" }).first == " " {
                     let depth = text.prefix(while: { $0 == "#" }).count
                     inline(String(text.dropFirst(depth + 1)))
-                        .font(.system(depth == 1 ? .title2 : .title3, design: .serif, weight: .semibold))
+                        .font(depth == 1 ? Typeface.display : Typeface.title)
                         .accessibilityAddTraits(.isHeader)
                 } else if text.hasPrefix("> ") {
                     inline(String(text.dropFirst(2)))
@@ -55,19 +57,19 @@ public struct ArticleMarkdown: View {
                         .overlay(alignment: .leading) {
                             Capsule()
                                 .fill(Theme.current.accent.color)
-                                .frame(width: 2)
+                                .frame(width: Space.hairline * 2)
                                 .accessibilityHidden(true)
                         }
                 } else if text.hasPrefix("- ") || text.hasPrefix("* ") || text.hasPrefix("+ ") {
                     inline("•  " + text.dropFirst(2))
-                        .padding(.leading, 8)
+                        .padding(.leading, Space.s2)
                 } else {
                     inline(line)
                 }
             }
         }
-        .font(.system(.body, design: .serif))
-        .lineSpacing(6)
+        .font(Typeface.reading())
+        .lineSpacing(Space.s2)
         .frame(maxWidth: .infinity, alignment: .leading)
         .textSelection(.enabled)
     }
