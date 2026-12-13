@@ -25,6 +25,10 @@ public final class ClockModel {
     public private(set) var items = ClockItems()
     public private(set) var device = ClockDevice()
     public private(set) var access: AlarmAccess = .notAsked
+    /// The Notifications page's switches. Off means nothing is scheduled, so an alarm set while it's off
+    /// won't ring; turning it back on schedules everything again (`alertSwitchesChanged`).
+    @ObservationIgnored public var alarmsAllowed: @MainActor () -> Bool = { NotificationHub.shared.allows(NotificationHub.clockAlarms) }
+    @ObservationIgnored public var timersAllowed: @MainActor () -> Bool = { NotificationHub.shared.allows(NotificationHub.clockTimers) }
     /// Alarms iOS wouldn't take. They show a warning and aren't counted as set.
     public private(set) var failed: Set<UUID> = []
     public var notice: String?
@@ -205,6 +209,13 @@ public final class ClockModel {
         await placeSleep()
     }
 
+    /// The Alarms or Timers switch changed: schedule or cancel to match.
+    public func alertSwitchesChanged() async {
+        await scheduleAll()
+        guard access == .allowed else { return }
+        for timer in activeTimers(at: now) { await run(timer) }
+    }
+
     // MARK: World clock
 
     public func addCity(_ choice: CityList.Choice) async {
@@ -286,6 +297,11 @@ public final class ClockModel {
     }
 
     private func place(_ alarm: ClockAlarm) async {
+        guard alarmsAllowed() else {
+            await scheduler.cancelAlarm(alarm.id)
+            failed.remove(alarm.id)
+            return
+        }
         do {
             try await scheduler.schedule(alarm, sound: sounds.file(for: alarm.sound, own: device.sounds))
             failed.remove(alarm.id)
@@ -378,6 +394,11 @@ public final class ClockModel {
     }
 
     private func run(_ timer: RunningTimer) async {
+        guard timersAllowed() else {
+            await scheduler.cancelTimer(timer.id)
+            failed.remove(timer.id)
+            return
+        }
         do {
             try await scheduler.start(timer, sound: sounds.file(for: timer.sound, own: device.sounds), at: now)
             failed.remove(timer.id)

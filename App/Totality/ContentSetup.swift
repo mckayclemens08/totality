@@ -237,6 +237,7 @@ enum ContentSetup {
         let weather = makeWeather(book: weatherBook, cache: weatherCache, owner: notificationOwner)
         let clockBook = ClockBook(store: stores.clock, rootKey: rootKey)
         let clock = ClockModel(book: clockBook, scheduler: SystemAlarms.make(owner: notificationOwner))
+        NotificationHub.shared.preferencesChanged["clock"] = { [weak clock] in Task { await clock?.alertSwitchesChanged() } }
         let contactVault = ContactVault(store: stores.contacts, rootKey: rootKey)
         #if canImport(Contacts)
         let deviceContacts: (any DeviceContacts)? = SystemDeviceContacts()

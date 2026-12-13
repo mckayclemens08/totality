@@ -386,12 +386,15 @@ public protocol MessagesService: AnyObject, Sendable {
     /// replaced by a new one under the same secret. The old backup's history can't come to a new phone.
     func startNewBackup(recoverySecret: String) async -> MessageKeys
     func wakeSync() async
+    /// Mutes or unmutes the chat's room on the homeserver, so it stops (or starts) sending pushes.
+    func setMuted(_ chat: String, muted: Bool, isOneToOne: Bool) async throws
     func stop() async
 }
 
 public extension MessagesService {
     func observeSharedRoomMembership(_ onChange: @escaping @Sendable () -> Void) {}
     func wakeSync() async {}
+    func setMuted(_ chat: String, muted: Bool, isOneToOne: Bool) async throws {}
     func startNewBackup(recoverySecret: String) async -> MessageKeys {
         .failed("Messages couldn't start a new backup here.")
     }

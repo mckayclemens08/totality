@@ -290,6 +290,29 @@ let friday = moment(2026, 11, 20, 14, 35)
         #expect(model.alarms.isEmpty)
     }
 
+    @Test("With the Alarms or Timers switch off nothing rings; turning it back on sets everything again")
+    func switchesOff() async throws {
+        let fake = FakeAlarms()
+        let (model, _) = try await model(fake)
+        var alarmsOn = false
+        var timersOn = false
+        model.alarmsAllowed = { alarmsOn }
+        model.timersAllowed = { timersOn }
+        let run = ClockAlarm(hour: 7, minute: 30, label: "Long run")
+        await model.save(run)
+        await model.startTimer(seconds: 300, label: "Tea")
+        #expect(fake.alarms.isEmpty && fake.timers.isEmpty)
+        #expect(model.failed.isEmpty, "a switched-off alarm isn't shown as failed")
+        alarmsOn = true
+        timersOn = true
+        await model.alertSwitchesChanged()
+        #expect(fake.alarms[run.id] != nil)
+        #expect(fake.timers.count == 1)
+        alarmsOn = false
+        await model.alertSwitchesChanged()
+        #expect(fake.alarms.isEmpty && fake.timers.count == 1)
+    }
+
     @Test("An alarm iOS refuses shows a warning and isn't counted as set")
     func refused() async throws {
         let fake = FakeAlarms()

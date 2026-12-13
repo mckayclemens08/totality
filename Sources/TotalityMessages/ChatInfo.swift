@@ -75,7 +75,7 @@ public enum ChatInfoLabels {
     public static let groupEncrypted = "Messages are end-to-end encrypted. Only the people in this group can read them."
     public static let channelEncrypted = ChannelLabels.encrypted
     public static let groupMembersVisible = "Everyone in a group can see who else is in it."
-    public static let muteDetail = "Silences alerts for this chat on this phone only. Messages still arrive."
+    public static let muteDetail = "Silences this chat's alerts. Messages still arrive."
     public static let reportDetail = "Sends a report to the people who run Totality's server, with this chat's name. Messages stay encrypted, so they can't read them, and they aren't attached."
     public static func memberCount(_ count: Int) -> String { count == 1 ? "1 person" : "\(count) people" }
     public static func adminsNote(canManage: Bool) -> String {
@@ -84,7 +84,8 @@ public enum ChatInfoLabels {
 }
 
 /// Chats whose alerts are silenced on this phone. Totality's alerts are written on the phone, where the
-/// messages are opened, so this is the whole of what muting needs.
+/// messages are opened. The room is muted on the homeserver too (`MessagesService.setMuted`), so a busy
+/// muted chat stops waking the phone and spending the push budget (N17).
 public enum MutedChats {
     static let key = "messages.mutedChats"
 

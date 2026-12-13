@@ -124,6 +124,11 @@ private final class FakeService: MessagesService, @unchecked Sendable {
     func stop() async { lock.withLock { stopped = true } }
 
     private func record(_ action: String) { lock.withLock { actions.append(action) } }
+    var refuseMute = false
+    func setMuted(_ chat: String, muted: Bool, isOneToOne: Bool) async throws {
+        if refuseMute { throw MessagesError.failed("offline") }
+        record("\(muted ? "mute" : "unmute") \(chat) \(isOneToOne ? "dm" : "group")")
+    }
 
     private func update(_ change: (inout [ChatSummary]) -> Void) {
         let (now, listener) = lock.withLock { change(&chats); return (chats, onChats) }
@@ -461,6 +466,30 @@ private final class RecordingPhotoSaver: PhotoCopySaver {
     await settle()
     #expect(model.requests.isEmpty)
     #expect(Set(model.chats.map(\.id)) == ["!chat", "!req"])
+}
+
+@MainActor
+@Test("Muting mutes the room on the homeserver too, and a mute it missed is sent on the next connect")
+func mutingReachesTheServer() async {
+    let defaults = UserDefaults(suiteName: "mute.\(UUID())")!
+    let service = FakeService(account: mckay, user: "mckay_clemens", chats: [
+        ChatSummary(id: "!dm", title: "ana_ruiz", lastActivity: jan1),
+        ChatSummary(id: "!team", title: "Run club", lastActivity: jan1, isGroup: true),
+    ])
+    let model = MessagesModel(account: { mckay }, connector: { _ in service })
+    await model.connect()
+    await settle()
+    await model.setMuted("!dm", true, defaults: defaults)
+    #expect(MutedChats.isMuted("!dm", defaults))
+    #expect(service.actions.contains("mute !dm dm"))
+    service.refuseMute = true
+    await model.setMuted("!team", true, defaults: defaults)
+    #expect(MutedChats.isMuted("!team", defaults), "the phone's mute holds even when the server can't be reached")
+    service.refuseMute = false
+    await model.sendEarlierMutes(defaults: defaults)
+    #expect(service.actions.contains("mute !team group"))
+    await model.setMuted("!dm", false, defaults: defaults)
+    #expect(service.actions.contains("unmute !dm dm") && !MutedChats.isMuted("!dm", defaults))
 }
 
 @MainActor

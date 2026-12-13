@@ -26,12 +26,24 @@ public final class NotificationHub: NSObject {
     public static let reminderKinds = [
         NotificationKind(module: .tasks, key: "reminder", name: "Reminders", detail: "Done or snooze from the lock screen"),
         NotificationKind(module: .calendar, key: "reminder", name: "Event alerts", detail: "Before each event, as you set it"),
+        NotificationKind(module: .clock, key: "alarm", name: "Alarms", detail: "Ring through quiet hours. Off means alarms you set won't ring"),
+        NotificationKind(module: .clock, key: "timer", name: "Timers", detail: "Ring through quiet hours"),
+        NotificationKind(module: .weather, key: "warning", name: "Severe weather warnings", detail: "Ring through quiet hours"),
+        NotificationKind(module: .weather, key: "advisory", name: "Advisories and watches", detail: "Wait until quiet hours end", startsOn: false),
     ]
+    public static var clockAlarms: NotificationKind { reminderKinds[2] }
+    public static var clockTimers: NotificationKind { reminderKinds[3] }
+    public static var weatherWarnings: NotificationKind { reminderKinds[4] }
+    public static var weatherAdvisories: NotificationKind { reminderKinds[5] }
 
     public private(set) var sources: [ModuleID: any NotificationSource] = [:]
     /// The Notifications page's choices, read from and saved to this device.
     public var preferences: NotificationPreferences {
-        didSet { if preferences != oldValue { store.current = preferences } }
+        didSet {
+            guard preferences != oldValue else { return }
+            store.current = preferences
+            for watcher in preferencesChanged.values { watcher() }
+        }
     }
     /// The most recent tap waits here until its account and its module's adapter are ready.
     public private(set) var requestedTarget: NotificationTarget?
@@ -39,6 +51,8 @@ public final class NotificationHub: NSObject {
     public private(set) var owner: String?
     /// Whether Totality is on screen. Then the modules are already showing what's new, so nothing is posted.
     @ObservationIgnored public var isInFront: @MainActor () -> Bool = { false }
+    /// Modules that schedule their own alerts, such as Clock, re-plan when a switch changes.
+    @ObservationIgnored public var preferencesChanged: [String: @MainActor () -> Void] = [:]
     @ObservationIgnored public nonisolated(unsafe) var fallback: (any UNUserNotificationCenterDelegate)?
 
     @ObservationIgnored private let store: NotificationSettingsStore
@@ -69,7 +83,7 @@ public final class NotificationHub: NSObject {
 
     /// Every kind with a switch, in the order the page lists modules.
     public var kinds: [NotificationKind] {
-        let order: [ModuleID] = [.social, .messages, .mail, .tasks, .calendar]
+        let order: [ModuleID] = [.social, .messages, .mail, .tasks, .calendar, .clock, .weather]
         let all = sources.values.flatMap(\.kinds) + Self.reminderKinds
         return all.sorted { (order.firstIndex(of: $0.module) ?? 99, $0.module.rawValue) < (order.firstIndex(of: $1.module) ?? 99, $1.module.rawValue) }
     }
