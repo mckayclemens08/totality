@@ -13,14 +13,17 @@ struct DriveLinkSheet: View {
 
     var body: some View {
         NavigationStack(path: $path) {
-            DriveAccountsPage(model: model, path: $path, signIn: signIn)
+            DriveAccountsPage(model: model, path: $path, signIn: signIn) { dismiss() }
                 .navigationDestination(for: DriveRoute.self) { route in
                     DriveChooserPage(model: model, account: route.account, place: route.place, path: $path)
-                }
-                .toolbar {
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button("Done") { dismiss() }
-                    }
+                        .toolbar {
+                            ToolbarItem(placement: .confirmationAction) {
+                                Button("Done") { dismiss() }
+                            }
+                        }
+                        #if os(iOS)
+                        .toolbar(.visible, for: .navigationBar)
+                        #endif
                 }
         }
         .tint(Theme.current.accent.color)
@@ -45,81 +48,103 @@ private struct DriveAccountsPage: View {
     let model: DriveModel
     @Binding var path: [DriveRoute]
     let signIn: DriveModel.SignIn
+    let onDone: () -> Void
 
+    @State private var unlinking: DriveLink?
     @State private var disconnecting: DriveAccount?
     /// What else disconnecting `disconnecting` ends, found before the question is asked.
     @State private var alsoEnds: Set<GoogleUse> = []
 
     var body: some View {
         let theme = Theme.current
-        Form {
-            if let problem = model.problem {
-                Section { Text(problem).foregroundStyle(theme.danger.color) }
+        VStack(spacing: Space.s2) {
+            ModuleHeader("Google Drive", onBack: nil) {
+                HeaderPill("Done", isProminent: true, action: onDone)
             }
-            if !model.links.isEmpty {
-                Section {
-                    ForEach(model.links) { link in
-                        DriveLinkRow(link: link)
-                            .swipeActions {
-                                Button("Unlink", systemImage: "link.badge.minus", role: .destructive) {
-                                    Task { await model.unlink(link) }
+            .overlay(alignment: .leading) {
+                HeaderButton("Close", systemImage: "xmark", action: onDone)
+            }
+            .padding(.horizontal, Space.s4)
+            .padding(.top, Space.s2)
+            List {
+                if let problem = model.problem {
+                    Text(problem)
+                        .foregroundStyle(theme.danger.color)
+                        .glassGroupRow(.only)
+                }
+                if !model.links.isEmpty {
+                    Section {
+                        ForEach(Array(model.links.enumerated()), id: \.element.id) { index, link in
+                            DriveLinkRow(link: link)
+                                .glassGroupRow(GlassGroupPosition(index: index, count: model.links.count))
+                                .swipeActions(allowsFullSwipe: false) {
+                                    Button("Unlink", systemImage: "link.badge.minus", role: .destructive) { unlinking = link }
                                 }
+                                .contextMenu {
+                                    Button("Unlink", systemImage: "link.badge.minus", role: .destructive) { unlinking = link }
+                                }
+                        }
+                    } header: {
+                        Text("Linked folders")
+                    } footer: {
+                        Text("Unlinking only removes a folder from the Reader. Nothing in Google Drive changes.")
+                    }
+                    DriveCacheSection(model: model)
+                }
+                Section {
+                    if model.isConnecting {
+                        ProgressView("Connecting to Google…")
+                            .glassGroupRow(.only)
+                    } else if model.signInUnreadable {
+                        Label(DriveModel.signInUnreadableMessage, systemImage: "exclamationmark.lock")
+                            .foregroundStyle(theme.danger.color)
+                            .glassGroupRow(.first)
+                        Button("Try again") { Task { await model.load() } }
+                            .glassGroupRow(.last)
+                    } else {
+                        ForEach(Array(model.accounts.enumerated()), id: \.element.address) { index, account in
+                            Button {
+                                choose(account.address)
+                            } label: {
+                                VStack(alignment: .leading, spacing: Space.s1) {
+                                    Text("Choose from \(account.address)")
+                                    if !account.allowsDrive {
+                                        Text("Google asks once to allow Drive.")
+                                            .font(Typeface.caption)
+                                            .foregroundStyle(theme.textSecondary.color)
+                                    }
+                                }
+                            }
+                            .glassGroupRow(GlassGroupPosition(index: index, count: model.accounts.count + 1))
+                            .swipeActions(allowsFullSwipe: false) {
+                                Button("Disconnect", systemImage: "person.crop.circle.badge.xmark", role: .destructive) { ask(account) }
                             }
                             .contextMenu {
-                                Button("Unlink", systemImage: "link.badge.minus", role: .destructive) {
-                                    Task { await model.unlink(link) }
-                                }
+                                Button("Disconnect", systemImage: "person.crop.circle.badge.xmark", role: .destructive) { ask(account) }
                             }
+                        }
+                        Button(model.accounts.isEmpty ? "Connect Google Drive" : "Use Another Google Account") { choose(nil) }
+                            .glassGroupRow(model.accounts.isEmpty ? .only : .last)
                     }
                 } header: {
-                    Text("Linked folders")
+                    Text("Link folders")
                 } footer: {
-                    Text("Unlinking only removes a folder from the Reader. Nothing in Google Drive changes.")
-                        .font(Typeface.caption)
+                    Label(DriveModel.explanation, systemImage: "lock.open")
                 }
             }
-            if !model.links.isEmpty {
-                DriveCacheSection(model: model)
-            }
-            Section {
-                if model.isConnecting {
-                    ProgressView("Connecting to Google…")
-                } else if model.signInUnreadable {
-                    Label(DriveModel.signInUnreadableMessage, systemImage: "exclamationmark.lock")
-                        .foregroundStyle(theme.danger.color)
-                    Button("Try again") { Task { await model.load() } }
-                } else {
-                    ForEach(model.accounts) { account in
-                        Button {
-                            choose(account.address)
-                        } label: {
-                            VStack(alignment: .leading, spacing: Space.s1) {
-                                Text("Choose from \(account.address)")
-                                if !account.allowsDrive {
-                                    Text("Google asks once to allow Drive.")
-                                        .font(Typeface.caption)
-                                        .foregroundStyle(theme.textSecondary.color)
-                                }
-                            }
-                        }
-                        .swipeActions {
-                            Button("Disconnect", systemImage: "person.crop.circle.badge.xmark", role: .destructive) { ask(account) }
-                        }
-                        .contextMenu {
-                            Button("Disconnect", systemImage: "person.crop.circle.badge.xmark", role: .destructive) { ask(account) }
-                        }
-                    }
-                    Button(model.accounts.isEmpty ? "Connect Google Drive" : "Use Another Google Account") { choose(nil) }
-                }
-            } header: {
-                Text("Link folders")
-            } footer: {
-                Label(DriveModel.explanation, systemImage: "lock.open")
-                    .font(Typeface.caption)
+            .listStyle(.plain)
+            .font(Typeface.body)
+            .scrollContentBackground(.hidden)
+            .confirmationDialog("Unlink this folder?", isPresented: isUnlinking, titleVisibility: .visible, presenting: unlinking) { link in
+                Button("Unlink", role: .destructive) { Task { await model.unlink(link) } }
+            } message: { link in
+                Text(link.name)
             }
         }
-        .scrollContentBackground(.hidden)
         .background(Backdrop())
+        #if os(iOS)
+        .toolbar(.hidden, for: .navigationBar)
+        #endif
         .confirmationDialog(
             "Disconnect \(disconnecting?.address ?? "")?", isPresented: isDisconnecting, titleVisibility: .visible, presenting: disconnecting
         ) { account in
@@ -129,10 +154,10 @@ private struct DriveAccountsPage: View {
         } message: { _ in
             Text(Self.disconnectWording(alsoEnds: alsoEnds))
         }
-        .navigationTitle("Google Drive")
-        #if os(iOS)
-        .navigationBarTitleDisplayMode(.inline)
-        #endif
+    }
+
+    private var isUnlinking: Binding<Bool> {
+        Binding(get: { unlinking != nil }, set: { if !$0 { unlinking = nil } })
     }
 
     private var isDisconnecting: Binding<Bool> {
@@ -305,10 +330,13 @@ private struct DriveCacheSection: View {
                     Text(Self.size(choice)).tag(choice)
                 }
             }
+            .pickerStyle(.menu)
+            .glassGroupRow(.first)
             Button("Clear Downloaded Files", role: .destructive) {
                 Task { await model.clearCache() }
             }
             .disabled(model.cachedBytes == 0)
+            .glassGroupRow(.last)
         } header: {
             Text("On this device")
         } footer: {

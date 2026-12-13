@@ -131,15 +131,11 @@ public struct PhotosHomeView: View {
 
     private var isLibraryEmpty: Bool { model.items(in: .library).isEmpty }
 
-    /// Home on the left, Google Photos and Sync on the right, the big title, and the pills.
+    /// The shared Photos header above the library filters.
     private var header: some View {
         let ready = model.phase == .ready
         return VStack(alignment: .leading, spacing: Space.s3) {
-            HStack(spacing: Space.s3) {
-                if let onClose {
-                    HeaderButton("Home", systemImage: "chevron.left", action: onClose)
-                }
-                Spacer(minLength: 0)
+            ModuleHeader("Photos", onBack: onClose) {
                 AskTotalityButton(context: AIAskContext(module: .photos))
                 if ready {
                     if model.canImportFromGoogle {
@@ -154,8 +150,6 @@ public struct PhotosHomeView: View {
                     #endif
                 }
             }
-            .frame(minHeight: Metric.headerButton)
-            ScreenTitle("Photos")
             if ready {
                 // Scrolls sideways rather than squashing the pills.
                 FilterPills(Tab.allCases, selection: $tab) { $0.title }

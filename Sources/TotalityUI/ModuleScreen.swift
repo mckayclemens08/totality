@@ -199,39 +199,3 @@ public struct StatTile: View {
         .accessibilityElement(children: .combine)
     }
 }
-
-/// A small glass chip with a word or two, like "Week 49" or "in 40 min" on the canvas.
-public struct GlassChip: View {
-    let text: String
-    let showsStatusDot: Bool
-    let wraps: Bool
-
-    public init(_ text: String, showsStatusDot: Bool = false, wraps: Bool = false) {
-        self.text = text
-        self.showsStatusDot = showsStatusDot
-        self.wraps = wraps
-    }
-
-    public var body: some View {
-        let theme = Theme.current
-        HStack(spacing: Metric.tileBleed) {
-            if showsStatusDot {
-                Circle()
-                    .fill(theme.textPrimary.color)
-                    .frame(width: Metric.tileBleed, height: Metric.tileBleed)
-                    .accessibilityHidden(true)
-            }
-            Text(text)
-                .font(Typeface.micro)
-                .monospacedDigit()
-                .foregroundStyle(theme.textPrimary.color)
-                .lineLimit(wraps ? nil : 1)
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: wraps)
-        }
-        .padding(.horizontal, Metric.tileItemGap)
-        .padding(.vertical, wraps ? Space.s1 : 0)
-        .frame(minHeight: Space.s5)
-        .background(theme.textPrimary.color.opacity(Glass.chip), in: Capsule())
-    }
-}

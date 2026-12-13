@@ -13,6 +13,7 @@ public final class NewsModel: ModuleSearcher, ModuleRefresher, ArticleLinkProvid
     private(set) var topStories: [NewsArticle] = []
     private(set) var loadingTopStories = false
     private(set) var loading = false
+    private(set) var topStoriesFailed = false
     private(set) var discovering = false
     private(set) var discoveryLoaded = false
     @ObservationIgnored public var onListen: ((NewsArticle, ContentRef) -> Void)?
@@ -20,7 +21,9 @@ public final class NewsModel: ModuleSearcher, ModuleRefresher, ArticleLinkProvid
     private(set) var searchingPublishers = false
     private(set) var publisherNotice: String?
     private var publisherSearchID = UUID()
-    private(set) var notice: String?
+    private(set) var operationNotice: String?
+    private(set) var headlineNotice: String?
+    var notice: String? { operationNotice ?? headlineNotice }
     private(set) var discoveryNotice: String?
     private let library: NewsLibrary
     private let network: any NewsFetching
@@ -48,7 +51,7 @@ public final class NewsModel: ModuleSearcher, ModuleRefresher, ArticleLinkProvid
             let loaded = try await library.read()
             if active { record = loaded }
         } catch {
-            if active { notice = "Your News library couldn’t be opened." }
+            if active { operationNotice = "Your News library couldn’t be opened." }
         }
     }
 
@@ -93,9 +96,13 @@ public final class NewsModel: ModuleSearcher, ModuleRefresher, ArticleLinkProvid
             guard active else { return }
             record = result
             lastRefresh = now()
-            notice = failed == 0 ? nil : "\(failed) news source\(failed == 1 ? "" : "s") couldn’t refresh."
+            headlineNotice = failed == 0 ? nil : "\(failed) news source\(failed == 1 ? "" : "s") couldn’t refresh."
+            operationNotice = nil
         } catch {
-            if active { notice = "News couldn’t update the local library." }
+            if active {
+                headlineNotice = "News couldn’t update the local library."
+                operationNotice = nil
+            }
         }
     }
 
@@ -126,9 +133,12 @@ public final class NewsModel: ModuleSearcher, ModuleRefresher, ArticleLinkProvid
         defer { loadingTopStories = false }
         do {
             let stories = try await network.discover("")
-            if active && !Task.isCancelled { topStories = Array(Self.unique(stories).prefix(4)) }
+            if active && !Task.isCancelled {
+                topStories = Array(Self.unique(stories).prefix(4))
+                topStoriesFailed = false
+            }
         } catch {
-            // Publishers' feeds remain readable when the discovery service is unavailable.
+            if active && !Task.isCancelled { topStoriesFailed = true }
         }
     }
 
@@ -220,7 +230,7 @@ public final class NewsModel: ModuleSearcher, ModuleRefresher, ArticleLinkProvid
                 record.latest = Self.unique(headlines + record.latest)
             }
         } catch {
-            if active, !Task.isCancelled { notice = "You’re following " + source.name + ". Its headlines couldn’t load yet." }
+            if active, !Task.isCancelled { operationNotice = "You’re following " + source.name + ". Its headlines couldn’t load yet." }
         }
     }
 
@@ -254,9 +264,9 @@ public final class NewsModel: ModuleSearcher, ModuleRefresher, ArticleLinkProvid
         guard active else { return }
         do {
             let result = try await library.update(update)
-            if active { record = result; notice = nil }
+            if active { record = result; operationNotice = nil }
         } catch {
-            if active { notice = "Your News changes couldn’t be saved." }
+            if active { operationNotice = "Your News changes couldn’t be saved." }
         }
     }
 

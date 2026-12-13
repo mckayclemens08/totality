@@ -17,75 +17,81 @@ struct SyncSheet: View {
     var body: some View {
         let theme = Theme.current
         let record = model.syncRecord ?? SyncRecord()
-        NavigationStack {
-            Form {
-                Section {
-                    Toggle("Sync this iPhone", isOn: Binding(get: { record.isOn }, set: { on in Task { await turn(on) } }))
-                        .disabled(access == .refused && !record.isOn)
-                } footer: {
-                    Text(record.isOn
-                        ? "New photos and Live Photos on this iPhone come into Totality, sealed on the iPhone before they upload. Deleting one here or there never deletes it on the other side, and edits made on the iPhone later don't sync."
-                        : "Turning this on lets Totality read this iPhone's photo library for the first time, to bring in new photos from today on. Each is sealed on the iPhone before it uploads, so the server can't see it. iOS asks first, and you can give access to only some photos.")
-                        .font(Typeface.caption)
-                }
-                if access == .refused {
-                    Section {
+        PhotoSheetLayout("Sync", onClose: { dismiss() }, onDone: { dismiss() }) {
+            GlassGroup {
+                Toggle("Sync this iPhone", isOn: Binding(get: { record.isOn }, set: { on in Task { await turn(on) } }))
+                    .disabled(access == .refused && !record.isOn)
+            }
+            Text(record.isOn
+                ? "New photos and Live Photos on this iPhone come into Totality, sealed on the iPhone before they upload. Deleting one here or there never deletes it on the other side, and edits made on the iPhone later don't sync."
+                : "Turning this on lets Totality read this iPhone's photo library for the first time, to bring in new photos from today on. Each is sealed on the iPhone before it uploads, so the server can't see it. iOS asks first, and you can give access to only some photos.")
+                .font(Typeface.caption)
+                .foregroundStyle(theme.textSecondary.color)
+            if access == .refused {
+                GlassGroup {
+                    VStack(alignment: .leading, spacing: Space.s2) {
                         Text("Totality doesn't have access to your photo library.")
-                        Button("Open Settings") {
+                        HeaderPill("Open Settings") {
                             if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
                         }
                     }
-                } else if access == .limited, record.isOn {
-                    Section {
+                }
+            } else if access == .limited, record.isOn {
+                GlassGroup {
+                    VStack(alignment: .leading, spacing: Space.s2) {
                         Text("You gave access to some photos only, so only those sync.")
-                        Button("Choose photos") { chooseMore() }
+                        HeaderPill("Choose photos", action: chooseMore)
                     }
                 }
-                if record.isOn {
-                    Section {
+            }
+            if record.isOn {
+                GlassGroup {
+                    VStack(alignment: .leading, spacing: Space.s2) {
                         if let line = model.syncLine { Text(line) }
                         if let usage = model.usageLine { Text(usage).foregroundStyle(theme.textSecondary.color) }
-                        Button(model.isSyncing ? "Syncing…" : "Sync now") { Task { await model.runSync() } }
+                        HeaderPill(model.isSyncing ? "Syncing…" : "Sync now") { Task { await model.runSync() } }
                             .disabled(model.isSyncing)
                     }
-                    Section {
+                }
+                GlassGroup {
+                    VStack(spacing: Space.s2) {
                         Toggle("Videos", isOn: Binding(get: { record.videos }, set: { on in Task { await model.setSyncVideos(on) } }))
                         Toggle("Use mobile data", isOn: Binding(get: { record.mobileData }, set: { on in Task { await model.setSyncMobileData(on) } }))
-                    } footer: {
-                        Text("Videos are most of a library's size, so they're off at first. Without mobile data, sync waits for Wi-Fi, and photos kept only in iCloud always wait for Wi-Fi.")
-                            .font(Typeface.caption)
                     }
-                    Section {
-                        ForEach(months, id: \.id) { month in
-                            Toggle(isOn: Binding(
-                                get: { record.months.contains(month.id) },
-                                set: { on in Task { await model.setSyncMonth(month.id, included: on) } }
-                            )) {
-                                VStack(alignment: .leading) {
-                                    Text(Self.title(of: month.id))
-                                    Text(month.count == 1 ? "1 item" : "\(month.count.formatted()) items")
-                                        .font(Typeface.caption)
-                                        .foregroundStyle(theme.textSecondary.color)
+                }
+                Text("Videos are most of a library's size, so they're off at first. Without mobile data, sync waits for Wi-Fi, and photos kept only in iCloud always wait for Wi-Fi.")
+                    .font(Typeface.caption)
+                    .foregroundStyle(theme.textSecondary.color)
+                Text("Earlier photos")
+                    .font(Typeface.headline)
+                    .accessibilityAddTraits(.isHeader)
+                if !months.isEmpty {
+                    GlassGroup {
+                        LazyVStack(spacing: Space.s2) {
+                            ForEach(months, id: \.id) { month in
+                                Toggle(isOn: Binding(
+                                    get: { record.months.contains(month.id) },
+                                    set: { on in Task { await model.setSyncMonth(month.id, included: on) } }
+                                )) {
+                                    VStack(alignment: .leading, spacing: Space.s1) {
+                                        Text(Self.title(of: month.id))
+                                        Text(month.count == 1 ? "1 item" : "\(month.count.formatted()) items")
+                                            .font(Typeface.caption)
+                                            .foregroundStyle(theme.textSecondary.color)
+                                    }
                                 }
                             }
                         }
-                    } header: {
-                        Text("Earlier photos")
-                    } footer: {
-                        Text("Your space is \(model.usage.map { $0.limit.formatted(ByteCountFormatStyle(style: .file)) } ?? "limited"). Choose the months you want backed up, newest first. When it's full, sync stops and says so, and nothing is lost on the iPhone.")
-                            .font(Typeface.caption)
                     }
                 }
+                Text("Your space is \(model.usage.map { $0.limit.formatted(ByteCountFormatStyle(style: .file)) } ?? "limited"). Choose the months you want backed up, newest first. When it's full, sync stops and says so, and nothing is lost on the iPhone.")
+                    .font(Typeface.caption)
+                    .foregroundStyle(theme.textSecondary.color)
             }
-            .navigationTitle("Sync")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
-            }
-            .task(id: record.isOn) {
-                access = PhotoKitSource.access
-                if record.isOn { months = await model.syncMonths() }
-            }
+        }
+        .task(id: record.isOn) {
+            access = PhotoKitSource.access
+            if record.isOn { months = await model.syncMonths() }
         }
     }
 

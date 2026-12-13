@@ -56,77 +56,92 @@ struct GoogleCalendarsSection: View {
 
     var body: some View {
         let theme = Theme.current
-        Section {
-            Text(GoogleCalendarWording.intro)
-                .font(Typeface.body)
-                .foregroundStyle(theme.textSecondary.color)
-            if model.googleAccounts.isEmpty && model.googleNeedsAllowing.isEmpty {
-                Text(GoogleCalendarWording.empty)
-                    .font(Typeface.callout)
-                    .foregroundStyle(theme.textSecondary.color)
-            }
-            ForEach(model.googleNeedsAllowing, id: \.self) { account in
-                VStack(alignment: .leading, spacing: Space.s2) {
-                    Text(GoogleCalendarWording.allowing(account))
-                        .font(Typeface.callout)
+        VStack(alignment: .leading, spacing: Space.s2) {
+            Text("Google Calendar")
+                .font(Typeface.tileLabel)
+                .foregroundStyle(Theme.current.textSecondary.color)
+                .accessibilityAddTraits(.isHeader)
+            GlassGroup {
+                VStack(alignment: .leading, spacing: Space.s3) {
+                    Text(GoogleCalendarWording.intro)
+                        .font(Typeface.body)
                         .foregroundStyle(theme.textSecondary.color)
-                    Button("Allow Calendar for \(account)") {
-                        Task { await model.connectGoogle(account, signingIn: signingIn) }
+                    if model.googleAccounts.isEmpty && model.googleNeedsAllowing.isEmpty {
+                        Text(GoogleCalendarWording.empty)
+                            .font(Typeface.callout)
+                            .foregroundStyle(theme.textSecondary.color)
+                    }
+                    ForEach(model.googleNeedsAllowing, id: \.self) { account in
+                        VStack(alignment: .leading, spacing: Space.s2) {
+                            Text(GoogleCalendarWording.allowing(account))
+                                .font(Typeface.callout)
+                                .foregroundStyle(theme.textSecondary.color)
+                            Button("Allow Calendar for \(account)") {
+                                Task { await model.connectGoogle(account, signingIn: signingIn) }
+                            }
+                            .disabled(model.isConnectingGoogle)
+                        }
+                    }
+                    Button {
+                        Task { await model.connectGoogle(signingIn: signingIn) }
+                    } label: {
+                        HStack(spacing: Space.s2) {
+                            Label("Connect Google Calendar", systemImage: "plus")
+                            if model.isConnectingGoogle { ProgressView().controlSize(.small) }
+                        }
                     }
                     .disabled(model.isConnectingGoogle)
                 }
+                .padding(.vertical, Space.s2)
             }
-            Button {
-                Task { await model.connectGoogle(signingIn: signingIn) }
-            } label: {
-                HStack(spacing: Space.s2) {
-                    Label("Connect Google Calendar", systemImage: "plus")
-                    if model.isConnectingGoogle { ProgressView().controlSize(.small) }
-                }
-            }
-            .disabled(model.isConnectingGoogle)
-        } header: {
-            Text("Google Calendar")
         }
         ForEach(model.googleAccounts) { account in
-            Section {
-                if model.isSyncingGoogle && account.calendars.isEmpty {
-                    HStack(spacing: Space.s2) {
-                        ProgressView().controlSize(.small)
-                        Text("Reading this account's calendars")
-                    }
-                    .font(Typeface.callout)
-                    .foregroundStyle(theme.textSecondary.color)
-                }
-                ForEach(account.calendars) { calendar in
-                    Toggle(isOn: visible(calendar, in: account)) {
-                        VStack(alignment: .leading, spacing: Space.s1) {
-                            Text(calendar.info.title).font(Typeface.body)
-                            if calendar.info.isSubscribed {
-                                Text("Subscribed")
-                                    .font(Typeface.caption)
-                                    .foregroundStyle(theme.textSecondary.color)
+            VStack(alignment: .leading, spacing: Space.s2) {
+                Text(account.address)
+                    .font(Typeface.tileLabel)
+                    .foregroundStyle(Theme.current.textSecondary.color)
+                    .accessibilityAddTraits(.isHeader)
+                GlassGroup {
+                    VStack(alignment: .leading, spacing: Space.s3) {
+                        if model.isSyncingGoogle && account.calendars.isEmpty {
+                            HStack(spacing: Space.s2) {
+                                ProgressView().controlSize(.small)
+                                Text("Reading this account's calendars")
+                            }
+                            .font(Typeface.callout)
+                            .foregroundStyle(theme.textSecondary.color)
+                        }
+                        ForEach(account.calendars) { calendar in
+                            Toggle(isOn: visible(calendar, in: account)) {
+                                VStack(alignment: .leading, spacing: Space.s1) {
+                                    Text(calendar.info.title).font(Typeface.body)
+                                    if calendar.info.isSubscribed {
+                                        Text("Subscribed")
+                                            .font(Typeface.caption)
+                                            .foregroundStyle(theme.textSecondary.color)
+                                    }
+                                }
                             }
                         }
-                    }
-                }
-                if let problem = model.googleProblems[account.address] {
-                    Text(problem.message)
-                        .font(Typeface.caption)
-                        .foregroundStyle(theme.danger.color)
-                    if problem == .expired || problem == .notAllowed {
-                        Button("Connect \(account.address) again") {
-                            Task { await model.connectGoogle(account.address, signingIn: signingIn) }
+                        if let problem = model.googleProblems[account.address] {
+                            Text(problem.message)
+                                .font(Typeface.caption)
+                                .foregroundStyle(theme.danger.color)
+                            if problem == .expired || problem == .notAllowed {
+                                Button("Connect \(account.address) again") {
+                                    Task { await model.connectGoogle(account.address, signingIn: signingIn) }
+                                }
+                                .disabled(model.isConnectingGoogle)
+                            }
                         }
-                        .disabled(model.isConnectingGoogle)
+                        Button("Disconnect", role: .destructive) { disconnect(account.address) }
+                            .foregroundStyle(theme.danger.color)
                     }
+                    .padding(.vertical, Space.s2)
                 }
-                Button("Disconnect", role: .destructive) { disconnect(account.address) }
-                    .foregroundStyle(theme.danger.color)
-            } header: {
-                Text(account.address)
-            } footer: {
                 Text(GoogleCalendarWording.synced(account.syncedAt))
+                    .font(Typeface.caption)
+                    .foregroundStyle(Theme.current.textSecondary.color)
             }
         }
     }

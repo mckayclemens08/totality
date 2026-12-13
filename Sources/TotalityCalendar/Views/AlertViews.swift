@@ -30,43 +30,51 @@ struct AlertsSection: View {
 
     var body: some View {
         let theme = Theme.current
-        Section {
-            ForEach(AlertOffset.sorted(alerts), id: \.self) { minutes in
-                HStack(spacing: Space.s3) {
-                    Image(systemName: "bell")
-                        .foregroundStyle(theme.accent.color)
-                    VStack(alignment: .leading, spacing: Space.hairline * 2) {
-                        Text(AlertOffset.name(minutes, allDay: isAllDay))
-                            .font(Typeface.body)
-                            .foregroundStyle(theme.textPrimary.color)
-                        Text(AlertTime.ring(minutes, start: start, isAllDay: isAllDay, allDayMinute: allDayMinute, display: display)
-                            .formatted(date: .abbreviated, time: .shortened))
-                            .font(Typeface.caption)
-                            .foregroundStyle(theme.textSecondary.color)
-                    }
-                    Spacer()
-                    Button {
-                        alerts.removeAll { $0 == minutes }
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(Typeface.caption)
-                            .foregroundStyle(theme.textSecondary.color)
-                            .frame(minWidth: Metric.headerButton, minHeight: Metric.headerButton)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Remove \(AlertOffset.name(minutes, allDay: isAllDay))")
-                }
-            }
-            if alerts.count < AlertOffset.maxPerEvent {
-                Button { adding = true } label: {
-                    Label("Add alert", systemImage: "plus")
-                }
-                .foregroundStyle(theme.accent.color)
-            }
-        } header: {
+        VStack(alignment: .leading, spacing: Space.s2) {
             Text("Alerts")
-        } footer: {
+                .font(Typeface.tileLabel)
+                .foregroundStyle(Theme.current.textSecondary.color)
+                .accessibilityAddTraits(.isHeader)
+            GlassGroup {
+                VStack(alignment: .leading, spacing: Space.s3) {
+                    ForEach(AlertOffset.sorted(alerts), id: \.self) { minutes in
+                        HStack(spacing: Space.s3) {
+                            Image(systemName: "bell")
+                                .foregroundStyle(theme.accent.color)
+                            VStack(alignment: .leading, spacing: Space.hairline * 2) {
+                                Text(AlertOffset.name(minutes, allDay: isAllDay))
+                                    .font(Typeface.body)
+                                    .foregroundStyle(theme.textPrimary.color)
+                                Text(AlertTime.ring(minutes, start: start, isAllDay: isAllDay, allDayMinute: allDayMinute, display: display)
+                                    .formatted(date: .abbreviated, time: .shortened))
+                                    .font(Typeface.caption)
+                                    .foregroundStyle(theme.textSecondary.color)
+                            }
+                            Spacer()
+                            Button {
+                                alerts.removeAll { $0 == minutes }
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(Typeface.caption)
+                                    .foregroundStyle(theme.textSecondary.color)
+                                    .frame(minWidth: Metric.headerButton, minHeight: Metric.headerButton)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Remove \(AlertOffset.name(minutes, allDay: isAllDay))")
+                        }
+                    }
+                    if alerts.count < AlertOffset.maxPerEvent {
+                        Button { adding = true } label: {
+                            Label("Add alert", systemImage: "plus")
+                        }
+                        .foregroundStyle(theme.accent.color)
+                    }
+                }
+                .padding(.vertical, Space.s2)
+            }
             Text(alerts.count >= AlertOffset.maxPerEvent ? footer + " Up to \(AlertOffset.maxPerEvent) alerts per event." : footer)
+                .font(Typeface.caption)
+                .foregroundStyle(Theme.current.textSecondary.color)
         }
         .sheet(isPresented: $adding) {
             AddAlertSheet(existing: alerts, isAllDay: isAllDay, start: start, display: display, allDayMinute: allDayMinute) { minutes in

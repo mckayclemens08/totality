@@ -11,6 +11,11 @@ public struct MessagesHomeView: View {
     @State private var opened: String?
     @State private var composing = false
     @State private var query = ""
+    @State private var mutedChats = MutedChats.all()
+    @State private var pinnedChats = ChatPlacement.pinned()
+    @State private var archivedChats = ChatPlacement.archived()
+    @State private var showingArchived = false
+    @State private var deleting: ChatSummary?
     @State private var showingCamera = false
     /// Capture destination chat IDs when starting from a row or menu, and pending compose media.
     @State private var pendingCameraRecipients: [String] = []
@@ -186,11 +191,50 @@ public struct MessagesHomeView: View {
         return false
     }
 
+    /// One chat row with its swipes (approved mockup, item 8): right to pin; left to mute, archive or delete.
+    private func swipeableRow(_ chat: ChatSummary, position: GlassGroupPosition) -> some View {
+        let theme = Theme.current
+        let isMuted = mutedChats.contains(chat.id)
+        let isPinned = pinnedChats.contains(chat.id)
+        let isArchived = archivedChats.contains(chat.id)
+        return ChatRow(
+            chat: chat,
+            messages: model,
+            inCard: true,
+            onOpen: { opened = chat.id },
+            onCamera: chat.isChannel ? nil : { startCapture(to: [chat.id]) }
+        )
+        .glassGroupRow(position)
+        .swipeActions(edge: .leading, allowsFullSwipe: true) {
+            Button(isPinned ? "Unpin" : "Pin", systemImage: isPinned ? "pin.slash" : "pin") {
+                ChatPlacement.setPinned(chat.id, !isPinned)
+                pinnedChats = ChatPlacement.pinned()
+                archivedChats = ChatPlacement.archived()
+            }
+            .tint(theme.accent.color)
+        }
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            Button("Delete", systemImage: "trash", role: .destructive) { deleting = chat }
+            Button(isArchived ? "Unarchive" : "Archive", systemImage: isArchived ? "tray.and.arrow.up" : "archivebox") {
+                ChatPlacement.setArchived(chat.id, !isArchived)
+                archivedChats = ChatPlacement.archived()
+                pinnedChats = ChatPlacement.pinned()
+            }
+            .tint(theme.textSecondary.color)
+            Button(isMuted ? "Unmute" : "Mute", systemImage: isMuted ? "bell" : "bell.slash") {
+                mutedChats.formSymmetricDifference([chat.id])
+                Task { await model.setMuted(chat.id, !isMuted) }
+            }
+            .tint(theme.textSecondary.color)
+        }
+    }
+
     private var list: some View {
         let theme = Theme.current
-        let chats = model.filtered(query)
-        return ScrollView {
-            LazyVStack(alignment: .leading, spacing: Space.s3) {
+        let arranged = ChatPlacement.arrange(model.filtered(query), pinned: pinnedChats, archived: archivedChats, muted: mutedChats)
+        let chats = arranged.main
+        return List {
+            VStack(alignment: .leading, spacing: Space.s3) {
                 if model.connection == .offline {
                     StateBanner("You're offline", detail: "Earlier messages still open, and new ones send when you're back.")
                 }
@@ -244,36 +288,91 @@ public struct MessagesHomeView: View {
                         .font(Typeface.body)
                         .foregroundStyle(theme.textSecondary.color)
                         .padding(.top, Space.s4)
-                } else {
-                    // One glass card holding every chat, as on the canvas.
-                    GlassGroup {
-                        ForEach(chats) { chat in
-                            ChatRow(
-                                chat: chat,
-                                messages: model,
-                                inCard: true,
-                                onOpen: { opened = chat.id },
-                                onCamera: chat.isChannel ? nil : { startCapture(to: [chat.id]) }
-                            )
-                        }
+                }
+            }
+            .listRowInsets(EdgeInsets(top: Space.s3, leading: Space.s4, bottom: Space.s1, trailing: Space.s4))
+            .listRowBackground(Color.clear)
+            .listRowSeparator(.hidden)
+
+            ForEach(Array(chats.enumerated()), id: \.element.id) { index, chat in
+                swipeableRow(chat, position: GlassGroupPosition(index: index, count: chats.count))
+            }
+
+            if !arranged.archived.isEmpty {
+                Button {
+                    showingArchived.toggle()
+                } label: {
+                    HStack(spacing: Space.s2) {
+                        Image(systemName: "archivebox").accessibilityHidden(true)
+                        Text("Archived").font(Typeface.body)
+                        Spacer()
+                        Text("\(arranged.archived.count)").font(Typeface.caption).monospacedDigit()
+                        Image(systemName: showingArchived ? "chevron.up" : "chevron.down")
+                            .font(Typeface.caption).accessibilityHidden(true)
+                    }
+                    .foregroundStyle(theme.textSecondary.color)
+                    .frame(minHeight: Space.s7)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Archived, \(arranged.archived.count)")
+                .accessibilityHint(showingArchived ? "Hides archived chats" : "Shows archived chats")
+                .listRowInsets(EdgeInsets(top: Space.s3, leading: Space.s5, bottom: Space.s1, trailing: Space.s5))
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
+
+                if showingArchived {
+                    ForEach(Array(arranged.archived.enumerated()), id: \.element.id) { index, chat in
+                        swipeableRow(chat, position: GlassGroupPosition(index: index, count: arranged.archived.count))
                     }
                 }
-                // Group names and photos aren't encrypted, so this says messages, not everything.
-                Label("Messages are end-to-end encrypted", systemImage: "lock.fill")
-                    .font(Typeface.micro)
-                    .foregroundStyle(theme.textPrimary.color)
-                    .padding(.horizontal, Space.s3)
-                    .padding(.vertical, Space.s1)
-                    .frame(minHeight: Space.s5)
-                    .background(theme.textPrimary.color.opacity(Glass.chip), in: Capsule())
-                    .frame(maxWidth: .infinity)
             }
-            .padding(.horizontal, Space.s4)
-            .padding(.vertical, Space.s3)
-            .motion(Motion.snappy, value: model.requests)
-            .motion(Motion.snappy, value: model.messageRequests)
-            .motion(Motion.snappy, value: model.connection)
+
+            // Group names and photos aren't encrypted, so this says messages, not everything.
+            Label("Messages are end-to-end encrypted", systemImage: "lock.fill")
+                .font(Typeface.micro)
+                .foregroundStyle(theme.textPrimary.color)
+                .padding(.horizontal, Space.s3)
+                .padding(.vertical, Space.s1)
+                .frame(minHeight: Space.s5)
+                .background(theme.textPrimary.color.opacity(Glass.chip), in: Capsule())
+                .frame(maxWidth: .infinity)
+                .listRowInsets(EdgeInsets(top: Space.s3, leading: Space.s4, bottom: Space.s3, trailing: Space.s4))
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
         }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .confirmationDialog(
+            deleting.map { "Delete \($0.title)?" } ?? "",
+            isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
+            titleVisibility: .visible,
+            presenting: deleting
+        ) { chat in
+            Button("Delete", role: .destructive) {
+                Task {
+                    if await model.leave(chat.id) {
+                        ChatPlacement.setPinned(chat.id, false)
+                        ChatPlacement.setArchived(chat.id, false)
+                    }
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { chat in
+            Text("You'll leave this chat and it goes from your list.")
+        }
+        .environment(\.defaultMinListRowHeight, 0)
+        .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)) { _ in
+            let current = MutedChats.all()
+            if mutedChats != current { mutedChats = current }
+            let pinned = ChatPlacement.pinned()
+            if pinnedChats != pinned { pinnedChats = pinned }
+            let archived = ChatPlacement.archived()
+            if archivedChats != archived { archivedChats = archived }
+        }
+        .motion(Motion.snappy, value: model.requests)
+        .motion(Motion.snappy, value: model.messageRequests)
+        .motion(Motion.snappy, value: model.connection)
     }
 
     /// As on the glass canvas: back, "Messages" in the middle, then More (settings, camera, Ask) and New.
@@ -407,7 +506,7 @@ private struct ChatRow: View {
             }
         }
         .padding(.horizontal, inCard ? 0 : Space.s3)
-        .padding(.vertical, Space.s3)
+        .padding(.vertical, inCard ? Space.s1 + Space.s1 / 2 : Space.s3)
         .modifier(OwnCard(isOn: !inCard))
     }
 

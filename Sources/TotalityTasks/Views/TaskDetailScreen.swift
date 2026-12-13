@@ -259,7 +259,7 @@ struct TaskEditor: View {
                 detailRow("Scheduled", value: TaskText.day(day, today: model.today, in: calendar) + (task.isEvening ? " evening" : "")) {
                     onSchedule(ScheduleTarget(id: task.id, kind: .when))
                 }
-                TimeChip(time: $draft.time, calendar: calendar)
+                TaskTimeControl(time: $draft.time, calendar: calendar)
                     .padding(.vertical, Space.s1)
             } else if task.place == .someday {
                 detailRow("Scheduled", value: "Someday") {
@@ -465,7 +465,7 @@ struct TaskEditor: View {
 }
 
 /// The optional time, added and cleared in place.
-private struct TimeChip: View {
+private struct TaskTimeControl: View {
     @Binding var time: TaskTime?
     let calendar: Calendar
 
@@ -490,7 +490,12 @@ private struct TimeChip: View {
                 .accessibilityLabel("Remove time")
             }
         } else {
-            Chip(systemImage: "clock", text: "Time") { time = TaskTime(hour: 9) }
+            Button {
+                time = TaskTime(hour: 9)
+            } label: {
+                GlassChip("Time", systemImage: "clock")
+            }
+            .buttonStyle(.plain)
         }
     }
 }

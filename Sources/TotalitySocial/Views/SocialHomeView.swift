@@ -257,7 +257,7 @@ public struct SocialHomeView: View {
     private var feedContent: some View {
         switch model.phase {
         case .loading where model.posts.isEmpty:
-            FeedLoadingCard()
+            LoadingCard("Social", status: "Loading posts…")
         case .failed(let message) where model.posts.isEmpty:
             ProblemView(systemImage: "exclamationmark.triangle", title: "Social didn't load", detail: message) {
                 Task { await model.feedRefresher.refresh(.pulled) }
@@ -268,10 +268,8 @@ public struct SocialHomeView: View {
                 .frame(maxWidth: .infinity)
         default:
             if model.phase == .offline {
-                if model.feedRefresher.problem == nil {
-                    OfflineLine { Task { await model.feedRefresher.refresh(.pulled) } }
-                } else {
-                    HeaderPill("Try again") { Task { await model.feedRefresher.refresh(.pulled) } }
+                StateBanner("You're offline. These are from your last visit.") {
+                    Task { await model.feedRefresher.refresh(.pulled) }
                 }
             }
             if model.feed == .forYou, model.blueskyOn, let problem = model.blueskyProblem {
@@ -292,7 +290,7 @@ public struct SocialHomeView: View {
         let posts = following ? visibleFollowing : visibleForYou
 
         if posts.isEmpty && model.isLoading {
-            FeedLoadingCard()
+            LoadingCard("Social", status: "Loading posts…")
         } else if posts.isEmpty && friendsOnly {
             EmptyFeed(
                 systemImage: "lock", title: "No friends' posts yet",
@@ -300,10 +298,9 @@ public struct SocialHomeView: View {
             )
         } else if posts.isEmpty {
             if following {
-                EmptyFeed(
-                    systemImage: "person.badge.plus", title: "No posts here yet",
-                    detail: "Posts from people you follow will show up here, newest first. Find people in For You or Search."
-                )
+                EmptyCard("No posts yet", systemImage: "person.badge.plus", detail: "Follow people to see their posts here.") {
+                    HeaderPill("Find people", isProminent: true) { select(.search) }
+                }
             } else {
                 EmptyFeed(
                     systemImage: "sparkles", title: "No new posts yet",
@@ -544,23 +541,6 @@ struct AudienceTag: View {
     }
 }
 
-struct FeedLoadingCard: View {
-    var body: some View {
-        let theme = Theme.current
-        HStack(spacing: Space.s3) {
-            ProgressView()
-                .tint(theme.accent.color)
-                .accessibilityHidden(true)
-            Text("Loading posts…")
-                .font(Typeface.callout)
-                .foregroundStyle(theme.textSecondary.color)
-        }
-        .padding(Space.s4)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))
-    }
-}
-
 /// The loading state: soft blank cards in the grid's shape, never a spinner over everything.
 /// Two tile shapes while posts load: one column, like the timeline they stand in for.
 struct LoadingGrid: View {
@@ -592,19 +572,7 @@ struct EmptyFeed: View {
     let detail: String
 
     var body: some View {
-        let theme = Theme.current
-        VStack(spacing: Space.s3) {
-            Image(systemName: systemImage)
-                .font(Typeface.title)
-                .foregroundStyle(theme.accent.color)
-                .frame(width: Space.s8, height: Space.s8)
-                .neumorphic(.raised, in: Circle())
-            Text(title).font(Typeface.title).foregroundStyle(theme.textPrimary.color)
-            Text(detail).font(Typeface.body).foregroundStyle(theme.textSecondary.color).multilineTextAlignment(.center)
-        }
-        .padding(.top, Space.s7)
-        .padding(.horizontal, Space.s5)
-        .frame(maxWidth: .infinity)
+        EmptyCard(title, systemImage: systemImage, detail: detail)
     }
 }
 
@@ -615,27 +583,16 @@ struct ProblemView: View {
     let retry: (() -> Void)?
 
     var body: some View {
-        VStack(spacing: Space.s4) {
-            EmptyFeed(systemImage: systemImage, title: title, detail: detail)
-            if let retry { HeaderPill("Try again", isProminent: true, action: retry) }
-            Spacer()
+        Group {
+            if let retry {
+                ProblemCard(title, systemImage: systemImage, detail: detail) {
+                    HeaderPill("Try again", isProminent: true, action: retry)
+                }
+            } else {
+                ProblemCard(title, systemImage: systemImage, detail: detail)
+            }
         }
-    }
-}
-
-struct OfflineLine: View {
-    let retry: () -> Void
-
-    var body: some View {
-        let theme = Theme.current
-        HStack(spacing: Space.s3) {
-            Image(systemName: "wifi.slash").foregroundStyle(theme.textSecondary.color)
-            Text("You're offline. Showing posts already on this phone.").font(Typeface.caption).foregroundStyle(theme.textPrimary.color)
-            Spacer(minLength: 0)
-            Button("Try again", action: retry).font(Typeface.callout).foregroundStyle(theme.accent.color)
-        }
-        .padding(Space.s3)
-        .neumorphic(.subtle, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
+        .frame(maxHeight: .infinity, alignment: .top)
     }
 }
 
@@ -645,19 +602,14 @@ struct NoticeBanner: View {
 
     var body: some View {
         if let text {
-            Text(text)
-                .font(Typeface.callout)
-                .foregroundStyle(Theme.current.textPrimary.color)
-                .padding(Space.s3)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
+            StateBanner(text, systemImage: "info.circle")
                 .padding(Space.s4)
                 .onTapGesture { self.text = nil }
                 .task(id: text) {
                     try? await Task.sleep(for: .seconds(4))
+                    guard !Task.isCancelled, self.text == text else { return }
                     self.text = nil
                 }
-                .accessibilityAddTraits(.isStaticText)
         }
     }
 }

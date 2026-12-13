@@ -104,6 +104,42 @@ public enum MutedChats {
     }
 }
 
+/// Pinned and archived chats, kept on this phone like mutes. Pinned chats sit at the top. Archived chats
+/// leave the list for the Archived row, and come back on their own when a new message arrives in one that
+/// isn't muted, so nothing someone wants to hear about is hidden.
+public enum ChatPlacement {
+    static let pinnedKey = "messages.pinnedChats"
+    static let archivedKey = "messages.archivedChats"
+
+    public static func pinned(_ defaults: UserDefaults = .standard) -> Set<String> { Set(defaults.stringArray(forKey: pinnedKey) ?? []) }
+    public static func archived(_ defaults: UserDefaults = .standard) -> Set<String> { Set(defaults.stringArray(forKey: archivedKey) ?? []) }
+
+    public static func setPinned(_ chat: String, _ on: Bool, _ defaults: UserDefaults = .standard) {
+        update(pinnedKey, chat, on, defaults)
+    }
+
+    /// Archiving unpins, since a pinned chat is one the person wants in front of them.
+    public static func setArchived(_ chat: String, _ on: Bool, _ defaults: UserDefaults = .standard) {
+        update(archivedKey, chat, on, defaults)
+        if on { update(pinnedKey, chat, false, defaults) }
+    }
+
+    /// The main list (pinned first, otherwise in the order given) and the archived ones.
+    public static func arrange(
+        _ chats: [ChatSummary], pinned: Set<String>, archived: Set<String>, muted: Set<String>
+    ) -> (main: [ChatSummary], archived: [ChatSummary]) {
+        let isArchived = { (chat: ChatSummary) in archived.contains(chat.id) && !(chat.unread > 0 && !muted.contains(chat.id)) }
+        let main = chats.filter { !isArchived($0) }
+        return (main.filter { pinned.contains($0.id) } + main.filter { !pinned.contains($0.id) }, chats.filter(isArchived))
+    }
+
+    private static func update(_ key: String, _ chat: String, _ on: Bool, _ defaults: UserDefaults) {
+        var chats = Set(defaults.stringArray(forKey: key) ?? [])
+        if on { chats.insert(chat) } else { chats.remove(chat) }
+        defaults.set(chats.sorted(), forKey: key)
+    }
+}
+
 extension GroupMembers {
     /// Throws when adding `adding` people to a group of `current` would pass the limit.
     public static func check(current: Int, adding: Int) throws {

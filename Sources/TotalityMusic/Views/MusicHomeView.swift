@@ -1146,52 +1146,57 @@ private struct AddOpenSubsonicSheet: View {
     @State private var password = ""
 
     var body: some View {
-        NavigationStack {
+        VStack(spacing: Space.s2) {
+            ModuleHeader("Add server", onBack: nil) {
+                HeaderPill("Connect", isProminent: true, action: connect)
+                    .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty || username.trimmingCharacters(in: .whitespaces).isEmpty || password.isEmpty)
+            }
+            .overlay(alignment: .leading) {
+                HeaderButton("Cancel", systemImage: "xmark", action: onDone)
+            }
+            .padding(.horizontal, Space.s4)
+            .padding(.top, Space.s2)
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.s2) {
                     Text("OpenSubsonic / Navidrome server")
                         .font(Typeface.tileLabel)
                         .foregroundStyle(Theme.current.textSecondary.color)
                         .accessibilityAddTraits(.isHeader)
-                    TextField("Server name (e.g. Home Navidrome)", text: $name)
-                        .raisedField()
-                    TextField("https://music.example.com", text: $url)
-                        #if os(iOS)
-                        .keyboardType(.URL)
-                        .textInputAutocapitalization(.never)
-                        #endif
-                        .autocorrectionDisabled()
-                        .raisedField()
-                    TextField("Username", text: $username)
-                        #if os(iOS)
-                        .textInputAutocapitalization(.never)
-                        #endif
-                        .autocorrectionDisabled()
-                        .raisedField()
-                    SecureField("Password (sealed in Keychain)", text: $password)
-                        .raisedField()
+                    GlassGroup {
+                        VStack(alignment: .leading, spacing: Space.s3) {
+                            TextField("Server name (e.g. Home Navidrome)", text: $name)
+                                .raisedField()
+                            TextField("https://music.example.com", text: $url)
+                                #if os(iOS)
+                                .keyboardType(.URL)
+                                .textInputAutocapitalization(.never)
+                                #endif
+                                .autocorrectionDisabled()
+                                .raisedField()
+                            TextField("Username", text: $username)
+                                #if os(iOS)
+                                .textInputAutocapitalization(.never)
+                                #endif
+                                .autocorrectionDisabled()
+                                .raisedField()
+                            SecureField("Password (sealed in Keychain)", text: $password)
+                                .raisedField()
+                        }
+                        .padding(.vertical, Space.s2)
+                    }
                 }
                 .font(Typeface.body)
                 .foregroundStyle(Theme.current.textPrimary.color)
                 .padding(Space.s4)
             }
-            .background(Backdrop())
-            .navigationTitle("Add server")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel", action: onDone) }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Connect") {
-                        Task {
-                            await model.addOpenSubsonicServer(name: name, baseURL: url, username: username, password: password)
-                            onDone()
-                        }
-                    }
-                    .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty || username.trimmingCharacters(in: .whitespaces).isEmpty || password.isEmpty)
-                }
-            }
+        }
+        .background(Backdrop())
+    }
+
+    private func connect() {
+        Task {
+            await model.addOpenSubsonicServer(name: name, baseURL: url, username: username, password: password)
+            onDone()
         }
     }
 }

@@ -16,54 +16,56 @@ struct PhotoInfoSheet: View {
     var body: some View {
         let theme = Theme.current
         let details = (model.current(item) ?? item).details
-        NavigationStack {
-            Form {
-                Section("Caption") {
+        PhotoSheetLayout("Photo info", onClose: { dismiss() }, onDone: save) {
+            GlassGroup {
+                VStack(alignment: .leading, spacing: Space.s2) {
+                    Text("Caption")
+                        .font(Typeface.caption)
+                        .foregroundStyle(theme.textSecondary.color)
                     TextField("Add a caption", text: $caption, axis: .vertical)
                         .lineLimit(1...5)
                         .raisedField()
                 }
-                Section("Details") {
+                .padding(.vertical, Space.s2)
+            }
+            GlassGroup {
+                VStack(alignment: .leading, spacing: Space.s3) {
+                    Text("Details")
+                        .font(Typeface.caption)
+                        .foregroundStyle(theme.textSecondary.color)
+                        .accessibilityAddTraits(.isHeader)
                     row("Taken", details.taken?.formatted(date: .long, time: .shortened) ?? "Not in the file")
                     row("Added", details.added.formatted(date: .long, time: .shortened))
                     row("Size", "\(details.width) × \(details.height), \(details.byteCount.formatted(ByteCountFormatStyle(style: .file)))")
                     if isReading {
-                        HStack { Text("Camera and place"); Spacer(); ProgressView() }
+                        HStack {
+                            Text("Camera and place")
+                            Spacer()
+                            ProgressView()
+                        }
                     } else {
                         row("Camera", info?.camera ?? "Not in the file")
                         if let lens = info?.lens { row("Lens", lens) }
                         row("Place", info?.place ?? "Not in the file")
                     }
                 }
-                Section {
-                    Text("The caption and everything here are sealed with the photo. The server can't read them.")
-                        .font(Typeface.caption)
-                        .foregroundStyle(theme.textSecondary.color)
-                }
+                .padding(.vertical, Space.s2)
             }
-            .navigationTitle("Info")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") {
-                        let text = caption
-                        Task { await model.setCaption(item, to: text) }
-                        dismiss()
-                    }
-                }
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
-                }
-            }
+            Text("The caption and everything here are sealed with the photo. The server can't read them.")
+                .font(Typeface.caption)
+                .foregroundStyle(theme.textSecondary.color)
         }
-        .tint(theme.accent.color)
         .onAppear { caption = details.caption ?? "" }
         .task {
             info = await model.info(item)
             isReading = false
         }
+    }
+
+    private func save() {
+        let text = caption
+        Task { await model.setCaption(item, to: text) }
+        dismiss()
     }
 
     private func row(_ label: String, _ value: String) -> some View {

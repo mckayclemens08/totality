@@ -473,10 +473,7 @@ struct VoiceCallsHome: View {
         let theme = Theme.current
         ScrollView {
             LazyVStack(alignment: .leading, spacing: Space.s4) {
-                HStack {
-                    HeaderButton("Home", systemImage: "chevron.left", action: close)
-                    ScreenTitle("Calls")
-                    Spacer()
+                ModuleHeader("Calls", onBack: close) {
                     AskTotalityButton(context: AIAskContext(module: .calls))
                 }
                 if let notice = calls.notice {

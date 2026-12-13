@@ -100,15 +100,15 @@ struct DayTimelineView: View {
             HStack(alignment: .top, spacing: 0) {
                 Color.clear.frame(width: Self.gutter, height: 0)
                 ForEach(Array(columns.enumerated()), id: \.offset) { _, entries in
-                    VStack(spacing: Space.s1) {
+                    VStack(alignment: .leading, spacing: Space.s1) {
                         ForEach(entries) { entry in
-                            AllDayChip(entry: entry).tappable {
+                            GlassChip(entry.title).tappable {
                                 if case .linked(let item) = entry.source { model.onOpenLinked?(item) } else { onOpen(entry) }
                             }
                         }
                     }
                     .padding(.horizontal, Space.s1)
-                    .frame(maxWidth: .infinity)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
             .padding(.trailing, Space.s2)
@@ -277,26 +277,6 @@ private struct TimelineTile: View {
         .eventSurface(isOwn: isOwn, in: RoundedRectangle(cornerRadius: Radius.sm))
         .accessibilityElement(children: .combine)
         .accessibilityValue(isNext ? "Next event" : "")
-    }
-}
-
-private struct AllDayChip: View {
-    let entry: CalendarEntry
-
-    private var isOwn: Bool {
-        if case .own = entry.source { true } else { false }
-    }
-
-    var body: some View {
-        let theme = Theme.current
-        Text(entry.title)
-            .font(Typeface.caption)
-            .foregroundStyle(isOwn ? theme.textPrimary.color : theme.textSecondary.color)
-            .lineLimit(1)
-            .padding(.horizontal, Space.s2)
-            .padding(.vertical, Space.s1)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .eventSurface(isOwn: isOwn, in: RoundedRectangle(cornerRadius: Radius.sm))
     }
 }
 

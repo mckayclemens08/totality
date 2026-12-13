@@ -64,26 +64,6 @@ struct EncryptedLabel: View {
     }
 }
 
-/// A small tag under a task's title: a day, "From Jonah", a list's name.
-struct SharedChip: View {
-    let text: String
-    var systemImage: String?
-    var isAccent = false
-
-    var body: some View {
-        let theme = Theme.current
-        HStack(spacing: Space.s1) {
-            if let systemImage { Image(systemName: systemImage).accessibilityHidden(true) }
-            Text(text).lineLimit(1)
-        }
-        .font(Typeface.micro)
-        .foregroundStyle(isAccent ? theme.accent.color : theme.textSecondary.color)
-        .padding(.horizontal, Space.s2)
-        .padding(.vertical, Space.s1)
-        .background(Capsule().fill(isAccent ? theme.highlight.color : theme.bg.color))
-    }
-}
-
 /// One task in a shared list, or in Assigned to me.
 struct SharedTaskRow: View {
     let shared: SharedListsModel
@@ -136,17 +116,17 @@ struct SharedTaskRow: View {
         if showsAny, !item.isCompleted {
             HStack(spacing: Space.s1) {
                 if showsList, let by = task.assignedBy {
-                    SharedChip(text: "From \(shared.shortName(of: by))", isAccent: true)
+                    GlassChip("From \(shared.shortName(of: by))", isSelected: true)
                 }
-                if showsList { SharedChip(text: list.displayName) }
+                if showsList { GlassChip(list.displayName) }
                 if let when = item.when {
-                    SharedChip(text: TaskText.day(when, today: model.today, in: model.calendar), isAccent: !showsList && when <= model.today)
+                    GlassChip(TaskText.day(when, today: model.today, in: model.calendar), isSelected: !showsList && when <= model.today)
                 }
                 if let deadline = item.deadline {
-                    SharedChip(text: TaskText.deadline(deadline, today: model.today, in: model.calendar), systemImage: "flag")
+                    GlassChip(TaskText.deadline(deadline, today: model.today, in: model.calendar), systemImage: "flag")
                 }
-                if comments > 0 { SharedChip(text: "\(comments)", systemImage: "bubble.left") }
-                if !showsList, assignee == nil { SharedChip(text: "Unassigned") }
+                if comments > 0 { GlassChip("\(comments)", systemImage: "bubble.left") }
+                if !showsList, assignee == nil { GlassChip("Unassigned") }
             }
         }
     }

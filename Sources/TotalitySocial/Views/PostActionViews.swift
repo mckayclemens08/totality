@@ -135,12 +135,10 @@ struct OnPhotoChip: View {
     let systemImage: String
 
     var body: some View {
-        Image(systemName: systemImage)
-            .font(Typeface.callout)
-            .foregroundStyle(PhotoOverlay.ink.color)
-            .frame(width: Metric.headerButton, height: Metric.headerButton)
-            .background(.ultraThinMaterial, in: Circle())
-            .background(PhotoOverlay.chip.color, in: Circle())
-            .contentShape(Circle())
+        PhotoChip {
+            Image(systemName: systemImage)
+                .font(Typeface.callout)
+                .frame(width: Metric.headerButton - Space.s2 * 2, height: Metric.headerButton - Space.s1 * 2)
+        }
     }
 }

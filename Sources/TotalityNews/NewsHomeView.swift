@@ -35,8 +35,8 @@ public struct NewsHomeView: View {
                 header.padding(.horizontal, Space.s4).padding(.top, Space.s4)
                 ScrollView {
                     VStack(alignment: .leading, spacing: Space.s4) {
-                        if section != .search, let notice = model.notice {
-                            Text(notice).font(Typeface.caption).foregroundStyle(theme.danger.color)
+                        if section == .saved || section == .following, let notice = model.notice {
+                            StateBanner(notice, systemImage: "exclamationmark.triangle")
                         }
                         switch section {
                         case .today:
@@ -45,7 +45,7 @@ public struct NewsHomeView: View {
                             discover
                         case .saved:
                             if model.record.saved.isEmpty {
-                                EmptyCard("No saved articles", systemImage: "bookmark", detail: "Articles you save will appear here.")
+                                EmptyCard("Nothing saved yet", systemImage: "bookmark", detail: "Tap the bookmark on any story to keep it here.")
                             }
                             rows(model.record.saved)
                         case .following:
@@ -75,75 +75,81 @@ public struct NewsHomeView: View {
     }
 
     private var header: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: Space.s2) {
-                headerTitle
-                Spacer(minLength: 0)
-                headerActions
-            }
-            VStack(alignment: .leading, spacing: Space.s2) {
-                headerTitle
-                headerActions
-            }
-        }
-    }
-
-    private var headerTitle: some View {
-        HStack(spacing: Space.s2) {
-            HeaderButton(section == .today ? "Home" : "Back to Today", systemImage: "chevron.left") {
-                if section == .today { onClose() } else { section = .today }
-            }
-            Text(section == .today ? "News" : section.rawValue).font(Typeface.title).accessibilityAddTraits(.isHeader)
-        }
-        .fixedSize(horizontal: true, vertical: false)
-    }
-
-    private var headerActions: some View {
-        HStack(spacing: Space.s2) {
+        ModuleHeader(
+            section == .today ? "News" : section.rawValue,
+            backTitle: section == .today ? "Home" : "Back to Today",
+            onBack: { if section == .today { onClose() } else { section = .today } }
+        ) {
             if section == .today {
                 HeaderButton("Search", systemImage: "magnifyingglass") { section = .search }
-                HeaderButton("Saved", systemImage: "bookmark") { section = .saved }
-                HeaderButton("Following", systemImage: "list.bullet") { section = .following }
+                AskTotalityButton(context: AIAskContext(module: .news))
+                HeaderMenu("More News options", systemImage: "ellipsis") {
+                    Button("Saved", systemImage: "bookmark") { section = .saved }
+                    Button("Sections", systemImage: "list.bullet") { section = .following }
+                }
+            } else {
+                AskTotalityButton(context: AIAskContext(module: .news))
             }
-            AskTotalityButton(context: AIAskContext(module: .news))
         }
     }
 
     private var today: some View {
-        VStack(alignment: .leading, spacing: Space.s4) {
+        let articles = model.todayStories
+        let isLoading = model.loading || model.loadingTopStories
+        let failed = model.headlineNotice != nil || (model.record.latest.isEmpty && model.topStoriesFailed)
+        return VStack(alignment: .leading, spacing: Space.s4) {
             Text(Date.now, format: .dateTime.weekday(.wide).month(.wide).day())
                 .font(Typeface.caption)
                 .foregroundStyle(Theme.current.textSecondary.color)
-            let articles = model.todayStories
+            todayBanners(articles, isLoading: isLoading, failed: failed)
             if !articles.isEmpty {
-                let lead = articles.first { article in
-                    let feedHost = article.feedURL?.host?.lowercased()
-                    let storyHost = article.url.host?.lowercased()
-                    return feedHost != "api.weather.gov" && storyHost != "api.weather.gov"
-                }
-                if let lead { story(lead, featured: true) }
-                if articles.contains(where: { $0.throughGDELT == true }) {
-                    Link("Some stories via the GDELT Project", destination: URL(string: "https://www.gdeltproject.org/")!)
-                        .font(Typeface.caption)
-                        .foregroundStyle(Theme.current.accent.color)
-                }
-                let remaining = articles.filter { $0.id != lead?.id }
-                if !remaining.isEmpty {
-                    if lead != nil {
-                        Text("More stories").font(Typeface.headline).accessibilityAddTraits(.isHeader)
-                    }
-                    rows(remaining)
-                }
-            } else if model.loading || model.loadingTopStories {
-                LoadingCard("News", status: "Loading headlines")
-            } else if model.notice == nil {
+                todayList(articles)
+            } else if isLoading {
+                LoadingCard("News", status: "Getting headlines")
+            } else if !failed && model.notice == nil {
                 EmptyCard("No stories yet", systemImage: "newspaper", detail: "Follow a publisher to see its latest stories here.")
                 HeaderPill("Following") { section = .following }
             }
-            if model.notice != nil && !model.loading {
-                HeaderPill("Try again", systemImage: "arrow.clockwise") { Task { await model.refreshHeadlines() } }
-            }
         }
+    }
+
+    @ViewBuilder
+    private func todayBanners(_ articles: [NewsArticle], isLoading: Bool, failed: Bool) -> some View {
+        if let notice = model.operationNotice {
+            let retry: (() -> Void)? = !failed && !isLoading ? { retryHeadlines() } : nil
+            StateBanner(notice, systemImage: "exclamationmark.triangle", retry: retry)
+        }
+        if failed && !isLoading {
+            let latest: Date? = articles.compactMap(\.date).max()
+            let detail: String? = latest.map { "What's here is from \($0.formatted(date: .abbreviated, time: .shortened))." }
+            StateBanner("Headlines couldn't load.", systemImage: "exclamationmark.triangle", detail: detail, retry: { retryHeadlines() })
+        }
+    }
+
+    @ViewBuilder
+    private func todayList(_ articles: [NewsArticle]) -> some View {
+        let lead: NewsArticle? = articles.first { article in
+            let feedHost = article.feedURL?.host?.lowercased()
+            let storyHost = article.url.host?.lowercased()
+            return feedHost != "api.weather.gov" && storyHost != "api.weather.gov"
+        }
+        if let lead { story(lead, featured: true) }
+        if articles.contains(where: { $0.throughGDELT == true }) {
+            Link("Some stories via the GDELT Project", destination: URL(string: "https://www.gdeltproject.org/")!)
+                .font(Typeface.caption)
+                .foregroundStyle(Theme.current.accent.color)
+        }
+        let remaining = articles.filter { $0.id != lead?.id }
+        if !remaining.isEmpty {
+            if lead != nil {
+                Text("More stories").font(Typeface.headline).accessibilityAddTraits(.isHeader)
+            }
+            rows(remaining)
+        }
+    }
+
+    private func retryHeadlines() {
+        Task { await model.refreshHeadlines() }
     }
 
     private func reload() async {
@@ -165,13 +171,9 @@ public struct NewsHomeView: View {
                 .font(Typeface.caption).foregroundStyle(Theme.current.accent.color)
             Text("Topics go directly to GDELT.").font(Typeface.caption)
             if model.discovering {
-                if !model.discoveryLoaded {
-                    LoadingCard("News", status: "Searching GDELT")
-                } else {
-                    ProgressView().accessibilityLabel("Searching GDELT")
-                }
+                LoadingCard("News", status: "Searching GDELT")
             }
-            if let notice = model.discoveryNotice { Text(notice).foregroundStyle(Theme.current.danger.color) }
+            if let notice = model.discoveryNotice { StateBanner(notice, systemImage: "info.circle") }
             if model.discoveryLoaded && model.discovered.isEmpty && !model.discovering {
                 EmptyCard("No stories found", systemImage: "magnifyingglass")
             }
@@ -206,9 +208,9 @@ public struct NewsHomeView: View {
                     guard !Task.isCancelled else { return }
                     await model.searchPublishers(query)
                 }
-            if model.searchingPublishers { ProgressView().accessibilityLabel("Searching publishers") }
+            if model.searchingPublishers { LoadingCard("News", status: "Searching publishers") }
             if let notice = model.publisherNotice {
-                Text(notice).foregroundStyle(Theme.current.textSecondary.color)
+                StateBanner(notice, systemImage: "info.circle")
             } else if matching.isEmpty && !model.searchingPublishers {
                 EmptyCard("No publishers found", systemImage: "magnifyingglass", detail: "Search by name or enter the publisher’s website.")
             }

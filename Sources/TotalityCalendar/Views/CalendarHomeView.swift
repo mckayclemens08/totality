@@ -437,65 +437,94 @@ struct DeviceCalendarsView: View {
 
     var body: some View {
         let theme = Theme.current
-        Form {
-            if model.canUseGoogle { GoogleCalendarsSection(model: model, signingIn: signIn, disconnect: askToDisconnect) }
-            Section("Events you add here") {
-                Label(
-                    model.isSynced
-                        ? "Encrypted, and synced between your devices."
-                        : "Encrypted, and can't be recovered on a new device yet.",
-                    systemImage: model.isSynced ? "lock" : "iphone"
-                )
-                .font(Typeface.body)
-                .foregroundStyle(theme.textSecondary.color)
+        VStack(spacing: Space.s2) {
+            ModuleHeader("Calendars", onBack: nil) {
+                HeaderPill("Done", isProminent: true, action: onDone)
             }
-            switch model.deviceAccess {
-            case .notAsked:
-                Section {
-                    Text("Show the calendars already on this device, including any Google account you've added to it. They're read-only here, Totality doesn't copy or encrypt them, and Apple or Google keeps them in sync.")
-                        .font(Typeface.body)
-                        .foregroundStyle(theme.textSecondary.color)
-                    Button("Show my calendars") { Task { await model.allowDeviceCalendars() } }
-                }
-            case .denied:
-                Section {
-                    Text("Totality can't see this device's calendars. You can allow it in Settings, under Privacy & Security, then Calendars.")
-                        .font(Typeface.body)
-                        .foregroundStyle(theme.textSecondary.color)
-                }
-            case .allowed:
-                Section {
-                    if model.deviceCalendars.isEmpty {
-                        Text("There are no calendars on this device yet.")
-                            .font(Typeface.body)
-                            .foregroundStyle(theme.textSecondary.color)
-                    }
-                    ForEach(model.deviceCalendars) { calendar in
-                        Toggle(isOn: visible(calendar)) {
-                            VStack(alignment: .leading, spacing: Space.s1) {
-                                Text(calendar.title).font(Typeface.body)
-                                if !calendar.account.isEmpty {
-                                    Text(calendar.account)
-                                        .font(Typeface.caption)
-                                        .foregroundStyle(theme.textSecondary.color)
-                                }
+            .overlay(alignment: .leading) {
+                HeaderButton("Close", systemImage: "xmark", action: onDone)
+            }
+            .padding(.horizontal, Space.s4)
+            .padding(.top, Space.s2)
+            ScrollView {
+                VStack(alignment: .leading, spacing: Space.s3) {
+                    if model.canUseGoogle { GoogleCalendarsSection(model: model, signingIn: signIn, disconnect: askToDisconnect) }
+                    VStack(alignment: .leading, spacing: Space.s2) {
+                        Text("Events you add here")
+                            .font(Typeface.tileLabel)
+                            .foregroundStyle(Theme.current.textSecondary.color)
+                            .accessibilityAddTraits(.isHeader)
+                        GlassGroup {
+                            VStack(alignment: .leading, spacing: Space.s3) {
+                                Label(
+                                    model.isSynced
+                                        ? "Encrypted, and synced between your devices."
+                                        : "Encrypted, and can't be recovered on a new device yet.",
+                                    systemImage: model.isSynced ? "lock" : "iphone"
+                                )
+                                .font(Typeface.body)
+                                .foregroundStyle(theme.textSecondary.color)
                             }
+                            .padding(.vertical, Space.s2)
                         }
                     }
-                } footer: {
-                    Text("Read-only here. Totality doesn't copy or encrypt these.")
+                    switch model.deviceAccess {
+                    case .notAsked:
+                        GlassGroup {
+                            VStack(alignment: .leading, spacing: Space.s3) {
+                                Text("Show the calendars already on this device, including any Google account you've added to it. They're read-only here, Totality doesn't copy or encrypt them, and Apple or Google keeps them in sync.")
+                                    .font(Typeface.body)
+                                    .foregroundStyle(theme.textSecondary.color)
+                                Button("Show my calendars") { Task { await model.allowDeviceCalendars() } }
+                            }
+                            .padding(.vertical, Space.s2)
+                        }
+                    case .denied:
+                        GlassGroup {
+                            Text("Totality can't see this device's calendars. You can allow it in Settings, under Privacy & Security, then Calendars.")
+                                .font(Typeface.body)
+                                .foregroundStyle(theme.textSecondary.color)
+                        }
+                    case .allowed:
+                        VStack(alignment: .leading, spacing: Space.s2) {
+                            GlassGroup {
+                                VStack(alignment: .leading, spacing: Space.s3) {
+                                    if model.deviceCalendars.isEmpty {
+                                        Text("There are no calendars on this device yet.")
+                                            .font(Typeface.body)
+                                            .foregroundStyle(theme.textSecondary.color)
+                                    }
+                                    ForEach(model.deviceCalendars) { calendar in
+                                        Toggle(isOn: visible(calendar)) {
+                                            VStack(alignment: .leading, spacing: Space.s1) {
+                                                Text(calendar.title).font(Typeface.body)
+                                                if !calendar.account.isEmpty {
+                                                    Text(calendar.account)
+                                                        .font(Typeface.caption)
+                                                        .foregroundStyle(theme.textSecondary.color)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                .padding(.vertical, Space.s2)
+                            }
+                            Text("Read-only here. Totality doesn't copy or encrypt these.")
+                                .font(Typeface.caption)
+                                .foregroundStyle(Theme.current.textSecondary.color)
+                        }
+                    }
                 }
+                .font(Typeface.body)
+                .foregroundStyle(Theme.current.textPrimary.color)
+                .padding(Space.s4)
             }
         }
-        .formStyle(.grouped)
-        .scrollContentBackground(.hidden)
         .background(Backdrop())
-        .navigationTitle("Calendars")
-        .toolbar {
-            ToolbarItem(placement: .confirmationAction) {
-                Button("Done", action: onDone)
-            }
-        }
+        .tint(Theme.current.accent.color)
+        #if os(iOS)
+        .toolbar(.hidden, for: .navigationBar)
+        #endif
         .confirmationDialog(
             "Disconnect \(disconnecting ?? "this Google account")?", isPresented: isDisconnecting, titleVisibility: .visible,
             presenting: disconnecting

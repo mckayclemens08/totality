@@ -170,12 +170,12 @@ struct ListScreen: View {
                     .minimumScaleFactor(0.7)
                     .accessibilityAddTraits(.isHeader)
                 HStack(spacing: Space.s2) {
-                    if let area = model.list(project.areaID) { ListChip(text: area.displayName) }
+                    if let area = model.list(project.areaID) { GlassChip(area.displayName) }
                     if let deadline = project.deadline {
                         let near = model.today.days(to: deadline, in: model.calendar) <= TaskRules.deadlineNear
-                        ListChip(text: "Due " + TaskText.day(deadline, today: model.today, in: model.calendar), tone: near ? .danger : .plain)
+                        GlassChip("Due " + TaskText.day(deadline, today: model.today, in: model.calendar), isWarning: near)
                     }
-                    if project.status != .active { ListChip(text: project.status.name) }
+                    if project.status != .active { GlassChip(project.status.name) }
                 }
             }
         }
@@ -325,24 +325,6 @@ struct ListScreen: View {
                 }
             }
         }
-    }
-}
-
-/// A small flat label, like an area's name or "Due Fri".
-struct ListChip: View {
-    enum Tone { case plain, accent, danger }
-    let text: String
-    var tone = Tone.plain
-
-    var body: some View {
-        let theme = Theme.current
-        Text(text)
-            .font(Typeface.micro)
-            .foregroundStyle(tone == .danger ? theme.danger.color : tone == .accent ? theme.accent.color : theme.textSecondary.color)
-            .padding(.horizontal, Space.s2)
-            .padding(.vertical, Space.s1 - 1)
-            .background(Capsule().fill(tone == .accent ? theme.highlight.color : theme.surface.color))
-            .lineLimit(1)
     }
 }
 

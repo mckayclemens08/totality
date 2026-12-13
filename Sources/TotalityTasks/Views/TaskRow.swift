@@ -145,46 +145,6 @@ struct ScheduleTarget: Identifiable, Equatable {
     var ids: [UUID] { [id] + others }
 }
 
-/// A small soft button in the editor.
-struct Chip: View {
-    let systemImage: String
-    let text: String
-    var isWarning = false
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            ChipLabel(systemImage: systemImage, text: text, isWarning: isWarning)
-        }
-        .buttonStyle(.plain)
-    }
-}
-
-struct ChipLabel: View {
-    let systemImage: String
-    let text: String
-    var isWarning = false
-
-    var body: some View {
-        let theme = Theme.current
-        // An explicit row, kept to its own size: a Label inside a menu or a flow row can lose its text and
-        // stretch into a tall empty pill.
-        HStack(spacing: Space.s1) {
-            Image(systemName: systemImage)
-                .accessibilityHidden(true)
-            Text(text)
-                .lineLimit(1)
-        }
-        .font(Typeface.caption)
-        .foregroundStyle(isWarning ? theme.danger.color : theme.textSecondary.color)
-        .padding(.horizontal, Space.s3)
-        .padding(.vertical, Space.s2)
-        .fixedSize()
-        .neumorphic(.subtle, in: Capsule())
-        .contentShape(Capsule())
-    }
-}
-
 /// Lays chips out in rows, wrapping as they run out of room.
 struct FlowRow: Layout {
     var spacing: CGFloat = Space.s2

@@ -84,12 +84,9 @@ struct VideoChip: View {
     let systemImage: String
 
     var body: some View {
-        let theme = Theme.current
-        Label(text, systemImage: systemImage)
-            .font(Typeface.micro.weight(.semibold))
-            .foregroundStyle(theme.textPrimary.color)
-            .padding(.horizontal, Space.s2).padding(.vertical, 2)
-            .background(theme.surface.color.opacity(0.85), in: Capsule())
+        PhotoChip {
+            Label(text, systemImage: systemImage)
+        }
     }
 }
 

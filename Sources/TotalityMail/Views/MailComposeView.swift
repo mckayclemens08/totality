@@ -517,27 +517,10 @@ struct MailAddressChip: View {
     let onRemove: () -> Void
 
     var body: some View {
-        let theme = Theme.current
         let isWrong = !address.isWellFormed
-        HStack(spacing: Space.s1) {
-            Text(address.displayName)
-                .font(Typeface.callout)
-                .foregroundStyle(isWrong ? theme.danger.color : theme.textPrimary.color)
-                .lineLimit(1)
-            Button(action: onRemove) {
-                Image(systemName: "xmark")
-                    .font(Typeface.micro)
-                    .foregroundStyle(theme.textSecondary.color)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Remove \(address.displayName)")
-        }
-        .padding(.horizontal, Space.s3)
-        .padding(.vertical, Space.s1)
-        .neumorphic(.subtle, in: Capsule())
-        .accessibilityElement(children: .combine)
-        .accessibilityValue(isWrong ? "Not an email address" : address.address)
+        GlassChip(address.displayName, isWarning: isWrong, onRemove: onRemove)
+            .accessibilityElement(children: .contain)
+            .accessibilityValue(isWrong ? "Not an email address" : address.address)
     }
 }
 

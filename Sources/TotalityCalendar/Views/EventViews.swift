@@ -519,114 +519,166 @@ struct EventEditorView: View {
 
     var body: some View {
         let theme = Theme.current
-        return Form {
-            if appointment != nil {
-                Section {
-                    LabeledContent("Calendar", value: "Totality")
-                } footer: {
-                    Text("Kept in Totality, encrypted with your key.")
-                }
-            } else if occurrence == nil, google == nil, !model.googleTargets.isEmpty {
-                Section {
-                    Picker("Calendar", selection: $target) {
-                        Text("Totality").tag(GoogleTarget?.none)
-                        ForEach(model.googleTargets) { target in
-                            Text("\(target.title) (\(target.account))").tag(Optional(target))
-                        }
-                    }
-                } footer: {
-                    Text(isGoogle ? GoogleCalendarWording.savedToGoogle : "Kept in Totality, encrypted with your key.")
-                }
-            }
-            if let google {
-                Section {
-                    Label("\(google.calendarTitle) (\(google.account))", systemImage: "calendar")
-                } footer: {
-                    Text(GoogleCalendarWording.savedToGoogle)
-                }
-            }
-            Section {
-                TextField("Title", text: $draft.title)
-                    .font(Typeface.title)
-                    .focused($typingTitle)
-                    .raisedField()
-                TextField("Location", text: $draft.location)
-                    .raisedField()
-            }
-            Section {
-                Toggle("All day", isOn: $draft.isAllDay)
-                DatePicker("Starts", selection: $draft.start, displayedComponents: dateParts)
-                DatePicker("Ends", selection: $draft.end, displayedComponents: dateParts)
-                if appointment?.needsTimeConfirmation == true, !confirmedTime {
-                    Button("Use these times") { confirmedTime = true }
-                }
-            } footer: {
-                if let appointment { Text(appointment.timeNote) }
-            }
-            .environment(\.timeZone, appointment == nil ? editorTimeZone : model.display.timeZone)
-            if google != nil {
-                if google?.repeats == true {
-                    Section {
-                        Text(GoogleCalendarWording.repeatStaysGoogle)
-                            .font(Typeface.callout)
-                            .foregroundStyle(theme.textSecondary.color)
-                    }
-                }
-            } else {
-            Section {
-                Picker("Repeat", selection: $draft.frequency) {
-                    Text("Never").tag(RepeatRule.Frequency?.none)
-                    ForEach(RepeatRule.Frequency.allCases, id: \.self) { Text($0.name).tag(Optional($0)) }
-                }
-                if draft.frequency != nil {
-                    Toggle("Ends", isOn: repeatEnds)
-                    if let until = draft.until {
-                        DatePicker("Last day", selection: Binding(get: { until }, set: { draft.until = $0 }), displayedComponents: [.date])
-                    }
-                }
-            }
-            }
-            if let source = draft.appointmentSource { appointmentBacklink(source) }
-            if target == nil {
-                AlertsSection(
-                    alerts: $draft.alerts, isAllDay: draft.isAllDay, start: draft.start, display: model.display,
-                    allDayMinute: model.alertDefaults().allDayMinute,
-                    footer: google != nil
-                        ? "Google keeps its own alerts. Ones you set here ring on this iPhone and aren't sent to Google."
-                        : ReminderPlanner.alertPrivacy
-                )
-            }
-            Section {
-                if showingNotes || !draft.notes.isEmpty {
-                    TextField("Notes", text: $draft.notes, axis: .vertical)
-                        .lineLimit(3...8)
-                        .raisedField(.block)
+        return VStack(spacing: Space.s2) {
+            ModuleHeader(occurrence == nil && google == nil ? "New event" : "Edit event", onBack: nil) {
+                if savingAppointment {
+                    ProgressView("Saving event…").labelsHidden()
                 } else {
-                    Button("Add notes", systemImage: "text.alignleft") { showingNotes = true }
+                    HeaderPill("Save", isProminent: true, action: save)
+                        .disabled(appointment?.needsTimeConfirmation == true && !confirmedTime)
                 }
-                ForEach(draft.attachments, id: \.id) { ref in
-                    HStack {
-                        Text(ref.preview.title).lineLimit(1)
-                        Spacer()
-                        Button("Remove", systemImage: "xmark") { draft.attachments.removeAll { $0.id == ref.id } }
-                            .labelStyle(.iconOnly)
-                            .buttonStyle(.plain)
-                    }
-                }
-                if !isGoogle {
-                    Button("Attach from Reader", systemImage: "paperclip") { attaching = true }
-                    if occurrence != nil, calendarCalls != nil || draft.callRoomID != nil {
-                        Button(draft.callRoomID == nil ? "Link a 1:1 chat" : "Change linked 1:1 chat", systemImage: "phone") {
-                            choosingCallChat = true
+            }
+            .overlay(alignment: .leading) {
+                HeaderButton("Cancel", systemImage: "xmark", action: onCancel)
+                    .disabled(savingAppointment)
+            }
+            .padding(.horizontal, Space.s4)
+            .padding(.top, Space.s2)
+            ScrollView {
+                VStack(alignment: .leading, spacing: Space.s3) {
+                    if appointment != nil {
+                        VStack(alignment: .leading, spacing: Space.s2) {
+                            GlassGroup {
+                                LabeledContent("Calendar", value: "Totality")
+                            }
+                            Text("Kept in Totality, encrypted with your key.")
+                                .font(Typeface.caption)
+                                .foregroundStyle(Theme.current.textSecondary.color)
+                        }
+                    } else if occurrence == nil, google == nil, !model.googleTargets.isEmpty {
+                        VStack(alignment: .leading, spacing: Space.s2) {
+                            GlassGroup {
+                                VStack(alignment: .leading, spacing: Space.s3) {
+                                    Picker("Calendar", selection: $target) {
+                                        Text("Totality").tag(GoogleTarget?.none)
+                                        ForEach(model.googleTargets) { target in
+                                            Text("\(target.title) (\(target.account))").tag(Optional(target))
+                                        }
+                                    }
+                                }
+                                .padding(.vertical, Space.s2)
+                            }
+                            Text(isGoogle ? GoogleCalendarWording.savedToGoogle : "Kept in Totality, encrypted with your key.")
+                                .font(Typeface.caption)
+                                .foregroundStyle(Theme.current.textSecondary.color)
                         }
                     }
+                    if let google {
+                        VStack(alignment: .leading, spacing: Space.s2) {
+                            GlassGroup {
+                                Label("\(google.calendarTitle) (\(google.account))", systemImage: "calendar")
+                            }
+                            Text(GoogleCalendarWording.savedToGoogle)
+                                .font(Typeface.caption)
+                                .foregroundStyle(Theme.current.textSecondary.color)
+                        }
+                    }
+                    GlassGroup {
+                        VStack(alignment: .leading, spacing: Space.s3) {
+                            TextField("Title", text: $draft.title)
+                                .font(Typeface.title)
+                                .focused($typingTitle)
+                                .raisedField()
+                            TextField("Location", text: $draft.location)
+                                .raisedField()
+                        }
+                        .padding(.vertical, Space.s2)
+                    }
+                    VStack(alignment: .leading, spacing: Space.s2) {
+                        GlassGroup {
+                            VStack(alignment: .leading, spacing: Space.s3) {
+                                Toggle("All day", isOn: $draft.isAllDay)
+                                DatePicker("Starts", selection: $draft.start, displayedComponents: dateParts)
+                                DatePicker("Ends", selection: $draft.end, displayedComponents: dateParts)
+                                if appointment?.needsTimeConfirmation == true, !confirmedTime {
+                                    Button("Use these times") { confirmedTime = true }
+                                }
+                            }
+                            .padding(.vertical, Space.s2)
+                        }
+                        if let appointment {
+                            Text(appointment.timeNote)
+                                .font(Typeface.caption)
+                                .foregroundStyle(theme.textSecondary.color)
+                        }
+                    }
+                    .environment(\.timeZone, appointment == nil ? editorTimeZone : model.display.timeZone)
+                    if google != nil {
+                        if google?.repeats == true {
+                            GlassGroup {
+                                Text(GoogleCalendarWording.repeatStaysGoogle)
+                                    .font(Typeface.callout)
+                                    .foregroundStyle(theme.textSecondary.color)
+                            }
+                        }
+                    } else {
+                        GlassGroup {
+                            VStack(alignment: .leading, spacing: Space.s3) {
+                                Picker("Repeat", selection: $draft.frequency) {
+                                    Text("Never").tag(RepeatRule.Frequency?.none)
+                                    ForEach(RepeatRule.Frequency.allCases, id: \.self) { Text($0.name).tag(Optional($0)) }
+                                }
+                                if draft.frequency != nil {
+                                    Toggle("Ends", isOn: repeatEnds)
+                                    if let until = draft.until {
+                                        DatePicker("Last day", selection: Binding(get: { until }, set: { draft.until = $0 }), displayedComponents: [.date])
+                                    }
+                                }
+                            }
+                            .padding(.vertical, Space.s2)
+                        }
+                    }
+                    if let source = draft.appointmentSource { appointmentBacklink(source) }
+                    if target == nil {
+                        AlertsSection(
+                            alerts: $draft.alerts, isAllDay: draft.isAllDay, start: draft.start, display: model.display,
+                            allDayMinute: model.alertDefaults().allDayMinute,
+                            footer: google != nil
+                                ? "Google keeps its own alerts. Ones you set here ring on this iPhone and aren't sent to Google."
+                                : ReminderPlanner.alertPrivacy
+                        )
+                    }
+                    GlassGroup {
+                        VStack(alignment: .leading, spacing: Space.s3) {
+                            if showingNotes || !draft.notes.isEmpty {
+                                TextField("Notes", text: $draft.notes, axis: .vertical)
+                                    .lineLimit(3...8)
+                                    .raisedField(.block)
+                            } else {
+                                Button("Add notes", systemImage: "text.alignleft") { showingNotes = true }
+                            }
+                            ForEach(draft.attachments, id: \.id) { ref in
+                                HStack {
+                                    Text(ref.preview.title).lineLimit(1)
+                                    Spacer()
+                                    Button("Remove", systemImage: "xmark") { draft.attachments.removeAll { $0.id == ref.id } }
+                                        .labelStyle(.iconOnly)
+                                        .buttonStyle(.plain)
+                                }
+                            }
+                            if !isGoogle {
+                                Button("Attach from Reader", systemImage: "paperclip") { attaching = true }
+                                if occurrence != nil, calendarCalls != nil || draft.callRoomID != nil {
+                                    Button(draft.callRoomID == nil ? "Link a 1:1 chat" : "Change linked 1:1 chat", systemImage: "phone") {
+                                        choosingCallChat = true
+                                    }
+                                }
+                            }
+                        }
+                        .padding(.vertical, Space.s2)
+                    }
                 }
+                .font(Typeface.body)
+                .foregroundStyle(Theme.current.textPrimary.color)
+                .pickerStyle(.menu)
+                .padding(Space.s4)
             }
         }
-        .formStyle(.grouped)
-        .scrollContentBackground(.hidden)
         .background(Backdrop())
-        .navigationTitle(occurrence == nil && google == nil ? "New event" : "Edit event")
+        .tint(Theme.current.accent.color)
+        #if os(iOS)
+        .toolbar(.hidden, for: .navigationBar)
+        #endif
         .task { typingTitle = occurrence == nil && appointment == nil }
         .onChange(of: draft.isAllDay) { _, allDay in
             // A new event's alerts follow the kind of event, as long as they're still the starting ones.
@@ -635,18 +687,6 @@ struct EventEditorView: View {
         .onChange(of: draft.start) { old, new in
             draft.end = draft.end.addingTimeInterval(new.timeIntervalSince(old))
             if appointment != nil { confirmedTime = true }
-        }
-        .toolbar {
-            ToolbarItem(placement: .cancellationAction) {
-                Button("Cancel", action: onCancel).disabled(savingAppointment)
-            }
-            ToolbarItem(placement: .confirmationAction) {
-                if savingAppointment { ProgressView("Saving event…").labelsHidden() }
-                else {
-                    Button("Save", action: save)
-                        .disabled(appointment?.needsTimeConfirmation == true && !confirmedTime)
-                }
-            }
         }
         .interactiveDismissDisabled(savingAppointment)
         .sheet(isPresented: $choosingCallChat) {
@@ -694,7 +734,7 @@ struct EventEditorView: View {
     }
 
     private func appointmentBacklink(_ source: AppointmentSource) -> some View {
-        Section {
+        GlassGroup {
             Label {
                 VStack(alignment: .leading, spacing: Space.s1) {
                     Text("From Messages · \(source.title)")
@@ -856,47 +896,61 @@ struct GoogleConfirmSheet: View {
 
     var body: some View {
         let theme = Theme.current
-        Form {
-            Section {
-                Text(heading).font(Typeface.title)
-                LabeledContent("Account", value: change.account)
-                LabeledContent("Calendar", value: change.calendarTitle)
-                LabeledContent("Title", value: change.body.title.isEmpty ? "Untitled event" : change.body.title)
-                LabeledContent("When", value: when)
-                if case .create = change.action {
-                    LabeledContent("Repeats", value: change.body.repeatRule.map { $0.frequency.name } ?? "No")
-                }
-                if !change.body.location.isEmpty { LabeledContent("Location", value: change.body.location) }
-                if !change.body.notes.isEmpty { LabeledContent("Notes", value: change.body.notes) }
-            } footer: {
-                VStack(alignment: .leading, spacing: Space.s2) {
-                    Text(GoogleCalendarWording.savedToGoogle)
-                    if change.hasGuests { Text(GoogleCalendarWording.guestsUntouched) }
-                }
-            }
-            if let problem {
-                Section {
-                    Label(problem, systemImage: "exclamationmark.triangle")
-                        .foregroundStyle(theme.danger.color)
-                }
-            }
-        }
-        .formStyle(.grouped)
-        .scrollContentBackground(.hidden)
-        .background(Backdrop())
-        .navigationTitle("Google Calendar")
-        .toolbar {
-            ToolbarItem(placement: .cancellationAction) {
-                Button("Cancel", action: onCancel)
-            }
-            ToolbarItem(placement: .confirmationAction) {
+        VStack(spacing: Space.s2) {
+            ModuleHeader("Google Calendar", onBack: nil) {
                 if model.isSendingToGoogle {
                     ProgressView()
                 } else {
-                    Button("Save to Google", action: send)
+                    HeaderPill("Save to Google", isProminent: true, action: send)
                 }
             }
+            .overlay(alignment: .leading) {
+                HeaderButton("Cancel", systemImage: "xmark", action: onCancel)
+            }
+            .padding(.horizontal, Space.s4)
+            .padding(.top, Space.s2)
+            ScrollView {
+                VStack(alignment: .leading, spacing: Space.s3) {
+                    VStack(alignment: .leading, spacing: Space.s2) {
+                        GlassGroup {
+                            VStack(alignment: .leading, spacing: Space.s3) {
+                                Text(heading).font(Typeface.title)
+                                LabeledContent("Account", value: change.account)
+                                LabeledContent("Calendar", value: change.calendarTitle)
+                                LabeledContent("Title", value: change.body.title.isEmpty ? "Untitled event" : change.body.title)
+                                LabeledContent("When", value: when)
+                                if case .create = change.action {
+                                    LabeledContent("Repeats", value: change.body.repeatRule.map { $0.frequency.name } ?? "No")
+                                }
+                                if !change.body.location.isEmpty { LabeledContent("Location", value: change.body.location) }
+                                if !change.body.notes.isEmpty { LabeledContent("Notes", value: change.body.notes) }
+                            }
+                            .padding(.vertical, Space.s2)
+                        }
+                        VStack(alignment: .leading, spacing: Space.s2) {
+                            Text(GoogleCalendarWording.savedToGoogle)
+                            if change.hasGuests { Text(GoogleCalendarWording.guestsUntouched) }
+                        }
+                        .font(Typeface.caption)
+                        .foregroundStyle(theme.textSecondary.color)
+                    }
+                    if let problem {
+                        GlassGroup {
+                            Label(problem, systemImage: "exclamationmark.triangle")
+                                .foregroundStyle(theme.danger.color)
+                        }
+                    }
+                }
+                .font(Typeface.body)
+                .foregroundStyle(Theme.current.textPrimary.color)
+                .padding(Space.s4)
+            }
         }
+        .background(Backdrop())
+        .tint(Theme.current.accent.color)
+        #if os(iOS)
+        .toolbar(.hidden, for: .navigationBar)
+        #endif
         .interactiveDismissDisabled(model.isSendingToGoogle)
     }
 
