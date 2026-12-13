@@ -73,6 +73,11 @@ These fail review, full stop. There is no "just for now" version of any of them.
    - **It stores** a keyed hash of the address mapped to that person's push tokens, never the address
      in plain text, and it logs nothing.
    - The notification text is built on the phone, so the server never sees it either.
+   A fourth exception, which the owner agreed on 2026-12-12 ("google calendar can have write access"),
+   security sweep S27: a connected Google Calendar asks for `calendar.events.owned`, so events made,
+   moved or deleted in Totality reach the person's own Google calendars. It can't touch calendars shared
+   with them by others. The device talks to Google directly, every delete still stops for the person's
+   press, and Totality's server never sees the events or the sign-in.
    A fourth exception, for sign-in-linked Home page layout, which the owner agreed on 2026-11-27
    ("option 1"): `public.account_home_layouts` stores each account's Home tile order, tile sizes,
    and hidden-module names per device kind (`iphone` / `mac`) unencrypted under strict owner-only RLS
