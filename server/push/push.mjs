@@ -47,6 +47,10 @@ export const POKE_NAMES = 20
 export const POKES_PER_MINUTE = 60
 // The app ID the iPhone app's Matrix pushers use. Anything else is turned away.
 export const MATRIX_APP_IDS = ['app.totality.ios', 'app.totality.ios.dev']
+/// Pushers set before the guard stamped them carry no secret, and are served until `refuseUnstamped` is
+/// turned on (PUSH_REFUSE_UNSTAMPED=1). That waits until health shows stamped notes arriving, which proves
+/// the homeserver hands the stamp back, and phones have had time to set their pushers again (hourly while
+/// open). Then a note without the stamp is refused, so the homeserver drops that old pusher (S24).
 // Device tokens one Matrix note may name.
 export const MATRIX_DEVICES = 20
 
@@ -420,13 +424,13 @@ export const MATRIX_NOTIFY = '/_matrix/push/v1/notify'
 /** `gmail` is null until the server has its address key and knows Google's Pub/Sub sender:
  *  `{ addressKey, keys, clientIDs, pubsubAudience, pubsubSender }`. */
 export class PushGate {
-  constructor({ checkSignIn, store, apns = null, gmail = null, clock = Date.now, later = (fn, ms) => setTimeout(fn, ms).unref?.() }) {
-    Object.assign(this, { checkSignIn, store, apns, gmail, clock, later })
+  constructor({ checkSignIn, store, apns = null, gmail = null, pushGate = null, refuseUnstamped = false, clock = Date.now, later = (fn, ms) => setTimeout(fn, ms).unref?.() }) {
+    Object.assign(this, { checkSignIn, store, apns, gmail, pushGate, refuseUnstamped, clock, later })
     this.quiet = new Map()
     // Names each account poked in the last minute: `{ at, count }`. Memory only.
     this.pokes = new Map()
     // Non-identifying counts only (no tokens, room IDs, or usernames) since the container has logging off.
-    this.matrixStats = { received: 0, woken: 0, rejected: 0, apnsSent: 0, apnsFailed: 0 }
+    this.matrixStats = { received: 0, woken: 0, rejected: 0, stamped: 0, unstamped: 0, forged: 0, apnsSent: 0, apnsFailed: 0 }
   }
 
   async respond({ method, path, headers = {}, body }) {
@@ -529,6 +533,21 @@ export class PushGate {
     for (const entry of devices) {
       const token = entry?.pushkey
       if (typeof token !== 'string') continue
+      if (this.pushGate) {
+        const stamp = entry?.data?.totality_gate
+        if (stamp === undefined) {
+          // An old pusher, from before the guard stamped them. Refused after the changeover, so the
+          // homeserver drops it and the phone sets a stamped one next time it opens.
+          this.matrixStats.unstamped += 1
+          if (this.refuseUnstamped) { rejected.push(token); continue }
+        } else if (typeof stamp !== 'string' || !sameSecret(stamp, this.pushGate)) {
+          // Not from the homeserver. Nothing wakes, and the answer says nothing about the token.
+          this.matrixStats.forged += 1
+          continue
+        } else {
+          this.matrixStats.stamped += 1
+        }
+      }
       const device = MATRIX_APP_IDS.includes(entry?.app_id) && DEVICE.test(token) ? await this.store.device(token) : null
       if (!device) {
         rejected.push(token)
@@ -602,6 +621,12 @@ export class PushGate {
   }
 }
 
+function sameSecret(a, b) {
+  const left = Buffer.from(a)
+  const right = Buffer.from(b)
+  return left.length === right.length && timingSafeEqual(left, right)
+}
+
 function same(a, b) {
   if (typeof a !== 'string' || typeof b !== 'string') return false
   const left = Buffer.from(a.toLowerCase())
@@ -644,7 +669,8 @@ function liveGate() {
 
   // Usernames are hashed with a key made from the address key, when there is one, so they last restarts.
   const nameKey = addressKey && addressKey.length >= 32 ? createHmac('sha256', addressKey).update('push names').digest() : null
-  return new PushGate({ checkSignIn: rememberingSignIns(checkSignIn), store: new PushStore(root, { nameKey }), apns, gmail })
+  const pushGate = process.env.PUSH_GATE_SECRET && process.env.PUSH_GATE_SECRET.length >= 32 ? process.env.PUSH_GATE_SECRET : null
+  return new PushGate({ checkSignIn: rememberingSignIns(checkSignIn), store: new PushStore(root, { nameKey }), apns, gmail, pushGate, refuseUnstamped: pushGate !== null && process.env.PUSH_REFUSE_UNSTAMPED === '1' })
 }
 
 export function serve(gate, port, host = '0.0.0.0') {

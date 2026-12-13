@@ -23,11 +23,11 @@ function fakeApple(answers = {}) {
   return { sent, apns: new APNs({ key: privateKey, keyId: 'KEY1234567', teamId: 'TEAM123456', topic: 'app.totality.ios', request }) }
 }
 
-async function newGate({ answers, clock } = {}) {
+async function newGate({ answers, clock, pushGate, refuseUnstamped } = {}) {
   const root = await mkdtemp(join(tmpdir(), 'totality-push-'))
   const store = new PushStore(root, { clock })
   const apple = fakeApple(answers)
-  const gate = new PushGate({ checkSignIn: async (token) => signIns.get(token) ?? null, store, apns: apple.apns, ...(clock ? { clock } : {}) })
+  const gate = new PushGate({ checkSignIn: async (token) => signIns.get(token) ?? null, store, apns: apple.apns, ...(clock ? { clock } : {}), ...(pushGate ? { pushGate } : {}), ...(refuseUnstamped ? { refuseUnstamped } : {}) })
   return { root, store, gate, sent: apple.sent }
 }
 
@@ -391,7 +391,36 @@ describe('the Matrix push gateway', () => {
     assert.deepEqual(sent.map((s) => [s.token, s.host]), [[phone(1), 'api.sandbox.push.apple.com']])
     assert.deepEqual(JSON.parse(sent[0].body), JSON.parse(WAKE))
     const health = JSON.parse((await call(gate, '/push/health', { method: 'GET', token: null })).body)
-    assert.deepEqual(health.matrix, { received: 3, woken: 1, rejected: 2, apnsSent: 1, apnsFailed: 0 })
+    assert.deepEqual(health.matrix, { received: 3, woken: 1, rejected: 2, stamped: 0, unstamped: 0, forged: 0, apnsSent: 1, apnsFailed: 0 })
+  })
+
+  test('with a gate secret, wakes only for notes carrying it, and says nothing about forged ones', async () => {
+    const secret = 'g'.repeat(40)
+    const { gate, sent } = await newGate({ pushGate: secret })
+    await call(gate, '/push/device', { body: { token: phone(1), sandbox: true } })
+    const forged = await matrix(gate, note([
+      { app_id: 'app.totality.ios', pushkey: phone(1), data: { totality_gate: 'wrong'.repeat(8) } },
+      { app_id: 'app.totality.ios', pushkey: phone(9), data: { totality_gate: 'wrong'.repeat(8) } },
+    ]))
+    await gate.waking
+    assert.deepEqual(JSON.parse(forged.body).rejected, [])
+    assert.equal(sent.length, 0)
+    await matrix(gate, note([{ app_id: 'app.totality.ios', pushkey: phone(1), data: { totality_gate: secret } }]))
+    await gate.waking
+    assert.equal(sent.length, 1)
+  })
+
+  test('an old unstamped pusher is served until refusing is turned on, then refused so the homeserver drops it', async () => {
+    const serving = await newGate({ pushGate: 'g'.repeat(40) })
+    await call(serving.gate, '/push/device', { body: { token: phone(1), sandbox: true } })
+    await matrix(serving.gate, note([{ app_id: 'app.totality.ios', pushkey: phone(1) }]))
+    await serving.gate.waking
+    assert.equal(serving.sent.length, 1)
+    const refusing = await newGate({ pushGate: 'g'.repeat(40), refuseUnstamped: true })
+    await call(refusing.gate, '/push/device', { body: { token: phone(1), sandbox: true } })
+    const late = await matrix(refusing.gate, note([{ app_id: 'app.totality.ios', pushkey: phone(1) }]))
+    assert.deepEqual(JSON.parse(late.body).rejected, [phone(1)])
+    assert.equal(refusing.sent.length, 0)
   })
 
   test('keeps nothing from the note', async () => {

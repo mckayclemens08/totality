@@ -164,7 +164,12 @@ export function liveGate({ url, secret, fetcher = fetch, timeoutMs = 8_000 }) {
   }
 }
 
-export function guard({ upstream, serverName, gate, clock = Date.now }) {
+/// Pushers are set through here so each one carries the push gateway's secret in its data, which the
+/// homeserver hands back on every notify. The gateway then wakes only for notes that came from a pusher
+/// set this way, so nobody outside can make it wake or probe phones (S24).
+export const PUSHERS_SET = /^\/_matrix\/client\/(v3|r0)\/pushers\/set$/
+
+export function guard({ upstream, serverName, gate, clock = Date.now, pushGate = null }) {
   const target = new URL(upstream)
   // Per sender, when each of their invites in the last hour went out.
   const invited = new Map()
@@ -298,6 +303,24 @@ export function guard({ upstream, serverName, gate, clock = Date.now }) {
     })
   }
 
+  async function stampPusher(req, res) {
+    const encoding = (req.headers['content-encoding'] ?? 'identity').toLowerCase()
+    if (encoding !== 'identity') throw new Refusal(415, 'M_UNRECOGNIZED', 'Send this uncompressed.')
+    let body
+    try { body = JSON.parse(await readBody(req)) } catch (error) {
+      if (error instanceof Refusal) throw error
+      throw new Refusal(400, 'M_NOT_JSON', 'Expected JSON.')
+    }
+    if (body === null || typeof body !== 'object' || Array.isArray(body)) throw new Refusal(400, 'M_BAD_JSON', 'Expected an object.')
+    // Removing a pusher (kind null) needs nothing added. Any other kind gets the secret, replacing
+    // whatever the client put there.
+    if (body.kind !== null && body.kind !== undefined) {
+      const data = body.data !== null && typeof body.data === 'object' && !Array.isArray(body.data) ? body.data : {}
+      body.data = { ...data, totality_gate: pushGate }
+    }
+    pass(req, res, JSON.stringify(body))
+  }
+
   async function gated(req, res, kind) {
     const encoding = (req.headers['content-encoding'] ?? 'identity').toLowerCase()
     if (encoding !== 'identity') throw new Refusal(415, 'M_UNRECOGNIZED', 'Send this uncompressed.')
@@ -334,6 +357,7 @@ export function guard({ upstream, serverName, gate, clock = Date.now }) {
 
   return async (req, res) => {
     try {
+      if (pushGate && req.method === 'POST' && PUSHERS_SET.test(req.url.split('?')[0])) return await stampPusher(req, res)
       const kind = classify(req.method, req.url)
       if (!kind.gated) return pass(req, res)
       await gated(req, res, kind)
@@ -346,12 +370,13 @@ export function guard({ upstream, serverName, gate, clock = Date.now }) {
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
-  const { SUPABASE_URL, MESSAGE_GATE_SECRET, UPSTREAM = 'http://tuwunel:8008', SERVER_NAME = 'usetotality.com' } = process.env
+  const { SUPABASE_URL, MESSAGE_GATE_SECRET, PUSH_GATE_SECRET, UPSTREAM = 'http://tuwunel:8008', SERVER_NAME = 'usetotality.com' } = process.env
   if (!SUPABASE_URL || !MESSAGE_GATE_SECRET || MESSAGE_GATE_SECRET.length < 32) {
     throw new Error('SUPABASE_URL and MESSAGE_GATE_SECRET (32+ characters) are needed')
   }
   const gate = liveGate({ url: `${SUPABASE_URL}/functions/v1/message-gate`, secret: MESSAGE_GATE_SECRET })
-  const handler = guard({ upstream: UPSTREAM, serverName: SERVER_NAME, gate })
+  if (PUSH_GATE_SECRET !== undefined && PUSH_GATE_SECRET.length < 32) throw new Error('PUSH_GATE_SECRET needs 32+ characters')
+  const handler = guard({ upstream: UPSTREAM, serverName: SERVER_NAME, gate, pushGate: PUSH_GATE_SECRET || null })
   createServer((req, res) => {
     if (req.url === '/guard/health') { res.writeHead(200); return res.end('ok') }
     handler(req, res)
