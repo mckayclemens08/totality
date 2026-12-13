@@ -38,6 +38,8 @@ services:
       SUPABASE_URL: ${SUPABASE_URL:?}
       MESSAGE_GATE_SECRET: ${MESSAGE_GATE_SECRET:?}
       UPSTREAM: http://tuwunel:8008
+      # Stamped into every pusher, so the push gateway can tell the homeserver's notes from anyone else's (S24).
+      PUSH_GATE_SECRET: ${PUSH_GATE_SECRET:-}
     networks: [default, matrix]
     command: node /app/guard.mjs
     depends_on: [tuwunel]
@@ -269,6 +271,9 @@ services:
       PUBSUB_AUDIENCE: ${PUBSUB_AUDIENCE:-https://usetotality.com/push/gmail/notify}
       PUBSUB_SENDER: ${PUBSUB_SENDER:-}
       GOOGLE_CLIENT_IDS: ${GOOGLE_CLIENT_IDS:-973899545310-9lefpoa9mm5sdel8kpf6mte6n6r6rg1f.apps.googleusercontent.com}
+      # The same secret as matrix-guard's. Unstamped notes are refused only once PUSH_REFUSE_UNSTAMPED is 1.
+      PUSH_GATE_SECRET: ${PUSH_GATE_SECRET:-}
+      PUSH_REFUSE_UNSTAMPED: ${PUSH_REFUSE_UNSTAMPED:-}
     command: node /app/push.mjs
     logging:
       driver: none

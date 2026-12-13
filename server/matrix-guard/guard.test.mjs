@@ -359,3 +359,35 @@ describe('invite limits', () => {
     }
   })
 })
+
+describe('pushers', () => {
+  test('every pusher set through the guard carries the push secret, replacing any the client sent', async () => {
+    const seen = []
+    const up = createServer((req, res) => {
+      let text = ''
+      req.on('data', (c) => { text += c })
+      req.on('end', () => { seen.push({ url: req.url, body: text }); res.writeHead(200, { 'Content-Type': 'application/json' }); res.end('{}') })
+    }).listen(0)
+    await new Promise((r) => up.once('listening', r))
+    const secret = 's'.repeat(40)
+    const g = createServer(guard({ upstream: `http://127.0.0.1:${up.address().port}`, serverName: SERVER, gate: async () => ({}), pushGate: secret })).listen(0)
+    await new Promise((r) => g.once('listening', r))
+    const set = (body) => new Promise((resolve, reject) => {
+      const req = request({ port: g.address().port, method: 'POST', path: '/_matrix/client/v3/pushers/set',
+        headers: { authorization: 'Bearer z', 'content-type': 'application/json' } }, (res) => { res.resume(); res.on('end', () => resolve(res.statusCode)) })
+      req.on('error', reject)
+      req.end(JSON.stringify(body))
+    })
+    try {
+      assert.equal(await set({ kind: 'http', app_id: 'app.totality.ios', pushkey: 'ab', data: { url: 'https://usetotality.com/_matrix/push/v1/notify', format: 'event_id_only', totality_gate: 'mine' } }), 200)
+      const first = JSON.parse(seen[0].body)
+      assert.equal(first.data.totality_gate, secret)
+      assert.equal(first.data.url, 'https://usetotality.com/_matrix/push/v1/notify')
+      assert.equal(first.data.format, 'event_id_only')
+      assert.equal(await set({ kind: null, app_id: 'app.totality.ios', pushkey: 'ab' }), 200)
+      assert.equal(JSON.parse(seen[1].body).data, undefined)
+    } finally {
+      up.close(); g.close()
+    }
+  })
+})
