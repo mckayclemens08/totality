@@ -350,18 +350,18 @@ struct SmartListEditor: View {
                     typedTag = value.tag ?? ""
                     typingTagFor = value.id
                 }
-            } label: { ListChip(text: value.tag.map { $0.isEmpty ? "Choose" : $0 } ?? "Choose", tone: .accent) }
+            } label: { GlassChip(value.tag.map { $0.isEmpty ? "Choose" : $0 } ?? "Choose", isSelected: true) }
         case .area, .project:
             let choices = value.kind == .area ? model.areas : model.lists.filter { $0.kind == .project }
             Menu {
                 ForEach(choices) { list in Button(list.displayName) { rule.wrappedValue.listID = list.id } }
-            } label: { ListChip(text: model.list(value.listID)?.displayName ?? "Choose", tone: .accent) }
+            } label: { GlassChip(model.list(value.listID)?.displayName ?? "Choose", isSelected: true) }
         case .priority:
             Menu {
                 ForEach(TaskItem.Priority.allCases, id: \.self) { priority in
                     Button(priority.name) { rule.wrappedValue.priority = priority }
                 }
-            } label: { ListChip(text: value.priority?.name ?? "Choose", tone: .accent) }
+            } label: { GlassChip(value.priority?.name ?? "Choose", isSelected: true) }
         case .when, .deadline, .hasNote, .unknown:
             EmptyView()
         }

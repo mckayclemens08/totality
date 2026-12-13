@@ -219,61 +219,103 @@ struct WritingSettingsSheet: View {
 
     var body: some View {
         NavigationStack {
-            Form {
-                Section {
-                    Toggle("Focus mode", isOn: $settings.focus)
-                    Toggle("Typewriter scrolling", isOn: $settings.typewriter)
-                    Toggle("Markdown source", isOn: $settings.sourceMode)
-                    Toggle("Smart quotes and dashes", isOn: $settings.smartPunctuation)
-                    Picker("Font", selection: $settings.serif) {
-                        Text("Sans serif").tag(false)
-                        Text("Serif").tag(true)
-                    }
-                } footer: {
-                    Text("Focus mode fades everything but the paragraph you're writing and hides the toolbars. Markdown source shows raw Markdown syntax instead of live preview.")
-                }
-                if let style {
-                    Section {
-                        Picker("Citation style", selection: style) {
-                            ForEach(WritingStyle.allCases) { Text($0.name).tag($0) }
-                        }
-                    } footer: {
-                        Text("Citations and the bibliography follow this style. It's saved in the doc's front matter as csl, which Pandoc reads too.")
-                    }
-                }
-                Section {
-                    TextField("Words for this doc", text: $docTargetText)
-                        #if os(iOS)
-                        .keyboardType(.numberPad)
-                        #endif
-                        .onSubmit(saveDocTarget)
-                    Stepper("Each day: \(dailyTarget == 0 ? "no goal" : "\(dailyTarget.formatted()) words")", value: $dailyTarget, in: 0...20_000, step: 250)
-                } header: {
-                    Text("Targets")
-                } footer: {
-                    Text("The doc's target is sealed with the doc. The daily goal counts words you add on this device, in any doc.")
-                }
-                Section("Acknowledgements") {
-                    ForEach(WritingCredits.all, id: \.name) { credit in
-                        VStack(alignment: .leading, spacing: Space.s1) {
-                            Text(credit.name).font(Typeface.body)
-                            Text(credit.detail).font(Typeface.caption).foregroundStyle(Theme.current.textSecondary.color)
-                        }
-                    }
-                }
-            }
-            .navigationTitle("Writing")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") {
+            VStack(spacing: Space.s2) {
+                ModuleHeader("Writing", onBack: nil) {
+                    HeaderPill("Done", isProminent: true) {
                         saveDocTarget()
                         dismiss()
                     }
                 }
+                .overlay(alignment: .leading) {
+                    HeaderButton("Close", systemImage: "xmark") { dismiss() }
+                }
+                .padding(.horizontal, Space.s4)
+                .padding(.top, Space.s2)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: Space.s3) {
+                        VStack(alignment: .leading, spacing: Space.s2) {
+                            GlassGroup {
+                                VStack(alignment: .leading, spacing: Space.s3) {
+                                    Toggle("Focus mode", isOn: $settings.focus)
+                                    Toggle("Typewriter scrolling", isOn: $settings.typewriter)
+                                    Toggle("Markdown source", isOn: $settings.sourceMode)
+                                    Toggle("Smart quotes and dashes", isOn: $settings.smartPunctuation)
+                                    Picker("Font", selection: $settings.serif) {
+                                        Text("Sans serif").tag(false)
+                                        Text("Serif").tag(true)
+                                    }
+                                }
+                                .padding(.vertical, Space.s2)
+                            }
+                            Text("Focus mode fades everything but the paragraph you're writing and hides the toolbars. Markdown source shows raw Markdown syntax instead of live preview.")
+                                .font(Typeface.caption)
+                                .foregroundStyle(Theme.current.textSecondary.color)
+                        }
+                        if let style {
+                            VStack(alignment: .leading, spacing: Space.s2) {
+                                GlassGroup {
+                                    VStack(alignment: .leading, spacing: Space.s3) {
+                                        Picker("Citation style", selection: style) {
+                                            ForEach(WritingStyle.allCases) { Text($0.name).tag($0) }
+                                        }
+                                    }
+                                    .padding(.vertical, Space.s2)
+                                }
+                                Text("Citations and the bibliography follow this style. It's saved in the doc's front matter as csl, which Pandoc reads too.")
+                                    .font(Typeface.caption)
+                                    .foregroundStyle(Theme.current.textSecondary.color)
+                            }
+                        }
+                        VStack(alignment: .leading, spacing: Space.s2) {
+                            Text("Targets")
+                                .font(Typeface.tileLabel)
+                                .foregroundStyle(Theme.current.textSecondary.color)
+                                .accessibilityAddTraits(.isHeader)
+                            GlassGroup {
+                                VStack(alignment: .leading, spacing: Space.s3) {
+                                    TextField("Words for this doc", text: $docTargetText)
+                                        #if os(iOS)
+                                        .keyboardType(.numberPad)
+                                        #endif
+                                        .raisedField()
+                                        .onSubmit(saveDocTarget)
+                                    Stepper("Each day: \(dailyTarget == 0 ? "no goal" : "\(dailyTarget.formatted()) words")", value: $dailyTarget, in: 0...20_000, step: 250)
+                                }
+                                .padding(.vertical, Space.s2)
+                            }
+                            Text("The doc's target is sealed with the doc. The daily goal counts words you add on this device, in any doc.")
+                                .font(Typeface.caption)
+                                .foregroundStyle(Theme.current.textSecondary.color)
+                        }
+                        VStack(alignment: .leading, spacing: Space.s2) {
+                            Text("Acknowledgements")
+                                .font(Typeface.tileLabel)
+                                .foregroundStyle(Theme.current.textSecondary.color)
+                                .accessibilityAddTraits(.isHeader)
+                            GlassGroup {
+                                VStack(alignment: .leading, spacing: Space.s3) {
+                                    ForEach(WritingCredits.all, id: \.name) { credit in
+                                        VStack(alignment: .leading, spacing: Space.s1) {
+                                            Text(credit.name).font(Typeface.body)
+                                            Text(credit.detail).font(Typeface.caption).foregroundStyle(Theme.current.textSecondary.color)
+                                        }
+                                    }
+                                }
+                                .padding(.vertical, Space.s2)
+                            }
+                        }
+                    }
+                    .font(Typeface.body)
+                    .foregroundStyle(Theme.current.textPrimary.color)
+                    .pickerStyle(.menu)
+                    .padding(Space.s4)
+                }
             }
+            .background(Backdrop())
+            .tint(Theme.current.accent.color)
+            #if os(iOS)
+            .toolbar(.hidden, for: .navigationBar)
+            #endif
             .onAppear { docTargetText = docTarget.map(String.init) ?? "" }
         }
     }

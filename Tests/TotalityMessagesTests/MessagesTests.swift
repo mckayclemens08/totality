@@ -492,6 +492,26 @@ func mutingReachesTheServer() async {
     #expect(service.actions.contains("unmute !dm dm") && !MutedChats.isMuted("!dm", defaults))
 }
 
+@Test("Pinned chats go first; archived ones leave the list until an unmuted one gets a new message")
+func pinningAndArchiving() {
+    let defaults = UserDefaults(suiteName: "placement.\(UUID())")!
+    let chats = [
+        ChatSummary(id: "!a", title: "a"), ChatSummary(id: "!b", title: "b"),
+        ChatSummary(id: "!c", title: "c", unread: 2), ChatSummary(id: "!d", title: "d", unread: 1),
+    ]
+    ChatPlacement.setPinned("!b", true, defaults)
+    ChatPlacement.setArchived("!c", true, defaults)
+    ChatPlacement.setArchived("!d", true, defaults)
+    ChatPlacement.setPinned("!a", true, defaults)
+    ChatPlacement.setArchived("!a", true, defaults)
+    let arranged = ChatPlacement.arrange(
+        chats, pinned: ChatPlacement.pinned(defaults), archived: ChatPlacement.archived(defaults), muted: ["!d"]
+    )
+    #expect(ChatPlacement.pinned(defaults) == ["!b"], "archiving unpins")
+    #expect(arranged.main.map(\.id) == ["!b", "!c"], "an unmuted archived chat with news comes back")
+    #expect(arranged.archived.map(\.id) == ["!a", "!d"])
+}
+
 @MainActor
 @Test func blockingADeclinesAndRecordsIt() async {
     let service = FakeService(account: mckay, user: "mckay_clemens", chats: [

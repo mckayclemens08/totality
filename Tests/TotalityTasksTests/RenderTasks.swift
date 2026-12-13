@@ -191,9 +191,9 @@ import TotalityUI
                 .padding(.horizontal, -Space.s2)
                 .raisedField()
                 FlowRow {
-                    ChipLabel(systemImage: "calendar", text: "Thursday")
-                    ChipLabel(systemImage: "flag", text: "Deadline")
-                    ChipLabel(systemImage: "exclamationmark", text: "Priority")
+                    GlassChip("Thursday", systemImage: "calendar")
+                    GlassChip("Deadline", systemImage: "flag")
+                    GlassChip("Priority", systemImage: "exclamationmark")
                 }
                 FlowRow {
                     HStack(spacing: Space.s1) { Text("#mun"); Image(systemName: "xmark").font(Typeface.micro) }

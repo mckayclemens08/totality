@@ -263,10 +263,10 @@ struct SharedTaskScreen: View {
                     .foregroundStyle(theme.textPrimary.color)
             }
             HStack(spacing: Space.s1) {
-                SharedChip(text: list.displayName)
-                if let when = item.when { SharedChip(text: TaskText.day(when, today: model.today, in: model.calendar), isAccent: true) }
-                if let assignee { SharedChip(text: shared.shortName(of: assignee), systemImage: "person") }
-                else { SharedChip(text: "Unassigned") }
+                GlassChip(list.displayName)
+                if let when = item.when { GlassChip(TaskText.day(when, today: model.today, in: model.calendar), isSelected: true) }
+                if let assignee { GlassChip(shared.shortName(of: assignee), systemImage: "person") }
+                else { GlassChip("Unassigned") }
             }
             if list.isEncrypted { EncryptedLabel() }
             if item.hasNotes {

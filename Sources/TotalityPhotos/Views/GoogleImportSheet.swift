@@ -15,70 +15,74 @@ struct GoogleImportSheet: View {
 
     var body: some View {
         let theme = Theme.current
-        NavigationStack {
-            Form {
-                switch model.googleState {
-                case .idle, .problem:
-                    if case .problem(let message) = model.googleState {
-                        Section { Text(message).foregroundStyle(theme.danger.color) }
-                    }
-                    if model.isGoogleBusy {
-                        Section { ProgressView("Stopping…") }
-                    }
-                    Section {
-                        TextField("Put them in an album (optional)", text: $albumName)
-                            .raisedField()
-                    } footer: {
-                        Text("Google doesn't say which album something came from, so name one here to keep them together.")
-                            .font(Typeface.caption)
-                    }
-                    Section {
+        PhotoSheetLayout("Google Photos", onClose: close, onDone: close) {
+            switch model.googleState {
+            case .idle, .problem:
+                if case .problem(let message) = model.googleState {
+                    StateBanner(message, systemImage: "exclamationmark.triangle")
+                }
+                if model.isGoogleBusy {
+                    GlassGroup { ProgressView("Stopping…") }
+                }
+                GlassGroup {
+                    TextField("Put them in an album (optional)", text: $albumName)
+                        .raisedField()
+                }
+                Text("Google doesn't say which album something came from, so name one here to keep them together.")
+                    .font(Typeface.caption)
+                    .foregroundStyle(theme.textSecondary.color)
+                GlassGroup {
+                    VStack(alignment: .leading, spacing: Space.s2) {
                         ForEach(connections, id: \.address) { connection in
-                            Button("Choose with \(connection.address)") { start(connection.address) }
+                            HeaderPill("Choose with \(connection.address)", expands: true) { start(connection.address) }
                                 .disabled(model.isGoogleBusy)
                         }
-                        Button(connections.isEmpty ? "Choose in Google Photos" : "Use another Google account") { start(nil) }
-                            .disabled(model.isGoogleBusy)
-                    } footer: {
-                        Text("You pick photos, videos or albums in Google Photos, up to 2,000 at a time. They come from Google straight to this device and are sealed here before they upload. Google removes where photos were taken, and videos come as Google's re-encoded copy. Your Google Photos library isn't changed, and Totality keeps nothing else from Google.")
-                            .font(Typeface.caption)
+                        HeaderPill(connections.isEmpty ? "Choose in Google Photos" : "Use another Google account", expands: true) {
+                            start(nil)
+                        }
+                        .disabled(model.isGoogleBusy)
                     }
-                case .connecting:
-                    Section { ProgressView("Connecting to Google…") }
-                case .picking:
-                    Section {
+                }
+                Text("You pick photos, videos or albums in Google Photos, up to 2,000 at a time. They come from Google straight to this device and are sealed here before they upload. Google removes where photos were taken, and videos come as Google's re-encoded copy. Your Google Photos library isn't changed, and Totality keeps nothing else from Google.")
+                    .font(Typeface.caption)
+                    .foregroundStyle(theme.textSecondary.color)
+            case .connecting:
+                GlassGroup { ProgressView("Connecting to Google…") }
+            case .picking:
+                GlassGroup {
+                    VStack(alignment: .leading, spacing: Space.s2) {
                         Text("Pick in Google Photos, then come back here. Totality waits for you.")
                         Button("Stop", role: .destructive) { model.stopGoogleImport() }
+                            .buttonStyle(SoftPress())
+                            .foregroundStyle(theme.danger.color)
                     }
-                case .bringing(let done, let total):
-                    Section {
+                }
+            case .bringing(let done, let total):
+                GlassGroup {
+                    VStack(alignment: .leading, spacing: Space.s2) {
                         if total > 0 {
                             ProgressView(value: Double(done), total: Double(total)) { Text("Bringing in \(done) of \(total)") }
                         } else {
                             ProgressView("Getting what you picked…")
                         }
                         Button("Stop", role: .destructive) { model.stopGoogleImport() }
-                    } footer: {
-                        Text("What's already in stays if you stop, and is skipped if you pick it again.").font(Typeface.caption)
-                    }
-                case .finished(let report):
-                    Section { Text(PhotosModel.googleSummary(report)) }
-                }
-            }
-            .navigationTitle("Google Photos")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") {
-                        model.clearGoogleImport()
-                        dismiss()
+                            .buttonStyle(SoftPress())
+                            .foregroundStyle(theme.danger.color)
                     }
                 }
+                Text("What's already in stays if you stop, and is skipped if you pick it again.")
+                    .font(Typeface.caption)
+                    .foregroundStyle(theme.textSecondary.color)
+            case .finished(let report):
+                GlassGroup { Text(PhotosModel.googleSummary(report)) }
             }
-            .task { connections = model.googleConnections() }
         }
+        .task { connections = model.googleConnections() }
+    }
+
+    private func close() {
+        model.clearGoogleImport()
+        dismiss()
     }
 
     private func start(_ account: String?) {

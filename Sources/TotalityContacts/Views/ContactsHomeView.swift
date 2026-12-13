@@ -10,6 +10,7 @@ public struct ContactsHomeView: View {
     @Bindable private var model: ContactsModel
     private let onClose: (() -> Void)?
     @State private var opened: ContactCard?
+    @State private var pendingDelete: ContactCard?
     @State private var editing: ContactEditing?
     @State private var showsSearch = false
     @State private var showsDeleted = false
@@ -37,6 +38,22 @@ public struct ContactsHomeView: View {
         }
         .onChange(of: model.requestedCard) {
             if let card = model.takeRequest() { opened = card }
+        }
+        .confirmationDialog(
+            "Delete \(pendingDelete?.shownName ?? "")?",
+            isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }),
+            titleVisibility: .visible,
+            presenting: pendingDelete
+        ) { card in
+            Button("Delete", role: .destructive) {
+                Task {
+                    guard let current = model.card(card.id), !current.isDeleted else { return }
+                    await model.delete(current)
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text("It stays in Recently deleted for 30 days, on every device.")
         }
         .sheet(item: $opened) { card in
             ContactCardView(model: model, id: card.id) { opened = nil }
@@ -105,22 +122,55 @@ public struct ContactsHomeView: View {
                 detail: "Your contacts couldn't be read on this device. Your other content isn't affected."
             )
         case .ready:
-            ScrollView {
-                VStack(alignment: .leading, spacing: Space.s4) {
-                    if model.isEmpty { emptyState } else { list }
+            if model.isEmpty {
+                ScrollView {
+                    emptyState
+                        .padding(.horizontal, Space.s4)
+                        .padding(.top, Space.s3)
+                        .padding(.bottom, Space.s6)
                 }
-                .padding(.horizontal, Space.s4)
-                .padding(.top, Space.s3)
-                .padding(.bottom, Space.s6)
+                .pullsToRefresh(with: model.refresher)
+            } else {
+                contactList
+                    .pullsToRefresh(with: model.refresher)
             }
-            .pullsToRefresh(with: model.refresher)
         }
     }
 
     // MARK: The list
 
+    private var contactList: some View {
+        let sections = model.sections
+        return List {
+            VStack(alignment: .leading, spacing: Space.s4) { listOverview }
+                .listRowInsets(EdgeInsets(top: Space.s3, leading: Space.s4, bottom: Space.s4, trailing: Space.s4))
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
+
+            ForEach(Array(sections.enumerated()), id: \.element.id) { sectionIndex, section in
+                SectionLetter(text: section.letter)
+                    .padding(.top, sectionIndex == 0 ? 0 : Space.s2)
+                    .accessibilityLabel("Section \(section.letter)")
+                    .glassGroupRow(sectionIndex == 0 ? .first : .middle)
+
+                ForEach(Array(section.cards.enumerated()), id: \.element.id) { cardIndex, card in
+                    contactRow(card)
+                        .glassGroupRow(sectionIndex == sections.count - 1 && cardIndex == section.cards.count - 1 ? .last : .middle)
+                }
+            }
+
+            PrivacyLine()
+                .listRowInsets(EdgeInsets(top: Space.s4, leading: Space.s4, bottom: Space.s6, trailing: Space.s4))
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
+        }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .environment(\.defaultMinListRowHeight, 0)
+    }
+
     @ViewBuilder
-    private var list: some View {
+    private var listOverview: some View {
         let theme = Theme.current
         SearchBoxButton { showsSearch = true }
         if model.label == nil { RecentCallsCard(model: model) }
@@ -168,24 +218,30 @@ public struct ContactsHomeView: View {
                 .font(Typeface.caption)
                 .foregroundStyle(theme.danger.color)
         }
-        LazyVStack(alignment: .leading, spacing: 0) {
-            ForEach(model.sections) { section in
-                SectionLetter(text: section.letter)
-                    .padding(.top, section == model.sections.first ? 0 : Space.s4)
-                    .padding(.bottom, Space.s1)
-                    .accessibilityLabel("Section \(section.letter)")
-                ForEach(section.cards) { card in
-                    Button { opened = card } label: {
-                        ContactRow(card: card, summary: ContactSearch.summary(card, upcoming: model.upcoming(for: card), calendar: model.calendar))
-                    }
-                    .buttonStyle(SoftPress())
-                    .contextMenu { rowMenu(card) }
-                }
+    }
+
+    private func contactRow(_ card: ContactCard) -> some View {
+        let theme = Theme.current
+        return Button { opened = card } label: {
+            ContactRow(card: card, summary: ContactSearch.summary(card, upcoming: model.upcoming(for: card), calendar: model.calendar))
+        }
+        .buttonStyle(SoftPress())
+        .contextMenu { rowMenu(card) }
+        .swipeActions(edge: .leading) {
+            Button(card.isFavourite ? "Unfavourite" : "Favourite", systemImage: card.isFavourite ? "star.slash" : "star") {
+                Task { await model.toggleFavourite(card) }
+            }
+            .tint(theme.accent.color)
+        }
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            // The row stays in place while the confirmation is open.
+            Button("Delete", systemImage: "trash") { pendingDelete = card }
+                .tint(theme.danger.color)
+            if let handle = card.username, let message = model.onMessage {
+                Button("Message", systemImage: "message") { message(handle) }
+                    .tint(theme.textSecondary.color)
             }
         }
-        .padding(Space.s4)
-        .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))
-        PrivacyLine()
     }
 
     @ViewBuilder

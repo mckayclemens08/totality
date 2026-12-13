@@ -40,7 +40,7 @@ struct BlueskyProfileView: View {
                         }
                     }
                 } else if loading {
-                    FeedLoadingCard()
+                    LoadingCard("Social", status: "Loading profile…")
                 } else {
                     ProblemView(systemImage: "exclamationmark.triangle", title: "This profile didn't load",
                                 detail: problem ?? "Bluesky didn't answer. Try again in a moment.") {
@@ -255,14 +255,15 @@ struct FromBlueskyChip: View {
     var onPhoto = false
 
     var body: some View {
-        let theme = Theme.current
-        Text("from Bluesky")
-            .font(Typeface.micro)
-            .foregroundStyle(onPhoto ? PhotoOverlay.ink.color : theme.textSecondary.color)
-            .padding(.horizontal, Space.s2).padding(.vertical, 3)
-            .background(onPhoto ? PhotoOverlay.chip.color : theme.highlight.color, in: Capsule())
-            .fixedSize()
-            .accessibilityLabel("From Bluesky, not Totality")
+        Group {
+            if onPhoto {
+                PhotoChip { Text("from Bluesky") }
+            } else {
+                GlassChip("from Bluesky")
+            }
+        }
+        .fixedSize()
+        .accessibilityLabel("From Bluesky, not Totality")
     }
 }
 

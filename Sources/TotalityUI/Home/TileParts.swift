@@ -75,21 +75,9 @@ public struct TileChip: View {
     }
 
     public var body: some View {
-        let theme = Theme.current
-        HStack(spacing: Space.s1) {
-            Text(name)
-                .lineLimit(1)
-            Text("\(count)")
-                .monospacedDigit()
-                .foregroundStyle(count > 0 ? theme.textPrimary.color : theme.textTertiary.color)
-        }
-        .font(Typeface.micro)
-        .foregroundStyle(theme.textSecondary.color)
-        .padding(.horizontal, Space.s2)
-        .padding(.vertical, Space.s1)
-        .neumorphic(.subtle, in: Capsule())
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(name), \(count) unread")
+        GlassChip("\(name) \(count)")
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("\(name), \(count) unread")
     }
 }
 

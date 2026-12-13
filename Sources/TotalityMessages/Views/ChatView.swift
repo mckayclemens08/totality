@@ -806,23 +806,17 @@ struct TimerChip: View {
     let choose: @MainActor (Disappearing) -> Void
 
     var body: some View {
-        let theme = Theme.current
         let on = setting != .off
         Menu {
             Section("Disappearing messages") {
                 disappearingChoices(setting, choose: choose)
             }
         } label: {
-            HStack(spacing: Space.s1) {
-                Image(systemName: "timer")
-                Text(on ? setting.short : "Off")
+            PhotoChip {
+                Label(on ? setting.short : "Off", systemImage: "timer")
+                    .font(Typeface.caption.weight(.semibold))
+                    .frame(minHeight: ToolbarGlyph.diameter - Space.s1 * 2)
             }
-            .font(Typeface.caption.weight(.semibold))
-            .foregroundStyle(on ? theme.accentOn.color : theme.textSecondary.color)
-            .padding(.horizontal, Space.s3)
-            .frame(height: ToolbarGlyph.diameter)
-            .background(Capsule().fill(on ? theme.accent.color : theme.surface.color))
-            .neumorphic(.subtle, in: Capsule())
         }
         .accessibilityLabel(on ? "Disappearing messages: \(setting.label.lowercased())" : "Disappearing messages: off")
         .accessibilityHint("Changes how long messages in this chat last")

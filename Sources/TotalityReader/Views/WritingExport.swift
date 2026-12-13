@@ -96,74 +96,104 @@ struct ExportSheet: View {
     var body: some View {
         let theme = Theme.current
         NavigationStack {
-            Form {
-                Section {
-                    Picker("Format", selection: $format) {
-                        ForEach(ExportFormat.allCases) { Text($0.name).tag($0) }
-                    }
-                    if format != .markdown {
-                        Picker("Layout", selection: $template) {
-                            ForEach(ExportTemplate.allCases) { Text($0.name).tag($0) }
-                        }
-                        Picker("Paper", selection: $paper) {
-                            ForEach(PaperSize.allCases) { Text($0.name).tag($0) }
-                        }
-                    }
-                } footer: {
-                    Text(format == .markdown ? "Exports the doc's raw Markdown text as a .md file." : template.detail)
-                }
-                if let first = journalDays.first.flatMap(Self.date), let last = journalDays.last.flatMap(Self.date) {
-                    Section {
-                        Toggle("Only some days", isOn: $someDays)
-                        if someDays {
-                            DatePicker("From", selection: $firstDay, in: first...max(first, last), displayedComponents: .date)
-                            DatePicker("To", selection: $lastDay, in: first...max(first, last), displayedComponents: .date)
-                        }
-                    } footer: {
-                        Text("Each day goes in under its date, with the notes added to it.")
-                    }
-                    .onAppear {
-                        firstDay = first
-                        lastDay = last
+            VStack(spacing: Space.s2) {
+                ModuleHeader("Export", onBack: nil) {
+                    if case .working = phase {
+                        ProgressView().accessibilityLabel("Making the file")
+                    } else {
+                        HeaderPill("Export", isProminent: true) { Task { await export() } }
                     }
                 }
-                if siblings.count > 1 {
-                    Section {
-                        Toggle("Every doc in this folder", isOn: $chapters)
-                    } footer: {
-                        Text("The \(siblings.count) docs in this folder go in as chapters, in title order, each on a new page. Number their titles, like 01 Opening, to set the order.")
-                    }
+                .overlay(alignment: .leading) {
+                    HeaderButton("Cancel", systemImage: "xmark") { dismiss() }
                 }
-                Section {
-                    switch phase {
-                    case .working:
-                        HStack(spacing: Space.s3) {
-                            ProgressView()
-                            Text("Making the file").foregroundStyle(theme.textSecondary.color)
+                .padding(.horizontal, Space.s4)
+                .padding(.top, Space.s2)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: Space.s3) {
+                        VStack(alignment: .leading, spacing: Space.s2) {
+                            GlassGroup {
+                                VStack(alignment: .leading, spacing: Space.s3) {
+                                    Picker("Format", selection: $format) {
+                                        ForEach(ExportFormat.allCases) { Text($0.name).tag($0) }
+                                    }
+                                    if format != .markdown {
+                                        Picker("Layout", selection: $template) {
+                                            ForEach(ExportTemplate.allCases) { Text($0.name).tag($0) }
+                                        }
+                                        Picker("Paper", selection: $paper) {
+                                            ForEach(PaperSize.allCases) { Text($0.name).tag($0) }
+                                        }
+                                    }
+                                }
+                                .padding(.vertical, Space.s2)
+                            }
+                            Text(format == .markdown ? "Exports the doc's raw Markdown text as a .md file." : template.detail)
+                                .font(Typeface.caption)
+                                .foregroundStyle(Theme.current.textSecondary.color)
                         }
-                    case .failed(let reason):
-                        Text(reason).foregroundStyle(theme.textPrimary.color)
-                        exportButton
-                    case .choosing:
-                        exportButton
+                        if let first = journalDays.first.flatMap(Self.date), let last = journalDays.last.flatMap(Self.date) {
+                            VStack(alignment: .leading, spacing: Space.s2) {
+                                GlassGroup {
+                                    VStack(alignment: .leading, spacing: Space.s3) {
+                                        Toggle("Only some days", isOn: $someDays)
+                                        if someDays {
+                                            DatePicker("From", selection: $firstDay, in: first...max(first, last), displayedComponents: .date)
+                                            DatePicker("To", selection: $lastDay, in: first...max(first, last), displayedComponents: .date)
+                                        }
+                                    }
+                                    .padding(.vertical, Space.s2)
+                                }
+                                Text("Each day goes in under its date, with the notes added to it.")
+                                    .font(Typeface.caption)
+                                    .foregroundStyle(Theme.current.textSecondary.color)
+                            }
+                            .onAppear {
+                                firstDay = first
+                                lastDay = last
+                            }
+                        }
+                        if siblings.count > 1 {
+                            VStack(alignment: .leading, spacing: Space.s2) {
+                                GlassGroup {
+                                    Toggle("Every doc in this folder", isOn: $chapters)
+                                }
+                                Text("The \(siblings.count) docs in this folder go in as chapters, in title order, each on a new page. Number their titles, like 01 Opening, to set the order.")
+                                    .font(Typeface.caption)
+                                    .foregroundStyle(Theme.current.textSecondary.color)
+                            }
+                        }
+                        switch phase {
+                        case .working:
+                            GlassGroup {
+                                Text("Making the file").foregroundStyle(theme.textSecondary.color)
+                            }
+                        case .failed(let reason):
+                            GlassGroup {
+                                Text(reason).foregroundStyle(theme.textPrimary.color)
+                            }
+                        case .choosing:
+                            EmptyView()
+                        }
+                        Text(
+                            format == .markdown
+                            ? "The exported file isn't sealed. It's a plain Markdown file that any text editor can open."
+                            : "The exported file isn't sealed. It's an ordinary file, and anyone you give it to can read it. Citations, footnotes, images from your Reader and the bibliography go in. Images on the internet are left as their captions."
+                        )
+                        .font(Typeface.caption)
+                        .foregroundStyle(theme.textSecondary.color)
                     }
-                } footer: {
-                    Text(
-                        format == .markdown
-                        ? "The exported file isn't sealed. It's a plain Markdown file that any text editor can open."
-                        : "The exported file isn't sealed. It's an ordinary file, and anyone you give it to can read it. Citations, footnotes, images from your Reader and the bibliography go in. Images on the internet are left as their captions."
-                    )
+                    .font(Typeface.body)
+                    .foregroundStyle(Theme.current.textPrimary.color)
+                    .pickerStyle(.menu)
+                    .padding(Space.s4)
                 }
             }
-            .scrollContentBackground(.hidden)
             .background(Backdrop())
-            .navigationTitle("Export")
+            .tint(Theme.current.accent.color)
             #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
+            .toolbar(.hidden, for: .navigationBar)
             #endif
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
-            }
             .fileExporter(
                 isPresented: $saving, document: file, contentType: format.contentType,
                 defaultFilename: "\(Self.filename(journalDays.isEmpty ? item.displayTitle : "Journal")).\(format.fileExtension)"
@@ -171,11 +201,6 @@ struct ExportSheet: View {
                 if case .failure = result { phase = .failed("The file wasn't saved. Try again.") } else { dismiss() }
             }
         }
-    }
-
-    private var exportButton: some View {
-        Button("Export") { Task { await export() } }
-            .foregroundStyle(Theme.current.accent.color)
     }
 
     private func export() async {

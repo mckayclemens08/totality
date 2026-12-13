@@ -22,21 +22,9 @@ struct DayForecastChip: View {
     }
 
     private var chip: some View {
-        let theme = Theme.current
-        return HStack(spacing: Space.s2) {
-            Image(systemName: forecast.systemImage)
-                .foregroundStyle(theme.accent.color)
-            Text(forecast.place)
-                .foregroundStyle(theme.textSecondary.color)
-            Text(matchedToEvent ? "\(forecast.high)° / \(forecast.low)° · \(forecast.conditions)" : forecast.short)
-                .monospacedDigit()
-                .foregroundStyle(theme.textPrimary.color)
-        }
-        .font(Typeface.caption)
-        .padding(.horizontal, Space.s3)
-        .padding(.vertical, Space.s1 + Space.s1 / 2)
-        .neumorphic(.subtle, in: Capsule())
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(forecast.spoken)
+        let summary = matchedToEvent ? "\(forecast.high)° / \(forecast.low)° · \(forecast.conditions)" : forecast.short
+        return GlassChip("\(forecast.place) \(summary)", systemImage: forecast.systemImage)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(forecast.spoken)
     }
 }

@@ -17,9 +17,17 @@ struct ShareSheet: View {
     var body: some View {
         let theme = Theme.current
         let plan = model.sharePlan(items)
-        NavigationStack {
-            Form {
-                Section {
+        PhotoSheetLayout(
+            albumName == nil ? "Share" : "Share album",
+            canDismiss: model.sharing == nil,
+            onClose: { dismiss() },
+            onDone: { dismiss() }
+        ) {
+            GlassGroup {
+                VStack(alignment: .leading, spacing: Space.s2) {
+                    Text(title(plan))
+                        .font(Typeface.headline)
+                        .accessibilityAddTraits(.isHeader)
                     TextField("Username", text: $username)
                         .textContentType(.username)
                         #if os(iOS)
@@ -28,45 +36,32 @@ struct ShareSheet: View {
                         .autocorrectionDisabled()
                         .raisedField()
                         .disabled(model.sharing != nil || finished)
-                } header: {
-                    Text(title(plan))
-                } footer: {
-                    VStack(alignment: .leading, spacing: Space.s2) {
-                        Text("They get a copy in your end-to-end encrypted one-to-one chat with them in Messages. Photos are sent at up to 2048 pixels, and where, when and on what they were taken is removed first.")
-                        Text("Deleting the message in the chat stops it opening again, but can't take back a copy they've already seen or saved.")
-                        if plan.tooLong > 0 { Text(PhotosModel.tooLongNotice(model.sender?.longestVideo ?? 0)) }
-                        if plan.overLimit > 0 { Text("Only the first \(PhotosModel.shareLimit) will be sent.") }
-                    }
-                    .font(Typeface.caption)
-                    .foregroundStyle(theme.textSecondary.color)
                 }
-                if let sharing = model.sharing {
-                    Section {
-                        ProgressView(value: Double(sharing.done), total: Double(max(sharing.total, 1))) {
-                            Text("Sending \(sharing.done) of \(sharing.total)")
-                        }
+                .padding(.vertical, Space.s2)
+            }
+            VStack(alignment: .leading, spacing: Space.s2) {
+                Text("They get a copy in your end-to-end encrypted one-to-one chat with them in Messages. Photos are sent at up to 2048 pixels, and where, when and on what they were taken is removed first.")
+                Text("Deleting the message in the chat stops it opening again, but can't take back a copy they've already seen or saved.")
+                if plan.tooLong > 0 { Text(PhotosModel.tooLongNotice(model.sender?.longestVideo ?? 0)) }
+                if plan.overLimit > 0 { Text("Only the first \(PhotosModel.shareLimit) will be sent.") }
+            }
+            .font(Typeface.caption)
+            .foregroundStyle(theme.textSecondary.color)
+            if let sharing = model.sharing {
+                GlassGroup {
+                    ProgressView(value: Double(sharing.done), total: Double(max(sharing.total, 1))) {
+                        Text("Sending \(sharing.done) of \(sharing.total)")
                     }
-                }
-                if let problem {
-                    Section { Text(problem).foregroundStyle(theme.danger.color) }
-                } else if finished {
-                    Section { Text("Sent. It's in your chat with \(username) in Messages.").foregroundStyle(theme.textPrimary.color) }
                 }
             }
-            .navigationTitle(albumName == nil ? "Share" : "Share album")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button(finished ? "Done" : "Cancel") { dismiss() }.disabled(model.sharing != nil)
-                }
-                if !finished {
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button("Send") { send() }
-                            .disabled(plan.items.isEmpty || model.sharing != nil || username.trimmingCharacters(in: .whitespaces).isEmpty)
-                    }
-                }
+            if let problem {
+                StateBanner(problem, systemImage: "exclamationmark.triangle")
+            } else if finished {
+                GlassGroup { Text("Sent. It's in your chat with \(username) in Messages.") }
+            }
+            if !finished {
+                HeaderPill("Send", isProminent: true, action: send)
+                    .disabled(plan.items.isEmpty || model.sharing != nil || username.trimmingCharacters(in: .whitespaces).isEmpty)
             }
         }
         .interactiveDismissDisabled(model.sharing != nil)
