@@ -4,8 +4,8 @@ import { readFileSync } from "node:fs";
 import { build } from "esbuild";
 
 for (const [n, e] of [["hpke", "src/mail/hpke.ts"], ["mime", "src/mail/mime.ts"], ["protocol", "src/pairing/protocol.ts"], ["sealed", "src/sealed.ts"]])
-  await build({ entryPoints: [e], bundle: true, format: "esm", outfile: `dist-test/${n}.mjs`, platform: "node", logLevel: "silent" });
-const H = await import("../dist-test/hpke.mjs"), X = await import("../dist-test/mime.mjs"), P = await import("../dist-test/protocol.mjs");
+  await build({ entryPoints: [e], bundle: true, format: "esm", outfile: `dist-test/mail/${n}.mjs`, platform: "node", logLevel: "silent" });
+const H = await import("../dist-test/mail/hpke.mjs"), X = await import("../dist-test/mail/mime.mjs"), P = await import("../dist-test/mail/protocol.mjs");
 const v = JSON.parse(readFileSync("../../docs/mail-vectors.json", "utf8"));
 import { hkdf } from "@noble/hashes/hkdf.js";
 import { sha256 } from "@noble/hashes/sha2.js";

@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { build } from "esbuild";
 
 // Compile the TypeScript on the fly so the tests run the real source.
-const out = "dist-test/protocol.mjs";
+const out = "dist-test/pairing/protocol.mjs";
 await build({ entryPoints: ["src/pairing/protocol.ts"], bundle: true, format: "esm", outfile: out, platform: "node", logLevel: "silent" });
 const P = await import(`../${out}`);
 

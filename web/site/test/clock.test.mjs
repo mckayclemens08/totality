@@ -2,8 +2,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { build } from "esbuild";
 
-await build({ entryPoints: ["src/clock/model.ts"], bundle: true, format: "esm", outfile: "dist-test/clock.mjs", platform: "node", logLevel: "silent" });
-const C = await import("../dist-test/clock.mjs");
+await build({ entryPoints: ["src/clock/model.ts"], bundle: true, format: "esm", outfile: "dist-test/clock/clock.mjs", platform: "node", logLevel: "silent" });
+const C = await import("../dist-test/clock/clock.mjs");
 
 // ClockItems as Swift's JSONEncoder writes it: dates in seconds since 2001, `removed` as [id, date, …].
 const swift = {

@@ -5,7 +5,11 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 
-await build({ entryPoints: ["test/support/reader.ts"], bundle: true, format: "esm", outfile: "dist-test/reader-support.mjs", platform: "node", logLevel: "silent" });
+// Several test files run this at once, so build to a file of our own and rename it into place: a
+// rename is atomic, so nobody imports a half-written bundle.
+const partial = `dist-test/reader-support.mjs.${process.pid}.tmp.mjs`;
+await build({ entryPoints: ["test/support/reader.ts"], bundle: true, format: "esm", outfile: partial, platform: "node", logLevel: "silent" });
+(await import("node:fs")).renameSync(partial, "dist-test/reader-support.mjs");
 const R = await import("../dist-test/reader-support.mjs");
 
 export function makeWebVectors() {

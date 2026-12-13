@@ -7,7 +7,11 @@ import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 
 process.env.TZ = "America/Denver";
-await build({ entryPoints: ["test/support/tasks.ts"], bundle: true, format: "esm", outfile: "dist-test/tasks-support.mjs", platform: "node", logLevel: "silent" });
+// Several test files run this at once, so build to a file of our own and rename it into place: a
+// rename is atomic, so nobody imports a half-written bundle.
+const partial = `dist-test/tasks-support.mjs.${process.pid}.tmp.mjs`;
+await build({ entryPoints: ["test/support/tasks.ts"], bundle: true, format: "esm", outfile: partial, platform: "node", logLevel: "silent" });
+(await import("node:fs")).renameSync(partial, "dist-test/tasks-support.mjs");
 const T = await import("../dist-test/tasks-support.mjs");
 
 export function makeWebVectors() {

@@ -4,8 +4,8 @@ import { readFileSync } from "node:fs";
 import { build } from "esbuild";
 
 for (const [n, e] of [["sealed", "src/sealed.ts"], ["photos", "src/photos/model.ts"], ["protocol", "src/pairing/protocol.ts"]])
-  await build({ entryPoints: [e], bundle: true, format: "esm", outfile: `dist-test/${n}.mjs`, platform: "node", logLevel: "silent" });
-const S = await import("../dist-test/sealed.mjs"), M = await import("../dist-test/photos.mjs"), P = await import("../dist-test/protocol.mjs");
+  await build({ entryPoints: [e], bundle: true, format: "esm", outfile: `dist-test/photos/${n}.mjs`, platform: "node", logLevel: "silent" });
+const S = await import("../dist-test/photos/sealed.mjs"), M = await import("../dist-test/photos/photos.mjs"), P = await import("../dist-test/photos/protocol.mjs");
 const v = JSON.parse(readFileSync("../../docs/photos-vectors.json", "utf8"));
 const root = P.fromHex(v.rootKey, 32);
 const b64 = (s) => Uint8Array.from(Buffer.from(s, "base64"));

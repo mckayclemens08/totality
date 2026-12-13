@@ -4,8 +4,8 @@ import { readFileSync, readdirSync } from "node:fs";
 import { build } from "esbuild";
 
 for (const [n, e] of [["rules", "src/messages/rules.ts"], ["attach", "src/messages/attach.ts"]])
-  await build({ entryPoints: [e], bundle: true, format: "esm", outfile: `dist-test/${n}.mjs`, platform: "node", logLevel: "silent" });
-const R = await import("../dist-test/rules.mjs"), A = await import("../dist-test/attach.mjs");
+  await build({ entryPoints: [e], bundle: true, format: "esm", outfile: `dist-test/messages/${n}.mjs`, platform: "node", logLevel: "silent" });
+const R = await import("../dist-test/messages/rules.mjs"), A = await import("../dist-test/messages/attach.mjs");
 
 test("usernames follow the iPhone's rule", () => {
   assert.equal(R.normalizedUsername("  @@Jonah_Hikes "), "jonah_hikes");
