@@ -102,19 +102,23 @@ import TotalityCore
         let root = try ContentRootKey.generate()
         let writer = ReaderVault(store: store, rootKey: root)
         let body = String(repeating: "The tram climbs through Alfama past the cathedral, and the river shows between the houses. ", count: 30)
-        for index in 0..<1_000 {
-            let note = try await writer.createNote()
-            try await writer.saveNote(note.id, title: "Day \(index) in Lisbon", body: body + (index == 777 ? "pastel de nata" : ""))
+        let clock = ContinuousClock()
+        let writing = try await clock.measure {
+            for index in 0..<1_000 {
+                let note = try await writer.createNote()
+                try await writer.saveNote(note.id, title: "Day \(index) in Lisbon", body: body + (index == 777 ? "pastel de nata" : ""))
+            }
         }
         let reader = ReaderVault(store: store, rootKey: root)
-        let clock = ContinuousClock()
         var hits: [ReaderSearchHit] = []
         let cold = try await clock.measure { hits = try await reader.search("nata") }
         #expect(hits.map(\.item.title) == ["Day 777 in Lisbon"])
         let warm = try await clock.measure { hits = try await reader.search("nata") }
         print("Reader search over 1,000 items: first \(cold), again \(warm)")
         #expect(hits.count == 1)
-        #expect(cold < .seconds(10))
+        // Reading and opening every item once is about the work of writing them, so the first search is
+        // bounded by the time writing took here, which a busy machine slows just as much.
+        #expect(cold < max(writing * 2, .seconds(2)), "first search \(cold), writing \(writing)")
     }
 }
 

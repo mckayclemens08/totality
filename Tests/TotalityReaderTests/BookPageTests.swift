@@ -346,9 +346,13 @@ private final class Tripwire: @unchecked Sendable {
         for _ in 0..<200 where controller.chapter != 1 || controller.phase != .ready {
             try await Task.sleep(for: .milliseconds(25))
         }
-        try await Task.sleep(for: .milliseconds(300))
         #expect(controller.chapter == 1)
-        let marked = try await inWorld(controller, "return [...CSS.highlights.get('tl-sentence')][0].toString()") as? String
+        // The mark lands once the new chapter's page has laid out, which takes longer on a busy machine.
+        var marked: String?
+        for _ in 0..<200 where marked == nil {
+            marked = try await inWorld(controller, "const h = CSS.highlights.get('tl-sentence'); return h && h.size ? [...h][0].toString() : null") as? String
+            if marked == nil { try await Task.sleep(for: .milliseconds(25)) }
+        }
         #expect(marked == "It was then disclosed in the following manner.")
     }
 
