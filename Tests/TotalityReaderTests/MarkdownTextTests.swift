@@ -287,8 +287,12 @@ import TotalityCore
         let time = clock.measure {
             for _ in 0..<200 { _ = MarkdownText.plainText(body) }
         }
-        // Before the quick checks, each of these took about 10 ms.
-        #expect(time < .milliseconds(400))
+        // Compared with a plain split of the same text, measured here too, so a busy machine (the whole
+        // suite at once) slows both alike. Before the quick checks this was hundreds of times slower.
+        let baseline = clock.measure {
+            for _ in 0..<200 { _ = body.split(separator: " ").count }
+        }
+        #expect(time < max(baseline * 40, .milliseconds(50)), "plainText \(time), a plain split \(baseline)")
     }
 }
 
