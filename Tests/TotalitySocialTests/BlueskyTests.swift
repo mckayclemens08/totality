@@ -95,6 +95,9 @@ import TotalityCore
         let photo = URL(string: "https://cdn.bsky.app/img/feed_fullsize/plain/did:plc:abc/bafy@webp")!
         #expect(BlueskyRules.isImageURL(initial))
         #expect(BlueskyRules.isImageURL(photo))
+        // Bluesky's image server stopped adding the format suffix (seen 2026-12-13); those addresses still count.
+        #expect(BlueskyRules.isImageURL(URL(string: "https://cdn.bsky.app/img/avatar/plain/did:plc:abc/bafkreieru2dev5mf")!))
+        #expect(!BlueskyRules.isImageURL(URL(string: "https://cdn.bsky.app/img/avatar/plain/did:plc:abc/bafy@gif")!))
         let session = URLSession(configuration: .ephemeral)
         let task = session.dataTask(with: initial)
         for target in [photo, URL(string: "https://outside.example/image.png")!] {

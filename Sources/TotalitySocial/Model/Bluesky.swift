@@ -102,7 +102,7 @@ public enum BlueskyRules {
               parts.query == nil, parts.fragment == nil else { return false }
         let path = parts.percentEncodedPath
         return path.range(
-            of: #"^/img/(avatar|avatar_thumbnail|banner|feed_fullsize|feed_thumbnail)/plain/did:[a-z0-9]+:[A-Za-z0-9:._-]+/[A-Za-z0-9]+@(jpeg|png|webp)$"#,
+            of: #"^/img/(avatar|avatar_thumbnail|banner|feed_fullsize|feed_thumbnail)/plain/did:[a-z0-9]+:[A-Za-z0-9:._-]+/[A-Za-z0-9]+(@(jpeg|png|webp))?$"#,
             options: .regularExpression
         ) != nil
     }
