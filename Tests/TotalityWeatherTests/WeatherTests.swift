@@ -480,6 +480,7 @@ import TotalityCore
         ]
         let notices = FakeNotices()
         let model = try model(source: FakeSource(forecast: forecast), notices: notices)
+        model.alertChoices = { _ in WeatherAlertChoices(warnings: true, advisories: false, quietNow: false) }
         await model.load()
         await model.add(provo)
         #expect(notices.titles.isEmpty, "alerts are off until the person turns them on")
@@ -489,6 +490,27 @@ import TotalityCore
         #expect(notices.titles == ["Winter Storm Warning for Provo"])
         let place = try #require(model.places.first)
         #expect(notices.targets == [AnnouncedAlerts.target(place: place.id.uuidString, alertID: "urn:1")])
+    }
+
+    @Test("Advisories ring only when switched on, and quietly during quiet hours; warnings always ring")
+    func advisoriesFollowTheirSwitchAndQuietHours() async throws {
+        var forecast = sampleForecast()
+        forecast.alerts = [
+            WeatherAlert(id: "urn:1", event: "Winter Storm Warning", headline: "Heavy snow tonight", severity: .severe, ends: nil, details: "", issuer: "NWS"),
+            WeatherAlert(id: "urn:2", event: "Wind Advisory", headline: "Gusty", severity: .moderate, ends: nil, details: "", issuer: "NWS"),
+            WeatherAlert(id: "urn:3", event: "Special Statement", headline: "Fog", severity: .minor, ends: nil, details: "", issuer: "NWS"),
+        ]
+        let notices = FakeNotices()
+        let model = try model(source: FakeSource(forecast: forecast), notices: notices)
+        model.alertChoices = { _ in WeatherAlertChoices(warnings: true, advisories: true, quietNow: true) }
+        await model.load()
+        await model.add(provo)
+        await model.setAlerts(true)
+        await model.pull()
+        #expect(notices.titles == ["Winter Storm Warning for Provo", "Wind Advisory for Provo"])
+        #expect(notices.quiet == [false, true])
+        #expect(!AnnouncedAlerts.allowed(forecast.alerts[0], by: WeatherAlertChoices(warnings: false, advisories: true, quietNow: false)))
+        #expect(!AnnouncedAlerts.allowed(forecast.alerts[1], by: WeatherAlertChoices(warnings: true, advisories: false, quietNow: false)))
     }
 
     @Test func thePrivacyLineIsLiterallyTrue() async throws {

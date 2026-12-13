@@ -238,7 +238,7 @@ struct ChatInfoView: View {
             }
             Toggle(isOn: Binding(get: { muted }, set: { on in
                 muted = on
-                MutedChats.set(chat.chatID, muted: on)
+                Task { await messages.setMuted(chat.chatID, on) }
             })) {
                 VStack(alignment: .leading, spacing: Space.s1) {
                     Text("Mute notifications").font(Typeface.body).foregroundStyle(theme.textPrimary.color)

@@ -104,6 +104,15 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
         }
     }
 
+    func setMuted(_ chat: String, muted: Bool, isOneToOne: Bool) async throws {
+        let notifications = await client.getNotificationSettings()
+        if muted {
+            try await notifications.setRoomNotificationMode(roomId: chat, mode: .mute)
+        } else {
+            try await notifications.unmuteRoom(roomId: chat, isEncrypted: true, isOneToOne: isOneToOne)
+        }
+    }
+
     /// Ensures encrypted DMs, groups, channels, and invites notify so Tuwunel calls the push gateway.
     private func ensureEncryptedPushRules() async {
         let notifications = await client.getNotificationSettings()

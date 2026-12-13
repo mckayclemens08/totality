@@ -175,6 +175,7 @@ public final class MessagesModel {
             if !Task.isCancelled, mine == generation {
                 phase = .ready
                 await settleKeys()
+                await sendEarlierMutes()
                 await loadPrivacy()
             }
         } catch {

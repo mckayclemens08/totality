@@ -141,7 +141,7 @@ struct NotificationHubTests {
 
     @Test func kindsIncludeReminders() {
         let (hub, _, _) = hub()
-        #expect(hub.kinds.map(\.id) == ["social.like", "social.friendsPost", "tasks.reminder", "calendar.reminder"])
+        #expect(hub.kinds.map(\.id) == ["social.like", "social.friendsPost", "tasks.reminder", "calendar.reminder", "clock.alarm", "clock.timer", "weather.warning", "weather.advisory"])
     }
 
     @Test func coldLaunchWaitsForAccountAndAdapterThenOpensLatestTarget() async {

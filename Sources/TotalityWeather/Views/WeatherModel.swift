@@ -48,6 +48,15 @@ public final class WeatherModel {
         didSet { units.store(in: defaults) }
     }
     /// Whether a new severe alert for a place makes a notification on this iPhone.
+    /// The Notifications page's switches for warnings and advisories, and whether quiet hours are on.
+    @ObservationIgnored public var alertChoices: @MainActor (Date) -> WeatherAlertChoices = { date in
+        let hub = NotificationHub.shared
+        return WeatherAlertChoices(
+            warnings: hub.allows(NotificationHub.weatherWarnings), advisories: hub.allows(NotificationHub.weatherAdvisories),
+            quietNow: hub.preferences.isQuiet(at: date)
+        )
+    }
+
     public var alertsOn: Bool {
         didSet { defaults.set(alertsOn, forKey: Self.alertsKey) }
     }
@@ -299,12 +308,16 @@ public final class WeatherModel {
 
     private func announce(_ alerts: [(place: String, key: String, alert: WeatherAlert)], at date: Date) async {
         guard alertsOn, let notices else { return }
+        let choices = alertChoices(date)
         var seen = Set(defaults.stringArray(forKey: AnnouncedAlerts.defaultsKey) ?? [])
         for item in alerts {
-            guard !AnnouncedAlerts.toAnnounce([(item.place, item.alert)], seen: seen, at: date).isEmpty else { continue }
+            guard !AnnouncedAlerts.toAnnounce([(item.place, item.alert)], seen: seen, at: date, choices: choices).isEmpty else { continue }
             let mark = AnnouncedAlerts.mark(item.alert.id)
             let target = AnnouncedAlerts.target(place: item.key, alertID: item.alert.id)
-            await notices.notify(title: "\(item.alert.event) for \(item.place)", body: item.alert.headline, target: target)
+            await notices.notify(
+                title: "\(item.alert.event) for \(item.place)", body: item.alert.headline, target: target,
+                quiet: AnnouncedAlerts.isQuiet(item.alert, by: choices)
+            )
             seen.insert(mark)
         }
         defaults.set(Array(seen.sorted().suffix(200)), forKey: AnnouncedAlerts.defaultsKey)

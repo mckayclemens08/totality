@@ -84,12 +84,13 @@ final class FakeLocation: WeatherLocating {
 
 final class FakeNotices: WeatherAlertNotifying, @unchecked Sendable {
     private let lock = NSLock()
-    private var sent: [(title: String, target: NotificationTarget)] = []
+    private var sent: [(title: String, target: NotificationTarget, quiet: Bool)] = []
     var titles: [String] { lock.withLock { sent.map { $0.title } } }
+    var quiet: [Bool] { lock.withLock { sent.map { $0.quiet } } }
     var targets: [NotificationTarget] { lock.withLock { sent.map { $0.target } } }
     func requestPermission() async -> Bool { true }
-    func notify(title: String, body: String, target: NotificationTarget) async {
-        lock.withLock { sent.append((title, target)) }
+    func notify(title: String, body: String, target: NotificationTarget, quiet: Bool) async {
+        lock.withLock { sent.append((title, target, quiet)) }
     }
 }
 

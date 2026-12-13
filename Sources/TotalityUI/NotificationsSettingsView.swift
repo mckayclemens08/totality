@@ -17,11 +17,11 @@ public struct NotificationsSettingsView: View {
     }
 
     private static let names: [ModuleID: String] = [
-        .social: "Social", .messages: "Messages", .mail: "Mail", .tasks: "Tasks", .calendar: "Calendar",
+        .social: "Social", .messages: "Messages", .mail: "Mail", .tasks: "Tasks", .calendar: "Calendar", .clock: "Clock", .weather: "Weather",
     ]
     private static let icons: [ModuleID: String] = [
         .social: "person.2", .messages: "bubble.left.and.bubble.right", .mail: "envelope", .tasks: "checklist",
-        .calendar: "calendar",
+        .calendar: "calendar", .clock: "alarm", .weather: "cloud.bolt",
     ]
 
     public var body: some View {
