@@ -2,8 +2,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { build } from "esbuild";
 
-await build({ entryPoints: ["src/idle.ts"], bundle: true, format: "esm", outfile: "dist-test/idle.mjs", platform: "node", logLevel: "silent" });
-const { IdleLock, IDLE_LOCK_MS } = await import("../dist-test/idle.mjs");
+await build({ entryPoints: ["src/idle.ts"], bundle: true, format: "esm", outfile: "dist-test/idle/idle.mjs", platform: "node", logLevel: "silent" });
+const { IdleLock, IDLE_LOCK_MS } = await import("../dist-test/idle/idle.mjs");
 
 function fakeClock() {
   let now = 0, next = 1; const jobs = new Map();

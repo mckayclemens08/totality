@@ -4,8 +4,8 @@ import { readFileSync } from "node:fs";
 import { build } from "esbuild";
 
 for (const [n, e] of [["sealed", "src/sealed.ts"], ["cal", "src/calendar/model.ts"], ["protocol", "src/pairing/protocol.ts"]])
-  await build({ entryPoints: [e], bundle: true, format: "esm", outfile: `dist-test/${n}.mjs`, platform: "node", logLevel: "silent" });
-const S = await import("../dist-test/sealed.mjs"), C = await import("../dist-test/cal.mjs"), P = await import("../dist-test/protocol.mjs");
+  await build({ entryPoints: [e], bundle: true, format: "esm", outfile: `dist-test/calendar/${n}.mjs`, platform: "node", logLevel: "silent" });
+const S = await import("../dist-test/calendar/sealed.mjs"), C = await import("../dist-test/calendar/cal.mjs"), P = await import("../dist-test/calendar/protocol.mjs");
 const v = JSON.parse(readFileSync("../../docs/calendar-vectors.json", "utf8"));
 const root = P.fromHex(v.rootKey, 32);
 const open = (e) => JSON.parse(new TextDecoder().decode(S.openBlob(Uint8Array.from(Buffer.from(e.meta, "base64")), S.objectKeyFromRoot(root, "event", e.id), e.id)));

@@ -4,9 +4,9 @@ import { readFileSync } from "node:fs";
 import { build } from "esbuild";
 
 for (const [name, entry] of [["sealed", "src/sealed.ts"], ["item", "src/reader/item.ts"], ["markdown", "src/reader/markdown.ts"], ["protocol", "src/pairing/protocol.ts"]]) {
-  await build({ entryPoints: [entry], bundle: true, format: "esm", outfile: `dist-test/${name}.mjs`, platform: "node", logLevel: "silent" });
+  await build({ entryPoints: [entry], bundle: true, format: "esm", outfile: `dist-test/reader/${name}.mjs`, platform: "node", logLevel: "silent" });
 }
-const S = await import("../dist-test/sealed.mjs"), I = await import("../dist-test/item.mjs"), M = await import("../dist-test/markdown.mjs"), P = await import("../dist-test/protocol.mjs");
+const S = await import("../dist-test/reader/sealed.mjs"), I = await import("../dist-test/reader/item.mjs"), M = await import("../dist-test/reader/markdown.mjs"), P = await import("../dist-test/reader/protocol.mjs");
 const v = JSON.parse(readFileSync("../../docs/reader-vectors.json", "utf8"));
 const root = P.fromHex(v.rootKey, 32);
 const b64 = (s) => Uint8Array.from(Buffer.from(s, "base64"));

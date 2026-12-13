@@ -2,8 +2,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { build } from "esbuild";
 
-await build({ entryPoints: ["src/weather/model.ts"], bundle: true, format: "esm", outfile: "dist-test/weather.mjs", platform: "node", logLevel: "silent" });
-const W = await import("../dist-test/weather.mjs");
+await build({ entryPoints: ["src/weather/model.ts"], bundle: true, format: "esm", outfile: "dist-test/weather/weather.mjs", platform: "node", logLevel: "silent" });
+const W = await import("../dist-test/weather/weather.mjs");
 
 // Shaped exactly as WeatherPlaces.swift encodes it: entries keyed by place ID, dates as seconds since 2001.
 const provo = "6b3f8a1e-2c4d-4e5f-8a9b-0c1d2e3f4a5b", lisbon = "1a2b3c4d-5e6f-4a1b-9c2d-3e4f5a6b7c8d";
