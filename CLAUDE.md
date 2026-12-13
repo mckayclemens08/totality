@@ -10,7 +10,7 @@ iPhone super app, with a website planned in place of a Mac app (owner, 2026-11-1
 5. Encryption labels must be literally true.
 6. The AI starts with access to nothing. Send, post, pay and delete always stop for approval.
 7. Modules never import each other. Cross-module work goes through `ContentRef` and `ModuleRegistry`.
-8. Plaid is read-only, and Google scopes are minimal, except Gmail `gmail.modify` and full Drive access for the Reader (see the full rules). For instant Gmail sync the server learns only that a Gmail address got mail, and when. It stores a keyed hash of the address mapped to push tokens, and logs nothing (owner, 2026-11-18: "we can change the rule, i just want instant gmail sync").
+8. Plaid is read-only, and Google scopes are minimal, except Gmail `gmail.modify`, full Drive access for the Reader, and Calendar `calendar.events.owned` (owner, 2026-12-12; see the full rules). For instant Gmail sync the server learns only that a Gmail address got mail, and when. It stores a keyed hash of the address mapped to push tokens, and logs nothing (owner, 2026-11-18: "we can change the rule, i just want instant gmail sync").
 
 Social is native: Totality's own network, not Bluesky or atproto. On federation the owner chose "Native now, maybe later" (2026-11-17, issue 149). Public posts are readable Supabase rows so For You can rank them; Friends and Close-friends posts go through Matrix, end-to-end encrypted.
 
