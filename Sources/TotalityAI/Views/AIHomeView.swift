@@ -98,7 +98,9 @@ public struct AIHomeView: View {
                             .padding(Space.s4)
                             .frame(minHeight: geo.size.height, alignment: .top)
                         }
-                        .defaultScrollAnchor(.bottom)
+                        // A chat starts at its newest message; with no messages yet the page starts at the top,
+                        // so the status pill doesn't sit over the welcome card (sim walkthrough 2026-12-14).
+                        .defaultScrollAnchor(visibleMessages.isEmpty ? .top : .bottom)
                         .onAppear {
                             guard !startedAtBottom, !visibleMessages.isEmpty else { return }
                             startedAtBottom = true
@@ -256,7 +258,7 @@ public struct AIHomeView: View {
     private var emptyGrantState: some View {
         EmptyCard(
             "Ask Totality can’t see anything yet", systemImage: "sparkles",
-            detail: "Choose which modules it may read, and which ones it may suggest changes in. Anything it wants to send, post or delete always asks you first."
+            detail: "Choose which modules it may read, and which ones it may suggest changes in. It always asks you before sending, posting or deleting anything."
         ) {
             HeaderPill("Choose what it can use", systemImage: "slider.horizontal.3", isProminent: true) {
                 showingAccess = true

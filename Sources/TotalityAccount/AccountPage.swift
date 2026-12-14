@@ -146,9 +146,15 @@ private struct ProfileCard: View {
                     Text(profile?.displayName ?? "Your profile")
                         .font(Typeface.headline)
                         .foregroundStyle(theme.textPrimary.color)
-                    Text("@\(username) · \(MailDomain.address(for: username))")
-                        .font(Typeface.caption)
-                        .foregroundStyle(theme.textSecondary.color)
+                    // Two lines: joined with a dot, the address wrapped and left the dot hanging (sim walkthrough).
+                    Group {
+                        Text("@\(username)")
+                        Text(MailDomain.address(for: username))
+                    }
+                    .font(Typeface.caption)
+                    .foregroundStyle(theme.textSecondary.color)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 Chevron()

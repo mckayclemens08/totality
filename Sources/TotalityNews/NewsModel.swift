@@ -345,7 +345,12 @@ public final class NewsModel: ModuleSearcher, ModuleRefresher, ArticleLinkProvid
 
     var todayStories: [NewsArticle] {
         var seen = Set<URL>()
-        let unique = (topStories + record.latest).filter { seen.insert($0.url).inserted }
+        // The weather service issues one alert per zone, each with its own link but the same words; one
+        // is enough (sim walkthrough 2026-12-14: the same advisory three times).
+        var headlines = Set<String>()
+        let unique = (topStories + record.latest).filter {
+            seen.insert($0.url).inserted && headlines.insert("\($0.source.lowercased())|\($0.title.lowercased())").inserted
+        }
         var publishers = Set<String>()
         var first: [NewsArticle] = []
         var rest: [NewsArticle] = []

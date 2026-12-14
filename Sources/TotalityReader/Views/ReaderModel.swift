@@ -215,10 +215,7 @@ public final class ReaderModel {
     public func openNewArticle() async -> Bool {
         // Opening New article again reuses an untouched draft instead of leaving a trail of empty
         // "Untitled" ones (walkthrough 2026-12-13).
-        if let empty = items.first(where: {
-            $0.kind == .note && $0.article != nil && $0.article?.publicationID == nil
-                && $0.displayTitle == "Untitled" && $0.byteCount == 0
-        }) {
+        if let empty = items.first(where: \.isUntouchedArticleDraft) {
             requestedArticleEditor = empty.id
             requestedItem = empty.id
             return true
@@ -740,4 +737,12 @@ public struct ImportProgress: Equatable, Sendable {
     public let name: String
     /// From 0 to 1.
     public let fraction: Double
+}
+
+extension ReaderItem {
+    /// A New article that was opened and left: no title, no words, never published. It's kept (the editor
+    /// reuses it), but it never headlines Continue reading or the Home tile (sim walkthrough 2026-12-14).
+    var isUntouchedArticleDraft: Bool {
+        kind == .note && article != nil && article?.publicationID == nil && displayTitle == "Untitled" && byteCount == 0
+    }
 }
