@@ -70,12 +70,10 @@ public struct AIHomeTile: View {
         if !model.hasAnyGrant {
             return "Sees only what you allow. Choose what it can use."
         }
-        if let last = model.messages.last(where: { $0.role == .assistant }) {
-            return last.text.split(separator: "\n").first.map(String.init) ?? "Ready on this iPhone."
-        }
+        // Answers stay in Ask: an old reply about one email or note is out of place on Home.
         let grantedCount = model.grantedReadModules.count
         return grantedCount == 1
-            ? "1 module granted. Runs locally on this iPhone."
-            : "\(grantedCount) modules granted. Runs locally on this iPhone."
+            ? "Ask about what you’ve allowed. Runs on this iPhone."
+            : "Ask about your day across \(grantedCount) modules. Runs on this iPhone."
     }
 }

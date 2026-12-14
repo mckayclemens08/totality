@@ -438,7 +438,7 @@ public struct AIMessage: Codable, Sendable, Equatable, Identifiable {
 
     public let id: UUID
     public let role: Role
-    public let text: String
+    public var text: String
     public let date: Date
     public let aboutLabel: String?
     public let conversationID: UUID?
@@ -520,7 +520,7 @@ public struct AIActivityEntry: Codable, Sendable, Equatable, Identifiable {
         self.moduleName = moduleName
         self.module = module
         self.kind = kind
-        self.what = what
+        self.what = AISecretRedactor.redact(what)
         self.result = result
         self.outcome = outcome
         self.source = source

@@ -278,24 +278,40 @@ final class AppAIToolBridge: AISourceBridge {
         guard access.allowsListing(module), !Task.isCancelled, limit > 0 else { return [] }
         switch module {
         case .calendar:
-            let now = Date()
-            return calendar.events
-                .filter { $0.isAvailableToAsk && $0.end >= now.addingTimeInterval(-86_400) }
-                .sorted { $0.start < $1.start }
-                .prefix(limit)
-                .map { event in
-                    let when = event.start.formatted(date: .abbreviated, time: event.isAllDay ? .omitted : .shortened)
-                    return AIContextItem(
-                        id: event.id.uuidString,
-                        module: .calendar,
-                        title: event.title,
-                        detail: event.location.isEmpty ? when : "\(when) · \(event.location)",
-                        body: event.notes,
-                        date: event.start,
-                        metadata: ["end": String(event.end.timeIntervalSince1970)]
-                            .merging(event.repeatRule == nil ? [:] : ["repeats": "1"]) { $1 }
-                    )
+            // Every calendar the person sees (Totality, Google and device), today and the next two weeks.
+            // Before 2026-12-13 this read only Totality's own events, so Ask found nothing to summarize.
+            let display = calendar.display
+            var seen = Set<String>()
+            var entries: [CalendarEntry] = []
+            for offset in 0..<14 {
+                for entry in calendar.entries(on: calendar.today.adding(days: offset, in: display)) {
+                    if case .linked = entry.source { continue }
+                    guard entry.isAvailableToAsk, seen.insert(entry.id).inserted else { continue }
+                    entries.append(entry)
                 }
+                if entries.count >= limit { break }
+            }
+            return entries.prefix(limit).map { entry in
+                let style = Date.FormatStyle(date: .abbreviated, time: entry.isAllDay ? .omitted : .shortened,
+                                             calendar: display, timeZone: display.timeZone).weekday(.abbreviated)
+                let when = entry.isAllDay ? "\(entry.start.formatted(style)) · All day" : entry.start.formatted(style)
+                var metadata = ["end": String(entry.end.timeIntervalSince1970)]
+                // Only the person's own single events can be moved or deleted by Ask; the rest are fixed.
+                if case .own(let occurrence) = entry.source, occurrence.event.repeatRule == nil {
+                    metadata["eventID"] = occurrence.event.id.uuidString
+                } else {
+                    metadata["repeats"] = "1"
+                }
+                return AIContextItem(
+                    id: entry.id,
+                    module: .calendar,
+                    title: entry.title,
+                    detail: entry.location.isEmpty ? when : "\(when) · \(entry.location)",
+                    body: entry.notes,
+                    date: entry.start,
+                    metadata: metadata
+                )
+            }
         case .mail:
             let mailbox = scopedMailbox(allowedOutsideAccounts(access))
             return mail.current.conversationsForAsk(in: mailbox).prefix(limit).map { conv in
