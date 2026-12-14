@@ -132,6 +132,7 @@ public final class AIModel {
         guard !closed, phase == .loading else { return }
         messages = (savedMessages ?? []).map { saved in
             var message = saved
+            message.text = AISecretRedactor.redact(message.text)
             if let proposal = message.proposal, !proposal.isValid(body: proposal.body) { message.proposal = nil }
             message.choices = message.choices?.filter { $0.status == .pending && $0.isValid(body: $0.body) }
             if message.choices?.isEmpty == true { message.choices = nil }
@@ -143,6 +144,8 @@ public final class AIModel {
             }
             return message
         }
+        // History saved before secrets were hidden is rewritten without them.
+        if messages != (savedMessages ?? []) { await persistMessages() }
         schedules = await vault.schedules() ?? AISchedules()
         localModelStatus = modelStore.status()
         phase = .ready
@@ -421,8 +424,13 @@ public final class AIModel {
             if let denied = scope.denial {
                 reply = denied
             } else if let selected {
-                (reply, ephemeral) = try await answerAboutItem(selected, question: question, readOnce: readOnce,
-                                                               propose: proposeSet, id: id, now: now)
+                (reply, ephemeral) = try await Self.withinTimeLimit {
+                    try await self.answerAboutItem(selected, question: question, readOnce: readOnce,
+                                                   propose: proposeSet, id: id, now: now)
+                } ?? (AIEngineReply(answer: Self.tooSlow), selected.isEphemeral)
+            } else if about == nil, scope.modules.isEmpty, AIReadScope.pointsAtSomething(question) {
+                // "What is this?" from Home: nothing is selected, so nothing is read.
+                reply = AIEngineReply(answer: "Open the thing you mean, then tap Ask there, and I’ll look at just that.")
             } else {
                 var context: [ModuleID: [AIContextItem]] = [:]
                 if let bridge {
@@ -441,16 +449,19 @@ public final class AIModel {
                 }
                 guard turnID == id, !Task.isCancelled else { return }
                 if (summaryOnly || about != nil), context.isEmpty {
-                    reply = AIEngineReply(answer: "There’s no readable content available to summarize here.")
+                    reply = AIEngineReply(answer: Self.nothingToRead(in: about?.module, names: grants))
                 } else {
                     let proposals = ephemeral ? [] : proposeSet.intersection(scope.modules)
-                    if let local = engine as? LocalOpenModelEngine {
-                        reply = try await local.answerInScope(question: question, about: nil, grantedRead: scope.modules,
-                                                              grantedPropose: proposals, context: context, now: now)
-                    } else {
-                        reply = try await engine.answer(question: question, about: nil, grantedRead: scope.modules,
-                                                        grantedPropose: proposals, context: context, now: now)
-                    }
+                    let engine = self.engine
+                    let modules = scope.modules
+                    reply = try await Self.withinTimeLimit {
+                        if let local = engine as? LocalOpenModelEngine {
+                            return try await local.answerInScope(question: question, about: nil, grantedRead: modules,
+                                                                 grantedPropose: proposals, context: context, now: now)
+                        }
+                        return try await engine.answer(question: question, about: nil, grantedRead: modules,
+                                                       grantedPropose: proposals, context: context, now: now)
+                    } ?? AIEngineReply(answer: Self.tooSlow)
                 }
             }
             guard turnID == id, !Task.isCancelled else { return }
@@ -909,7 +920,41 @@ public final class AIModel {
         ephemeralMessageIDs = []
     }
 
+    static let tooSlow = "That was taking too long on this iPhone, so I stopped. Try asking about one thing at a time."
+    /// The longest an answer may think before Ask stops it (walkthrough: Weather and Social spun for 30 s+).
+    nonisolated(unsafe) static var timeLimit: Duration = .seconds(40)
+
+    static func nothingToRead(in module: ModuleID?, names: [ModuleID: AIAccessGrant]) -> String {
+        guard let module, let name = names[module]?.name else {
+            return "There’s nothing here for Ask to read yet."
+        }
+        return "There’s nothing in \(name) for Ask to read yet."
+    }
+
+    /// Runs `work`, or cancels it after `timeLimit` and returns nil.
+    static func withinTimeLimit<T: Sendable>(_ work: @escaping @MainActor @Sendable () async throws -> T) async throws -> T? {
+        let worker = Task { @MainActor in try await work() }
+        let limit = timeLimit
+        let timer = Task {
+            try await Task.sleep(for: limit)
+            worker.cancel()
+        }
+        defer { timer.cancel() }
+        do {
+            return try await withTaskCancellationHandler {
+                try await worker.value
+            } onCancel: {
+                worker.cancel()
+            }
+        } catch is CancellationError where !Task.isCancelled {
+            return nil
+        }
+    }
+
     private func appendMessage(_ message: AIMessage, ephemeral: Bool) async {
+        var message = message
+        let cleaned = message.role == .assistant ? AIAnswerCleaner.clean(message.text) : message.text
+        message.text = AISecretRedactor.redact(cleaned)
         if ephemeral { ephemeralMessageIDs.insert(message.id) }
         messages.append(message)
         if !ephemeral { await persistMessages() }

@@ -205,7 +205,7 @@ public struct AIActivityView: View {
             .accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: Space.s1) {
-                Text(entry.what)
+                Text(AISecretRedactor.redact(entry.what))
                     .font(Typeface.headline)
                     .foregroundStyle(theme.textPrimary.color)
                 Text([entry.moduleName, entry.result ?? entry.kind.rawValue].joined(separator: " · "))

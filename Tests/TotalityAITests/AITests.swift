@@ -849,7 +849,7 @@ struct AITests {
         #expect(bridge.fetchedModules.isEmpty)
 
         await model.retryWithAccess(to: module, once: false, conversationID: nil)
-        #expect(model.messages.last?.text.contains("no readable content") == true)
+        #expect(model.messages.last?.text.contains("nothing in") == true)
         #expect(bridge.fetchedModules == [module])
         bridge.itemsByModule[module] = [AIContextItem(id: "local", module: module, title: "Loaded summary", detail: "Available")]
         await model.summarize(header)
