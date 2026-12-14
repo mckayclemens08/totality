@@ -45,6 +45,7 @@ public struct ReaderItem: Identifiable, Codable, Sendable, Equatable, Hashable {
     public var typeName: String {
         switch (kind, mime) {
         case (.folder, _): "Folder"
+        case (.note, _) where article?.publicationID != nil: "Published article"
         case (.note, _) where article != nil: "Article draft"
         case (.note, _): "Doc"
         case (.journal, _): "Journal"
