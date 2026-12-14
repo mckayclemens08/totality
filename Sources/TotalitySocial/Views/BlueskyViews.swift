@@ -51,6 +51,7 @@ struct BlueskyProfileView: View {
             }
             .padding(Space.s4)
         }
+        .topScrollFade()
         .background(Backdrop().ignoresSafeArea())
         .hidesNavigationBar()
         .task { await load() }
@@ -63,7 +64,7 @@ struct BlueskyProfileView: View {
             VStack(alignment: .leading, spacing: Space.s1) {
                 Text(profile.name).font(Typeface.screenTitle).foregroundStyle(theme.textPrimary.color)
                     .accessibilityAddTraits(.isHeader)
-                Text(profile.handle).font(Typeface.tileRow).foregroundStyle(theme.textSecondary.color)
+                Text(Handle.display(profile.handle)).font(Typeface.tileRow).foregroundStyle(theme.textSecondary.color)
                 Label("On Bluesky, not Totality", systemImage: "cloud")
                     .font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
             }

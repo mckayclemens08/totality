@@ -296,6 +296,14 @@ struct GridCover: View {
     let post: SocialPost
     var inFeed = false
     var portrait = false
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    private func gridPhoto(_ photo: PostMedia) -> PostPhoto {
+        if photo.store == .bluesky && typeSize.isAccessibilitySize {
+            return PostPhoto(model: model, item: photo)
+        }
+        return PostPhoto(model: model, item: photo.gridPhoto, side: 600)
+    }
 
     var body: some View {
         let theme = Theme.current
@@ -327,7 +335,7 @@ struct GridCover: View {
             .accessibilityLabel("Video post, \(ClipTime.text(video.duration ?? 0))")
         } else if let first = post.photos.first {
             let ratio = Double(first.height ?? 1) / Double(max(first.width ?? 1, 1))
-            PostPhoto(model: model, item: first, side: 600)
+            gridPhoto(first)
                 .aspectRatio(inFeed ? nil : (portrait ? 3.0 / 4 : CGFloat(1 / min(max(ratio, 0.75), 1.33))), contentMode: .fit)
                 .frame(height: inFeed ? (post.isArticle ? Space.s8 * 3 : Space.s8 * 4) : nil)
                 .frame(maxWidth: .infinity)

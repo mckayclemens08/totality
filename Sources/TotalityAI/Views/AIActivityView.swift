@@ -108,6 +108,7 @@ public struct AIActivityView: View {
                 .padding(.top, Space.s1)
                 .padding(.bottom, Space.s4)
             }
+            .topScrollFade()
         }
         .background(Backdrop())
         .tint(theme.accent.color)

@@ -71,6 +71,7 @@ struct FollowListView: View {
                     RefreshStatusLine(refresher)
                     content.padding(.bottom, Space.s5)
                 }
+                .topScrollFade()
                 .scrollDismissesKeyboard(.interactively)
                 .pullsToRefresh(with: refresher)
             } else {

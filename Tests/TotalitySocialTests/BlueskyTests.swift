@@ -24,7 +24,10 @@ import TotalityCore
             "labels": postLabel ? [["val": "nudity"]] : [],
         ]
         if let embed {
-            post["embed"] = ["$type": embed, "images": [["fullsize": "https://cdn.bsky.app/img/feed_fullsize/plain/did:plc:abc/bafy@jpeg"]]]
+            post["embed"] = ["$type": embed, "images": [[
+                "fullsize": "https://cdn.bsky.app/img/feed_fullsize/plain/did:plc:abc/bafy@jpeg",
+                "thumb": "https://cdn.bsky.app/img/feed_thumbnail/plain/did:plc:abc/bafy@jpeg",
+            ]]]
         }
         var entry: [String: Any] = ["post": post]
         if repost { entry["reason"] = ["$type": "app.bsky.feed.defs#reasonRepost"] }
@@ -39,6 +42,12 @@ import TotalityCore
     @Test func aPlainPopularPostQualifies() throws {
         #expect(qualifies(try item()))
         #expect(qualifies(try item(embed: "app.bsky.embed.images#view")))
+    }
+
+    @Test func onlyGridPhotosUseTheThumbnail() throws {
+        let photo = try #require(item(embed: "app.bsky.embed.images#view").post.socialPost?.photos.first)
+        #expect(photo.path.contains("/feed_fullsize/"))
+        #expect(photo.gridPhoto.path.contains("/feed_thumbnail/"))
     }
 
     @Test func labelledPostsAndAuthorsNeverShow() throws {

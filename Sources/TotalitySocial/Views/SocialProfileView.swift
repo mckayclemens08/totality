@@ -105,7 +105,7 @@ struct SocialProfileView: View {
                     loading("Loading profile…")
                 }
             }
-            .padding(.bottom, Space.s4)
+            .padding(.bottom, isTab ? SocialTabBar.scrollBottomPadding : Space.s4)
             // The cover runs to the screen's edges and fades into the page, with no card around it.
             .background(alignment: .top) {
                 if profile != nil {
@@ -113,6 +113,7 @@ struct SocialProfileView: View {
                 }
             }
         }
+        .topScrollFade(after: Self.coverHeight - Space.s8)
         // Pinned above the scroll, as glass buttons with no band behind them (redesign).
         .safeAreaInset(edge: .top, spacing: 0) {
             navigationRow(profile)

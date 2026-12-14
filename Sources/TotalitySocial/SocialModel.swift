@@ -541,10 +541,17 @@ public final class SocialModel {
         try await server.articleSubscription(handle, subscribe: subscribe)
     }
 
+    static func articlePublishProblem(_ article: ArticleSubmission) -> String? {
+        if article.title.isEmpty || article.title.caseInsensitiveCompare("Title") == .orderedSame {
+            return "Enter a title for your article before publishing."
+        }
+        return article.problem
+    }
+
     public func publishArticle(_ article: ArticleSubmission) async throws -> UUID {
         publishingCount += 1
         defer { publishingCount -= 1 }
-        if let problem = article.problem { throw SocialError.refused(problem) }
+        if let problem = Self.articlePublishProblem(article) { throw SocialError.refused(problem) }
         let audience = Audience(rawValue: article.audience.rawValue) ?? .everyone
         if audience.isEncrypted {
             guard article.markdown.utf8.count <= 32_000 else {
@@ -838,7 +845,7 @@ public final class SocialModel {
             try Task.checkCancellation()
             let text = "\(post.headline) \(post.body) \(post.author)"
             guard terms.allSatisfy({ SearchText.find($0, in: text) != nil }) else { return nil }
-            return SearchHit(module: .social, itemID: post.id.uuidString, title: post.headline, detail: "@\(post.author)", date: post.feedDate)
+            return SearchHit(module: .social, itemID: post.id.uuidString, title: post.headline, detail: Handle.display(post.author), date: post.feedDate)
         }
     }
 

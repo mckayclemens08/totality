@@ -47,6 +47,14 @@ public struct PostMedia: Codable, Hashable, Sendable {
         self.key = key
     }
 
+    /// The small CDN image, when Bluesky supplies one. Wide cards and detail use `path`.
+    var blueskyThumbnailURL: URL?
+
+    var gridPhoto: Self {
+        guard store == .bluesky, let url = blueskyThumbnailURL else { return self }
+        return Self(kind: kind, path: url.absoluteString, size: size, width: width, height: height, store: .bluesky)
+    }
+
     public var isSealed: Bool { key != nil }
 
     /// The author's account ID, the first part of the path.

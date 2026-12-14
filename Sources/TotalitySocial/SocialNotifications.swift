@@ -114,7 +114,7 @@ public final class SocialNotifications: NotificationSource {
         let text = [post.title, post.body].compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.first { !$0.isEmpty } ?? ""
         return AppNotification(
             id: "social.post.\(post.id.uuidString.lowercased())", kind: closeOnly ? closeFriendsPost : friendsPost,
-            title: "@\(post.author) shared a \(closeOnly ? "Close-friends" : "Friends") post", body: String(text.prefix(140)),
+            title: "\(Handle.display(post.author)) shared a \(closeOnly ? "Close-friends" : "Friends") post", body: String(text.prefix(140)),
             isPrivate: true, thread: post.id.uuidString.lowercased(),
             target: NotificationTarget(module: .social, kind: "post", item: post.id.uuidString),
             fromCloseFriend: closeFriend, date: post.date

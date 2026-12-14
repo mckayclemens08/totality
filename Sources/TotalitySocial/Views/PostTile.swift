@@ -58,10 +58,17 @@ struct PostTile: View {
                         .padding(.horizontal, Space.s4)
                         .padding(.top, Space.s4)
                         .padding(.trailing, post.video != nil ? Space.s7 : 0)
-                        .padding(.bottom, Space.s6)
-                        .background {
-                            LinearGradient(colors: [PhotoOverlay.topFade.color, PhotoOverlay.topFade.color.opacity(0.25), .clear],
-                                           startPoint: .top, endPoint: .bottom)
+                        .padding(.bottom, post.bluesky == nil ? Space.s6 : 0)
+                        .background(alignment: .bottom) {
+                            if post.bluesky != nil {
+                                photoScrim
+                                LinearGradient(colors: [photoScrim, .clear], startPoint: .top, endPoint: .bottom)
+                                    .frame(height: Space.s6)
+                                    .offset(y: Space.s6)
+                            } else {
+                                LinearGradient(colors: [PhotoOverlay.topFade.color, PhotoOverlay.topFade.color.opacity(0.25), .clear],
+                                               startPoint: .top, endPoint: .bottom)
+                            }
                         }
                         .allowsHitTesting(false)
                 }
@@ -81,15 +88,25 @@ struct PostTile: View {
                 PostFooter(model: model, post: post, showsAuthor: showsAuthor, onPhoto: true, onAuthor: onAuthor, onComments: onOpen)
                     .padding(.horizontal, Space.s4)
                     .padding(.bottom, Space.s4)
-                    .padding(.top, Space.s7)
-                    .background {
-                        LinearGradient(colors: [.clear, PhotoOverlay.bottomFade.color.opacity(0.2), PhotoOverlay.bottomFade.color],
-                                       startPoint: .top, endPoint: .bottom)
-                            .allowsHitTesting(false)
+                    .padding(.top, post.bluesky == nil ? Space.s7 : Space.s2)
+                    .background(alignment: .top) {
+                        if post.bluesky != nil {
+                            photoScrim
+                            LinearGradient(colors: [.clear, photoScrim], startPoint: .top, endPoint: .bottom)
+                                .frame(height: Space.s7)
+                                .offset(y: -Space.s7)
+                                .allowsHitTesting(false)
+                        } else {
+                            LinearGradient(colors: [.clear, PhotoOverlay.bottomFade.color.opacity(0.2), PhotoOverlay.bottomFade.color],
+                                           startPoint: .top, endPoint: .bottom)
+                                .allowsHitTesting(false)
+                        }
                     }
             }
             .likesOnDoubleTap(onOpen: onOpen) { Task { await model.like(post) } }
     }
+
+    private var photoScrim: Color { PhotoOverlay.backdrop.color.opacity(Glass.fill) }
 
     // MARK: Words
 
@@ -186,6 +203,7 @@ struct TileMedia: View {
     /// How far above the bottom the page dots sit, clear of the footer.
     var dotsInset: CGFloat = Space.s8 + Space.s5
     var allowsPhotoActions = false
+    var fitPhotos = false
     @State private var page: Int? = 0
 
     var body: some View {
@@ -238,8 +256,11 @@ struct TileMedia: View {
     }
 
     @ViewBuilder private func postPhoto(_ item: PostMedia) -> some View {
-        if allowsPhotoActions { ViewablePostPhoto(model: model, post: post, item: item, likesOnDoubleTap: true) }
-        else { PostPhoto(model: model, item: item) }
+        if allowsPhotoActions {
+            ViewablePostPhoto(model: model, post: post, item: item, likesOnDoubleTap: true, fit: fitPhotos)
+        } else {
+            PostPhoto(model: model, item: item, fit: fitPhotos)
+        }
     }
 }
 
@@ -270,7 +291,7 @@ struct PostFooter: View {
             VStack(alignment: .leading, spacing: Space.s2) {
                 who
                 if let handle = post.bluesky?.handle, showsAuthor {
-                    Text(handle)
+                    Text(Handle.display(handle))
                         .font(Typeface.micro)
                         .foregroundStyle(quiet)
                         .lineLimit(1)
@@ -321,7 +342,7 @@ struct PostFooter: View {
     private var actions: some View {
         let likeIcon = post.liked ? "heart.fill" : "heart"
         let hidden = hideEverywhere || post.likesHidden
-        return HStack(spacing: Space.s4) {
+        return HStack(spacing: post.bluesky == nil ? Space.s4 : Space.s2) {
             Button { Task { await model.toggleLike(post) } } label: {
                 count(likeIcon, hidden ? nil : post.likes)
             }
@@ -364,7 +385,12 @@ struct PostFooter: View {
     private func count(_ icon: String, _ number: Int?) -> some View {
         HStack(spacing: Space.s1 + 2) {
             Image(systemName: icon).font(Typeface.callout)
-            if let number { Text("\(number)").font(Typeface.caption.monospacedDigit()).foregroundStyle(quiet) }
+            if let number {
+                Text(post.bluesky == nil ? String(number) : BlueskyAPI.compactCount(number))
+                    .font(Typeface.caption.monospacedDigit())
+                    .foregroundStyle(quiet)
+                    .fixedSize(horizontal: post.bluesky != nil, vertical: false)
+            }
         }
         .frame(minHeight: Space.s6)
         .contentShape(Rectangle())
