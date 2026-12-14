@@ -126,7 +126,7 @@ extension MonthView {
             if let free = model.freeToday {
                 StatTile("Free today", value: Self.duration(free), detail: "between events")
             } else {
-                StatTile("Free today", value: "All of it", detail: "nothing else on", isNumber: false)
+                StatTile("Free today", value: "All of it", detail: "nothing on", isNumber: false)
             }
         }
         if let coming = model.comingUp {

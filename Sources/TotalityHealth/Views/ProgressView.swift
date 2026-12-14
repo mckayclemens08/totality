@@ -62,7 +62,7 @@ struct HealthProgressView: View {
                     HealthNote("From Apple Health · \(weights.count) weigh-in\(weights.count == 1 ? "" : "s")")
                 } else {
                     HealthNote(model.connected && model.chosen.contains(.bodyWeight)
-                        ? "No weigh-ins in Apple Health for this time."
+                        ? "No weigh-ins in Apple Health in this period."
                         : "Let Health read body weight from Apple Health to see the trend here.")
                 }
             }
@@ -70,6 +70,12 @@ struct HealthProgressView: View {
 
             VStack(alignment: .leading, spacing: Space.s3) {
                 HealthSectionLabel("Volume by week")
+                if volume.allSatisfy({ $0.kilograms == 0 }) {
+                    // Bare week numbers in an empty box read as broken (sim walkthrough 2026-12-14).
+                    Text("No finished sets in the last few weeks. Finish a workout to see your volume here.")
+                        .font(Typeface.callout)
+                        .foregroundStyle(theme.textSecondary.color)
+                } else {
                 Chart(volume, id: \.week) { item in
                     BarMark(x: .value("Week", item.week, unit: .weekOfYear), y: .value(units.mass.symbol, units.massValue(item.kilograms)))
                         .foregroundStyle(theme.accent.color)
@@ -88,6 +94,7 @@ struct HealthProgressView: View {
                     }
                 }
                 .frame(height: 140)
+                }
                 HealthNote("\(units.mass.symbol) lifted in finished sets, by the week they started.")
             }
             .itemCard()

@@ -1,4 +1,7 @@
 import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#endif
 import TotalityCore
 import TotalityUI
 
@@ -343,8 +346,13 @@ public struct HikingHomeView: View {
         case .noLocation where model.nearby.isEmpty:
             HikingMessage(
                 systemImage: "location.slash", title: "Location is off for Totality",
-                detail: "Turn it on in Settings › Privacy › Location Services to see trails nearby and record hikes. Your saved trails still open."
+                detail: "Turn it on in Settings › Privacy & Security › Location Services to see trails nearby and record hikes. Your saved trails still open."
             )
+            #if os(iOS)
+            if let settings = URL(string: UIApplication.openSettingsURLString) {
+                HeaderPill("Open Settings", systemImage: "gear") { UIApplication.shared.open(settings) }
+            }
+            #endif
         case .locationUnavailable where model.nearby.isEmpty:
             HikingMessage(systemImage: "location.slash", title: "Couldn't find your location",
                           detail: "Try again somewhere with a clearer view of the sky. Your saved trails and hikes still open.")

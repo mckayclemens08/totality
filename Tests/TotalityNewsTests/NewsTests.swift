@@ -381,3 +381,19 @@ extension NewsTests {
         #expect(!story.spokenText.contains("example.org"))
     }
 }
+
+@Suite("News sim walkthrough")
+struct NewsSimWalkthroughTests {
+    @Test func menuTextSummaryIsDropped() {
+        let url = URL(string: "https://apod.nasa.gov/apod/ap261214.html")!
+        let junk = NewsArticle(
+            title: "APOD: 2026 December 14 – Wings of the Seagull Nebula",
+            summary: "APOD Science APOD APOD: 2026 December 14 –… Today’s APOD Archive Submissions Index",
+            source: "NASA News Releases", url: url, date: nil
+        )
+        #expect(junk.trimmedSummary.isEmpty)
+        let real = NewsArticle(title: "NASA’s Artemis II mission", summary: "  Four astronauts will fly around the Moon. ",
+                               source: "NASA", url: url, date: nil)
+        #expect(real.trimmedSummary == "Four astronauts will fly around the Moon.")
+    }
+}

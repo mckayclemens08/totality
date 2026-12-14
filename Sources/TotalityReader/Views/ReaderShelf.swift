@@ -78,7 +78,7 @@ extension ReaderModel {
 
     /// Reading files and Drive locations occupy distinct sections of the shelf.
     var readingShelf: [ShelfEntry] {
-        let items = library.lastOpened.prefix(Self.shelfDepth).map {
+        let items = library.lastOpened.filter { !$0.isUntouchedArticleDraft }.prefix(Self.shelfDepth).map {
             (entry: ShelfEntry.item($0), at: library.date(of: $0, sortedBy: .opened))
         }
         let files = driveShelf(folders: false)
@@ -88,7 +88,7 @@ extension ReaderModel {
     /// The large tile's list: files, notes and Drive folders together, most recent first, deep enough
     /// to reach the tile's bottom edge.
     func homeList(depth: Int) -> [ShelfEntry] {
-        let items = library.lastOpened.prefix(depth).map {
+        let items = library.lastOpened.filter { !$0.isUntouchedArticleDraft }.prefix(depth).map {
             (entry: ShelfEntry.item($0), at: library.date(of: $0, sortedBy: .opened))
         }
         let drive = drive?.recent.prefix(depth).map { recent in

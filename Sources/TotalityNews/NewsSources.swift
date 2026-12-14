@@ -40,7 +40,15 @@ public struct NewsArticle: Codable, Hashable, Identifiable, Sendable {
     public let url: URL
     public let date: Date?
     public var id: URL { url }
-    var trimmedSummary: String { summary.trimmingCharacters(in: .whitespacesAndNewlines) }
+    /// The summary, or nothing when it's just the page's own menu and title run together, as NASA's
+    /// APOD feed sends ("APOD Science APOD APOD: 2026 December 14 – … Archive Submissions Index", sim
+    /// walkthrough 2026-12-14). A summary that repeats the headline's opening words isn't a summary.
+    var trimmedSummary: String {
+        let text = summary.trimmingCharacters(in: .whitespacesAndNewlines)
+        let opening = String(title.trimmingCharacters(in: .whitespacesAndNewlines).prefix(20)).lowercased()
+        if opening.count >= 12, text.lowercased().contains(opening) { return "" }
+        return text
+    }
     var feedURL: URL? = nil
     var throughGDELT: Bool? = nil
     var imageURL: URL? = nil
