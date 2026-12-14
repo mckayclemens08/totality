@@ -212,11 +212,10 @@ public final class HealthModel {
             return
         }
         do {
-            try await source.requestAccess(kinds)
+            try await source.requestAccess(kinds, saving: saves == true)
             if let saves {
                 savesToHealth = saves
                 defaults.set(saves, forKey: Self.writesKey)
-                if saves { try await source.requestWriteAccess() }
             }
             chosen = kinds
             defaults.set(kinds.map(\.rawValue).sorted(), forKey: Self.chosenKey)

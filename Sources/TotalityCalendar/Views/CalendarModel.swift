@@ -432,14 +432,18 @@ public final class CalendarModel {
         let end = entry.end.formatted(date: .omitted, time: .shortened)
         if entry.start <= current { return "Now until \(end)" }
         let range = "\(entry.start.formatted(date: .omitted, time: .shortened)) – \(end)"
-        if CalendarDay(entry.start, in: display) == today { return range }
-        return "\(entry.start.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day())), \(range)"
+        let first = entry.dayBounds(in: display).first
+        if first == today { return range }
+        return "\(written(first, .dateTime.weekday(.abbreviated).month(.abbreviated).day())), \(range)"
     }
 
     private func glanceLine(for entry: CalendarEntry, at current: Date) -> String {
         if entry.start <= current { return "\(entry.title), now" }
-        if CalendarDay(entry.start, in: display) == today {
-            return "\(entry.title), \(entry.start.formatted(date: .omitted, time: .shortened))"
+        if entry.dayBounds(in: display).first == today {
+            return entry.isAllDay ? "\(entry.title), today" : "\(entry.title), \(entry.start.formatted(date: .omitted, time: .shortened))"
+        }
+        if entry.isAllDay {
+            return "\(entry.title), \(written(entry.dayBounds(in: display).first, .dateTime.month(.abbreviated).day()))"
         }
         return "\(entry.title), \(entry.start.formatted(.dateTime.month(.abbreviated).day().hour().minute()))"
     }

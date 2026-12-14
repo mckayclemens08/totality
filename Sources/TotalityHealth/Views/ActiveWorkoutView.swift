@@ -160,11 +160,11 @@ struct ActiveWorkoutView: View {
                 .foregroundStyle(theme.textSecondary.color)
                 .lineLimit(1)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            HealthNumberField(prompt: "0", text: Binding(
+            HealthNumberField(prompt: units.mass.symbol, text: Binding(
                 get: { set.kilograms > 0 ? FoodText.number(units.massValue(set.kilograms)) : "" },
                 set: { text in update(entry.id, set.id) { $0.kilograms = units.kilograms(from: HealthNumbers.parse(text) ?? 0) } }
             ), width: Space.s8)
-            HealthNumberField(prompt: "0", text: Binding(
+            HealthNumberField(prompt: "reps", text: Binding(
                 get: { set.reps > 0 ? "\(set.reps)" : "" },
                 set: { text in update(entry.id, set.id) { $0.reps = Int(text.filter(\.isNumber).prefix(4)) ?? 0 } }
             ), decimals: false, width: Space.s7)

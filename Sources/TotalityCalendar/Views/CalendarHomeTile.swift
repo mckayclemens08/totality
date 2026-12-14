@@ -159,8 +159,9 @@ public struct CalendarHomeTile: View {
                 parts.append("in " + Self.soon(entry.start.timeIntervalSince(current)))
             }
         }
-        if CalendarDay(entry.start, in: model.display) != model.today {
-            parts.insert(model.written(CalendarDay(entry.start, in: model.display), .dateTime.weekday(.abbreviated)), at: 0)
+        let first = entry.dayBounds(in: model.display).first
+        if first != model.today, !(entry.isAllDay && entry.days(in: model.display).contains(model.today)) {
+            parts.insert(model.written(first, .dateTime.weekday(.abbreviated)), at: 0)
         }
         return parts.joined(separator: " · ")
     }
@@ -174,8 +175,9 @@ public struct CalendarHomeTile: View {
     private func when(_ entry: CalendarEntry) -> String {
         if entry.start <= model.currentDate { return "Now" }
         let time = entry.start.formatted(date: .omitted, time: .shortened)
-        if CalendarDay(entry.start, in: model.display) == model.today { return time }
-        return "\(model.written(CalendarDay(entry.start, in: model.display), .dateTime.weekday(.abbreviated))) \(time)"
+        let first = entry.dayBounds(in: model.display).first
+        if first == model.today { return time }
+        return "\(model.written(first, .dateTime.weekday(.abbreviated))) \(time)"
     }
 }
 

@@ -166,7 +166,7 @@ private struct SearchRow: View {
                         .lineLimit(1)
                 }
                 if let snippet = hit.snippet, !snippet.isEmpty {
-                    Text(highlighted(snippet, in: Typeface.caption))
+                    Text(highlighted(InlineMarkdown.plain(snippet), in: Typeface.caption))
                         .font(Typeface.caption)
                         .foregroundStyle(theme.textSecondary.color)
                         .lineLimit(2)
