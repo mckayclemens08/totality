@@ -290,6 +290,13 @@ class FoodTests(unittest.TestCase):
         self.assertEqual(food["servings"], [{"name": "150 g", "grams": 150}])
         self.assertEqual(food["source"], "openFoodFacts")
 
+    def test_search_service_brand_lists(self):
+        food = gateway.off_food({
+            "code": "0898248001398", "product_name": "Skyr", "brands": ["Siggi's", "Other"],
+            "nutriments": {"energy-kcal_100g": 63},
+        })
+        self.assertEqual(food["brand"], "Siggi's")
+
     def test_nonsense_numbers_count_as_none(self):
         food = gateway.off_food({"product_name": "X", "nutriments": {"energy-kcal_100g": "nan", "proteins_100g": -4, "fat_100g": 3}}, "0123456789")
         self.assertEqual(food["per100g"], {"kilocalories": 0, "protein": 0, "carbs": 0, "fat": 3})

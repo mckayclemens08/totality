@@ -35,7 +35,7 @@ public struct HealthHomeTile: View {
         let units = model.units
         return VStack(alignment: .leading, spacing: 0) {
             Text(units.energyValue(left).formatted())
-                .font(Typeface.display)
+                .font(Typeface.number)
                 .monospacedDigit()
                 .foregroundStyle(theme.textPrimary.color)
                 .minimumScaleFactor(0.6)

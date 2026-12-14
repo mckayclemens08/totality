@@ -14,6 +14,10 @@ struct AddFoodSheet: View {
     @State private var results: [FoodItem] = []
     @State private var searching = false
     @State private var problem: String?
+    /// Set when the problem came from a barcode lookup the server didn't answer, so Try again looks it up
+    /// again instead of running an empty search. Nil after a search, or when the barcode simply isn't known.
+    @State private var failedBarcode: String?
+    @State private var canRetry = false
     @State private var path: [FoodItem] = []
     @State private var scanning = false
     @State private var making = false
@@ -34,7 +38,15 @@ struct AddFoodSheet: View {
                     if searching {
                         LoadingCard("Food", status: "Searching")
                     } else if let problem {
-                        ProblemCard("Search didn't work", systemImage: "wifi.slash", detail: problem)
+                        ProblemCard("Search didn't work", systemImage: "wifi.slash", detail: problem) {
+                            if canRetry {
+                                HeaderPill("Try again", isProminent: true) {
+                                    Task {
+                                        if let code = failedBarcode { await lookUp(code) } else { await search() }
+                                    }
+                                }
+                            }
+                        }
                     }
                     if !results.isEmpty {
                         HealthSectionLabel("Results")
@@ -112,6 +124,8 @@ struct AddFoodSheet: View {
         let words = query
         searching = true
         problem = nil
+        failedBarcode = nil
+        canRetry = false
         defer { searching = false }
         do {
             let found = try await model.searchFoods(words)
@@ -121,14 +135,18 @@ struct AddFoodSheet: View {
         } catch is CancellationError {
         } catch let error as FoodLookupError {
             problem = Self.words(for: error)
+            canRetry = true
         } catch {
             problem = Self.words(for: .unavailable)
+            canRetry = true
         }
     }
 
     private func lookUp(_ code: String) async {
         searching = true
         problem = nil
+        failedBarcode = code
+        canRetry = false
         defer { searching = false }
         do {
             if let food = try await model.lookUpBarcode(code) {
@@ -138,8 +156,10 @@ struct AddFoodSheet: View {
             }
         } catch let error as FoodLookupError {
             problem = Self.words(for: error)
+            canRetry = true
         } catch {
             problem = Self.words(for: .unavailable)
+            canRetry = true
         }
     }
 
