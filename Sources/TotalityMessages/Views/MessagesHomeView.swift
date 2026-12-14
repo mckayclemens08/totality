@@ -343,6 +343,7 @@ public struct MessagesHomeView: View {
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
+        .topScrollFade()
         .confirmationDialog(
             deleting.map { "Delete \($0.title)?" } ?? "",
             isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),

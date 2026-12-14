@@ -70,6 +70,7 @@ struct PostDetailView: View {
                     .padding(post.isArticle ? Space.s5 : Space.s4)
                     .frame(maxWidth: .infinity)
                 }
+                .topScrollFade()
                 .safeAreaInset(edge: .bottom) {
                     if post.audience == .everyone, let authorProfile, !authorProfile.canComment, post.author != model.me {
                         Text("\(post.displayName) has turned comments off for you.")
@@ -223,7 +224,7 @@ struct PostDetailView: View {
                         Text("\(post.date, format: .dateTime.month(.abbreviated).day()) · \(post.readingMinutes) min read")
                             .font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
                     } else {
-                        Text("\(post.bluesky?.handle ?? Handle.display(post.author)) · \(post.date.formatted(.relative(presentation: .numeric)))")
+                        Text("\(Handle.display(post.bluesky?.handle ?? post.author)) · \(post.date.formatted(.relative(presentation: .numeric)))")
                             .font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
                     }
                 }
@@ -354,10 +355,11 @@ struct PostDetailView: View {
                         VideoCard(model: model, item: video, cover: post.photos.first, height: geo.size.height + geo.safeAreaInsets.top + geo.safeAreaInsets.bottom)
                             .likesOnDoubleTap { Task { await model.like(post) } }
                     } else {
-                        TileMedia(model: model, post: post, dotsInset: Space.s8 * 3, allowsPhotoActions: true)
+                        TileMedia(model: model, post: post, dotsInset: Space.s8 * 3, allowsPhotoActions: true,
+                                  fitPhotos: post.bluesky != nil)
                     }
                 }
-                // A filled photo is wider than the screen; hold it to the screen so the caption and ••• stay on it.
+                // Keep the media within the screen so the caption and controls stay aligned.
                 .frame(width: geo.size.width, height: geo.size.height + geo.safeAreaInsets.top + geo.safeAreaInsets.bottom)
                 .clipped()
                 VStack(alignment: .leading, spacing: Space.s4) {
@@ -482,6 +484,6 @@ struct PostDetailView: View {
 enum LikeText {
     static func count(_ post: SocialPost, hideEverywhere: Bool) -> String {
         if hideEverywhere || post.likesHidden { return post.liked ? "Liked" : "Like" }
-        return "\(post.likes)"
+        return post.bluesky == nil ? String(post.likes) : BlueskyAPI.compactCount(post.likes)
     }
 }

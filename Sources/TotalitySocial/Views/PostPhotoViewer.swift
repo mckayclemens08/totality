@@ -8,6 +8,7 @@ struct ViewablePostPhoto: View {
     let post: SocialPost
     let item: PostMedia
     var likesOnDoubleTap = false
+    var fit = false
     @State private var opensViewer = false
     @Environment(\.photoCopySaver) private var saver
     @Environment(\.scenePhase) private var scenePhase
@@ -23,7 +24,7 @@ struct ViewablePostPhoto: View {
     var body: some View {
         let check = CopyCheck(post: post.id, media: item.path, revision: model.sharedAudienceRevision,
                               active: scenePhase == .active && saver != nil)
-        return PostPhoto(model: model, item: item, onOpen: { opensViewer = true }, onLike: likeAction)
+        return PostPhoto(model: model, item: item, fit: fit, onOpen: { opensViewer = true }, onLike: likeAction)
             .contextMenu {
                 let state = model.photoCopyStates[post.id]?[item.path]
                 if let saver, checked == check, check.active, model.photoCopySourceIsCurrent(post),

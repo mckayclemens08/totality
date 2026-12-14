@@ -47,6 +47,8 @@ enum SocialTab: CaseIterable, Identifiable, Hashable {
 
 /// A floating glass capsule with the current tab highlighted and compose in the middle.
 struct SocialTabBar: View {
+    static let scrollBottomPadding = Metric.tabBar + Space.s4
+
     let selected: SocialTab
     let feedTitle: String
     let me: String?
@@ -158,8 +160,10 @@ struct SavedPostsView: View {
                     }
                 }
             }
-            .padding(Space.s4)
+            .padding([.horizontal, .top], Space.s4)
+            .padding(.bottom, SocialTabBar.scrollBottomPadding)
         }
+        .topScrollFade()
         .background(Backdrop().ignoresSafeArea())
         .pullsToRefresh(with: model.savedRefresher)
         .task { await model.loadSaved() }

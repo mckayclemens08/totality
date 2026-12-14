@@ -1,7 +1,7 @@
 import Foundation
 import TotalityCore
 
-public enum SocialError: Error, Equatable, Sendable {
+public enum SocialError: LocalizedError, Equatable, Sendable {
     case signedOut
     case offline
     case missingPostReceipt
@@ -11,6 +11,8 @@ public enum SocialError: Error, Equatable, Sendable {
     case refused(String)
     case failed(String)
 
+    public var errorDescription: String? { message }
+
     public var message: String {
         switch self {
         case .postSubmissionUnavailable: "Social posting is temporarily unavailable."
@@ -18,7 +20,7 @@ public enum SocialError: Error, Equatable, Sendable {
         case .missingPostReceipt: "The server accepted the post but did not return a link. Check your profile before trying again."
         case .signedOut: "Sign in to use Social."
         case .offline: "You're offline. Showing what's on this phone."
-        case .noSuchPerson(let name): "There's no one called @\(name)."
+        case .noSuchPerson(let name): "There's no one called \(Handle.display(name))."
         case .refused(let reason): reason
         case .failed(let reason): reason
         }

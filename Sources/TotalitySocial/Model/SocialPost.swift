@@ -250,7 +250,11 @@ public enum Handle {
         return isValid(text) ? text : nil
     }
 
-    public static func display(_ handle: String) -> String { "@" + handle }
+    public static func display(_ handle: String) -> String {
+        let name = handle.trimmingCharacters(in: .whitespacesAndNewlines)
+            .drop(while: { $0 == "@" || $0.isWhitespace })
+        return "@" + name
+    }
 }
 
 /// Tags typed as #words in a post, the way the server stores them: lower case, at most ten, no repeats.

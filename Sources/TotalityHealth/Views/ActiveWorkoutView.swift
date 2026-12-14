@@ -73,7 +73,9 @@ struct ActiveWorkoutView: View {
                 .padding(.bottom, Space.s8)
             }
             .scrollDismissesKeyboard(.interactively)
-            if model.restEnds != nil { RestBar(model: model) }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if model.restEnds != nil { RestBar(model: model) }
+            }
         }
         .sheet(isPresented: $picking) {
             ExercisePicker(model: model, multiple: true) { ids in

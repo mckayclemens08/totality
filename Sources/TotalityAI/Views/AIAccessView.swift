@@ -150,7 +150,7 @@ public struct AIAccessView: View {
                         .foregroundStyle(theme.textSecondary.color)
                 }
             }
-            .toggleStyle(.switch)
+            .toggleStyle(GlassToggleStyle())
             .tint(theme.accent.color)
             .disabled(model.grants[source.module]?.read != true || model.isSavingAccess || model.accessSaveFailed)
         }

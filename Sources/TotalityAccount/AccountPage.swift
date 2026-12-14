@@ -26,6 +26,7 @@ struct AccountPage: View {
                         .padding(.horizontal, Space.s4)
                         .padding(.vertical, Metric.tileGap)
                 }
+                .topScrollFade()
                 .onChange(of: model.notice) {
                     guard model.notice != nil else { return }
                     withMotion(Motion.snappy) { proxy.scrollTo(SignInForm.noticeID, anchor: .bottom) }

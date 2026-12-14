@@ -66,6 +66,7 @@ struct SocialSettingsView: View {
                 .padding(.bottom, Space.s5)
                 .disabled(saving)
             }
+            .topScrollFade()
             .safeAreaInset(edge: .top, spacing: 0) {
                 ZStack {
                     Text("Settings").font(Typeface.headline).foregroundStyle(Theme.current.textPrimary.color)

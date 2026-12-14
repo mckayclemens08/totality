@@ -14,6 +14,7 @@ private struct FollowsTheme: ViewModifier {
         let store = ThemeStore.shared
         content
             .tint(store.palette.accent.color)
+            .toggleStyle(GlassToggleStyle())
             .preferredColorScheme(store.choice == .system ? nil : (store.isDark ? .dark : .light))
             .onChange(of: colorScheme, initial: true) { _, scheme in
                 // Under Match iPhone no override is set, so this is the iPhone's own mode.

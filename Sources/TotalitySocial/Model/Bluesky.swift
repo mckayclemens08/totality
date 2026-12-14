@@ -265,6 +265,10 @@ public struct BlueskyClient: Sendable {
 
 /// The parts of Bluesky's responses Totality reads. Everything else is ignored.
 enum BlueskyAPI {
+    static func compactCount(_ count: Int, locale: Locale = .current) -> String {
+        count.formatted(.number.notation(.compactName).precision(.fractionLength(0...1)).locale(locale))
+    }
+
     struct FeedPage: Decodable {
         let feed: [FeedItem]
         let cursor: String?
@@ -337,6 +341,7 @@ enum BlueskyAPI {
 
     struct Image: Decodable {
         let fullsize: String
+        let thumb: String?
         let alt: String?
         let aspectRatio: AspectRatio?
     }
@@ -368,8 +373,12 @@ enum BlueskyAPI {
             guard canShow, let date = BlueskyAPI.date(record.createdAt) ?? indexedAt.flatMap(BlueskyAPI.date) else { return nil }
             let photos: [PostMedia] = (embed?.images ?? []).prefix(MediaLimits.photos).compactMap { image in
                 guard let url = URL(string: image.fullsize), BlueskyRules.isImageURL(url) else { return nil }
-                return PostMedia(kind: .photo, path: url.absoluteString, size: 0, width: image.aspectRatio?.width,
-                                 height: image.aspectRatio?.height, store: .bluesky)
+                var photo = PostMedia(kind: .photo, path: url.absoluteString, size: 0, width: image.aspectRatio?.width,
+                                      height: image.aspectRatio?.height, store: .bluesky)
+                if let thumb = image.thumb.flatMap({ URL(string: $0) }), BlueskyRules.isImageURL(thumb) {
+                    photo.blueskyThumbnailURL = thumb
+                }
+                return photo
             }
             var post = SocialPost(
                 id: BlueskyAPI.id(for: uri), author: author.handle, authorName: author.displayName, audience: .everyone,
