@@ -139,7 +139,12 @@ public final class TasksModel {
     }
 
     public func count(_ bucket: TaskBucket) -> Int {
-        TaskRules.tasks(in: bucket, from: tasks, today: today).count
+        if bucket == .upcoming {
+            return upcoming.reduce(later.count) { count, day in
+                count + day.events.count + day.tasks.count + day.deadlines.count
+            }
+        }
+        return TaskRules.tasks(in: bucket, from: tasks, today: today).count
     }
 
     public func isDone(_ id: UUID) -> Bool {

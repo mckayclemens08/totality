@@ -333,18 +333,7 @@ public struct MusicHomeView: View {
 
         let tracks = model.filteredTracks
         if tracks.isEmpty {
-            EmptyCard(
-                model.catalog.tracks.isEmpty ? "Your library is empty" : "No matching tracks",
-                systemImage: "music.note.list",
-                detail: "Upload audio files (FLAC, MP3, M4A, WAV — end-to-end encrypted), add an OpenSubsonic server, or connect Apple Music, Spotify, or YouTube Music."
-            ) {
-                HeaderPill("Upload files", systemImage: "square.and.arrow.up", isProminent: true) {
-                    showingImporter = true
-                }
-                HeaderPill("Connections") {
-                    model.selectTab(.connections)
-                }
-            }
+            libraryEmptyState(theme: theme)
         } else {
             LazyVStack(spacing: 0) {
                 ForEach(tracks) { track in
@@ -381,6 +370,12 @@ public struct MusicHomeView: View {
         } else if searching && hasSourceTracks {
             heading = "No matching tracks"
             detail = "Try a different song, artist, or album."
+        } else if spotifyConnected && (source == nil || source == .spotify) {
+            heading = model.isSyncing ? "Syncing library…" : "Spotify connected"
+            detail = "Browse your Spotify playlists or search for tracks on Spotify."
+        } else if source == nil, let status = model.connectedLibraryStatus {
+            heading = status
+            detail = "Available tracks appear here after syncing."
         } else if let source {
             heading = "No tracks in \(source.displayName)"
             detail = source == .upload ? "Files you import will appear here." : "Tracks available from this source will appear here."
@@ -397,6 +392,8 @@ public struct MusicHomeView: View {
                 .foregroundStyle(theme.textSecondary.color)
             if searching && hasSourceTracks {
                 HeaderPill("Clear search") { model.searchQuery = "" }
+            } else if spotifyConnected && (source == nil || source == .spotify) {
+                HeaderPill("Spotify playlists") { model.selectTab(.playlists) }
             } else if source == .upload || source == nil {
                 HeaderPill("Upload files", systemImage: "square.and.arrow.up", isProminent: true) { showingImporter = true }
                 if source == nil {

@@ -127,6 +127,17 @@ public struct Forecast: Codable, Equatable, Sendable {
         return Array(hours.filter { $0.time > start }.prefix(count))
     }
 
+    /// The strip labels an in-progress hour “Now”, so use the same observation as the hero.
+    func hoursForStrip(at date: Date) -> [Hour] {
+        var visible = hours(from: date)
+        if let first = visible.first, first.time <= date {
+            visible[0].temperature = now.temperature
+            visible[0].condition = now.condition
+            visible[0].isDaylight = now.isDaylight
+        }
+        return visible
+    }
+
     /// The hours of one day, midnight to midnight in the place's own time.
     public func hours(on day: Day) -> [Hour] {
         let end = calendar.date(byAdding: .day, value: 1, to: day.date) ?? day.date.addingTimeInterval(86_400)

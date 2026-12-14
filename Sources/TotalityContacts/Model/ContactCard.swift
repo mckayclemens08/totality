@@ -214,7 +214,7 @@ public struct ContactCard: Codable, Identifiable, Hashable, Sendable {
     public var isDeleted: Bool { deletedAt != nil }
 
     /// The @handle shown, such as "@samokafor".
-    public var handle: String? { username.map { "@\($0)" } }
+    public var handle: String? { username.flatMap(Self.normalizedHandle).map { "@\($0)" } }
 
     /// Every email address on the card, without blanks or repeats.
     public var emailAddresses: [String] {
@@ -241,14 +241,14 @@ public struct ContactCard: Codable, Identifiable, Hashable, Sendable {
 
     /// A handle as typed, such as "@SamOkafor", in the form Totality uses, or nil if it can't be one.
     public static func normalizedHandle(_ typed: String) -> String? {
-        var name = typed.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if name.hasPrefix("@") { name.removeFirst() }
+        let name = String(typed.drop(while: { $0 == "@" || $0.isWhitespace }))
+            .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return name.wholeMatch(of: /[a-z0-9_]{3,24}/) != nil ? name : nil
     }
 
     /// The Totality Mail address of a linked card, which always reaches them.
     public var totalityAddress: String? {
-        username.map { "\($0)@\(MailDomain.name)" }
+        username.flatMap(Self.normalizedHandle).map { "\($0)@\(MailDomain.name)" }
     }
 
     /// The person as other modules see them through `PeopleLookup`.
@@ -256,7 +256,7 @@ public struct ContactCard: Codable, Identifiable, Hashable, Sendable {
         var addresses = emailAddresses
         if let totalityAddress, !addresses.contains(where: { $0.lowercased() == totalityAddress }) { addresses.append(totalityAddress) }
         let nick = nickname.trimmingCharacters(in: .whitespaces)
-        return KnownPerson(id: id, name: name, nickname: nick.isEmpty ? nil : nick, emails: addresses, username: username, photo: photo)
+        return KnownPerson(id: id, name: name, nickname: nick.isEmpty ? nil : nick, emails: addresses, username: username.flatMap(Self.normalizedHandle), photo: photo)
     }
 }
 

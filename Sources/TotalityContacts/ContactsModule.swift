@@ -105,8 +105,8 @@ extension ContactsModule: ContactMaker {
     public func addContact(username: String, displayName: String?) async throws -> ContentRef {
         guard let vault else { throw ContactsModuleError.unavailable }
         guard let handle = ContactCard.normalizedHandle(username) else { throw ContactsModuleError.invalidUsername }
-        if let existing = await live().first(where: { $0.username == handle }) { return Self.ref(existing) }
         let card = ContactsModule.card(username: handle, displayName: displayName, at: now())
+        if let existing = await live().first(where: ContactIdentity(card).matches) { return Self.ref(existing) }
         try await vault.save(card)
         await changed()
         return Self.ref(card)
@@ -114,7 +114,8 @@ extension ContactsModule: ContactMaker {
 
     public func hasContact(username: String) async -> Bool {
         guard let handle = ContactCard.normalizedHandle(username) else { return false }
-        return await live().contains { $0.username == handle }
+        let identity = ContactIdentity(Self.card(username: handle, displayName: nil, at: now()))
+        return await live().contains(where: identity.matches)
     }
 
     /// A new card for someone on Totality: their display name split into given and family, and the link.

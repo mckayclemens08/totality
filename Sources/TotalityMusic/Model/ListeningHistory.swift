@@ -50,7 +50,7 @@ enum ListeningHistory {
     }
 
     nonisolated static func barFractions(for seconds: [TimeInterval]) -> [Double] {
-        guard let peak = seconds.max(), peak > 0 else { return seconds.map { _ in 0 } }
+        let peak = max(30 * 60, seconds.max() ?? 0)
         return seconds.map { $0 / peak }
     }
 

@@ -408,6 +408,32 @@ import TotalityCore
         #expect(model.glance?.lines == ["Provo · 41° Partly cloudy", "H 46°  L 28°", "Snow likely after 7 pm"])
     }
 
+    @Test func currentLocationAndSavedCityShareOneForecast() async throws {
+        let source = FakeSource(forecast: sampleForecast())
+        let location = FakeLocation(access: .allowed, spot: Coordinate(latitude: 40.25, longitude: -111.65))
+        let model = try model(location: location, source: source)
+        await model.load()
+        #expect(await model.add(provo))
+        #expect(source.asked == [provo.coordinate.rough])
+        let current = try #require(model.shown.first)
+        let saved = try #require(model.shown.last)
+        #expect(current.isHere && saved.place == provo)
+        #expect(model.forecast(for: current) == source.forecast)
+        #expect(model.forecast(for: current) == model.forecast(for: saved))
+    }
+
+    @Test func hourlyStripUsesTheCurrentReadingOnlyForTheNowCell() throws {
+        var forecast = sampleForecast()
+        forecast.now.temperature = 6
+        forecast.now.condition = .clear
+        let first = try #require(forecast.hoursForStrip(at: friday).first)
+        #expect(first.temperature == forecast.now.temperature)
+        #expect(first.condition == forecast.now.condition)
+        #expect(first.chance == forecast.hours[0].chance)
+        #expect(forecast.hoursForStrip(at: friday)[1] == forecast.hours[1])
+        #expect(forecast.hoursForStrip(at: forecast.hours[0].time - 60).first == forecast.hours[0])
+    }
+
     @Test func manuallyChosenPlaceFromCalendarChecksOnlyThatSavedCity() async throws {
         let source = FakeSource(forecast: sampleForecast())
         let location = FakeLocation(access: .allowed, spot: provo.coordinate)
