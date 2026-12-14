@@ -98,6 +98,10 @@ public final class SpotifyPlayer {
     @ObservationIgnored private var deviceID: String?
     @ObservationIgnored private var startTask: Task<Void, Never>?
     @ObservationIgnored private var startTimeout: Task<Void, Never>?
+    /// Moves the clock on between Spotify's reports, which WebKit throttles in the hidden web view, so
+    /// the time no longer sat at 0:00 while music played (walkthrough 2026-12-13).
+    @ObservationIgnored private var ticker: Task<Void, Never>?
+    @ObservationIgnored private var lastReport = Date()
 
     init(providers: MusicProviderManager) {
         self.providers = providers
@@ -226,15 +230,46 @@ public final class SpotifyPlayer {
         canSeek = state["canSeek"] as? Bool ?? false
         status = .active
         if isPlaying { problem = nil }
+        lastReport = Date()
+        keepTicking()
         onPlayback?(isPlaying, position)
         onChange?()
     }
 
     fileprivate func positionChanged(_ milliseconds: Double) {
         guard request != nil, track != nil else { return }
-        position = milliseconds / 1000
+        let next = milliseconds / 1000
+        // Moving forward means it's playing, whatever an earlier autoplay notice said.
+        if next > position + 0.25 {
+            isPlaying = true
+            problem = nil
+        }
+        position = next
+        lastReport = Date()
+        keepTicking()
         onPlayback?(isPlaying, position)
         onChange?()
+    }
+
+    private func keepTicking() {
+        guard isPlaying else {
+            ticker?.cancel()
+            ticker = nil
+            return
+        }
+        guard ticker == nil else { return }
+        ticker = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1))
+                guard let self, !Task.isCancelled, self.isPlaying, self.request != nil else { break }
+                let since = Date().timeIntervalSince(self.lastReport)
+                guard since >= 0.9 else { continue }
+                let limit = self.duration > 0 ? self.duration : .greatestFiniteMagnitude
+                self.position = min(limit, self.position + 1)
+                self.onChange?()
+            }
+            self?.ticker = nil
+        }
     }
 
     private func start() {
@@ -437,6 +472,9 @@ public final class SpotifyPlayer {
             state = now;
             updateSession(describe(now));
             notify('position', {position: String(now.position)});
+          } else if (now) {
+            // The track changed without a state event: send the whole state so title and artwork follow.
+            report(now);
           }
         } catch {} finally { reading = false; }
       }, 1000);

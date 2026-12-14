@@ -58,7 +58,7 @@ public struct MusicHomeTile: View {
                     playPill(for: track, theme: theme)
                 }
             } else {
-                Text("Add files or connect a service")
+                Text(model.connectedLibraryStatus ?? "Add files or connect a service")
                     .font(Typeface.caption)
                     .foregroundStyle(theme.textSecondary.color)
                     .lineLimit(2)
@@ -102,7 +102,7 @@ public struct MusicHomeTile: View {
                     playPill(for: track, theme: theme)
                 }
             } else {
-                Text("Upload encrypted audio files, connect OpenSubsonic, or link Spotify, Apple Music, or YouTube Music.")
+                Text(model.connectedLibraryStatus ?? "Upload encrypted audio files, connect OpenSubsonic, or link Spotify, Apple Music, or YouTube Music.")
                     .font(Typeface.caption)
                     .foregroundStyle(theme.textSecondary.color)
                     .lineLimit(2)

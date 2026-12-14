@@ -57,7 +57,7 @@ struct ContactEditor: View {
                         field("Company", text: $card.company)
                     }
                     if isSuggested, let handle = card.handle {
-                        Label(handle, systemImage: "at")
+                        Text(handle)
                             .font(Typeface.caption)
                             .foregroundStyle(theme.textSecondary.color)
                     }

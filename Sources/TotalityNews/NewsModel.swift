@@ -143,8 +143,8 @@ public final class NewsModel: ModuleSearcher, ModuleRefresher, ArticleLinkProvid
     }
 
     func discover(_ topic: String) async {
-        guard active, !discovering else { return }
         let query = String(topic.trimmingCharacters(in: .whitespacesAndNewlines).prefix(120))
+        guard active, !discovering, !query.isEmpty, !Task.isCancelled else { return }
         discovering = true
         discoveryNotice = nil
         defer { discovering = false }
@@ -155,7 +155,7 @@ public final class NewsModel: ModuleSearcher, ModuleRefresher, ArticleLinkProvid
             discovered = Self.unique(articles + localMatches)
             discoveryLoaded = true
         } catch NewsError.rateLimited {
-            if active {
+            if active, !Task.isCancelled {
                 if !localMatches.isEmpty {
                     discovered = localMatches
                     discoveryLoaded = true
@@ -337,6 +337,10 @@ public final class NewsModel: ModuleSearcher, ModuleRefresher, ArticleLinkProvid
     private static func isPublisherLink(_ url: URL) -> Bool {
         guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else { return false }
         return url.host?.isEmpty == false && url.user == nil && url.password == nil
+    }
+
+    var headlinesFailedWithoutStories: Bool {
+        !loading && !loadingTopStories && todayStories.isEmpty && (headlineNotice != nil || topStoriesFailed)
     }
 
     var todayStories: [NewsArticle] {

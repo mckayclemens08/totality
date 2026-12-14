@@ -89,8 +89,9 @@ private actor TestNewsNetwork: NewsFetching {
     func discover(_ topic: String) async throws -> [NewsArticle] {
         discoveryQueries.append(topic)
         if failed { throw NewsError.rateLimited }
-        let headline = topic.isEmpty ? "Artemis II mission" : "Idaho weather alerts"
-        let address = topic.isEmpty ? "https://www.nasa.gov/mission/artemis-ii/" : "https://www.weather.gov/boi/"
+        let isSpace = topic.isEmpty || topic == "Artemis"
+        let headline = isSpace ? "Artemis II mission" : "Idaho weather alerts"
+        let address = isSpace ? "https://www.nasa.gov/mission/artemis-ii/" : "https://www.weather.gov/boi/"
         return [NewsArticle(title: headline, summary: "", source: "GDELT", url: URL(string: address)!, date: nil)]
     }
 }
@@ -215,7 +216,15 @@ extension NewsTests {
         await model.refreshAhead()
         await model.refreshTopStories()
         #expect(model.todayStories.map(\.title) == ["Artemis II mission"])
+        await model.discover("   ")
+        #expect(await network.discoveryQueries == [""])
+        #expect(!model.discovering && !model.discoveryLoaded)
+        let feed = model.record.latest
+        let saved = model.record.saved
         await model.discover("Idaho weather")
+        #expect(!model.discovering)
+        #expect(model.record.latest == feed)
+        #expect(model.record.saved == saved)
         #expect(model.discovered.map(\.title) == ["Idaho weather alerts"])
         #expect(model.todayStories.map(\.title) == ["Artemis II mission"])
         await network.fail()
@@ -242,6 +251,8 @@ extension NewsTests {
         await network.fail()
         await model.refresh()
         #expect(try await model.search("Artemis").count == 1)
+        #expect(model.headlineNotice != nil)
+        #expect(!model.headlinesFailedWithoutStories)
         await model.discover("Artemis")
         #expect(model.discovered.map(\.title) == ["NASA’s Artemis II mission"])
         #expect(model.discoveryNotice != nil)
@@ -279,7 +290,7 @@ extension NewsTests {
         let hit = try #require(try await model.search("weather Idaho").first)
         let id = try #require(UUID(uuidString: hit.itemID))
         let ref = ContentRef(module: .news, kind: .newsArticle, id: id, keyRef: .plain, preview: .init(title: hit.title))
-        await model.discover("")
+        await model.discover("Artemis")
         #expect(!model.discovered.contains { $0.title == hit.title })
         #expect(await model.articleURL(for: ref)?.host == "www.weather.gov")
         _ = try await model.search("Artemis")

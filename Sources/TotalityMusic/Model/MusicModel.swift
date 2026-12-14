@@ -154,6 +154,15 @@ public final class MusicModel {
         providers.connectionStatuses(appleAuthorized: providers.isAppleMusicAuthorized())
     }
 
+    var connectedLibraryStatus: String? {
+        if isSyncing { return "Syncing library…" }
+        let services = connections.filter(\.isConnected).map(\.provider)
+        if services.contains(.spotify) { return "Browse Spotify playlists in Music" }
+        if !services.isEmpty { return services.map(\.displayName).joined(separator: ", ") + " connected" }
+        if !catalog.servers.isEmpty { return "OpenSubsonic connected" }
+        return nil
+    }
+
     public var glance: ModuleGlance? {
         guard phase == .ready else { return nil }
         if let active = player.currentTrack {
@@ -165,7 +174,7 @@ public final class MusicModel {
             let suffix = catalog.tracks.count == 1 ? "" : " (+\(catalog.tracks.count - 1) more)"
             return ModuleGlance(lines: ["\(latest.title)\(suffix)"])
         }
-        return ModuleGlance(lines: ["Add music files or connect a service"], isQuiet: true)
+        return ModuleGlance(lines: [connectedLibraryStatus ?? "Add music files or connect a service"], isQuiet: true)
     }
 
     public func artwork(for track: MusicTrack) async -> Data? {

@@ -183,6 +183,22 @@ struct MusicTests {
         }
     }
 
+    @Test func connectedSpotifyHasStatusBeforeTracksSync() async throws {
+        let keyStore = MusicMemoryKeyStore()
+        let provider = MusicProviderManager(spotifyClientID: "fixture", spotifyStore: keyStore)
+        let token = OAuthTokenBundle(accessToken: "fixture-token", expiresAt: Date().addingTimeInterval(600),
+                                     scopes: "user-library-read")
+        try provider.saveToken(token, to: keyStore, name: "spotify.oauth")
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let vault = MusicVault(store: MusicMemoryStore(), rootKey: try .generate(), cacheDirectory: directory)
+        let model = MusicModel(vault: vault, providers: provider)
+        await model.load()
+        #expect(model.catalog.tracks.isEmpty)
+        #expect(model.connectedLibraryStatus?.contains("Spotify") == true)
+        #expect(model.glance?.lines == [model.connectedLibraryStatus ?? ""])
+    }
+
     @Test func spotifyPlaylistsAndPlaybackUseTheEmbeddedDevice() async throws {
         let keyStore = MusicMemoryKeyStore()
         let provider = MusicProviderManager(spotifyClientID: "fixture", spotifyStore: keyStore) { request in

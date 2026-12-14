@@ -254,7 +254,7 @@ public struct WeatherHomeView: View {
             MinuteRainBars(minutes: Array(quarters.prefix(8)), zone: forecast.zone)
         }
 
-        HourlyStrip(hours: forecast.hours(from: date), zone: forecast.zone, units: units, now: date)
+        HourlyStrip(hours: forecast.hoursForStrip(at: date), zone: forecast.zone, units: units, now: date)
 
         let days = forecast.days(from: date)
         let range = (days.map(\.low).min() ?? 0)...(days.map(\.high).max() ?? 1)

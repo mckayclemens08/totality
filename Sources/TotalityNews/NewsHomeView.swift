@@ -69,9 +69,6 @@ public struct NewsHomeView: View {
         .chatShareSheet(item: $chatShare)
         .task { await model.refreshAhead() }
         .task { await model.refreshTopStories() }
-        .task(id: section) {
-            if section == .search && !model.discoveryLoaded { await model.discover("") }
-        }
     }
 
     private var header: some View {
@@ -96,12 +93,12 @@ public struct NewsHomeView: View {
     private var today: some View {
         let articles = model.todayStories
         let isLoading = model.loading || model.loadingTopStories
-        let failed = model.headlineNotice != nil || (model.record.latest.isEmpty && model.topStoriesFailed)
+        let failed = model.headlinesFailedWithoutStories
         return VStack(alignment: .leading, spacing: Space.s4) {
             Text(Date.now, format: .dateTime.weekday(.wide).month(.wide).day())
                 .font(Typeface.caption)
                 .foregroundStyle(Theme.current.textSecondary.color)
-            todayBanners(articles, isLoading: isLoading, failed: failed)
+            todayBanners(hasStories: !articles.isEmpty, isLoading: isLoading, failed: failed)
             if !articles.isEmpty {
                 todayList(articles)
             } else if isLoading {
@@ -114,15 +111,19 @@ public struct NewsHomeView: View {
     }
 
     @ViewBuilder
-    private func todayBanners(_ articles: [NewsArticle], isLoading: Bool, failed: Bool) -> some View {
-        if let notice = model.operationNotice {
-            let retry: (() -> Void)? = !failed && !isLoading ? { retryHeadlines() } : nil
+    private func todayBanners(hasStories: Bool, isLoading: Bool, failed: Bool) -> some View {
+        if hasStories {
+            if !isLoading, let notice = model.notice {
+                Text(notice)
+                    .font(Typeface.caption)
+                    .foregroundStyle(Theme.current.textSecondary.color)
+                    .lineLimit(1)
+            }
+        } else if failed {
+            StateBanner("Headlines couldn't load.", systemImage: "exclamationmark.triangle", retry: { retryHeadlines() })
+        } else if let notice = model.operationNotice {
+            let retry: (() -> Void)? = isLoading ? nil : { retryHeadlines() }
             StateBanner(notice, systemImage: "exclamationmark.triangle", retry: retry)
-        }
-        if failed && !isLoading {
-            let latest: Date? = articles.compactMap(\.date).max()
-            let detail: String? = latest.map { "What's here is from \($0.formatted(date: .abbreviated, time: .shortened))." }
-            StateBanner("Headlines couldn't load.", systemImage: "exclamationmark.triangle", detail: detail, retry: { retryHeadlines() })
         }
     }
 
@@ -288,11 +289,10 @@ public struct NewsHomeView: View {
             if chatSharePresenter != nil, let request = article.messageShare {
                 Button("Share to Messages…", systemImage: "bubble.left") { chatShare = request }
             }
-            if model.onListen != nil {
+            if model.onListen != nil, model.canListen(to: article) {
                 Button("Listen to summary", systemImage: "headphones") {
                     model.listenToSummary(of: article)
                 }
-                .disabled(!model.canListen(to: article))
             }
             AskTotalityMenuButton(context: AIAskContext(
                 id: model.reference(article).id.uuidString, module: .news
@@ -343,10 +343,6 @@ public struct NewsHomeView: View {
                     .font(Typeface.callout)
                     .foregroundStyle(theme.textSecondary.color)
                     .lineLimit(4)
-            } else if summary.isEmpty {
-                Text("No summary text from publisher — Listen unavailable.")
-                    .font(Typeface.caption)
-                    .foregroundStyle(theme.textSecondary.color)
             }
         }
         .multilineTextAlignment(.leading)

@@ -1,3 +1,4 @@
+import CoreLocation
 import Foundation
 import Observation
 import TotalityCore
@@ -126,7 +127,27 @@ public final class WeatherModel {
     }
 
     public func forecast(for shown: Shown) -> Forecast? {
-        forecasts[shown.key]?.forecast
+        let cachedHere = forecasts[ForecastCache.here]
+        if usesLocation, let coordinate = here ?? cachedHere?.coordinate,
+           let name = namedHere?.name ?? cachedHere?.name,
+           let match = savedPlace(matching: name, near: coordinate),
+           shown.isHere || shown.place?.id == match.id {
+            return forecasts[match.id.uuidString]?.forecast
+                ?? (cachedHere?.coordinate == coordinate ? cachedHere?.forecast : nil)
+        }
+        return forecasts[shown.key]?.forecast
+    }
+
+    /// The reverse geocoder names the city, while the saved coordinate is usually its centre.
+    private func savedPlace(matching name: String, near coordinate: Coordinate) -> WeatherPlace? {
+        let origin = CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude)
+        return places.compactMap { place -> (place: WeatherPlace, distance: CLLocationDistance)? in
+            if place.coordinate.rough == coordinate.rough { return (place, 0) }
+            guard place.name.compare(name, options: [.caseInsensitive, .diacriticInsensitive]) == .orderedSame else { return nil }
+            let center = CLLocation(latitude: place.coordinate.latitude, longitude: place.coordinate.longitude)
+            let distance = origin.distance(from: center)
+            return distance <= 10_000 ? (place, distance) : nil
+        }.min { $0.distance < $1.distance }?.place
     }
 
     /// Whether Weather should ask for the location when it opens: only the first time, and only in front.
@@ -152,7 +173,7 @@ public final class WeatherModel {
 
     /// The oldest forecast showing, for "Updated 25 min ago" and the offline line.
     public var updatedAt: Date? {
-        shown.compactMap { forecasts[$0.key]?.forecast.fetchedAt }.min()
+        shown.compactMap { forecast(for: $0)?.fetchedAt }.min()
     }
 
     /// The line to show when the last refresh didn't work, in Weather's own words.
@@ -239,11 +260,10 @@ public final class WeatherModel {
 
         var targets: [(key: String, name: String, coordinate: Coordinate, timeZone: String?)] = []
         var moved = false
+        var sharedPlaceKey: String?
         if usesLocation, let location, let found = await location.roughLocation() {
             // Where the person is moved: that one has to be fetched again.
             moved = here != found
-            here = found
-            if moved { calendarForecastRevision = UUID() }
             let name: String
             if let namedHere, namedHere.coordinate == found {
                 name = namedHere.name
@@ -251,6 +271,9 @@ public final class WeatherModel {
                 name = await location.name(of: found) ?? "Current location"
                 namedHere = (found, name)
             }
+            here = found
+            if moved { calendarForecastRevision = UUID() }
+            sharedPlaceKey = savedPlace(matching: name, near: found)?.id.uuidString
             targets.append((ForecastCache.here, name, found, nil))
         }
         targets += places.map { ($0.id.uuidString, $0.name, $0.coordinate, $0.timeZone) }
@@ -264,7 +287,8 @@ public final class WeatherModel {
         guard force || stale || moved else { return .done }
 
         var results: [String: Result<Forecast, Error>] = [:]
-        for batch in stride(from: 0, to: targets.count, by: Self.together).map({ Array(targets[$0..<min($0 + Self.together, targets.count)]) }) {
+        let requests = sharedPlaceKey == nil ? targets : targets.filter { $0.key != ForecastCache.here }
+        for batch in stride(from: 0, to: requests.count, by: Self.together).map({ Array(requests[$0..<min($0 + Self.together, requests.count)]) }) {
             await withTaskGroup(of: (String, Result<Forecast, Error>).self) { group in
                 for target in batch {
                     group.addTask { [service] in
@@ -286,14 +310,15 @@ public final class WeatherModel {
         var failures: [Error] = []
         var fresh: [(place: String, key: String, alert: WeatherAlert)] = []
         for target in targets {
-            switch results[target.key] {
+            let requestKey = target.key == ForecastCache.here ? sharedPlaceKey ?? target.key : target.key
+            switch results[requestKey] {
             case .success(let forecast):
                 let cached = CachedForecast(name: target.name, forecast: forecast, coordinate: target.coordinate.rough)
                 forecasts[target.key] = cached
                 try? await cache?.write(cached, for: target.key)
                 fresh += forecast.activeAlerts(at: date).map { (target.name, target.key, $0) }
             case .failure(let error):
-                failures.append(error)
+                if target.key == requestKey { failures.append(error) }
             case nil:
                 break
             }

@@ -57,10 +57,9 @@ struct ListeningHistoryTests {
         #expect(ListeningHistory.summary(for: 0) == "Nothing yet this week")
     }
 
-    @Test func barsScaleToThePeakAndAnEmptyWeekStaysFlat() {
-        #expect(ListeningHistory.barFractions(for: [60, 120, 0, 240, 0, 0, 0]) == [
-            0.25, 0.5, 0, 1, 0, 0, 0,
-        ])
+    @Test func barsUseAtLeastThirtyMinutesAndAnEmptyWeekStaysFlat() {
+        #expect(ListeningHistory.barFractions(for: [45, 0]) == [0.025, 0])
+        #expect(ListeningHistory.barFractions(for: [900, 1800, 0, 3600]) == [0.25, 0.5, 0, 1])
         let empty = Array(repeating: 0.0, count: 7)
         #expect(ListeningHistory.barFractions(for: empty) == empty)
     }

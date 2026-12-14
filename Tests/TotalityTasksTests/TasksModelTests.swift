@@ -97,6 +97,9 @@ import TotalityCore
         model.agenda = { from, to in [lecture].filter { $0.touches(from: from, to: to) } }
         await model.load()
         #expect(model.upcoming.first { $0.day == day(2026, 11, 17) }?.events == [lecture])
+        #expect(model.count(.upcoming) == 1)
+        await model.add("Read chapter 3 tomorrow", in: .inbox)
+        #expect(model.count(.upcoming) == 2)
     }
 
     @Test("A vault that can't be read shows the error state, not an empty list")

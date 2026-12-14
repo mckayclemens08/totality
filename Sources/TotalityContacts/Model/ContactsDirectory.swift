@@ -36,9 +36,8 @@ public final class ContactsDirectory: PeopleLookup, @unchecked Sendable {
     }
 
     public func person(username: String) -> KnownPerson? {
-        var key = username.trimmingCharacters(in: .whitespaces).lowercased()
-        if key.hasPrefix("@") { key.removeFirst() }
-        return lock.withLock { byUsername[key] }
+        guard let key = ContactCard.normalizedHandle(username) else { return nil }
+        return lock.withLock { byUsername[key] ?? byEmail["\(key)@\(MailDomain.name)"] }
     }
 
     public func people(matching typed: String, limit: Int) -> [KnownPerson] {

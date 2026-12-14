@@ -25,7 +25,10 @@ import TotalityCore
         #expect(ContactCard.normalizedHandle("@SamOkafor ") == "samokafor")
         #expect(ContactCard.normalizedHandle("no spaces") == nil)
         #expect(ContactCard.normalizedHandle("ab") == nil)
-        #expect(sam().totalityAddress == "samokafor@usetotality.com")
+        var legacy = sam()
+        legacy.username = "@ @SamOkafor "
+        #expect(legacy.handle == "@samokafor")
+        #expect(legacy.totalityAddress == "samokafor@usetotality.com")
     }
 
     @Test func tidyingDropsBlanksAndRepeats() {
@@ -365,6 +368,21 @@ import TotalityCore
         let hits = try await module.search("okafor")
         #expect(hits.map(\.title) == ["Sam Okafor"])
         #expect(try await module.current(ref)?.id == ref.id)
+    }
+
+    @Test func existingTotalityEmailMatchesProfileWithoutCreatingAnotherCard() async throws {
+        let vault = ContactVault(store: MemoryBlobStore(), rootKey: try .generate())
+        var card = sam()
+        card.username = nil
+        card.emails = [.init(label: "Email", value: "SamOkafor@usetotality.com")]
+        try await vault.save(card)
+        let directory = ContactsDirectory()
+        directory.update([card])
+        let module = ContactsModule(vault: vault, directory: directory)
+        #expect(await module.hasContact(username: "@SamOkafor"))
+        #expect(module.person(username: "samokafor")?.id == card.id)
+        let ref = try await module.addContact(username: "samokafor", displayName: "Sam Okafor")
+        #expect(ref.id == card.id)
     }
 
     @Test func registryFindsPeopleAndTheMaker() throws {
