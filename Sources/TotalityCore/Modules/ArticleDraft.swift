@@ -60,6 +60,10 @@ public struct ArticleSubmission: Sendable {
 
     public var problem: String? {
         if title.isEmpty || title.count > 150 { return "Use a title of 1 to 150 characters." }
+        // The editor's placeholder heading isn't a title (walkthrough 2026-12-13 published one named "Title").
+        if ["title", "untitled"].contains(title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()) {
+            return "Give your article a title before publishing."
+        }
         if draft.subtitle.count > 280 { return "Use a subtitle of at most 280 characters." }
         if markdown.isEmpty { return "Write something before publishing." }
         if markdown.utf8.count > 160_000 || markdown.split(whereSeparator: \.isWhitespace).count > 20_000 {

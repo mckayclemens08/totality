@@ -409,7 +409,7 @@ struct NoteEditor<ReaderActions: View>: View {
             }
             if articleDraft != nil {
                 Label {
-                    Text("Article draft")
+                    Text(articleDraft?.publicationID == nil ? "Article draft" : "Published article")
                         .font(Typeface.tileLabel)
                         .tracking(Typeface.tileLabelTracking)
                         .textCase(.uppercase)

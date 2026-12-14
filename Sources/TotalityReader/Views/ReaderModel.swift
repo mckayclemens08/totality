@@ -213,6 +213,16 @@ public final class ReaderModel {
     public var requestedArticleEditor: UUID?
 
     public func openNewArticle() async -> Bool {
+        // Opening New article again reuses an untouched draft instead of leaving a trail of empty
+        // "Untitled" ones (walkthrough 2026-12-13).
+        if let empty = items.first(where: {
+            $0.kind == .note && $0.article != nil && $0.article?.publicationID == nil
+                && $0.displayTitle == "Untitled" && $0.byteCount == 0
+        }) {
+            requestedArticleEditor = empty.id
+            requestedItem = empty.id
+            return true
+        }
         do {
             let item = try await vault.createNote(article: ArticleDraft())
             await load()
