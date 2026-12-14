@@ -178,7 +178,7 @@ public actor AIVault {
             for chunk in stride(from: head.last, through: head.first, by: -1) {
                 try Task.checkCancellation()
                 for entry in try activityChunk(chunk, head: head).reversed() {
-                    let line = [entry.date.formatted(.iso8601), entry.moduleName, entry.kind.rawValue, AISecretRedactor.redact(entry.what), entry.result]
+                    let line = [entry.date.formatted(.iso8601), entry.moduleName, entry.kind.rawValue, AISecretRedactor.redact(entry.what), entry.result.map(AISecretRedactor.redact)]
                         .compactMap { $0 }.joined(separator: " · ")
                     try file.write(contentsOf: Data((line + "\n").utf8))
                 }

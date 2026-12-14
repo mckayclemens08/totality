@@ -173,9 +173,12 @@ public struct CalendarHomeTile: View {
     }
 
     private func when(_ entry: CalendarEntry) -> String {
+        let first = entry.dayBounds(in: model.display).first
+        if entry.isAllDay {
+            return first <= model.today ? "All day" : "\(model.written(first, .dateTime.weekday(.abbreviated))) · All day"
+        }
         if entry.start <= model.currentDate { return "Now" }
         let time = entry.start.formatted(date: .omitted, time: .shortened)
-        let first = entry.dayBounds(in: model.display).first
         if first == model.today { return time }
         return "\(model.written(first, .dateTime.weekday(.abbreviated))) \(time)"
     }

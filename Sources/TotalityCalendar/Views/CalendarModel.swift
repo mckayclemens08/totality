@@ -75,7 +75,7 @@ public struct CalendarEntry: Identifiable, Sendable, Hashable {
     }
 
     /// Totality and Google store inclusive all-day wall dates.
-    func dayBounds(in display: Calendar) -> (first: CalendarDay, last: CalendarDay) {
+    public func dayBounds(in display: Calendar) -> (first: CalendarDay, last: CalendarDay) {
         if case .own(let occurrence) = source, occurrence.event.isAllDay {
             return (CalendarDay(start, in: occurrence.event.ownCalendar), CalendarDay(end, in: occurrence.event.ownCalendar))
         }
@@ -429,6 +429,10 @@ public final class CalendarModel {
     /// or with the day when it isn't today.
     public func nextUpTime(_ entry: CalendarEntry) -> String {
         let current = now()
+        if entry.isAllDay {
+            let first = entry.dayBounds(in: display).first
+            return first <= today ? "All day" : "\(written(first, .dateTime.weekday(.abbreviated).month(.abbreviated).day())) · All day"
+        }
         let end = entry.end.formatted(date: .omitted, time: .shortened)
         if entry.start <= current { return "Now until \(end)" }
         let range = "\(entry.start.formatted(date: .omitted, time: .shortened)) – \(end)"
@@ -438,7 +442,7 @@ public final class CalendarModel {
     }
 
     private func glanceLine(for entry: CalendarEntry, at current: Date) -> String {
-        if entry.start <= current { return "\(entry.title), now" }
+        if !entry.isAllDay, entry.start <= current { return "\(entry.title), now" }
         if entry.dayBounds(in: display).first == today {
             return entry.isAllDay ? "\(entry.title), today" : "\(entry.title), \(entry.start.formatted(date: .omitted, time: .shortened))"
         }

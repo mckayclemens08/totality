@@ -101,6 +101,7 @@ public final class SpotifyPlayer {
     /// Moves the clock on between Spotify's reports, which WebKit throttles in the hidden web view, so
     /// the time no longer sat at 0:00 while music played (walkthrough 2026-12-13).
     @ObservationIgnored private var ticker: Task<Void, Never>?
+    @ObservationIgnored private var tickerID: UUID?
     @ObservationIgnored private var lastReport = Date()
 
     init(providers: MusicProviderManager) {
@@ -113,6 +114,7 @@ public final class SpotifyPlayer {
         problem = nil
         track = nil
         isPlaying = false
+        stopTicking()
         position = 0
         duration = 0
         if bridge == nil {
@@ -136,6 +138,7 @@ public final class SpotifyPlayer {
         request = nil
         track = nil
         isPlaying = false
+        stopTicking()
         problem = nil
         status = .idle
         onPlayback?(false, nil)
@@ -170,6 +173,7 @@ public final class SpotifyPlayer {
         guard canSeek, duration > 0 else { return }
         let target = min(1, max(0, fraction)) * duration
         position = target
+        lastReport = Date()
         bridge?.run("player?.seek(\(Int(target * 1000)))")
     }
 
@@ -183,6 +187,7 @@ public final class SpotifyPlayer {
     fileprivate func deviceLost() {
         deviceID = nil
         isPlaying = false
+        stopTicking()
         if request != nil {
             status = .failed
             problem = "Spotify disconnected this playback device."
@@ -204,6 +209,7 @@ public final class SpotifyPlayer {
         guard let state else {
             track = nil
             isPlaying = false
+            stopTicking()
             onPlayback?(false, nil)
             onChange?()
             return
@@ -239,8 +245,10 @@ public final class SpotifyPlayer {
     fileprivate func positionChanged(_ milliseconds: Double) {
         guard request != nil, track != nil else { return }
         let next = milliseconds / 1000
-        // Moving forward means it's playing, whatever an earlier autoplay notice said.
-        if next > position + 0.25 {
+        // Moving forward by about the time since the last report means it's playing, whatever an earlier
+        // autoplay notice said. A bigger jump is a seek, which says nothing about playing.
+        let since = Date().timeIntervalSince(lastReport)
+        if next > position + 0.25, next - position <= since + 2 {
             isPlaying = true
             problem = nil
         }
@@ -251,13 +259,16 @@ public final class SpotifyPlayer {
         onChange?()
     }
 
+    private func stopTicking() {
+        ticker?.cancel()
+        ticker = nil
+    }
+
     private func keepTicking() {
-        guard isPlaying else {
-            ticker?.cancel()
-            ticker = nil
-            return
-        }
+        guard isPlaying else { return stopTicking() }
         guard ticker == nil else { return }
+        let id = UUID()
+        tickerID = id
         ticker = Task { @MainActor [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(1))
@@ -268,7 +279,8 @@ public final class SpotifyPlayer {
                 self.position = min(limit, self.position + 1)
                 self.onChange?()
             }
-            self?.ticker = nil
+            // Only the loop that still owns the slot clears it, never a newer one.
+            if self?.tickerID == id { self?.ticker = nil }
         }
     }
 

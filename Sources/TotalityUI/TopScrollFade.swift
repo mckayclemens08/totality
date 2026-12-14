@@ -4,7 +4,8 @@ extension View {
     /// For a scroll view under a hidden navigation bar: once the page has scrolled `after` points, the
     /// backdrop fades in under the status bar and any pinned buttons, so scrolled text never prints
     /// over the clock or the back button (walkthrough 2026-12-13). No band: it is the backdrop itself,
-    /// fading to clear, and it's gone at the top of the page.
+    /// solid over the top safe area and fading to clear just below it, and it's gone at the top of the page.
+    /// Before iOS 18 there's no scroll position to follow, so it stays off rather than always on.
     public func topScrollFade(after threshold: CGFloat = Space.s2) -> some View {
         modifier(TopScrollFade(threshold: threshold))
     }
@@ -13,24 +14,31 @@ extension View {
 private struct TopScrollFade: ViewModifier {
     let threshold: CGFloat
     @State private var isScrolled = false
+    /// The status bar plus anything pinned with `safeAreaInset(edge: .top)` outside this view.
+    @State private var topInset: CGFloat = 0
 
     func body(content: Content) -> some View {
         tracked(content)
+            .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.top } action: { topInset = $0 }
             .overlay(alignment: .top) {
-                Backdrop()
-                    .mask {
-                        LinearGradient(stops: [
-                            .init(color: .black, location: 0),
-                            .init(color: .black, location: 0.72),
-                            .init(color: .clear, location: 1),
-                        ], startPoint: .top, endPoint: .bottom)
-                    }
-                    .frame(height: Space.s5)
-                    .ignoresSafeArea(edges: .top)
-                    .opacity(isScrolled ? 1 : 0)
-                    .animation(Motion.snappy, value: isScrolled)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
+                let height = topInset + Space.s5
+                VStack(spacing: 0) {
+                    Backdrop()
+                        .mask {
+                            LinearGradient(stops: [
+                                .init(color: .black, location: 0),
+                                .init(color: .black, location: topInset / max(height, 1)),
+                                .init(color: .clear, location: 1),
+                            ], startPoint: .top, endPoint: .bottom)
+                        }
+                        .frame(height: height)
+                    Spacer(minLength: 0)
+                }
+                .ignoresSafeArea(edges: .top)
+                .opacity(isScrolled ? 1 : 0)
+                .motion(Motion.snappy, value: isScrolled)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
             }
     }
 
@@ -43,7 +51,7 @@ private struct TopScrollFade: ViewModifier {
                 isScrolled = scrolled
             }
         } else {
-            content.onAppear { isScrolled = true }
+            content
         }
     }
 }

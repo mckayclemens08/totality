@@ -113,7 +113,8 @@ public final class WeatherModel {
     public var shown: [Shown] {
         var list: [Shown] = []
         if usesLocation {
-            list.append(Shown(key: ForecastCache.here, name: forecasts[ForecastCache.here]?.name ?? "Current location", isHere: true, place: nil))
+            let name = namedHere?.name ?? forecasts[ForecastCache.here]?.name ?? "Current location"
+            list.append(Shown(key: ForecastCache.here, name: name, isHere: true, place: nil))
         }
         list += places.map { Shown(key: $0.id.uuidString, name: $0.name, isHere: false, place: $0) }
         return list
@@ -130,8 +131,7 @@ public final class WeatherModel {
         let cachedHere = forecasts[ForecastCache.here]
         if usesLocation, let coordinate = here ?? cachedHere?.coordinate,
            let name = namedHere?.name ?? cachedHere?.name,
-           let match = savedPlace(matching: name, near: coordinate),
-           shown.isHere || shown.place?.id == match.id {
+           let match = savedPlace(matching: name, near: coordinate), shown.isHere {
             return forecasts[match.id.uuidString]?.forecast
                 ?? (cachedHere?.coordinate == coordinate ? cachedHere?.forecast : nil)
         }
@@ -146,7 +146,7 @@ public final class WeatherModel {
             guard place.name.compare(name, options: [.caseInsensitive, .diacriticInsensitive]) == .orderedSame else { return nil }
             let center = CLLocation(latitude: place.coordinate.latitude, longitude: place.coordinate.longitude)
             let distance = origin.distance(from: center)
-            return distance <= 10_000 ? (place, distance) : nil
+            return distance <= 3_000 ? (place, distance) : nil
         }.min { $0.distance < $1.distance }?.place
     }
 
@@ -279,15 +279,17 @@ public final class WeatherModel {
         targets += places.map { ($0.id.uuidString, $0.name, $0.coordinate, $0.timeZone) }
         guard !targets.isEmpty else { return .done }
 
+        // The current page reads a shared forecast from the saved city's own cache entry.
+        let requests = sharedPlaceKey == nil ? targets : targets.filter { $0.key != ForecastCache.here }
         let date = now()
-        let stale = targets.contains { target in
+        let stale = requests.contains { target in
             guard let cached = forecasts[target.key] else { return true }
-            return date.timeIntervalSince(cached.forecast.fetchedAt) >= Self.freshFor || cached.name != target.name
+            return date.timeIntervalSince(cached.forecast.fetchedAt) >= Self.freshFor
+                || cached.name != target.name || cached.coordinate != target.coordinate.rough
         }
         guard force || stale || moved else { return .done }
 
         var results: [String: Result<Forecast, Error>] = [:]
-        let requests = sharedPlaceKey == nil ? targets : targets.filter { $0.key != ForecastCache.here }
         for batch in stride(from: 0, to: requests.count, by: Self.together).map({ Array(requests[$0..<min($0 + Self.together, requests.count)]) }) {
             await withTaskGroup(of: (String, Result<Forecast, Error>).self) { group in
                 for target in batch {
@@ -309,16 +311,15 @@ public final class WeatherModel {
 
         var failures: [Error] = []
         var fresh: [(place: String, key: String, alert: WeatherAlert)] = []
-        for target in targets {
-            let requestKey = target.key == ForecastCache.here ? sharedPlaceKey ?? target.key : target.key
-            switch results[requestKey] {
+        for target in requests {
+            switch results[target.key] {
             case .success(let forecast):
                 let cached = CachedForecast(name: target.name, forecast: forecast, coordinate: target.coordinate.rough)
                 forecasts[target.key] = cached
                 try? await cache?.write(cached, for: target.key)
                 fresh += forecast.activeAlerts(at: date).map { (target.name, target.key, $0) }
             case .failure(let error):
-                if target.key == requestKey { failures.append(error) }
+                failures.append(error)
             case nil:
                 break
             }

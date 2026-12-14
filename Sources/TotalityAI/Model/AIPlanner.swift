@@ -45,17 +45,19 @@ enum AIPlanner {
 
     static func userPrompt(question: String, focused: AIContextItem?, context: [ModuleID: [AIContextItem]]) -> String {
         var lines: [String] = []
-        if let focused { lines.append("Selected: [\(focused.id)] \(focused.module.rawValue): \(focused.title) \(focused.detail)") }
+        // Titles, details and the request itself are screened, like everything else the model reads.
+        let clean = AISecretRedactor.redact
+        if let focused { lines.append("Selected: [\(focused.id)] \(focused.module.rawValue): \(clean(focused.title)) \(clean(focused.detail))") }
         for module in context.keys.sorted(by: { $0.rawValue < $1.rawValue }) {
             for item in (context[module] ?? []).prefix(8) {
-                lines.append("[\(item.id)] \(module.rawValue): \(item.title) · \(item.detail)".prefix(160).description)
+                lines.append("[\(item.id)] \(module.rawValue): \(clean(item.title)) · \(clean(item.detail))".prefix(160).description)
             }
         }
         return """
         Context:
         \(lines.isEmpty ? "(none)" : lines.joined(separator: "\n"))
 
-        Request: \(question)
+        Request: \(clean(question))
         """
     }
 
