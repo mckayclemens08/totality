@@ -7,6 +7,7 @@ and barcodes at Open Food Facts, so neither database sees the person's device. S
 counted, nothing kept."""
 import hashlib
 import hmac
+import http.client
 import json
 import os
 import re
@@ -140,7 +141,8 @@ def off_food(product, code=None):
     serving = _serving(product.get("serving_size"), product.get("serving_quantity"))
     brands = product.get("brands") or ""
     # The newer search service sends brands as a list; the product API sends one string.
-    brand = str(brands[0] if isinstance(brands, list) and brands else brands if isinstance(brands, str) else "").split(",")[0].strip()
+    first = brands[0] if isinstance(brands, list) and brands else brands
+    brand = (first if isinstance(first, str) else "").split(",")[0].strip()
     return {
         "id": f"off.{code}", "name": _name(name), "brand": brand[:100] or None, "per100g": per100g,
         "servings": [serving] if serving else [], "source": "openFoodFacts",
@@ -231,7 +233,7 @@ class Gateway:
             if path == "/web/food":
                 return self.food(account, request)
             return self.searched(account, request)
-        except (OSError, ValueError):
+        except (OSError, ValueError, http.client.HTTPException):
             return 502, JSON_HEADERS, b"{}"
 
     def searched(self, account, request):
@@ -310,12 +312,12 @@ def live_gateway():
 
     usda_key = os.environ.get("FDC_API_KEY", "")
 
-    def fetch_json(url, body=None):
+    def fetch_json(url, body=None, timeout=10):
         headers = {"User-Agent": USER_AGENT, "Accept": "application/json"}
         if body is not None:
             headers["Content-Type"] = "application/json"
             body = json.dumps(body).encode()
-        with urllib.request.urlopen(urllib.request.Request(url, body, headers), timeout=10) as reply:
+        with urllib.request.urlopen(urllib.request.Request(url, body, headers), timeout=timeout) as reply:
             return json.load(reply)
 
     def usda(query, data_types):
@@ -350,8 +352,13 @@ def live_gateway():
             address = "https://search.openfoodfacts.org/search?" + urllib.parse.urlencode({
                 "q": value, "page_size": MAX_FOODS, "fields": fields,
             })
-            return [off_food(product) for product in fetch_json(address).get("hits") or []]
-        except (urllib.error.URLError, TimeoutError, ValueError):
+            # A short wait, so this and the fallback together fit inside the request's own 15 s.
+            answer = fetch_json(address, timeout=5)
+            hits = answer.get("hits") if isinstance(answer, dict) else None
+            if not isinstance(hits, list):
+                raise ValueError("unexpected search answer")
+            return [off_food(product) for product in hits if isinstance(product, dict)]
+        except (urllib.error.URLError, http.client.HTTPException, TimeoutError, ValueError):
             address = "https://world.openfoodfacts.org/cgi/search.pl?" + urllib.parse.urlencode({
                 "search_terms": value, "search_simple": 1, "json": 1, "page_size": MAX_FOODS, "fields": fields,
             })

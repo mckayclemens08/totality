@@ -95,9 +95,6 @@ public struct OverpassTrails: Sendable {
         "https://overpass-api.de/api/interpreter",
         "https://overpass.kumi.systems/api/interpreter",
         "https://overpass.private.coffee/api/interpreter",
-        // Listed on the OpenStreetMap wiki's public instances. On 2026-12-13 it was the only one that
-        // answered a Salt Lake query; it sees only the rounded (about 1 km) point, like the others.
-        "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
     ].map { URL(string: $0)! }
 
     /// Seconds to wait on each server before trying the next.
