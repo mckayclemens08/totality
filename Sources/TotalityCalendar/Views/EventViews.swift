@@ -353,7 +353,7 @@ struct EventDetailView: View {
                 Text("No notes yet.")
                     .foregroundStyle(Theme.current.textSecondary.color)
             } else {
-                Text(notes)
+                InlineMarkdown.text(notes)
                     .textSelection(.enabled)
             }
         }

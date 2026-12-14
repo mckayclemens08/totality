@@ -114,6 +114,7 @@ enum HealthClock {
     /// "58 m", or "1 h 12 m" past an hour.
     static func minutes(_ seconds: TimeInterval) -> String {
         let minutes = max(Int((seconds / 60).rounded()), 0)
+        if minutes == 0 { return seconds > 0 ? "under 1 m" : "0 m" }
         return minutes < 60 ? "\(minutes) m" : "\(minutes / 60) h \(minutes % 60) m"
     }
 

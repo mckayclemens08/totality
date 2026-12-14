@@ -179,10 +179,10 @@ extension HealthModel {
     /// The plain words a shared workout carries: what, when, how much. Never body weight or food.
     public func summary(of workout: Workout) -> String {
         var lines = ["\(workout.title) · \(workout.startedAt.formatted(date: .abbreviated, time: .omitted))"]
-        lines.append("\(HealthClock.minutes(workout.seconds)) · \(units.weight(workout.volume)) lifted · \(workout.doneSetCount) sets")
+        lines.append("\(HealthClock.minutes(workout.seconds)) · \(units.weight(workout.volume)) lifted · \(workout.doneSetCount) \(workout.doneSetCount == 1 ? "set" : "sets")")
         for entry in workout.entries {
             guard let best = entry.bestSet else { continue }
-            lines.append("\(exerciseName(entry.exerciseID)): \(entry.doneSets.count) sets, best \(setText(best))")
+            lines.append("\(exerciseName(entry.exerciseID)): \(entry.doneSets.count) \(entry.doneSets.count == 1 ? "set" : "sets"), best \(setText(best))")
         }
         return lines.joined(separator: "\n")
     }

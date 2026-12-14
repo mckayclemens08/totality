@@ -26,8 +26,11 @@ extension CalendarModel {
     /// The first thing after tomorrow in the schedule's reach.
     public var comingUp: (day: CalendarDay, entry: CalendarEntry)? {
         let after = tomorrow
+        // A multi-day event already under way (final exams Monday to Friday) isn't "coming up" on Tuesday.
         for (day, entries) in schedule where day > after {
-            if let first = entries.first { return (day, first) }
+            if let first = entries.first(where: { $0.dayBounds(in: display).first > after }) {
+                return (day, first)
+            }
         }
         return nil
     }

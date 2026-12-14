@@ -44,7 +44,7 @@ struct WorkoutSummaryView: View {
                     HStack(spacing: Space.s3) {
                         HealthFigure(value: HealthClock.minutes(workout.seconds), label: "time")
                         HealthFigure(value: units.massValue(workout.volume).formatted(.number.precision(.fractionLength(0))), label: "\(units.mass.symbol) lifted")
-                        HealthFigure(value: "\(workout.doneSetCount)", label: "sets")
+                        HealthFigure(value: "\(workout.doneSetCount)", label: workout.doneSetCount == 1 ? "set" : "sets")
                     }
                     .itemCard()
                     if !records.isEmpty {
@@ -88,9 +88,9 @@ struct WorkoutSummaryView: View {
     private func exerciseDetail(_ entry: WorkoutEntry) -> String {
         let sets = entry.doneSets
         if sets.allSatisfy({ $0.kilograms == 0 }) {
-            return "\(sets.count) sets · " + sets.map { "\($0.reps)" }.joined(separator: ", ")
+            return "\(sets.count) \(sets.count == 1 ? "set" : "sets") · " + sets.map { "\($0.reps)" }.joined(separator: ", ")
         }
-        return "\(sets.count) sets · best " + (entry.bestSet.map(model.setText) ?? "–")
+        return "\(sets.count) \(sets.count == 1 ? "set" : "sets") · best " + (entry.bestSet.map(model.setText) ?? "–")
     }
 
     private func line(_ title: String, detail: String, icon: String?) -> some View {

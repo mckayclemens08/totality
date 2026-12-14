@@ -11,6 +11,8 @@ public protocol HealthReading: Sendable {
     func day(_ now: Date) async throws -> HealthDay
     /// Shows iOS's sheet for saving workouts and food to Apple Health (issue 304, answer 3).
     func requestWriteAccess() async throws
+    /// Reading and saving together, in one sheet.
+    func requestAccess(_ kinds: Set<HealthReadKind>, saving: Bool) async throws
     /// Saves a finished workout. The same `syncID` at a higher version replaces the earlier copy.
     func save(_ workout: HealthWorkoutRecord) async throws
     /// Saves what one diary entry holds, as energy and macro samples tagged with the entry's ID.
@@ -22,6 +24,13 @@ public protocol HealthReading: Sendable {
 }
 
 extension HealthReading {
+    /// Reading and saving in one iOS sheet. Two sheets back to back could leave the first one's
+    /// "Opening Apple Health…" stuck (walkthrough 2026-12-13).
+    public func requestAccess(_ kinds: Set<HealthReadKind>, saving: Bool) async throws {
+        try await requestAccess(kinds)
+        if saving { try await requestWriteAccess() }
+    }
+
     public func requestWriteAccess() async throws {}
     public func save(_ workout: HealthWorkoutRecord) async throws {}
     public func saveFood(_ id: UUID, nutrients: Nutrients, at date: Date, version: Int) async throws {}
@@ -133,6 +142,17 @@ public final class HealthKitSource: HealthReading, @unchecked Sendable {
         var types: Set<HKSampleType> = [HKObjectType.workoutType(), HKQuantityType(.distanceWalkingRunning)]
         for (id, _, _) in foodTypes { types.insert(HKQuantityType(id)) }
         return types
+    }
+
+    public func requestAccess(_ kinds: Set<HealthReadKind>, saving: Bool) async throws {
+        guard isAvailable else { throw HealthError.unavailable }
+        guard !kinds.isEmpty || saving else { return }
+        do {
+            try await store.requestAuthorization(toShare: saving ? Self.writeTypes : [],
+                                                 read: Set(kinds.map(Self.objectType)))
+        } catch {
+            throw HealthError.failed
+        }
     }
 
     public func requestWriteAccess() async throws {

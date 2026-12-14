@@ -126,7 +126,8 @@ struct JournalView: View {
         }
         .edgeSwipeBack { back() }
         .sheet(isPresented: $showsMonth) {
-            JournalMonthSheet(days: model.journal.days.union(model.journal.notes.keys), today: todayDay) { day in
+            JournalMonthSheet(days: model.journal.days.union(model.journal.notes.keys), today: todayDay,
+                              showing: place.day) { day in
                 showsMonth = false
                 withMotion(Motion.smooth) {
                     place.goToToday()
@@ -685,6 +686,8 @@ private struct JournalNoteSheet: View {
 private struct JournalMonthSheet: View {
     let days: Set<String>
     let today: String?
+    /// The day open when the sheet was asked for, so a November entry opens on November.
+    var showing: String? = nil
     let onPick: (String) -> Void
 
     @State private var month: (year: Int, month: Int) = (0, 0)
@@ -704,12 +707,17 @@ private struct JournalMonthSheet: View {
                     ToolbarIcon("Later month", systemImage: "chevron.right") { step(1) }
                 }
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: Space.s1), count: 7), spacing: Space.s2) {
-                    ForEach(Array(weekdays.enumerated()), id: \.offset) { _, symbol in
-                        Text(symbol).font(Typeface.micro).foregroundStyle(theme.textTertiary.color)
-                    }
-                    ForEach(0..<leadingBlanks, id: \.self) { _ in Color.clear.frame(height: Space.s6) }
-                    ForEach(1...dayCount, id: \.self) { number in
-                        dayCell(number)
+                    // One ForEach with distinct ids: separate ForEach blocks reusing 0…6 made the lazy grid
+                    // drop the 1st to the 6th (walkthrough 2026-12-13).
+                    ForEach(cells, id: \.self) { cell in
+                        switch cell {
+                        case .weekday(let index):
+                            Text(weekdays[index]).font(Typeface.micro).foregroundStyle(theme.textTertiary.color)
+                        case .blank:
+                            Color.clear.frame(height: Space.s6)
+                        case .day(let number):
+                            dayCell(number)
+                        }
                     }
                 }
                 Spacer()
@@ -724,9 +732,13 @@ private struct JournalMonthSheet: View {
                 ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } }
             }
         }
-        .presentationDetents([.medium])
+        .presentationDetents([.medium, .large])
         .onAppear {
-            if let today, let parts = JournalClock.components(today) {
+            #if os(iOS)
+            // The day's page keeps its keyboard up behind the sheet otherwise, covering the month.
+            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+            #endif
+            if let parts = (showing ?? today).flatMap(JournalClock.components) {
                 month = (parts.year, parts.month)
             } else {
                 let now = Self.calendar.dateComponents([.year, .month], from: Date())
@@ -753,6 +765,16 @@ private struct JournalMonthSheet: View {
         .buttonStyle(.plain)
         .disabled(!written && key != today)
         .accessibilityLabel(written ? "\(JournalClock.heading(key)), written" : JournalClock.heading(key))
+    }
+
+    private enum Cell: Hashable {
+        case weekday(Int)
+        case blank(Int)
+        case day(Int)
+    }
+
+    private var cells: [Cell] {
+        (0..<7).map(Cell.weekday) + (0..<leadingBlanks).map(Cell.blank) + (1...dayCount).map(Cell.day)
     }
 
     /// The weekday letters, starting on the day the week starts on, as the blanks before the 1st do.
