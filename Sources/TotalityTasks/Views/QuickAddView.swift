@@ -45,7 +45,7 @@ public struct QuickAddView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.s4) {
                     TextField(
-                        addShared == nil ? "Email Dr. Lee about chapter 2 tomorrow 9am #thesis" : "Title",
+                        addShared == nil ? "New task, like “call home tomorrow 6pm”" : "Title",
                         text: $text, axis: addShared == nil ? .vertical : .horizontal
                     )
                         .font(Typeface.body)

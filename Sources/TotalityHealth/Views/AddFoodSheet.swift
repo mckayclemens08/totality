@@ -34,7 +34,9 @@ struct AddFoodSheet: View {
                     if searching {
                         LoadingCard("Food", status: "Searching")
                     } else if let problem {
-                        ProblemCard("Search didn't work", systemImage: "wifi.slash", detail: problem)
+                        ProblemCard("Search didn't work", systemImage: "wifi.slash", detail: problem) {
+                            HeaderPill("Try again", isProminent: true) { Task { await search() } }
+                        }
                     }
                     if !results.isEmpty {
                         HealthSectionLabel("Results")

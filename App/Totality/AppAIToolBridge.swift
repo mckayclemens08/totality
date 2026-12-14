@@ -416,10 +416,23 @@ final class AppAIToolBridge: AISourceBridge {
             }
         case .clock:
             guard clock.phase == .ready else { return [] }
+            // Names, not only counts, so Ask can answer "which cities do I have?" (walkthrough 2026-12-13
+            // said "no saved cities" next to Denver and New York).
+            let cities = clock.items.shownCities.map(\.name)
+            let alarms = clock.alarms.map { alarm in
+                let time = String(format: "%d:%02d", alarm.hour, alarm.minute)
+                let label = alarm.label.isEmpty ? "" : " \(alarm.label)"
+                return "\(time)\(label) (\(alarm.isOn ? "on" : "off"))"
+            }
+            let body = [
+                "World clock cities: " + (cities.isEmpty ? "none" : cities.joined(separator: ", ")),
+                "Alarms: " + (alarms.isEmpty ? "none" : alarms.joined(separator: "; ")),
+                "Running timers: \(clock.timers.count)",
+            ].joined(separator: "\n")
             return [
                 selection("clock-summary", .clock, "Clock summary",
-                          detail: "\(clock.alarms.count) alarms, \(clock.timers.count) running timers, \(clock.items.cities.count) saved cities",
-                          body: "")
+                          detail: "\(clock.alarms.count) alarms, \(clock.timers.count) running timers, \(cities.count) world clock cities",
+                          body: body)
             ]
         case .photos:
             let model = photos()

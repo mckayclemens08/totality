@@ -310,7 +310,7 @@ struct ComposeView: View {
                 Text(recording ? "Recording" : capture.clip == nil ? "Up to two minutes" : "Ready to post")
             }
             .font(Typeface.caption.weight(.semibold)).foregroundStyle(theme.accent.color)
-            Text(ClipTime.text(seconds)).font(Typeface.display.monospacedDigit())
+            Text(ClipTime.text(seconds)).font(Typeface.number.monospacedDigit())
                 .foregroundStyle(theme.textPrimary.color)
             ProgressTrack(fraction: seconds / MediaLimits.audioSeconds) { _ in }
                 .allowsHitTesting(false)

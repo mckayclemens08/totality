@@ -40,7 +40,7 @@ struct FocusCard: View {
                 }
             }
             HStack(spacing: Space.s2) {
-                let control = primaryControl(session.status)
+                let control = primaryControl(session)
                 HeaderPill(control.title, systemImage: control.symbol, isProminent: true) {
                     model.changeFocus(control.action)
                 }
@@ -59,11 +59,13 @@ struct FocusCard: View {
         .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))
     }
 
-    private func primaryControl(_ status: FocusSession.Status) -> (title: String, symbol: String, action: FocusSession.Action) {
-        switch status {
+    private func primaryControl(_ session: FocusSession) -> (title: String, symbol: String, action: FocusSession.Action) {
+        let untouched = FocusSession.remaining(session, at: Date()) >= session.duration - 1
+        return switch session.status {
         case .ready: ("Start", "play.fill", .start)
         case .running: ("Pause", "pause.fill", .pause)
-        case .paused: ("Resume", "play.fill", .resume)
+        // A session paused before any time ran (25:00 of 25:00) hasn't started, so it says Start.
+        case .paused: (untouched ? "Start" : "Resume", "play.fill", .resume)
         }
     }
 

@@ -138,7 +138,9 @@ def off_food(product, code=None):
     if not any(per100g.values()) or not BARCODE.match(code) or not name:
         return None
     serving = _serving(product.get("serving_size"), product.get("serving_quantity"))
-    brand = str(product.get("brands") or "").split(",")[0].strip()
+    brands = product.get("brands") or ""
+    # The newer search service sends brands as a list; the product API sends one string.
+    brand = str(brands[0] if isinstance(brands, list) and brands else brands if isinstance(brands, str) else "").split(",")[0].strip()
     return {
         "id": f"off.{code}", "name": _name(name), "brand": brand[:100] or None, "per100g": per100g,
         "servings": [serving] if serving else [], "source": "openFoodFacts",
@@ -342,11 +344,18 @@ def live_gateway():
             return []
         if usda_key:
             return [usda_food(item) for item in usda(value, ["Foundation", "SR Legacy", "Survey (FNDDS)", "Branded"])]
-        # No USDA key on this server yet: Open Food Facts' own search.
-        address = "https://world.openfoodfacts.org/cgi/search.pl?" + urllib.parse.urlencode({
-            "search_terms": value, "search_simple": 1, "json": 1, "page_size": MAX_FOODS, "fields": fields,
-        })
-        return [off_food(product) for product in fetch_json(address).get("products") or []]
+        # No USDA key on this server yet: Open Food Facts' search service. Its old cgi search answered
+        # 503 for days (walkthrough 2026-12-13), so it's only the fallback now.
+        try:
+            address = "https://search.openfoodfacts.org/search?" + urllib.parse.urlencode({
+                "q": value, "page_size": MAX_FOODS, "fields": fields,
+            })
+            return [off_food(product) for product in fetch_json(address).get("hits") or []]
+        except (urllib.error.URLError, TimeoutError, ValueError):
+            address = "https://world.openfoodfacts.org/cgi/search.pl?" + urllib.parse.urlencode({
+                "search_terms": value, "search_simple": 1, "json": 1, "page_size": MAX_FOODS, "fields": fields,
+            })
+            return [off_food(product) for product in fetch_json(address).get("products") or []]
 
     return Gateway(check_sign_in, search, fetch_image, secret, find_food=find_food)
 
