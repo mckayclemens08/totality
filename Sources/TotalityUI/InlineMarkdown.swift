@@ -10,7 +10,7 @@ public enum InlineMarkdown {
             for marker in ["- ", "* ", "+ "] where trimmed.hasPrefix(marker) {
                 return String(line.prefix(line.count - trimmed.count)) + "•  " + trimmed.dropFirst(2)
             }
-            if trimmed.hasPrefix("#") { return String(trimmed.drop { $0 == "#" }.drop { $0 == " " }) }
+            if let heading = headingText(trimmed) { return heading }
             return line
         }
         let joined = lines.joined(separator: "\n")
@@ -23,12 +23,19 @@ public enum InlineMarkdown {
         return Text(text)
     }
 
+    /// "## Title" → "Title". Only real headings (one to six # then a space), so "#thesis" stays a hashtag.
+    static func headingText(_ line: Substring) -> String? {
+        let hashes = line.prefix { $0 == "#" }.count
+        guard (1...6).contains(hashes), line.dropFirst(hashes).first == " " else { return nil }
+        return String(line.dropFirst(hashes).drop { $0 == " " })
+    }
+
     /// The words alone, for one-line snippets: no `**`, `#`, list markers or link addresses.
     public static func plain(_ value: String) -> String {
         let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
         let cleaned = value.components(separatedBy: "\n").map { line -> String in
             var trimmed = Substring(line).drop { $0 == " " }
-            if trimmed.hasPrefix("#") { trimmed = trimmed.drop { $0 == "#" }.drop { $0 == " " } }
+            if let heading = headingText(trimmed) { trimmed = Substring(heading) }
             for marker in ["- ", "* ", "+ ", "> "] where trimmed.hasPrefix(marker) { trimmed = trimmed.dropFirst(2) }
             return String(trimmed)
         }.joined(separator: "\n")

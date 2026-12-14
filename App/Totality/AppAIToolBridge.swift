@@ -283,9 +283,12 @@ final class AppAIToolBridge: AISourceBridge {
             let display = calendar.display
             var seen = Set<String>()
             var entries: [CalendarEntry] = []
+            let now = Date()
             for offset in 0..<14 {
                 for entry in calendar.entries(on: calendar.today.adding(days: offset, in: display)) {
                     if case .linked = entry.source { continue }
+                    // Finished events don't take a place from the days ahead.
+                    if !entry.isAllDay, entry.end < now { continue }
                     guard entry.isAvailableToAsk, seen.insert(entry.id).inserted else { continue }
                     entries.append(entry)
                 }
@@ -294,7 +297,9 @@ final class AppAIToolBridge: AISourceBridge {
             return entries.prefix(limit).map { entry in
                 let style = Date.FormatStyle(date: .abbreviated, time: entry.isAllDay ? .omitted : .shortened,
                                              calendar: display, timeZone: display.timeZone).weekday(.abbreviated)
-                let when = entry.isAllDay ? "\(entry.start.formatted(style)) · All day" : entry.start.formatted(style)
+                // An all-day Google event starts at midnight UTC, which reads as the day before here.
+                let first = entry.dayBounds(in: display).first.start(in: display)
+                let when = entry.isAllDay ? "\(first.formatted(style)) · All day" : entry.start.formatted(style)
                 var metadata = ["end": String(entry.end.timeIntervalSince1970)]
                 // Only the person's own single events can be moved or deleted by Ask; the rest are fixed.
                 if case .own(let occurrence) = entry.source, occurrence.event.repeatRule == nil {
@@ -308,7 +313,7 @@ final class AppAIToolBridge: AISourceBridge {
                     title: entry.title,
                     detail: entry.location.isEmpty ? when : "\(when) · \(entry.location)",
                     body: entry.notes,
-                    date: entry.start,
+                    date: entry.isAllDay ? first : entry.start,
                     metadata: metadata
                 )
             }

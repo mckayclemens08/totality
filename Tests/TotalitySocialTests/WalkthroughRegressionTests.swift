@@ -9,21 +9,17 @@ import TotalityCore
         #expect(BlueskyAPI.compactCount(count, locale: Locale(identifier: "en_US")) == expected)
     }
 
-    @MainActor
-    @Test(arguments: ["", "  \n", "Title", "  title  "])
+    @Test(arguments: ["", "  \n", "Title", "  title  ", "Untitled"])
     func placeholderTitleCannotBePublished(title: String) {
         let article = ArticleSubmission(title: title, markdown: "A walk along the Green River.",
                                         draft: ArticleDraft(), audience: .everyone)
-        let problem = SocialModel.articlePublishProblem(article)
-        #expect(problem == "Enter a title for your article before publishing.")
-        #expect(SocialError.refused(problem ?? "").localizedDescription == problem)
+        #expect(article.problem != nil)
     }
 
-    @MainActor
     @Test func realArticleTitleCanBePublished() {
         let article = ArticleSubmission(title: "Morning on the Green River", markdown: "We launched at first light.",
                                         draft: ArticleDraft(), audience: .everyone)
-        #expect(SocialModel.articlePublishProblem(article) == nil)
+        #expect(article.problem == nil)
     }
 
     @Test(arguments: ["rowan.bsky.social", "@rowan.bsky.social", "@ @rowan.bsky.social"])

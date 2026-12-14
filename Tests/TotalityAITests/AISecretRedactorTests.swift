@@ -60,3 +60,38 @@ struct AISecretRedactorTests {
         #expect(AIReadScope.pointsAtSomething("What is this?"))
     }
 }
+
+/// Review findings (Codex and Antigravity, 2026-12-13).
+struct AISecretRedactorReviewTests {
+    @Test func labelledRecoveryKeyHidesWholeKey() {
+        let out = AISecretRedactor.redact("Recovery key: K7QF 2M9X WP4T 8HZC")
+        for part in ["K7QF", "2M9X", "WP4T", "8HZC"] { #expect(!out.contains(part)) }
+    }
+
+    @Test func multiwordPasswords() {
+        let out = AISecretRedactor.redact("Password: correct horse battery staple\nSee you Friday")
+        #expect(!out.contains("horse"))
+        #expect(!out.contains("staple"))
+        #expect(out.contains("See you Friday"))
+    }
+
+    @Test func codeThatLooksLikeAYear() {
+        #expect(!AISecretRedactor.redact("Your sign-in code is 2026").contains("2026"))
+    }
+
+    @Test func base64Tokens() {
+        let out = AISecretRedactor.redact("token: abc then aGVsbG8gd29ybGQgdGhpcyBpcyBhIHRlc3QgdG9rZW4=")
+        #expect(!out.contains("aGVsbG8"))
+    }
+
+    @Test func numbersNearUnrelatedCodeWordsStay() {
+        let text = "Use the door code. Meet at 4821 Main St or call 801-555-1234. ZIP code 84101."
+        #expect(AISecretRedactor.redact(text) == text)
+    }
+
+    @Test func realCodeHiddenButPhoneKept() {
+        let out = AISecretRedactor.redact("Your verification code is 771204. Questions? Call 801-555-1234.")
+        #expect(!out.contains("771204"))
+        #expect(out.contains("801-555-1234"))
+    }
+}

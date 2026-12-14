@@ -105,7 +105,7 @@ struct SocialProfileView: View {
                     loading("Loading profile…")
                 }
             }
-            .padding(.bottom, isTab ? SocialTabBar.scrollBottomPadding : Space.s4)
+            .padding(.bottom, Space.s4)
             // The cover runs to the screen's edges and fades into the page, with no card around it.
             .background(alignment: .top) {
                 if profile != nil {

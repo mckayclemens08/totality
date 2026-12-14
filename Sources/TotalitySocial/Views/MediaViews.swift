@@ -53,10 +53,11 @@ struct PostPhoto: View {
     var body: some View {
         let theme = Theme.current
         ZStack {
-            Rectangle().fill(theme.surface.color)
+            Rectangle().fill(fit ? PhotoOverlay.backdrop.color : theme.surface.color)
             switch load.state {
             case .loading:
-                Image(systemName: "photo").font(Typeface.title).foregroundStyle(theme.textTertiary.color)
+                Image(systemName: "photo").font(Typeface.title)
+                    .foregroundStyle(fit ? PhotoOverlay.secondaryInk.color : theme.textTertiary.color)
                     .accessibilityLabel("Photo loading")
             case .ready(let data):
                 if let image = PhotoDecode.image(data, side: side) {
@@ -91,10 +92,10 @@ struct PostPhoto: View {
             VStack(spacing: Space.s2) {
                 Image(systemName: "exclamationmark.triangle")
                 Text(message).multilineTextAlignment(.center)
-                Text("Tap to try again").foregroundStyle(theme.accent.color)
+                Text("Tap to try again").foregroundStyle(fit ? PhotoOverlay.ink.color : theme.accent.color)
             }
             .font(Typeface.caption)
-            .foregroundStyle(theme.textSecondary.color)
+            .foregroundStyle(fit ? PhotoOverlay.secondaryInk.color : theme.textSecondary.color)
             .padding(Space.s3)
         }
         .buttonStyle(SoftPress())

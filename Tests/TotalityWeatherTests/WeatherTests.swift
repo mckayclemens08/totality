@@ -420,6 +420,26 @@ import TotalityCore
         #expect(current.isHere && saved.place == provo)
         #expect(model.forecast(for: current) == source.forecast)
         #expect(model.forecast(for: current) == model.forecast(for: saved))
+        await model.load()
+        #expect(model.forecasts[ForecastCache.here] == nil)
+        #expect(model.forecasts[saved.key]?.coordinate == provo.coordinate.rough)
+        await model.refresher.refresh()
+        #expect(source.asked == [provo.coordinate.rough])
+    }
+
+    @Test func sameNamedCityMoreThanThreeKilometresAwayGetsASeparateForecast() async throws {
+        let source = FakeSource(forecast: sampleForecast())
+        let phone = Coordinate(latitude: 40.27, longitude: -111.66)
+        let location = FakeLocation(access: .allowed, spot: phone)
+        let model = try model(location: location, source: source)
+        await model.load()
+        #expect(await model.add(provo))
+        #expect(source.asked.count == 2)
+        #expect(source.asked.contains(phone))
+        #expect(source.asked.contains(provo.coordinate.rough))
+        await model.load()
+        #expect(model.forecasts[ForecastCache.here]?.coordinate == phone)
+        #expect(model.forecasts[provo.id.uuidString]?.coordinate == provo.coordinate.rough)
     }
 
     @Test func hourlyStripUsesTheCurrentReadingOnlyForTheNowCell() throws {

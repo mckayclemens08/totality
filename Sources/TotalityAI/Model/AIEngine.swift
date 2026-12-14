@@ -403,7 +403,7 @@ public struct LocalOpenModelEngine: AIInferenceEngine {
         \(joined)
 
         User question:
-        \(question)
+        \(AISecretRedactor.redact(question))
         """
         return (system, user)
     }
@@ -415,7 +415,8 @@ public struct LocalOpenModelEngine: AIInferenceEngine {
             if let date = item.date { entry += " | Date: \(date.formatted(date: .abbreviated, time: .shortened))" }
             let trimmedBody = item.body.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmedBody.isEmpty {
-                let clipped = AISecretRedactor.redact(String(trimmedBody.prefix(maxBodyChars)))
+                // Screened before clipping, so a cut can't leave part of a key the patterns no longer see.
+                let clipped = String(AISecretRedactor.redact(trimmedBody).prefix(maxBodyChars))
                 entry += "\n  Content: \(clipped)"
             }
             return entry

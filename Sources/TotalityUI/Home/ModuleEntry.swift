@@ -37,8 +37,8 @@ public struct ModuleEntry: Identifiable, Sendable, Equatable {
               summary: "Your Totality address and any others you add.", keeps: "Your mail"),
         .init(id: .photos, name: "Photos", systemImage: "photo.on.rectangle",
               summary: "Photos and videos, sealed before they upload.", keeps: "Your photos"),
-        .init(id: .money, name: "Money", systemImage: "dollarsign.circle",
-              summary: "Your accounts and spending, read-only.", keeps: "Your accounts"),
+        // Money is off for now (owner, 2026-12-13: "can we remove the money module? for now at least").
+        // Its ID stays in ModuleID so it can come back and old saved layouts still read.
         .init(id: .social, name: "Social", systemImage: "person.2",
               summary: "Posts from people you follow.", keeps: "Your posts"),
         .init(id: .web, name: "Web", systemImage: "globe",

@@ -370,7 +370,7 @@ public struct MusicHomeView: View {
         } else if searching && hasSourceTracks {
             heading = "No matching tracks"
             detail = "Try a different song, artist, or album."
-        } else if spotifyConnected && (source == nil || source == .spotify) {
+        } else if spotifyConnected && source == .spotify {
             heading = model.isSyncing ? "Syncing library…" : "Spotify connected"
             detail = "Browse your Spotify playlists or search for tracks on Spotify."
         } else if source == nil, let status = model.connectedLibraryStatus {
@@ -392,7 +392,7 @@ public struct MusicHomeView: View {
                 .foregroundStyle(theme.textSecondary.color)
             if searching && hasSourceTracks {
                 HeaderPill("Clear search") { model.searchQuery = "" }
-            } else if spotifyConnected && (source == nil || source == .spotify) {
+            } else if spotifyConnected && source == .spotify {
                 HeaderPill("Spotify playlists") { model.selectTab(.playlists) }
             } else if source == .upload || source == nil {
                 HeaderPill("Upload files", systemImage: "square.and.arrow.up", isProminent: true) { showingImporter = true }

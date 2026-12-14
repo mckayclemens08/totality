@@ -132,7 +132,7 @@ public final class AIModel {
         guard !closed, phase == .loading else { return }
         messages = (savedMessages ?? []).map { saved in
             var message = saved
-            message.text = AISecretRedactor.redact(message.text)
+            message = message.redactingSecrets()
             if let proposal = message.proposal, !proposal.isValid(body: proposal.body) { message.proposal = nil }
             message.choices = message.choices?.filter { $0.status == .pending && $0.isValid(body: $0.body) }
             if message.choices?.isEmpty == true { message.choices = nil }
@@ -454,6 +454,7 @@ public final class AIModel {
                     let proposals = ephemeral ? [] : proposeSet.intersection(scope.modules)
                     let engine = self.engine
                     let modules = scope.modules
+                    let context = context
                     reply = try await Self.withinTimeLimit {
                         if let local = engine as? LocalOpenModelEngine {
                             return try await local.answerInScope(question: question, about: nil, grantedRead: modules,
@@ -922,7 +923,7 @@ public final class AIModel {
 
     static let tooSlow = "That was taking too long on this iPhone, so I stopped. Try asking about one thing at a time."
     /// The longest an answer may think before Ask stops it (walkthrough: Weather and Social spun for 30 s+).
-    nonisolated(unsafe) static var timeLimit: Duration = .seconds(40)
+    static var timeLimit: Duration = .seconds(40)
 
     static func nothingToRead(in module: ModuleID?, names: [ModuleID: AIAccessGrant]) -> String {
         guard let module, let name = names[module]?.name else {
@@ -931,30 +932,37 @@ public final class AIModel {
         return "There’s nothing in \(name) for Ask to read yet."
     }
 
-    /// Runs `work`, or cancels it after `timeLimit` and returns nil.
+    /// Runs `work`, or gives up after `timeLimit` and returns nil. The answer stops at the limit even if
+    /// the work is slow to notice it was cancelled; a late result is dropped.
     static func withinTimeLimit<T: Sendable>(_ work: @escaping @MainActor @Sendable () async throws -> T) async throws -> T? {
-        let worker = Task { @MainActor in try await work() }
         let limit = timeLimit
-        let timer = Task {
-            try await Task.sleep(for: limit)
+        let worker = Task { @MainActor in try await work() }
+        let gate = FinishOnce()
+        let outcome: Result<T?, any Error> = await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                let timer = Task { @MainActor in
+                    try? await Task.sleep(for: limit)
+                    guard !Task.isCancelled, gate.claim() else { return }
+                    worker.cancel()
+                    continuation.resume(returning: .success(nil))
+                }
+                Task { @MainActor in
+                    let result: Result<T?, any Error>
+                    do { result = .success(try await worker.value) } catch { result = .failure(error) }
+                    timer.cancel()
+                    if gate.claim() { continuation.resume(returning: result) }
+                }
+            }
+        } onCancel: {
             worker.cancel()
         }
-        defer { timer.cancel() }
-        do {
-            return try await withTaskCancellationHandler {
-                try await worker.value
-            } onCancel: {
-                worker.cancel()
-            }
-        } catch is CancellationError where !Task.isCancelled {
-            return nil
-        }
+        return try outcome.get()
     }
 
     private func appendMessage(_ message: AIMessage, ephemeral: Bool) async {
         var message = message
-        let cleaned = message.role == .assistant ? AIAnswerCleaner.clean(message.text) : message.text
-        message.text = AISecretRedactor.redact(cleaned)
+        if message.role == .assistant { message.text = AIAnswerCleaner.clean(message.text) }
+        message = message.redactingSecrets()
         if ephemeral { ephemeralMessageIDs.insert(message.id) }
         messages.append(message)
         if !ephemeral { await persistMessages() }
@@ -1000,5 +1008,17 @@ public final class AIModel {
         } catch {
             notice = "Couldn’t save the activity outcome."
         }
+    }
+}
+
+
+/// Lets exactly one of two racing tasks finish a continuation.
+@MainActor
+private final class FinishOnce {
+    private var done = false
+    func claim() -> Bool {
+        guard !done else { return false }
+        done = true
+        return true
     }
 }

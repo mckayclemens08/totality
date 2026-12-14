@@ -338,6 +338,17 @@ import TotalityCore
         #expect(model.groupAddresses == ["jordan.bennett@gmail.com", "sam.okafor@gmail.com"])
     }
 
+    @Test func mixedCaseTotalityEmailMatchesAnExistingContact() {
+        let existing = ContactCard(givenName: "Elena", emails: [.init(label: "Work", value: "Elena@UseTotality.COM")])
+        let suggestion = ContactCard(givenName: "Elena", emails: [.init(label: "Work", value: "elena@usetotality.com")])
+        let directory = ContactsDirectory()
+        directory.update([existing])
+
+        #expect(directory.person(email: "elena@usetotality.com")?.id == existing.id)
+        #expect(directory.person(username: "elena")?.id == existing.id)
+        #expect(ContactIdentity(suggestion).matches(existing))
+    }
+
     @Test func directoryAnswersMailAndMessages() async throws {
         let (model, _) = try makeModel()
         await model.load()

@@ -249,7 +249,7 @@ public struct SocialHomeView: View {
             }
             .padding(.horizontal, Space.s4)
             .padding(.top, Space.s3)
-            .padding(.bottom, SocialTabBar.scrollBottomPadding)
+            .padding(.bottom, Space.s4)
         }
         .topScrollFade()
         .pullsToRefresh(with: model.feedRefresher)

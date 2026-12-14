@@ -10,14 +10,17 @@ public enum AISecretRedactor {
     public static func redact(_ text: String) -> String {
         guard !text.isEmpty else { return text }
         var result = text
-        result = replace(labelled, in: result) { match, ns in
-            // Keep the label ("Password: ") and hide what follows it.
-            let label = ns.substring(with: match.range(at: 1))
-            return label + mask
-        }
+        // Keys first, so a label in front ("Recovery key: K7QF-…") can't break the run of groups apart.
         result = replace(groupedKey, in: result) { match, ns in
             let found = ns.substring(with: match.range)
             return looksLikeKey(found) ? mask : found
+        }
+        result = replace(labelledPhrase, in: result) { match, ns in
+            // Keep the label ("Password: ") and hide the rest of the line, which may be several words.
+            ns.substring(with: match.range(at: 1)) + mask
+        }
+        result = replace(labelledWord, in: result) { match, ns in
+            ns.substring(with: match.range(at: 1)) + mask
         }
         result = replace(longToken, in: result) { match, ns in
             let found = ns.substring(with: match.range)
@@ -25,35 +28,57 @@ public enum AISecretRedactor {
             let hasLetter = found.contains(where: \.isLetter)
             return hasDigit && hasLetter ? mask : found
         }
-        if mentionsCode(result) {
-            result = replace(shortCode, in: result) { match, ns in
-                let found = ns.substring(with: match.range)
-                // Years read as dates, not codes.
-                if found.count == 4, let year = Int(found), (1900...2099).contains(year) { return found }
-                return mask
-            }
-        }
-        return result
+        return hideCodesNearCodeWords(result)
     }
 
     /// Whether the text carries something this redactor hides.
     public static func containsSecret(_ text: String) -> Bool { redact(text) != text }
 
-    // "password: hunter2", "PIN = 4821", "passcode - 1234"
-    private static let labelled = try! NSRegularExpression(
-        pattern: #"(?i)\b((?:password|passcode|passphrase|pin|api key|secret|recovery key)\s*[:=\-]\s*)\S+"#)
+    // "password: correct horse battery staple", "API key = sk-…": the rest of the line.
+    private static let labelledPhrase = try! NSRegularExpression(
+        pattern: #"(?i)\b((?:password|passphrase|api key|secret key|secret|recovery key|private key)\s*(?:is\s*)?[:=\-]\s*)[^\n]+"#)
+    // "PIN: 4821", "passcode - 1234": one word.
+    private static let labelledWord = try! NSRegularExpression(
+        pattern: #"(?i)\b((?:pin|passcode|code)\s*[:=]\s*)[^\s,;]+"#)
     // Four or more space- or dash-separated groups of four letters or digits, like a recovery key.
     private static let groupedKey = try! NSRegularExpression(
         pattern: #"\b(?:[A-Za-z0-9]{4}[ \-]){3,}[A-Za-z0-9]{4}\b"#)
-    // One unbroken run of 32 or more key characters.
-    private static let longToken = try! NSRegularExpression(pattern: #"\b[A-Za-z0-9_\-+=]{32,}\b"#)
-    // A standalone run of four to eight digits.
-    private static let shortCode = try! NSRegularExpression(pattern: #"(?<![\d$£€.,:/])\b\d{4,8}\b(?![\d.,:/])"#)
+    // One unbroken run of 32 or more key characters, including base64's "+", "/" and "=" ends.
+    private static let longToken = try! NSRegularExpression(
+        pattern: #"(?<![A-Za-z0-9_\-+=/])[A-Za-z0-9_\-+/]{32,}={0,2}(?![A-Za-z0-9_\-+=/])"#)
+    // A standalone run of four to eight digits, not part of a phone number, price, time or longer number.
+    private static let shortCode = try! NSRegularExpression(
+        pattern: #"(?<![\d$£€#(])(?<!\d[.,:/\-])\b\d{4,8}\b(?!\d|[.,:/\-]\d|\))"#)
     private static let codeWords = try! NSRegularExpression(
-        pattern: #"(?i)\b(code|passcode|verification|verify|one[- ]time|otp|2fa|two[- ]factor|sign[- ]?in|log[- ]?in|security code|pin)\b"#)
+        pattern: #"(?i)\b(code|passcode|verification|verify|one[- ]time|otp|2fa|two[- ]factor|sign[- ]?in|log[- ]?in|pin)\b"#)
+    private static let notSecretCodes = ["zip", "postal", "area", "country", "promo", "discount", "coupon", "door", "dress", "source", "qr"]
 
-    private static func mentionsCode(_ text: String) -> Bool {
-        codeWords.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil
+    /// Hides four-to-eight-digit codes only near a word like "code" or "sign-in": up to 40 characters
+    /// after it ("Your login code is 482913") or 20 before ("482913 is your code"). Elsewhere, numbers like
+    /// ZIP codes, street numbers and phone numbers stay. "ZIP code", "area code" and the like don't count.
+    private static func hideCodesNearCodeWords(_ text: String) -> String {
+        let ns = text as NSString
+        var windows: [(range: NSRange, strong: Bool)] = []
+        for match in codeWords.matches(in: text, range: NSRange(location: 0, length: ns.length)) {
+            let before = ns.substring(to: match.range.location).lowercased()
+            let previous = before.split(whereSeparator: { !$0.isLetter }).last.map(String.init) ?? ""
+            if notSecretCodes.contains(previous) { continue }
+            let start = max(0, match.range.location - 20)
+            let end = min(ns.length, match.range.location + match.range.length + 40)
+            // "code", "OTP" and the like name a code outright; "sign in" may sit next to a year ("2026 recap").
+            let word = ns.substring(with: match.range).lowercased()
+            let strong = ["code", "passcode", "otp", "2fa", "verification", "verify", "pin"].contains(word)
+                || word.hasPrefix("one") || word.hasPrefix("two")
+            windows.append((NSRange(location: start, length: end - start), strong))
+        }
+        guard !windows.isEmpty else { return text }
+        return replace(shortCode, in: text) { match, ns in
+            let found = ns.substring(with: match.range)
+            let covering = windows.filter { NSIntersectionRange($0.range, match.range).length == match.range.length }
+            guard !covering.isEmpty else { return found }
+            let isYear = found.count == 4 && (Int(found).map { (1900...2099).contains($0) } ?? false)
+            return isYear && !covering.contains(where: \.strong) ? found : mask
+        }
     }
 
     /// A run of four-character groups is a key when it mixes digits with letters, as generated

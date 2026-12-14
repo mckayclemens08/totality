@@ -110,7 +110,6 @@ public struct AIAccessGrant: Codable, Sendable, Equatable, Identifiable {
         (.hiking, "Hiking", true),
         (.news, "News", true),
         (.web, "Web", true),
-        (.money, "Money", false),
         (.calls, "Calls", false),
     ]
 
@@ -269,9 +268,9 @@ public struct AIProposedAction: Codable, Sendable, Equatable, Identifiable {
     public let id: UUID
     public let kind: AIProposedActionKind
     public let module: ModuleID
-    public let title: String
+    public internal(set) var title: String
     public let recipientOrTarget: String?
-    public let subtitle: String?
+    public internal(set) var subtitle: String?
     public var body: String
     public var metadata: [String: String]
     public var status: Status
@@ -521,9 +520,12 @@ public struct AIActivityEntry: Codable, Sendable, Equatable, Identifiable {
         self.module = module
         self.kind = kind
         self.what = AISecretRedactor.redact(what)
-        self.result = result
+        self.result = result.map(AISecretRedactor.redact)
         self.outcome = outcome
-        self.source = source
+        // Only what's needed to reopen the item is kept, and its title is screened like the rest.
+        self.source = source.map {
+            SearchHit(module: $0.module, itemID: $0.itemID, title: AISecretRedactor.redact($0.title), date: $0.date)
+        }
     }
 }
 
@@ -566,5 +568,42 @@ public enum LocalModelStatus: Equatable, Sendable {
     public var isReady: Bool {
         if case .ready = self { return true }
         return false
+    }
+}
+
+
+extension AIProposedAction {
+    /// What the card shows, screened for secrets. IDs, addresses and other routing metadata stay as they
+    /// are, so approving still reaches the right place.
+    func redactingSecrets() -> AIProposedAction {
+        var copy = self
+        copy.title = AISecretRedactor.redact(title)
+        copy.subtitle = subtitle.map(AISecretRedactor.redact)
+        copy.body = AISecretRedactor.redact(body)
+        if let reason = metadata["reason"] { copy.metadata["reason"] = AISecretRedactor.redact(reason) }
+        return copy
+    }
+}
+
+extension AIMessage {
+    /// The whole message screened for secrets: its text, cards, choices, plan and brief (review 2026-12-13).
+    func redactingSecrets() -> AIMessage {
+        var copy = self
+        copy.text = AISecretRedactor.redact(text)
+        copy.proposal = proposal?.redactingSecrets()
+        copy.choices = choices?.map { $0.redactingSecrets() }
+        if var plan {
+            plan.steps = plan.steps.map { $0.redactingSecrets() }
+            plan.followUps = plan.followUps.map { $0.redactingSecrets() }
+            copy.plan = plan
+        }
+        if let brief {
+            copy.brief = AIBrief(
+                date: brief.date,
+                rows: brief.rows.map { AIBrief.Row(time: $0.time, text: AISecretRedactor.redact($0.text), module: $0.module) },
+                note: brief.note.map(AISecretRedactor.redact)
+            )
+        }
+        return copy
     }
 }
