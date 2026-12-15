@@ -248,7 +248,17 @@ public struct MentionAccessSheet: View {
                 Text("\(who) can't open \(what)")
                     .font(Typeface.title)
                     .foregroundStyle(theme.textPrimary.color)
-                Text("Sharing moves it into a shared doc everyone here can open; your private copy goes to Recently Deleted. Or send the mention by itself.")
+                if titles.count > 1 {
+                    // Every note that would be shared and moved, by the name it has in the message.
+                    ForEach(Array(titles.enumerated()), id: \.offset) { _, title in
+                        Label(title, systemImage: "doc.text")
+                            .font(Typeface.callout)
+                            .foregroundStyle(theme.textPrimary.color)
+                    }
+                }
+                Text(titles.count == 1
+                     ? "Sharing moves it into a shared doc everyone here can open; your private copy goes to Recently Deleted. Or send the mention by itself."
+                     : "Sharing moves each into a shared doc everyone here can open; your private copies go to Recently Deleted. Or send the mentions by themselves.")
                     .font(Typeface.callout)
                     .foregroundStyle(theme.textSecondary.color)
             }

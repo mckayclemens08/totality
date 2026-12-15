@@ -80,6 +80,8 @@ struct ChatView: View {
     @State private var pendingShares: [UUID: String] = [:]
     /// Who the "can't open" sheet names, read when Send was pressed: exactly who a share goes to.
     @State private var askingPeople: [String] = []
+    /// The draft as it was when Send was pressed. The sheet's answer applies only to exactly this.
+    @State private var askingDraft: String?
     /// Shared notes whose card didn't send after the message did, with the title for the retry button.
     @State private var unsentCards: [UUID: (title: String, card: String)] = [:]
     @Environment(\.mentionSharing) private var mentionSharing
@@ -729,9 +731,17 @@ struct ChatView: View {
                     return seen.insert(id).inserted
                 }
                 if !things.isEmpty, mentionSharing != nil, model.channelAccess == nil {
+                    guard askingDraft == nil else { return }
+                    let draft = model.draft
+                    askingDraft = draft
                     Task {
                         guard let people = await model.joinedUsernames(), !people.isEmpty else {
+                            askingDraft = nil
                             model.notice = "Couldn't tell who's in this chat. Nothing was shared or sent."
+                            return
+                        }
+                        guard model.draft == draft else {
+                            askingDraft = nil
                             return
                         }
                         askingPeople = people
@@ -750,12 +760,15 @@ struct ChatView: View {
         .sheet(isPresented: accessQuestion) {
             MentionAccessSheet(
                 who: askingPeople.map { "@\($0)" }.formatted(.list(type: .and)),
-                titles: askingAccess.map(\.mention.shown)
+                // The names as in the message, so two notes with one title read "Notes" and "Notes · 2".
+                titles: askingAccess.map { String($0.shown.dropFirst(2).dropLast()) }
             ) { choice in
                 switch choice {
                 case .share(let role): sendDraft(sharing: role)
                 case .mentionOnly: sendDraft(sharing: nil)
-                case .cancel: askingAccess = []
+                case .cancel:
+                    askingAccess = []
+                    askingDraft = nil
                 }
             }
         }
@@ -772,12 +785,21 @@ extension ChatView {
         let picks = picked
         let things = askingAccess
         let named = askingPeople
+        let draftAtStart = askingDraft ?? model.draft
         askingAccess = []
         askingPeople = []
-        let draftAtStart = model.draft
+        askingDraft = nil
+        guard model.draft == draftAtStart else {
+            model.notice = "The message changed after you pressed Send, so nothing was shared or sent."
+            return
+        }
         sendingPicks = picks
         Task {
-            defer { sendingPicks = nil }
+            defer {
+                sendingPicks = nil
+                // A pick whose words went while this ran is forgotten now, so it can't come back later.
+                picked.removeAll { !model.draft.contains($0.shown) }
+            }
             if let role, let mentionSharing {
                 // Shared only with exactly the people the sheet named.
                 guard let people = await model.joinedUsernames(), !people.isEmpty, Set(people) == Set(named) else {
@@ -809,7 +831,7 @@ extension ChatView {
                 for pick in shared { words = words.replacingOccurrences(of: pick.shown, with: "“\(pick.mention.shown)”") }
                 return MentionText.expand(words, picked: linked)
             })
-            picked = sent ? picked.filter { model.draft.contains($0.shown) } : picks
+            if !sent { picked = picks }
             guard sent else { return }
             // Only the cards of notes this message mentions. A card that fails stays, and goes with the next
             // message that mentions its note.
@@ -825,7 +847,7 @@ extension ChatView {
     }
 
     var accessQuestion: Binding<Bool> {
-        Binding(get: { !askingAccess.isEmpty }, set: { if !$0 { askingAccess = [] } })
+        Binding(get: { !askingAccess.isEmpty }, set: { if !$0, !askingAccess.isEmpty { askingAccess = []; askingDraft = nil } })
     }
 }
 
