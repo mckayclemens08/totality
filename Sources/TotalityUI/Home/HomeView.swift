@@ -12,6 +12,7 @@ public struct HomeView: View {
     private let onSearch: () -> Void
     private let onAsk: (() -> Void)?
     private let onAccount: (() -> Void)?
+    private let onActivity: (() -> Void)?
     /// Modules taken off Home. Their data stays, and links to them still open them.
     private let removed: Set<ModuleID>
     private let onRemove: (ModuleID) -> Void
@@ -40,8 +41,10 @@ public struct HomeView: View {
         onOpen: @escaping (ModuleID) -> Void,
         onSearch: @escaping () -> Void = {},
         onAsk: (() -> Void)? = nil,
-        onAccount: (() -> Void)? = nil
+        onAccount: (() -> Void)? = nil,
+        onActivity: (() -> Void)? = nil
     ) {
+        self.onActivity = onActivity
         self.onAsk = onAsk
         self.onAccount = onAccount
         self.removed = removed
@@ -195,6 +198,7 @@ public struct HomeView: View {
                     DatePill(HomeGreeting.date(context.date))
                 }
                 Spacer()
+                if let onActivity { ActivityButton(action: onActivity) }
             }
         }
         .padding(.horizontal, Space.s4)

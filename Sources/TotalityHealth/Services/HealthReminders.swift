@@ -1,0 +1,86 @@
+import Foundation
+import TotalityCore
+import UserNotifications
+
+/// Health's evening nudges (spec §6): one per goal that isn't met yet today, at a fixed time, planned on
+/// this iPhone from what's logged here. Planned again whenever food or a workout is logged or Health
+/// refreshes, and taken back the moment the goal is met. Nothing about them leaves the phone.
+public enum HealthReminders {
+    public struct Planned: Equatable, Sendable {
+        public let key: String
+        public let title: String
+        public let body: String
+        public let at: Date
+    }
+
+    /// When each kind goes off, as hour and minute.
+    static let times: [String: (Int, Int)] = ["calories": (20, 0), "protein": (20, 0), "steps": (20, 0), "workout": (18, 0)]
+
+    /// Which reminders today still needs. Ones whose time has passed, or whose goal is met, aren't planned.
+    public static func plan(
+        goals: HealthGoals, intake: HealthIntake, steps: Int?, trainedToday: Bool,
+        allowed: (String) -> Bool, now: Date, calendar: Calendar = .current
+    ) -> [Planned] {
+        func at(_ key: String) -> Date? {
+            guard let (hour, minute) = times[key],
+                  let date = calendar.date(bySettingHour: hour, minute: minute, second: 0, of: now), date > now else { return nil }
+            return date
+        }
+        var planned: [Planned] = []
+        let energyLeft = Int((goals.kilocalories - intake.kilocalories).rounded())
+        if allowed("calories"), energyLeft > 0, let date = at("calories") {
+            planned.append(Planned(key: "calories", title: "Calorie goal", body: "\(energyLeft.formatted()) kcal left today", at: date))
+        }
+        let proteinLeft = Int((goals.protein - intake.protein).rounded())
+        if allowed("protein"), goals.protein > 0, proteinLeft > 0, let date = at("protein") {
+            planned.append(Planned(key: "protein", title: "Protein goal", body: "\(proteinLeft) g of protein to go", at: date))
+        }
+        // Steps only when Apple Health gives a number; no number isn't zero steps.
+        if allowed("steps"), let steps, steps < goals.steps, let date = at("steps") {
+            planned.append(Planned(key: "steps", title: "Steps goal", body: "\((goals.steps - steps).formatted()) steps to go today", at: date))
+        }
+        if allowed("workout"), !trainedToday, let date = at("workout") {
+            planned.append(Planned(key: "workout", title: "Workout", body: "No workout logged yet today", at: date))
+        }
+        return planned
+    }
+
+    public static let prefix = "health.goal."
+
+    /// Where plans go. Does nothing until the app points it at iOS (tests have no notification centre).
+    @MainActor public static var scheduler: @MainActor ([Planned]) async -> Void = { _ in }
+
+    /// Replaces today's planned reminders with these, in iOS.
+    @MainActor
+    public static func schedule(_ planned: [Planned]) async {
+        let center = UNUserNotificationCenter.current()
+        let ids = HealthReminders.times.keys.map { prefix + $0 }
+        center.removePendingNotificationRequests(withIdentifiers: ids)
+        for item in planned {
+            let content = UNMutableNotificationContent()
+            content.title = item.title
+            content.body = item.body
+            content.sound = .default
+            content.threadIdentifier = "health.goals"
+            content.userInfo = NotificationTarget(module: .health, kind: item.key, item: item.key).userInfo
+            let parts = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: item.at)
+            let trigger = UNCalendarNotificationTrigger(dateMatching: parts, repeats: false)
+            try? await center.add(UNNotificationRequest(identifier: prefix + item.key, content: content, trigger: trigger))
+        }
+    }
+}
+
+extension HealthModel {
+    /// Plans tonight's goal reminders from what's logged now. Only once goals are set.
+    public func planGoalReminders() async {
+        let hub = NotificationHub.shared
+        let today = now()
+        let trained = finishedWorkouts.contains { Calendar.current.isDate($0.startedAt, inSameDayAs: today) }
+            || activities.contains { Calendar.current.isDate($0.start, inSameDayAs: today) }
+        let planned = settings.goalsSet ? HealthReminders.plan(
+            goals: goals, intake: intake, steps: day?.steps, trainedToday: trained,
+            allowed: { key in NotificationHub.healthGoalKinds.first { $0.key == key }.map(hub.allows) ?? false }, now: today
+        ) : []
+        await HealthReminders.scheduler(planned)
+    }
+}

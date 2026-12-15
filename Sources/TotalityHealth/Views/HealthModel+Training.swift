@@ -93,6 +93,7 @@ extension HealthModel {
         }
         await updateActive(workout)
         if let index = contents.workouts.firstIndex(where: { $0.id == workout.id }) { contents.workouts[index].endedAt = workout.endedAt }
+        await planGoalReminders()
         return contents.workouts.first { $0.id == workout.id }
     }
 

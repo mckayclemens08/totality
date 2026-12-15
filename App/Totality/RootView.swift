@@ -136,6 +136,8 @@ struct RootView: View {
     @State private var account: AccountModel?
     @State private var activity = AccountActivity()
     @State private var showingAccount = false
+    @State private var showingActivity = false
+    @State private var activityTarget: NotificationTarget?
     @State private var moduleAfterAccount: ModuleID?
     @State private var showingSearch = false
     /// Someone's profile, opened from their link.
@@ -826,6 +828,8 @@ struct RootView: View {
             askTarget = AskTotalityTarget(context: nil, summarizes: false)
         } onAccount: {
             showingAccount = true
+        } onActivity: {
+            showingActivity = true
         }
         // Home's layout is the signed-in account's own, and a new account's Home starts fresh.
         .defaultAppStorage(accountDefaults)
@@ -1054,6 +1058,12 @@ struct RootView: View {
             .sheet(item: Binding(get: { isTop ? profileEditor : nil }, set: { profileEditor = $0 }),
                    onDismiss: { social?.profileChanged() }) { mode in
                 if let account { ProfileEditorSheet(model: account, mode: mode) { profileEditor = nil } }
+            }
+            .sheet(isPresented: gate($showingActivity), onDismiss: openActivityTarget) {
+                ActivityView(onOpen: { entry in
+                    activityTarget = entry.target
+                    showingActivity = false
+                }) { showingActivity = false }
             }
             .sheet(isPresented: gate($quickAddingTask)) {
                 if let tasks {
@@ -1351,6 +1361,20 @@ struct RootView: View {
         bringUp(module)
     }
     #endif
+
+    /// Opens what an activity row is about: through the hub for modules that open a single item,
+    /// otherwise the module itself.
+    private func openActivityTarget() {
+        guard let target = activityTarget else { return }
+        activityTarget = nil
+        let routed: Set<ModuleID> = [.social, .mail, .calendar, .tasks, .weather, .clock, .messages]
+        if routed.contains(target.module), target.owner != nil {
+            Task { await NotificationHub.shared.respond(to: target, action: nil, text: nil) }
+            return
+        }
+        if target.module != .social, target.module != .messages { prepareContent() }
+        bringUp(target.module)
+    }
 
     private func bringUp(_ module: ModuleID) {
         recentModule = module

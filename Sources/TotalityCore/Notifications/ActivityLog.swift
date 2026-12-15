@@ -1,0 +1,147 @@
+import CryptoKit
+import Foundation
+import Observation
+
+/// The in-app list behind Home's bell and Social's heart: every alert the hub saw for the signed-in
+/// account, whether it rang or not (it doesn't ring while Totality is open), plus reminders this phone
+/// scheduled itself. Written on this phone from what modules fetched, kept in this app's container with
+/// complete file protection, and never uploaded.
+@MainActor
+@Observable
+public final class ActivityLog {
+    public static let shared = ActivityLog()
+
+    public struct Entry: Codable, Hashable, Sendable, Identifiable {
+        public let id: String
+        public let module: ModuleID
+        /// The notification kind's key, such as "mention" or "like".
+        public let kind: String
+        public let title: String
+        public let body: String
+        public let target: NotificationTarget
+        public let date: Date
+        public var read: Bool
+
+        public init(id: String, module: ModuleID, kind: String, title: String, body: String, target: NotificationTarget, date: Date, read: Bool = false) {
+            self.id = id
+            self.module = module
+            self.kind = kind
+            self.title = title
+            self.body = body
+            self.target = target
+            self.date = date
+            self.read = read
+        }
+
+        /// Mentions get their own filter, whatever module they came from.
+        public var isMention: Bool { kind == "mention" || kind.hasSuffix(".mention") }
+    }
+
+    /// Newest first.
+    public private(set) var entries: [Entry] = []
+    public private(set) var owner: String?
+
+    /// Kinds that already have their own inbox (every chat message, every new email). They still ring;
+    /// they'd only bury everything else here.
+    public static let inboxOnly: Set<String> = ["messages.message", "mail.newMail"]
+
+    /// How many entries are kept, and for how long.
+    public static let limit = 400
+    public static let keepFor: TimeInterval = 30 * 86_400
+
+    @ObservationIgnored private let directory: URL?
+    @ObservationIgnored private let clock: () -> Date
+
+    public init(directory: URL? = ActivityLog.defaultDirectory, clock: @escaping () -> Date = Date.init) {
+        self.directory = directory
+        self.clock = clock
+    }
+
+    public nonisolated static var defaultDirectory: URL? {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("activity", isDirectory: true)
+    }
+
+    public func unreadCount(module: ModuleID? = nil) -> Int {
+        entries.lazy.filter { !$0.read && (module == nil || $0.module == module) }.count
+    }
+
+    /// Loads the account's list. Another account's list is never shown.
+    public func activate(owner: String) {
+        guard self.owner != owner else { return }
+        self.owner = owner
+        entries = load(owner) ?? []
+        prune()
+    }
+
+    public func reset() {
+        owner = nil
+        entries = []
+    }
+
+    /// Adds what a module found. The same id is added once; a later copy doesn't mark it unread again.
+    public func record(_ notes: [AppNotification], owner: String) {
+        guard owner == self.owner else { return }
+        let known = Set(entries.map(\.id))
+        let fresh = notes.filter {
+            !known.contains($0.id) && !Self.inboxOnly.contains($0.kind.id) && ($0.target.owner == nil || $0.target.owner == owner)
+        }
+        guard !fresh.isEmpty else { return }
+        entries.append(contentsOf: fresh.map {
+            Entry(id: $0.id, module: $0.kind.module, kind: $0.kind.key, title: $0.title, body: $0.body, target: $0.target, date: $0.date)
+        })
+        prune()
+        save()
+    }
+
+    /// A reminder this phone scheduled itself (Tasks, Calendar, Health) that has gone off.
+    public func recordDelivered(id: String, title: String, body: String, target: NotificationTarget, kind: String, date: Date) {
+        guard let owner, target.owner == nil || target.owner == owner, !entries.contains(where: { $0.id == id }) else { return }
+        entries.append(Entry(id: id, module: target.module, kind: kind, title: title, body: body, target: target, date: date))
+        prune()
+        save()
+    }
+
+    public func markRead(_ id: String) {
+        guard let index = entries.firstIndex(where: { $0.id == id }), !entries[index].read else { return }
+        entries[index].read = true
+        save()
+    }
+
+    public func markAllRead(module: ModuleID? = nil) {
+        var changed = false
+        for index in entries.indices where !entries[index].read && (module == nil || entries[index].module == module) {
+            entries[index].read = true
+            changed = true
+        }
+        if changed { save() }
+    }
+
+    private func prune() {
+        let cutoff = clock().addingTimeInterval(-Self.keepFor)
+        entries = Array(entries.filter { $0.date >= cutoff }.sorted { $0.date > $1.date }.prefix(Self.limit))
+    }
+
+    // MARK: Storage
+
+    private func file(_ owner: String) -> URL? {
+        // The file name never carries the account ID itself.
+        let digest = SHA256.hash(data: Data(("activity:" + owner).utf8)).map { String(format: "%02x", $0) }.joined()
+        return directory?.appendingPathComponent(String(digest.prefix(32)) + ".json")
+    }
+
+    private func load(_ owner: String) -> [Entry]? {
+        guard let url = file(owner), let data = try? Data(contentsOf: url) else { return nil }
+        return try? JSONDecoder().decode([Entry].self, from: data)
+    }
+
+    private func save() {
+        guard let owner, let url = file(owner), let data = try? JSONEncoder().encode(entries) else { return }
+        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        #if os(iOS)
+        try? data.write(to: url, options: [.atomic, .completeFileProtection])
+        #else
+        try? data.write(to: url, options: .atomic)
+        #endif
+    }
+}

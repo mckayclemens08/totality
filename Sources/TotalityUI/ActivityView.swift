@@ -1,0 +1,234 @@
+import SwiftUI
+import TotalityCore
+
+/// The in-app list of what's happened: Home's bell shows every module, Social's heart shows Social only.
+/// It reads `ActivityLog`, which the notifications hub fills on this phone.
+public struct ActivityView: View {
+    /// Nil is everything (the bell); a module is that module only (Social's heart).
+    private let module: ModuleID?
+    private let title: String
+    private let onOpen: (ActivityLog.Entry) -> Void
+    private let onClose: () -> Void
+    @State private var filter: Filter = .all
+    @State private var refreshing = false
+
+    public enum Filter: Hashable, Sendable {
+        case all, mentions, module(ModuleID)
+    }
+
+    public init(module: ModuleID? = nil, title: String = "Activity", onOpen: @escaping (ActivityLog.Entry) -> Void, onClose: @escaping () -> Void) {
+        self.module = module
+        self.title = title
+        self.onOpen = onOpen
+        self.onClose = onClose
+    }
+
+    private var log: ActivityLog { NotificationHub.shared.activity }
+
+    private var scoped: [ActivityLog.Entry] {
+        log.entries.filter { module == nil || $0.module == module }
+    }
+
+    private var shown: [ActivityLog.Entry] {
+        switch filter {
+        case .all: scoped
+        case .mentions: scoped.filter(\.isMention)
+        case .module(let id): scoped.filter { $0.module == id }
+        }
+    }
+
+    /// All, Mentions when there are any, then one per module that has something, in the order Home uses.
+    private var filters: [Filter] {
+        guard module == nil else { return [] }
+        let present = Set(scoped.map(\.module))
+        let modules = ModuleEntry.all.map(\.id).filter(present.contains)
+        return [.all] + (scoped.contains(where: \.isMention) ? [.mentions] : []) + modules.map(Filter.module)
+    }
+
+    private func name(_ filter: Filter) -> String {
+        switch filter {
+        case .all: "All"
+        case .mentions: "Mentions"
+        case .module(let id): ModuleEntry.all.first { $0.id == id }?.name ?? id.rawValue.capitalized
+        }
+    }
+
+    public var body: some View {
+        let theme = Theme.current
+        ZStack {
+            Backdrop().ignoresSafeArea()
+            VStack(spacing: Space.s3) {
+                ModuleHeader(title, backTitle: "Close", onBack: onClose) {
+                    if log.unreadCount(module: module) > 0 {
+                        HeaderPill("Mark all read") { withMotion(Motion.snappy) { log.markAllRead(module: module) } }
+                    }
+                }
+                .padding(.horizontal, Space.s4)
+                if filters.count > 2 {
+                    FilterPills(filters, selection: $filter, title: name)
+                        .padding(.horizontal, Space.s2)
+                }
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: Space.s3) {
+                        if shown.isEmpty {
+                            if refreshing && scoped.isEmpty {
+                                LoadingCard("Activity", status: "Checking")
+                            } else {
+                                EmptyCard(
+                                    filter == .all ? "All caught up" : "Nothing here",
+                                    systemImage: module == .social ? "heart" : "bell",
+                                    detail: module == .social
+                                        ? "Likes, comments, follows and mentions show up here."
+                                        : "Mentions, invites, reminders and what's shared with you show up here."
+                                ) { EmptyView() }
+                            }
+                        } else {
+                            ForEach(ActivitySections.group(shown, now: Date()), id: \.title) { section in
+                                Text(section.title)
+                                    .font(Typeface.tileLabel)
+                                    .tracking(Typeface.tileLabelTracking)
+                                    .textCase(.uppercase)
+                                    .foregroundStyle(theme.textSecondary.color)
+                                    .padding(.horizontal, Space.s2)
+                                    .accessibilityAddTraits(.isHeader)
+                                GlassGroup {
+                                    ForEach(Array(section.entries.enumerated()), id: \.element.id) { index, entry in
+                                        if index > 0 { Divider().overlay(theme.textPrimary.color.opacity(Glass.chip)) }
+                                        row(entry)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    .padding(.horizontal, Space.s4)
+                    .padding(.bottom, Space.s6)
+                }
+                .refreshable { await Self.refresh() }
+            }
+        }
+        .task {
+            // What's already here shows at once; a slow module (a Matrix sync) fills in as it arrives,
+            // and the loading card gives way after a few seconds either way.
+            refreshing = true
+            await Self.refresh()
+            refreshing = false
+        }
+        .onChange(of: filters) { if !filters.contains(filter) { filter = .all } }
+    }
+
+    /// Asks every module what's new, but gives up waiting after a few seconds. A slow module (a Matrix
+    /// sync) still adds its items when it answers; they appear in place.
+    static func refresh(waiting seconds: Double = 4) async {
+        // Whichever ends first: a task group would wait for the slow fetch too.
+        let (ended, end) = AsyncStream.makeStream(of: Void.self)
+        Task { @MainActor in
+            await NotificationHub.shared.refreshActivity()
+            end.finish()
+        }
+        Task {
+            try? await Task.sleep(for: .seconds(seconds))
+            end.finish()
+        }
+        for await _ in ended {}
+    }
+
+    private func row(_ entry: ActivityLog.Entry) -> some View {
+        let theme = Theme.current
+        let symbol = ModuleEntry.all.first { $0.id == entry.module }?.systemImage ?? "bell"
+        return Button {
+            log.markRead(entry.id)
+            onOpen(entry)
+        } label: {
+            HStack(alignment: .top, spacing: Space.s3) {
+                Image(systemName: entry.isMention ? "at" : symbol)
+                    .font(Typeface.callout)
+                    .foregroundStyle(theme.textPrimary.color)
+                    .frame(width: Space.s5)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: Space.s1) {
+                    HStack(spacing: Space.s2) {
+                        if !entry.read {
+                            Circle().fill(theme.accent.color).frame(width: Space.s2, height: Space.s2)
+                                .accessibilityHidden(true)
+                        }
+                        Text(entry.title)
+                            .font(Typeface.callout)
+                            .foregroundStyle(theme.textPrimary.color)
+                            .lineLimit(2)
+                    }
+                    if !entry.body.isEmpty {
+                        Text(entry.body)
+                            .font(Typeface.caption)
+                            .foregroundStyle(theme.textSecondary.color)
+                            .lineLimit(2)
+                    }
+                    Text(ActivitySections.when(entry.date, now: Date()) + (module == nil ? " · " + name(.module(entry.module)) : ""))
+                        .font(Typeface.micro)
+                        .foregroundStyle(theme.textSecondary.color)
+                }
+                Spacer(minLength: 0)
+            }
+            .multilineTextAlignment(.leading)
+            .padding(.vertical, Space.s3)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(SoftPress())
+        .accessibilityElement(children: .combine)
+        .accessibilityHint(entry.read ? "Opens it" : "Unread. Opens it")
+    }
+}
+
+/// Today, This week, Earlier.
+public enum ActivitySections {
+    public struct Section {
+        public let title: String
+        public let entries: [ActivityLog.Entry]
+    }
+
+    public static func group(_ entries: [ActivityLog.Entry], now: Date, calendar: Calendar = .current) -> [Section] {
+        let today = entries.filter { calendar.isDate($0.date, inSameDayAs: now) }
+        let weekAgo = calendar.date(byAdding: .day, value: -7, to: calendar.startOfDay(for: now)) ?? now
+        let week = entries.filter { !calendar.isDate($0.date, inSameDayAs: now) && $0.date >= weekAgo }
+        let earlier = entries.filter { $0.date < weekAgo }
+        return [("Today", today), ("This week", week), ("Earlier", earlier)]
+            .filter { !$0.1.isEmpty }
+            .map { Section(title: $0.0, entries: $0.1) }
+    }
+
+    public static func when(_ date: Date, now: Date) -> String {
+        let seconds = now.timeIntervalSince(date)
+        if seconds < 60 { return "Now" }
+        if seconds < 3_600 { return "\(Int(seconds / 60)) min" }
+        if Calendar.current.isDate(date, inSameDayAs: now) { return date.formatted(date: .omitted, time: .shortened) }
+        return date.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day())
+    }
+}
+
+/// The bell on Home and the heart on Social: a glass round button with a dot while anything is unread.
+public struct ActivityButton: View {
+    private let module: ModuleID?
+    private let action: () -> Void
+
+    public init(module: ModuleID? = nil, action: @escaping () -> Void) {
+        self.module = module
+        self.action = action
+    }
+
+    public var body: some View {
+        let unread = NotificationHub.shared.activity.unreadCount(module: module)
+        HeaderButton(
+            unread > 0 ? "Activity, \(unread) unread" : "Activity",
+            systemImage: module == .social ? "heart" : "bell",
+            action: action
+        )
+        .overlay(alignment: .topTrailing) {
+            if unread > 0 {
+                Circle()
+                    .fill(Theme.current.accent.color)
+                    .frame(width: Space.s2 + Space.s1, height: Space.s2 + Space.s1)
+                    .offset(x: -Space.s1, y: Space.s1)
+                    .accessibilityHidden(true)
+            }
+        }
+    }
+}

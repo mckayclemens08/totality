@@ -16,6 +16,8 @@ public struct SocialHomeView: View {
     @State private var friendsOnly = false
     @State private var tab = SocialTab.feed
     @State private var newStory = false
+    @State private var showingActivity = false
+    @State private var activityTarget: NotificationTarget?
     /// The stories open in the viewer, taken when it opened, and whose to start with.
     @State private var watching: StoryWatch?
 
@@ -97,6 +99,16 @@ public struct SocialHomeView: View {
             path = NavigationPath()
             tab = .feed
             watching = nil
+        }
+        .sheet(isPresented: $showingActivity, onDismiss: {
+            guard let target = activityTarget else { return }
+            activityTarget = nil
+            Task { await NotificationHub.shared.respond(to: target, action: nil, text: nil) }
+        }) {
+            ActivityView(module: .social, title: "Social activity", onOpen: { entry in
+                activityTarget = entry.target
+                showingActivity = false
+            }) { showingActivity = false }
         }
         .sheet(isPresented: $composing, onDismiss: openPublishedPost) {
             ComposeView(model: model, onPublished: { post in
@@ -223,6 +235,7 @@ public struct SocialHomeView: View {
                 ScrollView(.horizontal, showsIndicators: false) { feedWords(spacing: Space.s3) }
             }
             Spacer(minLength: 0)
+            ActivityButton(module: .social) { showingActivity = true }
             AskTotalityButton(context: AIAskContext(module: .social))
         }
         .padding(.horizontal, Space.s4)
