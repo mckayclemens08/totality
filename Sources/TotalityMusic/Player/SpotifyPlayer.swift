@@ -246,9 +246,11 @@ public final class SpotifyPlayer {
     func stopAndWait() async {
         // A start still on its way counts too: Spotify may already be playing it.
         let owned = ownsPlayback || status == .starting, device = deviceID
-        let starting = startTask
+        let starting = startTask, pending = lastCommand
         forget()
+        // Anything still on its way goes first, so a late Resume can't follow the final pause.
         await starting?.value
+        await pending?.value
         if owned { try? await providers.spotifyCommand(.pause, on: device) }
     }
 

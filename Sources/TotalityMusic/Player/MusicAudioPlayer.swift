@@ -406,7 +406,8 @@ public final class MusicAudioPlayer {
         }
         if transport.activeModule == .player {
             transport.updateSummary(summary)
-        } else {
+        } else if summary.isPlaying {
+            // Only playing takes the speaker back. A paused service's status check mustn't stop Reader.
             transport.claimFocus(for: .player, summary: summary)
         }
     }
