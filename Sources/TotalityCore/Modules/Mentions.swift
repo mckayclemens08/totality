@@ -377,13 +377,24 @@ extension MentionText {
     /// Doc, list and date links turned into their words; everything else, `@Priya` included, exactly as typed.
     /// For text going to another service, like Google Calendar.
     public static func unlinked(_ text: String) -> String {
-        let (shown, picks) = collapse(text)
-        var words = shown
-        for pick in picks.sorted(by: { $0.shown.count > $1.shown.count }) {
-            guard let saved = pick.saved, let end = saved.range(of: "](totality:") else { continue }
-            words = words.replacingOccurrences(of: pick.shown, with: String(saved[saved.index(saved.startIndex, offsetBy: 2)..<end.lowerBound]))
+        var out = ""
+        var rest = Substring(text)
+        while let start = rest.range(of: "@[") {
+            out += rest[..<start.lowerBound]
+            rest = rest[start.lowerBound...]
+            guard let target = rest.range(of: "](totality:"),
+                  !rest[..<target.lowerBound].contains("\n"),
+                  let close = rest[target.upperBound...].range(of: ")"),
+                  case let raw = String(rest[..<close.upperBound]),
+                  case let segments = parse(raw), segments.count == 1, case .mention = segments[0] else {
+                out += "@["
+                rest = rest.dropFirst(2)
+                continue
+            }
+            out += rest[rest.index(rest.startIndex, offsetBy: 2)..<target.lowerBound]
+            rest = rest[close.upperBound...]
         }
-        return words
+        return out + rest
     }
 
     /// The text for a Markdown view: each mention becomes a Markdown link reading `@Name`, so it's drawn as a

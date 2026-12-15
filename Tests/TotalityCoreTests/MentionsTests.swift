@@ -172,6 +172,7 @@ import Testing
 
     @Test func unlinkedKeepsPeopleAsTyped() {
         #expect(MentionText.unlinked("Ask @Priya about \(doc.token) · thanks") == "Ask @Priya about Launch plan · thanks")
+        #expect(MentionText.unlinked(doc.token + "(draft)") == "Launch plan(draft)")
     }
 
     @Test func collapseHandlesTitlesWithBrackets() {

@@ -751,14 +751,14 @@ struct ChatView: View {
                             model.notice = "Couldn't tell who's in this chat. Nothing was shared or sent."
                             return
                         }
+                        guard model.draft == draft, picked == picksAtSend else {
+                            askingDraft = nil
+                            return
+                        }
                         guard !people.isEmpty else {
                             // Nobody has joined yet, so there's no one to share with: the mention goes as it is.
                             askingDraft = nil
                             sendDraft(sharing: nil)
-                            return
-                        }
-                        guard model.draft == draft, picked == picksAtSend else {
-                            askingDraft = nil
                             return
                         }
                         askingPeople = people
