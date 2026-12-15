@@ -156,6 +156,13 @@ import Testing
         #expect(MentionText.expand(shown + " today", picked: picks) == saved + " today")
     }
 
+    @Test func collapseKeepsPeopleAndOddTextAsTyped() {
+        let saved = "Ask @Priya, see @[not a link] and \(doc.token)"
+        let (shown, picks) = MentionText.collapse(saved)
+        #expect(shown == "Ask @Priya, see @[not a link] and @[Launch plan]")
+        #expect(MentionText.expand(shown, picked: picks) == saved)
+    }
+
     @Test func markdownGetsLinksReadingAtName() {
         let text = "Ask @priya about " + doc.token
         #expect(MentionText.markdownLinked(text) == "Ask [@priya](totality-mention:person/priya) about [@Launch plan](\(doc.url.absoluteString))")

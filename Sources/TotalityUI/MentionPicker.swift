@@ -31,8 +31,8 @@ public struct MentionSuggestions: Sendable {
     }
 }
 
-/// Shares one of your docs or lists with people, so a mention of it can be opened. The app sets it from Reader
-/// and Tasks; the text that comes back is the share card to send in the chat.
+/// Shares one of your Reader notes with people (Totality usernames), so they can open it. The app sets it;
+/// the text that comes back is the share card to send in the chat.
 public struct MentionSharing: Sendable {
     public var share: @MainActor @Sendable (Mention, [String], SharedRole) async -> String?
 

@@ -555,6 +555,10 @@ struct EventEditorView: View {
                                             Text("\(target.title) (\(target.account))").tag(Optional(target))
                                         }
                                     }
+                                    .onChange(of: target) { _, new in
+                                        // Moving to Google: mentions become plain words before anything is sent there.
+                                        if new != nil { draft.notes = MentionText.plain(draft.notes) }
+                                    }
                                 }
                                 .padding(.vertical, Space.s2)
                             }
@@ -641,8 +645,15 @@ struct EventEditorView: View {
                     GlassGroup {
                         VStack(alignment: .leading, spacing: Space.s3) {
                             if showingNotes || !draft.notes.isEmpty {
-                                MentionEditor(text: $draft.notes, active: google == nil && target == nil) { notes in
-                                    TextField("Notes", text: notes, axis: .vertical)
+                                if google == nil && target == nil {
+                                    MentionEditor(text: $draft.notes, active: true) { notes in
+                                        TextField("Notes", text: notes, axis: .vertical)
+                                            .lineLimit(3...8)
+                                            .raisedField(.block)
+                                    }
+                                } else {
+                                    // Google's events get plain words, never Totality's link codes.
+                                    TextField("Notes", text: $draft.notes, axis: .vertical)
                                         .lineLimit(3...8)
                                         .raisedField(.block)
                                 }

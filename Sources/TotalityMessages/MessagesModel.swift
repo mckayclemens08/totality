@@ -1076,10 +1076,17 @@ public final class ChatModel {
         }
     }
 
-    /// The people in this chat other than you, by Matrix ID.
-    public func otherPeople() async -> [String] {
-        if !isGroup { return otherPerson.map { [$0] } ?? [] }
-        return (try? await channel.members())?.map(\.id).filter { $0 != ownUserID } ?? []
+    /// The Totality usernames of everyone who has joined this chat, other than you. Invited people who
+    /// haven't joined, and people on other servers, aren't in it. Nil if the members can't be read.
+    public func joinedUsernames() async -> [String]? {
+        let ids: [String]
+        if isGroup {
+            guard let members = try? await channel.members() else { return nil }
+            ids = members.filter { !$0.invited && $0.id != ownUserID }.map(\.id)
+        } else {
+            ids = otherPerson.map { [$0] } ?? []
+        }
+        return ids.compactMap { MessagesPeople.handle(of: $0) }
     }
 
     /// Sends the draft, through `prepare` (which turns picked mentions into links). If it fails, the

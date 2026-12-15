@@ -706,8 +706,9 @@ struct ChatView: View {
             onQuickCamera: model.channelAccess == nil ? { startOnceCapture() } : nil,
             onSend: {
                 // Your own docs and lists can't be opened by anyone else until they're shared, so ask first.
+                // Only Reader notes can be shared; a task or a file is mentioned as it is.
                 let things = picked.filter { pick in
-                    if case .item = pick.mention { return model.draft.contains(pick.shown) }
+                    if case .item(.reader, .note, _, _) = pick.mention { return model.draft.contains(pick.shown) }
                     return false
                 }
                 if !things.isEmpty, mentionSharing != nil, model.channelAccess == nil {
@@ -738,25 +739,35 @@ struct ChatView: View {
 }
 
 extension ChatView {
-    /// Sends the draft with its mentions as links, then, if asked, shares the mentioned docs and lists with
-    /// the people here and sends each one's share card.
+    /// If asked, first shares the mentioned notes with the people who've joined here. Only when every one
+    /// is shared does the message go, with each note's card after it, which is how they open it. If sharing
+    /// fails, nothing is sent and the draft stays, so trying again resends nothing.
     func sendDraft(sharing role: SharedRole?) {
         let picks = picked
         let things = askingAccess
         askingAccess = []
         sendingPicks = picks
         Task {
+            var cards: [String] = []
+            if let role, let mentionSharing {
+                guard let people = await model.joinedUsernames(), !people.isEmpty else {
+                    model.notice = "Couldn't tell who's in this chat, so nothing was shared or sent."
+                    sendingPicks = nil
+                    return
+                }
+                for thing in things {
+                    guard let card = await mentionSharing.share(thing.mention, people, role) else {
+                        model.notice = "Couldn't share \(thing.mention.shown). The message wasn't sent."
+                        sendingPicks = nil
+                        return
+                    }
+                    cards.append(card)
+                }
+            }
             let sent = await model.send(prepare: { MentionText.expand($0, picked: picks) })
             sendingPicks = nil
             picked = sent ? picked.filter { model.draft.contains($0.shown) } : picks
-            guard sent, let role, let mentionSharing else { return }
-            let people = await model.otherPeople()
-            guard !people.isEmpty else { return }
-            for thing in things {
-                if let card = await mentionSharing.share(thing.mention, people, role) {
-                    await model.sendShareCard(card)
-                }
-            }
+            for card in cards { await model.sendShareCard(card) }
         }
     }
 

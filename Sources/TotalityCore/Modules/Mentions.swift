@@ -321,15 +321,22 @@ extension MentionText {
     public static func collapse(_ text: String) -> (shown: String, picks: [PickedMention]) {
         var shown = ""
         var picks: [PickedMention] = []
-        for segment in parse(text) {
-            switch segment {
-            case .text(let words):
-                shown += words
-            case .mention(let mention):
-                if case .person = mention {
-                    shown += mention.token
-                    continue
-                }
+        // Only a doc, list or date link written exactly as Totality writes it is shortened. Everything else,
+        // `@Priya` in its own capitals included, stays as typed, so editing nearby changes nothing else.
+        var rest = Substring(text)
+        while let start = rest.range(of: "@[") {
+            shown += rest[..<start.lowerBound]
+            rest = rest[start.lowerBound...]
+            guard let close = rest.range(of: ")"),
+                  case let raw = String(rest[..<close.upperBound]),
+                  case let segments = parse(raw), segments.count == 1,
+                  case .mention(let mention) = segments[0], mention.token == raw else {
+                shown += "@["
+                rest = rest.dropFirst(2)
+                continue
+            }
+            rest = rest[close.upperBound...]
+            do {
                 if let earlier = picks.first(where: { $0.mention == mention }) {
                     shown += earlier.shown
                     continue
@@ -345,6 +352,7 @@ extension MentionText {
                 shown += form
             }
         }
+        shown += rest
         return (shown, picks)
     }
 

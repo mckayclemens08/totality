@@ -2321,28 +2321,15 @@ struct RootView: View {
     /// to send in the chat.
     private var mentionSharing: MentionSharing? {
         guard contentSession != nil else { return nil }
-        let reader = reader, tasks = tasks, sharedLists = sharedLists
+        let reader = reader
         return MentionSharing { mention, people, role in
-            guard case .item(let module, _, let id, _) = mention, !people.isEmpty else { return nil }
+            guard case .item(.reader, .note, let id, _) = mention, !people.isEmpty, let reader,
+                  let item = reader.items.first(where: { $0.id == id && $0.kind == .note }) else { return nil }
             let invitees = Dictionary(people.map { ($0, role) }, uniquingKeysWith: { first, _ in first })
-            switch module {
-            case .reader:
-                guard let reader, let item = reader.items.first(where: { $0.id == id }),
-                      let room = await reader.share(item, with: invitees),
-                      let doc = reader.shared?.docs.first(where: { $0.room == room })?.docID,
-                      let link = SharedRoomLink(kind: .doc, room: room, item: doc) else { return nil }
-                return link.messageText
-            case .tasks:
-                guard let tasks, let sharedLists, let list = tasks.lists.first(where: { $0.id == id }),
-                      let room = await sharedLists.share(list, tasks: tasks.tasks.filter { $0.listID == id }, with: invitees),
-                      let link = SharedRoomLink(kind: .list, room: room, item: id) else { return nil }
-                // The list now lives in its encrypted room; the private copy goes, as when shared from Tasks.
-                await tasks.delete(tasks: [], lists: [id])
-                await tasks.finishPendingDelete()
-                return link.messageText
-            default:
-                return nil
-            }
+            guard let room = await reader.share(item, with: invitees),
+                  let doc = reader.shared?.docs.first(where: { $0.room == room })?.docID,
+                  let link = SharedRoomLink(kind: .doc, room: room, item: doc) else { return nil }
+            return link.messageText
         }
     }
 
