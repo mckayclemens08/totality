@@ -123,6 +123,8 @@ public final class SpotifyPlayer {
     /// start failed while the earlier song kept playing.
     @ObservationIgnored private var ownsPlayback = false
     @ObservationIgnored private var lastCommand: Task<Void, Never>?
+    /// Each look at Spotify gets a number; an older reply that comes back after a newer one is dropped.
+    @ObservationIgnored private var refreshNumber = 0
     @ObservationIgnored private var toggleGeneration = 0
 
     init(providers: MusicProviderManager) {
@@ -370,9 +372,11 @@ public final class SpotifyPlayer {
     /// was picked is dropped, so it can't overwrite the new one or its device.
     func refresh(_ id: UUID) async {
         guard request?.id == id else { return }
+        refreshNumber += 1
+        let number = refreshNumber
         do {
             let state = try await providers.spotifyState()
-            guard request?.id == id else { return }
+            guard request?.id == id, number == refreshNumber else { return }
             failedRefreshes = 0
             if let state, state.track != nil, startConfirmed(by: state) {
                 apply(state)
