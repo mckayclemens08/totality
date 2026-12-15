@@ -85,7 +85,9 @@ A group is a place several people share: a workplace, a family, a club. It has t
 ## 3. Activity: the Social heart and the Home bell
 - **Today there is no in-app list.** NotificationHub only sends lock-screen alerts.
 - **The Social heart** (top right of Social) lists likes, comments, follows, follow requests and mentions in posts. Items are grouped ("Ana and 3 others liked your post") with Today / This week sections.
-- **The Home bell** (top right of Home) lists mentions, group activity, shared-doc edits and comments, task assignments and invites. It has filters: All, Mentions, Groups.
+- **The Home bell** (top right of Home) covers every module, not just Groups (owner, 2026-12-15).
+  - Mentions, calendar invites, due and assigned tasks, comments on docs, mail you marked important, Health goals, Hiking challenges and group activity.
+  - Filters: All, Mentions, then one per module.
 - **Both are fed by NotificationHub sources.** The list is built on the device, read state syncs encrypted, and alerts and the list always agree.
 
 ## 4. The Notion gaps
@@ -98,7 +100,7 @@ A group is a place several people share: a workplace, a family, a club. It has t
 - *Deliberately left out:* formulas and rollups. They fight the calm design.
 
 ### 4.2 The rest
-- **Team wiki:** see §1.1.
+- **Team wiki:** see §1.1. The example is a "File naming" page in How we work. Leave HR pages like time off out of the examples (owner, 2026-12-15).
 - **Workspace Q&A.** Ask answers from the group's docs that you can open. Every claim links to its source passage, and it says "I couldn't find this" rather than guessing.
 - **Web clipper.** A share extension (new app target): Save to Reader as a clean article, or send to Tasks or a group channel.
 - **Forms.** A form made from a database's properties. Responses become rows. Group members fill it in-app. A public form link (D6) would be a page on the website that writes to a Supabase table, so it can't be end-to-end encrypted and would say so.
@@ -108,11 +110,12 @@ A group is a place several people share: a workplace, a family, a club. It has t
 
 ## 5. App-wide ideas
 - **Command bar.** Pull down on Home, or use the keyboard shortcut on the website. It jumps to anything, makes a task/event/note, or asks Ask. Ranking runs on the device.
-- **Daily brief.** A morning screen with today's events, tasks due, unread mentions, weather and the Health goal.
+- **Daily brief.** A morning summary with today's events, tasks due, unread mentions, weather and the Health goal. You open it from a Home tile or an optional 7 am notification. It never replaces Home (owner asked 2026-12-15).
 - **Snooze or remind on any item.** Mail, posts, docs, messages. A ContentRef plus a time comes back in the bell and as a notification.
 - **Linked items on every item.** A "Linked" section (backlinks across modules via ContentRef). Reader already has backlinks; this extends them everywhere.
 - **Widgets, Lock Screen and Live Activities.**
-  - Widgets for Tasks, Calendar, Health and Groups unread.
+  - A Home Screen widget for every module, in small and medium, plus large where it helps (owner, 2026-12-15). Tapping one opens that item, and widgets never hold text fields.
+  - Each widget has a "Show content" switch, so it can show only a count, and can hide its content while the phone is locked.
   - A Live Activity for a running workout, a hike, a timer or a voice room.
   - Widgets read a small encrypted snapshot the app writes to the app group.
 - **Siri and Shortcuts.** App Intents: add a task, log food, start a workout, send to a chat (stops for approval), open a group.
@@ -121,7 +124,6 @@ A group is a place several people share: a workplace, a family, a club. It has t
 - **Places.** A saved place (home, gym, office, trailhead) used by Weather, Calendar travel time, Hiking and Tasks reminders.
 - **Privacy dashboard.** In Account. What each module stores and where (device, encrypted cloud, public). What Ask has access to. Which outside accounts are linked. Each line has an off switch.
 - **Offline mode.** Sends, posts and edits made offline go into a visible queue ("3 waiting to send") and go out when you're back online. Nothing is lost, and nothing is sent twice.
-- **Year in review.** Built on the device in December from your own data: books read, hikes, workouts, messages. Nothing is uploaded, and sharing a card is up to you.
 
 ## 6. Health goal reminders
 - **None exist today.** Health has no NotificationHub source.
@@ -137,7 +139,8 @@ A group is a place several people share: a workplace, a family, a club. It has t
   - Repeating the same loop earns less each time.
   - A season lasts about three months and resets you one tier lower.
 - **Trail leaderboards** on popular trails.
-  - Fastest up a timed climb, most visits in 90 days (the trail regular), and this month.
+  - Fastest up a timed climb, this season. No "most visits" or "trail regular": they show who goes where and how often, which is too close to doxxing (owner, 2026-12-15).
+  - Boards show times without dates, and update a day later, so nobody can tell when someone was on a trail.
   - Filter to everyone, people you follow, or a group.
 - **Challenges.** Monthly ones anyone can join (for example 10,000 ft in December). Group vs group (uses Groups), trail lists ("Five Flatirons") and streaks. Anyone can start one for friends or a group.
 - **Friends board.** Elevation, distance, hikes or streak for the people you follow.
@@ -152,7 +155,7 @@ A group is a place several people share: a workplace, a family, a club. It has t
   - Impossible walking speeds and gaps in the GPS track keep a time off the boards.
   - Anyone can flag a time for review. Speed checks run on the device before upload, and again on the server.
 - **Cost.** Boards are small rows. No paid service is needed.
-- **Open:** keep "Fastest up" (it invites rushing on steep trails), or only distance, elevation and visits? Ranked open to everyone, or only following and groups at first?
+- **Open:** keep "Fastest up" (it invites rushing on steep trails), or only distance and elevation? Ranked open to everyone, or only following and groups at first?
 
 ## 7. Suggested order (after the MVP list in §0)
 1. Activity bell and heart, and Health reminders. These are small and on the MVP list.
