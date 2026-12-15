@@ -31,8 +31,13 @@ public struct AlarmKitAlarms: AlarmScheduling {
         notifications = NotificationAlarms(owner: owner)
     }
 
+    /// The ringing screen is always dark, whatever the app's appearance, so its colours are fixed: buttons
+    /// filled white with black words. Following the app's accent made Snooze white on white in dark mode.
+    static let fill = Color.white
+    static let onFill = Color.black
+
     private var openButton: AlarmButton {
-        AlarmButton(text: "Open", textColor: Theme.current.accent.color, systemImageName: "arrow.up.forward.app")
+        AlarmButton(text: "Open", textColor: Self.onFill, systemImageName: "arrow.up.forward.app")
     }
 
     public var ringsAsAlarm: Bool { true }
@@ -62,7 +67,7 @@ public struct AlarmKitAlarms: AlarmScheduling {
         guard alarm.isOn else { return }
         guard await ready() else { throw AlarmSchedulingError.notAllowed }
         let stop = AlarmButton(text: "Stop", textColor: .white, systemImageName: "stop.circle")
-        let snooze = AlarmButton(text: "Snooze", textColor: .white, systemImageName: "zzz")
+        let snooze = AlarmButton(text: "Snooze", textColor: Self.onFill, systemImageName: "zzz")
         let openIntent = alarmOpenIntent(for: alarm)
         let alert = AlarmPresentation.Alert(
             title: LocalizedStringResource(stringLiteral: alarm.label.isEmpty ? "Alarm" : alarm.label),
@@ -70,7 +75,7 @@ public struct AlarmKitAlarms: AlarmScheduling {
             secondaryButton: openIntent == nil ? snooze : openButton,
             secondaryButtonBehavior: openIntent == nil ? .countdown : .custom
         )
-        let attributes = AlarmAttributes<ClockAlarmMetadata>(presentation: AlarmPresentation(alert: alert), tintColor: Theme.current.accent.color)
+        let attributes = AlarmAttributes<ClockAlarmMetadata>(presentation: AlarmPresentation(alert: alert), tintColor: Self.fill)
         let schedule: Alarm.Schedule
         if let date = alarm.date {
             schedule = .fixed(date)
@@ -113,10 +118,10 @@ public struct AlarmKitAlarms: AlarmScheduling {
                 title: title, stopButton: AlarmButton(text: "Stop", textColor: .white, systemImageName: "stop.circle"),
                 secondaryButton: openButton, secondaryButtonBehavior: .custom
             ),
-            countdown: AlarmPresentation.Countdown(title: title, pauseButton: AlarmButton(text: "Pause", textColor: .white, systemImageName: "pause.fill")),
-            paused: AlarmPresentation.Paused(title: title, resumeButton: AlarmButton(text: "Resume", textColor: .white, systemImageName: "play.fill"))
+            countdown: AlarmPresentation.Countdown(title: title, pauseButton: AlarmButton(text: "Pause", textColor: Self.onFill, systemImageName: "pause.fill")),
+            paused: AlarmPresentation.Paused(title: title, resumeButton: AlarmButton(text: "Resume", textColor: Self.onFill, systemImageName: "play.fill"))
         )
-        let attributes = AlarmAttributes<ClockAlarmMetadata>(presentation: presentation, tintColor: Theme.current.accent.color)
+        let attributes = AlarmAttributes<ClockAlarmMetadata>(presentation: presentation, tintColor: Self.fill)
         try await place(timer.id, .timer(
             duration: left, attributes: attributes,
             secondaryIntent: OpenClockRing(kind: "timer", id: timer.id, owner: owner), sound: Self.sound(sound)
