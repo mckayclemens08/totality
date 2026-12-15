@@ -168,21 +168,6 @@ struct MusicTests {
         #expect(musicPaused)
     }
 
-    @Test func spotifyPlaybackDenialsReportSpecificReasons() {
-        let cases = [
-            (#"{"error":{"status":403,"message":"Player command failed: Premium required","reason":"PREMIUM_REQUIRED"}}"#,
-             "Spotify says this account needs Premium to play here."),
-            (#"{"error":{"status":403,"message":"Insufficient client scope"}}"#,
-             "Spotify denied playback permission. Reconnect Spotify in Music settings."),
-            (#"{"error":{"status":403,"reason":"RESTRICTION_VIOLATED"}}"#,
-             "Spotify restricted this item or playback device. Try another track."),
-            ("{}", "Spotify refused to start playback in Totality (403)."),
-        ]
-        for (body, expected) in cases {
-            #expect(MusicProviderManager.spotifyPlaybackForbidden(Data(body.utf8)) == expected)
-        }
-    }
-
     @Test func connectedSpotifyHasStatusBeforeTracksSync() async throws {
         let keyStore = MusicMemoryKeyStore()
         let provider = MusicProviderManager(spotifyClientID: "fixture", spotifyStore: keyStore)
@@ -231,10 +216,12 @@ struct MusicTests {
                         [URLQueryItem(name: "q", value: "AC+DC"), URLQueryItem(name: "type", value: "track"),
                          URLQueryItem(name: "limit", value: "10")])
                 json = #"{"tracks":{"items":[{"uri":"spotify:track:found","name":"Found"}]}}"#
+            case "/v1/me/player/devices":
+                json = #"{"devices":[{"id":"speaker","name":"Kitchen","type":"Speaker","is_active":true},{"id":"phone","name":"iPhone","type":"Smartphone","is_active":false}]}"#
             case "/v1/me/player/play":
                 #expect(request.httpMethod == "PUT")
                 #expect(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ==
-                        [URLQueryItem(name: "device_id", value: "embedded-device")])
+                        [URLQueryItem(name: "device_id", value: "phone")])
                 let body = try JSONSerialization.jsonObject(with: try #require(request.httpBody)) as? [String: Any]
                 if let context = body?["context_uri"] as? String {
                     #expect(context == "spotify:playlist:First")
@@ -249,7 +236,7 @@ struct MusicTests {
             return (Data(json.utf8), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
         }
         let token = OAuthTokenBundle(accessToken: "fixture-token", expiresAt: Date().addingTimeInterval(600),
-                                     scopes: "streaming user-modify-playback-state playlist-modify-private")
+                                     scopes: "user-read-playback-state user-modify-playback-state playlist-modify-private")
         try provider.saveToken(token, to: keyStore, name: "spotify.oauth")
 
         let playlists = try await provider.fetchSpotifyPlaylists()
@@ -257,8 +244,10 @@ struct MusicTests {
         let first = try #require(playlists.first)
         let tracks = try await provider.fetchSpotifyPlaylistTracks(first)
         #expect(tracks.map(\.title) == ["One", "Two"])
-        try await provider.startSpotifyPlayback(uris: tracks.map(\.sourceID), deviceID: "embedded-device")
-        try await provider.startSpotifyPlayback(playlist: first, deviceID: "embedded-device")
+        let phone = try #require(try await provider.spotifyDevices().first)
+        #expect(phone.id == "phone")
+        try await provider.spotifyPlay(.tracks(tracks.map(\.sourceID)), on: phone.id)
+        try await provider.spotifyPlay(.playlist(first), on: phone.id)
         let matches = try await provider.searchSpotifyTracks("AC+DC")
         #expect(matches.map(\.sourceID) == ["spotify:track:found"])
         let created = try await provider.createSpotifyPlaylist(name: " New Playlist ")

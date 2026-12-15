@@ -332,8 +332,10 @@ public struct MusicHomeView: View {
         }
 
         let tracks = model.filteredTracks
+        let searchingSpotify = spotifyConnected && !model.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && (model.selectedSourceFilter == nil || model.selectedSourceFilter == .spotify)
         if tracks.isEmpty {
-            libraryEmptyState(theme: theme)
+            if !searchingSpotify { libraryEmptyState(theme: theme) }
         } else {
             LazyVStack(spacing: 0) {
                 ForEach(tracks) { track in
@@ -411,14 +413,17 @@ public struct MusicHomeView: View {
         let query = model.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         if !query.isEmpty {
             VStack(alignment: .leading, spacing: Space.s2) {
-                HeaderPill("Search Spotify", systemImage: "magnifyingglass") {
-                    submittedSpotifySearch = query
-                    spotifySearchAttempt += 1
+                Text("ON SPOTIFY")
+                    .font(Typeface.micro)
+                    .tracking(0.6)
+                    .foregroundStyle(theme.textSecondary.color)
+                    .padding(.horizontal, Space.s1)
+                if submittedSpotifySearch != query || loadingSpotifySearch {
+                    ProgressView().frame(maxWidth: .infinity)
                 }
-                .disabled(loadingSpotifySearch && submittedSpotifySearch == query)
                 if submittedSpotifySearch == query {
                     if loadingSpotifySearch {
-                        ProgressView()
+                        EmptyView()
                     } else if let spotifySearchError {
                         Text(spotifySearchError).foregroundStyle(theme.textSecondary.color)
                     } else if spotifySearchResults.isEmpty {
@@ -447,15 +452,12 @@ public struct MusicHomeView: View {
                     }
                 }
             }
-            .task(id: spotifySearchAttempt) {
-                guard let submittedSpotifySearch, submittedSpotifySearch == query else { return }
+            .task(id: query) {
+                // A short pause, so each letter typed doesn't send its own search.
+                try? await Task.sleep(for: .milliseconds(350))
+                guard !Task.isCancelled else { return }
+                submittedSpotifySearch = query
                 await loadSpotifySearch(query)
-            }
-            .onChange(of: query) {
-                submittedSpotifySearch = nil
-                spotifySearchResults = []
-                spotifySearchError = nil
-                loadingSpotifySearch = false
             }
         }
     }
@@ -464,6 +466,7 @@ public struct MusicHomeView: View {
         loadingSpotifySearch = true
         spotifySearchError = nil
         spotifySearchResults = []
+        defer { if submittedSpotifySearch == query { loadingSpotifySearch = false } }
         do {
             let results = try await model.providers.searchSpotifyTracks(query)
             guard !Task.isCancelled, submittedSpotifySearch == query else { return }

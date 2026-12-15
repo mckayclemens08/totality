@@ -186,7 +186,7 @@ public struct MusicProviderManager: Sendable {
             URLQueryItem(name: "redirect_uri", value: Self.spotifyRedirectURI),
             URLQueryItem(name: "code_challenge_method", value: "S256"),
             URLQueryItem(name: "code_challenge", value: pkce.challenge),
-            URLQueryItem(name: "scope", value: "user-library-read playlist-read-private playlist-read-collaborative playlist-modify-private playlist-modify-public user-modify-playback-state streaming user-read-email user-read-private"),
+            URLQueryItem(name: "scope", value: "user-library-read playlist-read-private playlist-read-collaborative playlist-modify-private playlist-modify-public user-modify-playback-state user-read-playback-state user-read-email user-read-private"),
         ]
         return comps.url!
     }
@@ -364,66 +364,6 @@ public struct MusicProviderManager: Sendable {
             next = (json["next"] as? String).flatMap(URL.init(string:))
         }
         return results
-    }
-
-    func spotifyStreamingAccessToken() async throws -> String {
-        let token = try await spotifyPlaybackToken()
-        guard token.scopes?.split(separator: " ").contains("streaming") == true else {
-            throw MusicProviderError.apiError("Reconnect Spotify in Music settings to grant in-app playback access.")
-        }
-        return token.accessToken
-    }
-
-    func startSpotifyPlayback(uris: [String], deviceID: String) async throws {
-        guard !uris.isEmpty, uris.allSatisfy({ $0.hasPrefix("spotify:track:") }) else {
-            throw MusicProviderError.apiError("This Spotify track is unavailable.")
-        }
-        try await startSpotifyPlayback(body: ["uris": uris], deviceID: deviceID)
-    }
-
-    func startSpotifyPlayback(playlist: SpotifyPlaylist, deviceID: String) async throws {
-        guard validSpotifyPlaylistID(playlist.id) else {
-            throw MusicProviderError.apiError("This Spotify playlist is unavailable.")
-        }
-        try await startSpotifyPlayback(body: ["context_uri": "spotify:playlist:\(playlist.id)"], deviceID: deviceID)
-    }
-
-    private func startSpotifyPlayback<Body: Encodable>(body: Body, deviceID: String) async throws {
-        let token = try await spotifyStreamingAccessToken()
-        var components = URLComponents(string: "https://api.spotify.com/v1/me/player/play")!
-        components.queryItems = [URLQueryItem(name: "device_id", value: deviceID)]
-        var request = URLRequest(url: components.url!)
-        request.httpMethod = "PUT"
-        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONEncoder().encode(body)
-        let (data, response) = try await spotifyRequest(request)
-        switch (response as? HTTPURLResponse)?.statusCode {
-        case let code? where (200..<300).contains(code): return
-        case 401: throw MusicProviderError.apiError("Reconnect Spotify in Music settings.")
-        case 403:
-            throw MusicProviderError.apiError(Self.spotifyPlaybackForbidden(data))
-        case 404: throw MusicProviderError.apiError("The embedded Spotify player disconnected. Close the player and try again.")
-        case 429: throw MusicProviderError.apiError("Spotify is receiving too many requests. Try again shortly.")
-        default: throw MusicProviderError.apiError("Spotify couldn't start playback.")
-        }
-    }
-
-    static func spotifyPlaybackForbidden(_ data: Data) -> String {
-        let body = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-        let problem = body?["error"] as? [String: Any]
-        let reason = (problem?["reason"] as? String)?.uppercased()
-        let message = (problem?["message"] as? String)?.lowercased() ?? ""
-        if reason == "PREMIUM_REQUIRED" || message.contains("premium required") {
-            return "Spotify says this account needs Premium to play here."
-        }
-        if reason == "INSUFFICIENT_SCOPE" || message.contains("insufficient client scope") {
-            return "Spotify denied playback permission. Reconnect Spotify in Music settings."
-        }
-        if reason == "RESTRICTION_VIOLATED" || message.contains("restriction violated") {
-            return "Spotify restricted this item or playback device. Try another track."
-        }
-        return "Spotify refused to start playback in Totality (403)."
     }
 
     private func spotifyPlaybackToken() async throws -> OAuthTokenBundle {
@@ -743,5 +683,176 @@ public struct MusicProviderManager: Sendable {
     public func loadToken(from store: (any KeyStore)?, name: String) -> OAuthTokenBundle? {
         guard let data = try? store?.load(name) else { return nil }
         return try? JSONDecoder().decode(OAuthTokenBundle.self, from: data)
+    }
+}
+
+// MARK: - Spotify Connect: playing through the person's own Spotify app
+
+/// One of the person's Spotify apps that Spotify can play on, from `/me/player/devices`.
+struct SpotifyDevice: Equatable, Sendable {
+    let id: String
+    let name: String
+    let type: String
+    let isActive: Bool
+    let isRestricted: Bool
+}
+
+/// What Spotify says is playing, from `/me/player`.
+struct SpotifyPlaybackState: Equatable, Sendable {
+    let track: SpotifyCurrentTrack?
+    let isPlaying: Bool
+    let position: TimeInterval
+    let duration: TimeInterval
+    let deviceID: String?
+    var contextURI: String? = nil
+    let canPrevious: Bool
+    let canNext: Bool
+    let canSeek: Bool
+}
+
+enum SpotifyCommand: Sendable {
+    case resume, pause, next, previous, seek(TimeInterval)
+}
+
+extension MusicProviderManager {
+    /// The scopes playing through Spotify's own app needs. Older connections lack the first two and are
+    /// asked to reconnect once.
+    static let connectScopes = ["user-read-playback-state", "user-modify-playback-state"]
+
+    func spotifyConnectAccessToken() async throws -> String {
+        let token = try await spotifyPlaybackToken()
+        let granted = Set(token.scopes?.split(separator: " ").map(String.init) ?? [])
+        guard Self.connectScopes.allSatisfy(granted.contains) else {
+            throw MusicProviderError.apiError("Reconnect Spotify in Music settings so Totality can play through your Spotify app.")
+        }
+        return token.accessToken
+    }
+
+    private func spotifyCall(_ method: String, _ path: String, query: [URLQueryItem] = [], body: [String: Any]? = nil) async throws -> (Data, Int) {
+        let token = try await spotifyConnectAccessToken()
+        var components = URLComponents(string: "https://api.spotify.com/v1/me/player\(path)")!
+        if !query.isEmpty { components.queryItems = query }
+        var request = URLRequest(url: components.url!)
+        request.httpMethod = method
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        if let body {
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        } else if method == "PUT" || method == "POST" {
+            request.setValue("0", forHTTPHeaderField: "Content-Length")
+        }
+        let (data, response) = try await spotifyRequest(request)
+        let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+        switch code {
+        case 200..<300: return (data, code)
+        case 401: throw MusicProviderError.apiError("Reconnect Spotify in Music settings.")
+        case 403: throw MusicProviderError.apiError(Self.spotifyConnectForbidden(data))
+        case 404: throw MusicProviderError.apiError("Your Spotify app isn't available. Open Spotify, then try again.")
+        case 429: throw MusicProviderError.apiError("Spotify is receiving too many requests. Try again shortly.")
+        default: throw MusicProviderError.apiError("Spotify couldn't do that right now.")
+        }
+    }
+
+    static func spotifyConnectForbidden(_ data: Data) -> String {
+        let body = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        let problem = body?["error"] as? [String: Any]
+        let reason = (problem?["reason"] as? String)?.uppercased()
+        let message = (problem?["message"] as? String)?.lowercased() ?? ""
+        if reason == "PREMIUM_REQUIRED" || message.contains("premium") {
+            return "Choosing a song needs Spotify Premium. Open it in Spotify instead."
+        }
+        if reason == "INSUFFICIENT_SCOPE" || message.contains("scope") {
+            return "Reconnect Spotify in Music settings so Totality can play through your Spotify app."
+        }
+        return "Spotify didn't allow that. Try again in a moment."
+    }
+
+    /// The person's Spotify apps, best first: the one playing now, then this iPhone's, then the rest.
+    func spotifyDevices() async throws -> [SpotifyDevice] {
+        let (data, _) = try await spotifyCall("GET", "/devices")
+        let list = ((try? JSONSerialization.jsonObject(with: data)) as? [String: Any])?["devices"] as? [[String: Any]] ?? []
+        let devices = list.compactMap { entry -> SpotifyDevice? in
+            guard let id = entry["id"] as? String, !id.isEmpty else { return nil }
+            return SpotifyDevice(
+                id: id, name: entry["name"] as? String ?? "", type: entry["type"] as? String ?? "",
+                isActive: entry["is_active"] as? Bool ?? false, isRestricted: entry["is_restricted"] as? Bool ?? false
+            )
+        }
+        return Self.ranked(devices)
+    }
+
+    /// The phone's own app comes before a speaker or computer, so music plays where the person is.
+    static func ranked(_ devices: [SpotifyDevice]) -> [SpotifyDevice] {
+        devices.filter { !$0.isRestricted }.sorted { a, b in
+            let score: (SpotifyDevice) -> Int = { ($0.type == "Smartphone" ? 2 : 0) + ($0.isActive ? 1 : 0) }
+            return score(a) > score(b)
+        }
+    }
+
+    func spotifyPlay(_ source: SpotifyPlaybackRequest.Source, on deviceID: String) async throws {
+        let body: [String: Any]
+        switch source {
+        case .tracks(let uris):
+            guard !uris.isEmpty, uris.allSatisfy({ $0.wholeMatch(of: /spotify:track:[A-Za-z0-9]+/) != nil }) else {
+                throw MusicProviderError.apiError("This Spotify track is unavailable.")
+            }
+            body = ["uris": Array(uris.prefix(100))]
+        case .playlist(let playlist):
+            guard playlist.id.wholeMatch(of: /[A-Za-z0-9]+/) != nil else {
+                throw MusicProviderError.apiError("This Spotify playlist is unavailable.")
+            }
+            body = ["context_uri": "spotify:playlist:\(playlist.id)"]
+        }
+        _ = try await spotifyCall("PUT", "/play", query: [URLQueryItem(name: "device_id", value: deviceID)], body: body)
+    }
+
+    func spotifyCommand(_ command: SpotifyCommand, on deviceID: String?) async throws {
+        var query = deviceID.map { [URLQueryItem(name: "device_id", value: $0)] } ?? []
+        switch command {
+        case .resume: _ = try await spotifyCall("PUT", "/play", query: query)
+        case .pause: _ = try await spotifyCall("PUT", "/pause", query: query)
+        case .next: _ = try await spotifyCall("POST", "/next", query: query)
+        case .previous: _ = try await spotifyCall("POST", "/previous", query: query)
+        case .seek(let seconds):
+            query.append(URLQueryItem(name: "position_ms", value: String(Int(max(0, seconds) * 1000))))
+            _ = try await spotifyCall("PUT", "/seek", query: query)
+        }
+    }
+
+    /// What's playing, or nil when nothing is.
+    func spotifyState() async throws -> SpotifyPlaybackState? {
+        let (data, code) = try await spotifyCall("GET", "", query: [URLQueryItem(name: "additional_types", value: "track")])
+        guard code != 204, !data.isEmpty else { return nil }
+        return Self.playbackState(from: data)
+    }
+
+    static func playbackState(from data: Data) -> SpotifyPlaybackState? {
+        guard let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return nil }
+        let item = json["item"] as? [String: Any]
+        let track = item.flatMap { info -> SpotifyCurrentTrack? in
+            guard let uri = info["uri"] as? String else { return nil }
+            let album = info["album"] as? [String: Any]
+            let images = album?["images"] as? [[String: Any]] ?? []
+            let artwork = (images.first?["url"] as? String).flatMap(URL.init(string:)).flatMap { $0.scheme == "https" ? $0 : nil }
+            return SpotifyCurrentTrack(
+                uri: uri,
+                title: info["name"] as? String ?? "",
+                artists: (info["artists"] as? [[String: Any]] ?? []).compactMap { $0["name"] as? String }.joined(separator: ", "),
+                album: album?["name"] as? String ?? "",
+                artwork: artwork
+            )
+        }
+        let disallows = (json["actions"] as? [String: Any])?["disallows"] as? [String: Any] ?? [:]
+        return SpotifyPlaybackState(
+            track: track,
+            isPlaying: json["is_playing"] as? Bool ?? false,
+            position: (json["progress_ms"] as? Double ?? 0) / 1000,
+            duration: (item?["duration_ms"] as? Double ?? 0) / 1000,
+            deviceID: (json["device"] as? [String: Any])?["id"] as? String,
+            contextURI: (json["context"] as? [String: Any])?["uri"] as? String,
+            canPrevious: disallows["skipping_prev"] as? Bool != true,
+            canNext: disallows["skipping_next"] as? Bool != true,
+            canSeek: disallows["seeking"] as? Bool != true
+        )
     }
 }

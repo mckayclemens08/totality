@@ -76,7 +76,7 @@ struct SpotifyPlayerSheet: View {
     private var statusMessage: String? {
         if let problem = spotify.problem { return problem }
         switch spotify.status {
-        case .connecting: return "Connecting to Spotify…"
+        case .connecting: return spotify.openedSpotify ? "Opening Spotify… Come back here once it's open." : "Finding your Spotify app…"
         case .starting: return "Starting playback…"
         case .idle, .active, .failed: return nil
         }
@@ -85,7 +85,7 @@ struct SpotifyPlayerSheet: View {
     private var header: some View {
         HStack(spacing: Space.s2) {
             HeaderButton("Back to Music", systemImage: "chevron.left", action: onClose)
-            GlassChip("Playing on iPhone · Spotify")
+            GlassChip("Playing in your Spotify app")
                 .frame(maxWidth: .infinity)
             // Keeps the chip centred against the back button.
             Color.clear.frame(width: Metric.headerButton, height: Metric.headerButton)
