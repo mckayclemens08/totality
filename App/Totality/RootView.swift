@@ -2312,7 +2312,18 @@ struct RootView: View {
         case .person(let handle):
             linkedProfile = LinkedProfile(username: handle)
         case .item(let module, let kind, let id, let title):
-            show(ContentRef(module: module, kind: kind, id: id, keyRef: .crk(objectID: id), preview: .init(title: title)))
+            let providers = registry?.providers(for: module) ?? []
+            Task {
+                var yours = false
+                for provider in providers where !yours {
+                    yours = (try? await provider.attachable())?.contains { $0.id == id } ?? false
+                }
+                if yours {
+                    show(ContentRef(module: module, kind: kind, id: id, keyRef: .crk(objectID: id), preview: .init(title: title)))
+                } else {
+                    reminderProblem = (title.isEmpty ? "That one" : "“\(title)”") + " is someone else's. Ask them to share it with you."
+                }
+            }
         case .date:
             mentionedDate = mention
         }

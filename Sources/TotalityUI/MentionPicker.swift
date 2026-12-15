@@ -118,6 +118,10 @@ public struct MentionPicker: View {
     }
 
     private func look() async {
+        // What was found for the earlier words goes at once, so a quick tap can't pick it for new ones.
+        people = []
+        items = []
+        looked = false
         try? await Task.sleep(for: Motion.typingPause)
         guard !Task.isCancelled else { return }
         let typed = query

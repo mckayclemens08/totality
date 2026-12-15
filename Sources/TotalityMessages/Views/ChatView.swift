@@ -1202,7 +1202,7 @@ private struct QuotedReply: View {
                     .font(Typeface.micro)
                     .foregroundStyle(theme.accent.color)
             }
-            Text(reply.text)
+            Text(MentionText.plain(reply.text))
                 .font(Typeface.caption)
                 .foregroundStyle(theme.textSecondary.color)
                 .lineLimit(2)
@@ -1213,7 +1213,7 @@ private struct QuotedReply: View {
         }
         .padding(.horizontal, Space.s2)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("Replying to: \(reply.text)")
+        .accessibilityLabel("Replying to: \(MentionText.plain(reply.text))")
     }
 }
 
