@@ -285,7 +285,8 @@ struct RootView: View {
             }
             if calendar != nil {
                 Button("Show in Calendar") {
-                    calendar?.select(CalendarDay(year: year, month: month, day: day))
+                    // A request, so it's applied after Calendar opens rather than reset to today.
+                    calendar?.request(.day(CalendarDay(year: year, month: month, day: day)))
                     bringUp(.calendar)
                 }
             }

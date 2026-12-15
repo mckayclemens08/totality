@@ -63,8 +63,9 @@ public enum Mention: Hashable, Sendable {
             guard parts[1].wholeMatch(of: /\d{4}-\d{2}-\d{2}/) != nil else { return nil }
             let numbers = parts[1].split(separator: "-").compactMap { Int($0) }
             guard numbers.count == 3, MentionText.isRealDay(year: numbers[0], month: numbers[1], day: numbers[2]) else { return nil }
+            // The words shown come from the date itself, never the sender: "@[Tomorrow](…2030-01-01)" can't mislead.
             self = .date(year: numbers[0], month: numbers[1], day: numbers[2],
-                         label: title.isEmpty ? MentionText.dateLabel(year: numbers[0], month: numbers[1], day: numbers[2]) : title)
+                         label: MentionText.dateLabel(year: numbers[0], month: numbers[1], day: numbers[2]))
         default:
             return nil
         }
@@ -158,9 +159,12 @@ public enum MentionText {
     }
 
     /// "Fri, Dec 18" for a date mention, in the phone's language.
-    public static func dateLabel(year: Int, month: Int, day: Int) -> String {
-        guard let date = Calendar(identifier: .gregorian).date(from: DateComponents(year: year, month: month, day: day)) else { return "\(year)-\(month)-\(day)" }
-        return date.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day())
+    /// The year shows too when it isn't this year.
+    public static func dateLabel(year: Int, month: Int, day: Int, now: Date = Date()) -> String {
+        let gregorian = Calendar(identifier: .gregorian)
+        guard let date = gregorian.date(from: DateComponents(year: year, month: month, day: day)) else { return "\(year)-\(month)-\(day)" }
+        let style = Date.FormatStyle.dateTime.weekday(.abbreviated).month(.abbreviated).day()
+        return year == gregorian.component(.year, from: now) ? date.formatted(style) : date.formatted(style.year())
     }
 
     /// Every person mentioned, by handle.
@@ -235,11 +239,13 @@ public enum MentionText {
         let parts = query.split(separator: " ")
         if parts.count == 2, parts[0].count >= 3, let dayNumber = Int(parts[1]), (1...31).contains(dayNumber),
            let month = calendar.standaloneMonthSymbols.map({ $0.lowercased() }).firstIndex(where: { $0.hasPrefix(String(parts[0])) }) {
-            var wanted = DateComponents(month: month + 1, day: dayNumber)
-            wanted.year = calendar.component(.year, from: today)
-            if let day = calendar.date(from: wanted) {
-                let next = day < today ? calendar.date(byAdding: .year, value: 1, to: day) : day
-                if let next, calendar.component(.day, from: next) == dayNumber { days.append(next) }
+            let thisYear = calendar.component(.year, from: today)
+            for year in thisYear...(thisYear + 4) {
+                guard let day = calendar.date(from: DateComponents(year: year, month: month + 1, day: dayNumber)),
+                      calendar.component(.month, from: day) == month + 1, calendar.component(.day, from: day) == dayNumber,
+                      day >= today else { continue }
+                days.append(day)
+                break
             }
         }
         var seen = Set<Date>()

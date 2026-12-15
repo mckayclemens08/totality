@@ -9,7 +9,8 @@ import Testing
         let text = "Can @priya send " + doc.token + " by " + Mention.date(year: 2026, month: 12, day: 18, label: "Fri Dec 18").token + "?"
         #expect(MentionText.parse(text) == [
             .text("Can "), .mention(.person(handle: "priya")), .text(" send "), .mention(doc), .text(" by "),
-            .mention(.date(year: 2026, month: 12, day: 18, label: "Fri Dec 18")), .text("?"),
+            // The words come from the date, not the label in the link.
+            .mention(.date(year: 2026, month: 12, day: 18, label: MentionText.dateLabel(year: 2026, month: 12, day: 18))), .text("?"),
         ])
     }
 
@@ -43,6 +44,28 @@ import Testing
             return
         }
         #expect(!label.isEmpty)
+    }
+
+    @Test func aDatesWordsComeFromTheDate() {
+        let tricky = "@[Tomorrow](totality:date/2030-01-01)"
+        guard case .mention(.date(2030, 1, 1, let label))? = MentionText.parse(tricky).first else {
+            Issue.record("The date didn't parse")
+            return
+        }
+        #expect(label != "Tomorrow")
+        #expect(label.contains("2030"))
+    }
+
+    @Test func leapDayFindsTheNextLeapYear() {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "America/Denver")!
+        calendar.locale = Locale(identifier: "en_US")
+        let now = calendar.date(from: DateComponents(year: 2027, month: 12, day: 1, hour: 12))!
+        guard case .date(let year, 2, 29, _)? = MentionText.dates(for: "feb 29", now: now, calendar: calendar).first else {
+            Issue.record("No Feb 29")
+            return
+        }
+        #expect(year == 2028)
     }
 
     @Test func impossibleDatesArentMentions() {
