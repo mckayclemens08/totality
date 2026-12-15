@@ -270,6 +270,13 @@ struct RootView: View {
         launchAndSignIn
             .environment(\.mentionSuggestions, mentionSuggestions)
             .environment(\.openMention, mentionOpener)
+            .environment(\.mentionSharing, mentionSharing)
+            // A mention tapped in any module's text (notes, comments) opens here. Chats handle their own.
+            .environment(\.openURL, OpenURLAction { url in
+                guard let mention = Mention(url: url), contentSession != nil else { return .systemAction }
+                openMention(mention)
+                return .handled
+            })
 
     }
 
@@ -2302,8 +2309,28 @@ struct RootView: View {
                     }
                 }
                 return Array(items.prefix(3))
+            },
+            name: { handle in
+                people?.person(username: handle).map { $0.nickname ?? $0.name }
             }
         )
+    }
+
+    /// Shares a mentioned doc or list with a chat's people the way Reader and Tasks share: it moves into its own
+    /// end-to-end encrypted room (the private copy goes to Recently Deleted), and the room's card comes back
+    /// to send in the chat.
+    private var mentionSharing: MentionSharing? {
+        guard contentSession != nil else { return nil }
+        let reader = reader
+        return MentionSharing { mention, people, role in
+            guard case .item(.reader, .note, let id, _) = mention, !people.isEmpty, let reader,
+                  let item = reader.items.first(where: { $0.id == id && $0.kind == .note }) else { return nil }
+            let invitees = Dictionary(people.map { ($0, role) }, uniquingKeysWith: { first, _ in first })
+            guard let room = await reader.share(item, with: invitees),
+                  let doc = reader.shared?.docs.first(where: { $0.room == room })?.docID,
+                  let link = SharedRoomLink(kind: .doc, room: room, item: doc) else { return nil }
+            return link.messageText
+        }
     }
 
     /// A tapped mention: a person's profile, one of your things where it lives, or a date to act on.

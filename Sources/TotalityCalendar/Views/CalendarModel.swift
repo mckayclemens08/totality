@@ -1190,6 +1190,8 @@ public final class CalendarModel {
     private func googleBody(from draft: EventDraft, repeating: Bool) -> GoogleEventBody? {
         var draft = draft
         if !repeating { draft.frequency = nil }
+        // Google gets plain words, never Totality's mention links, however they got into the notes.
+        draft.notes = MentionText.unlinked(draft.notes)
         guard let times = times(from: draft, keeping: nil) else { return nil }
         return GoogleEventBody(
             title: Self.cleaned(draft.title), location: Self.cleaned(draft.location), notes: draft.notes,

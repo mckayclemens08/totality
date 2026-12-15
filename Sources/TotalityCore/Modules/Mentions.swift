@@ -298,7 +298,7 @@ extension MentionText {
             var rest = result[...]
             while let found = rest.range(of: pick.shown) {
                 out += rest[..<found.lowerBound]
-                out += rest[found.upperBound...].first == "(" ? pick.shown : pick.mention.token
+                out += rest[found.upperBound...].first == "(" ? pick.shown : (pick.saved ?? pick.mention.token)
                 rest = rest[found.upperBound...]
             }
             result = out + rest
@@ -311,5 +311,104 @@ extension MentionText {
 public struct PickedMention: Hashable, Sendable {
     public let shown: String
     public let mention: Mention
+    /// The link exactly as it was saved, when it came from saved text, so it goes back unchanged.
+    public let saved: String?
 
+    public init(shown: String, mention: Mention, saved: String? = nil) {
+        self.shown = shown
+        self.mention = mention
+        self.saved = saved
+    }
+}
+
+extension MentionText {
+    /// Saved text with full mentions, as it's shown while editing: each doc, list or date becomes its short
+    /// typed form (`@[Launch plan]`, `@[Notes · 2]` for a second one with the same title), with the picks
+    /// that turn it back. `expand(collapse(t).shown, picked: collapse(t).picks) == t` for saved text.
+    public static func collapse(_ text: String) -> (shown: String, picks: [PickedMention]) {
+        var shown = ""
+        var picks: [PickedMention] = []
+        // Only a doc, list or date link is shortened, and it goes back exactly as saved. Everything else,
+        // `@Priya` in its own capitals included, stays as typed, so editing nearby changes nothing else.
+        var rest = Substring(text)
+        while let start = rest.range(of: "@[") {
+            shown += rest[..<start.lowerBound]
+            rest = rest[start.lowerBound...]
+            guard let target = rest.range(of: "](totality:"),
+                  !rest[..<target.lowerBound].contains("\n"),
+                  let close = rest[target.upperBound...].range(of: ")"),
+                  case let raw = String(rest[..<close.upperBound]),
+                  case let segments = parse(raw), segments.count == 1,
+                  case .mention(let mention) = segments[0],
+                  // Shortened, a link right before "(" would read as Markdown's own link and not come back.
+                  rest[close.upperBound...].first != "(" else {
+                shown += "@["
+                rest = rest.dropFirst(2)
+                continue
+            }
+            rest = rest[close.upperBound...]
+            do {
+                if let earlier = picks.first(where: { $0.saved == raw }) {
+                    shown += earlier.shown
+                    continue
+                }
+                // The words as saved: a date picked last December keeps its label without a year.
+                let base = cleanTitle(String(raw.dropFirst(2).prefix(upTo: raw.range(of: "](totality:")!.lowerBound)))
+                var form = "@[\(base)]"
+                var number = 1
+                while picks.contains(where: { $0.shown == form }) {
+                    number += 1
+                    form = "@[\(base) · \(number)]"
+                }
+                picks.append(PickedMention(shown: form, mention: mention, saved: raw))
+                shown += form
+            }
+        }
+        shown += rest
+        return (shown, picks)
+    }
+
+    /// The `@` being typed replaced by plain words and a space, for text that leaves Totality, like mail.
+    public static func replacingTyped(in text: String, with words: String) -> String {
+        guard typing(text) != nil, let at = text.lastIndex(of: "@") else { return text + words + " " }
+        return String(text[..<at]) + words + " "
+    }
+
+    /// Doc, list and date links turned into their words; everything else, `@Priya` included, exactly as typed.
+    /// For text going to another service, like Google Calendar.
+    public static func unlinked(_ text: String) -> String {
+        var out = ""
+        var rest = Substring(text)
+        while let start = rest.range(of: "@[") {
+            out += rest[..<start.lowerBound]
+            rest = rest[start.lowerBound...]
+            guard let target = rest.range(of: "](totality:"),
+                  !rest[..<target.lowerBound].contains("\n"),
+                  let close = rest[target.upperBound...].range(of: ")"),
+                  case let raw = String(rest[..<close.upperBound]),
+                  case let segments = parse(raw), segments.count == 1, case .mention(let mention) = segments[0] else {
+                out += "@["
+                rest = rest.dropFirst(2)
+                continue
+            }
+            // A date's words come from the date itself, with its year if it isn't this year.
+            if case .date = mention { out += mention.shown } else {
+                out += rest[rest.index(rest.startIndex, offsetBy: 2)..<target.lowerBound]
+            }
+            rest = rest[close.upperBound...]
+        }
+        return out + rest
+    }
+
+    /// The text for a Markdown view: each mention becomes a Markdown link reading `@Name`, so it's drawn as a
+    /// link and tapping it opens the mention. Everything else is left as written.
+    public static func markdownLinked(_ text: String) -> String {
+        parse(text).map { segment in
+            switch segment {
+            case .text(let words): words
+            case .mention(.person(let handle)): "[@\(handle)](\(Mention.person(handle: handle).url.absoluteString))"
+            case .mention(let mention): "[@\(cleanTitle(mention.shown))](\(mention.url.absoluteString))"
+            }
+        }.joined()
+    }
 }

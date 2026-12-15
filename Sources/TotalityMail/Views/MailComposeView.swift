@@ -20,6 +20,7 @@ struct MailComposeView: View {
     @State private var choosingReader = false
     @ScaledMetric(relativeTo: .caption2) private var labelWidth = Space.s7 + Space.s2
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.mentionSuggestions) private var mentionSource
 
     enum Focus: Hashable {
         case field(MailField), subject, body
@@ -152,6 +153,20 @@ struct MailComposeView: View {
                     MailStrip(systemImage: "info.circle", text: notice)
                 }
                 addressCard
+
+                // Mail leaves Totality, so a mention goes in as plain words: a person's name, a doc's title,
+                // a date. No links or Totality IDs are ever in a mail.
+                if focus == .body, let typed = MentionText.typing(composer.draft.body) {
+                    MentionPicker(query: typed) { mention in
+                        Task {
+                            var words = mention.shown
+                            if case .person(let handle) = mention {
+                                words = await mentionSource?.name(handle) ?? "@\(handle)"
+                            }
+                            composer.draft.body = MentionText.replacingTyped(in: composer.draft.body, with: words)
+                        }
+                    }
+                }
 
                 TextEditor(text: $composer.draft.body)
                     .font(Typeface.body)

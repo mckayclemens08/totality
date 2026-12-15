@@ -353,7 +353,7 @@ struct EventDetailView: View {
                 Text("No notes yet.")
                     .foregroundStyle(Theme.current.textSecondary.color)
             } else {
-                InlineMarkdown.text(notes)
+                InlineMarkdown.text(MentionText.markdownLinked(notes))
                     .textSelection(.enabled)
             }
         }
@@ -493,6 +493,8 @@ struct EventEditorView: View {
     @State private var choosingScope = false
     @State private var attaching = false
     @State private var showingNotes = false
+    /// The notes, with their mention links, from before a new event was moved to Google.
+    @State private var notesBeforeGoogle: String?
     @State private var choosingCallChat = false
     @State private var confirmedTime = false
     @State private var savingAppointment = false
@@ -553,6 +555,17 @@ struct EventEditorView: View {
                                         Text("Totality").tag(GoogleTarget?.none)
                                         ForEach(model.googleTargets) { target in
                                             Text("\(target.title) (\(target.account))").tag(Optional(target))
+                                        }
+                                    }
+                                    .onChange(of: target) { old, new in
+                                        // Moving to Google: mentions become plain words before anything is sent there.
+                                        // Moving back before saving puts the links back, if the words weren't changed.
+                                        if old == nil, new != nil {
+                                            notesBeforeGoogle = draft.notes
+                                            draft.notes = MentionText.unlinked(draft.notes)
+                                        } else if new == nil, let before = notesBeforeGoogle {
+                                            if draft.notes == MentionText.unlinked(before) { draft.notes = before }
+                                            notesBeforeGoogle = nil
                                         }
                                     }
                                 }
@@ -641,9 +654,18 @@ struct EventEditorView: View {
                     GlassGroup {
                         VStack(alignment: .leading, spacing: Space.s3) {
                             if showingNotes || !draft.notes.isEmpty {
-                                TextField("Notes", text: $draft.notes, axis: .vertical)
-                                    .lineLimit(3...8)
-                                    .raisedField(.block)
+                                if google == nil && target == nil {
+                                    MentionEditor(text: $draft.notes, active: true) { notes in
+                                        TextField("Notes", text: notes, axis: .vertical)
+                                            .lineLimit(3...8)
+                                            .raisedField(.block)
+                                    }
+                                } else {
+                                    // Google's events get plain words, never Totality's link codes.
+                                    TextField("Notes", text: $draft.notes, axis: .vertical)
+                                        .lineLimit(3...8)
+                                        .raisedField(.block)
+                                }
                             } else {
                                 Button("Add notes", systemImage: "text.alignleft") { showingNotes = true }
                             }

@@ -1,4 +1,5 @@
 import SwiftUI
+import TotalityCore
 
 /// Notes and snippets written in Markdown, shown styled instead of with raw `**` and `[]()`.
 /// Only web and mail links stay tappable (walkthrough 2026-12-13: event notes showed raw Markdown).
@@ -16,7 +17,7 @@ public enum InlineMarkdown {
         let joined = lines.joined(separator: "\n")
         guard var text = try? AttributedString(markdown: joined, options: options) else { return Text(value) }
         for run in text.runs {
-            if let link = run.link, !["http", "https", "mailto"].contains(link.scheme?.lowercased() ?? "") {
+            if let link = run.link, !["http", "https", "mailto"].contains(link.scheme?.lowercased() ?? ""), Mention(url: link) == nil {
                 text[run.range].link = nil
             }
         }

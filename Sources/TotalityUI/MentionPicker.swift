@@ -19,11 +19,25 @@ public struct MentionItem: Hashable, Sendable, Identifiable {
 public struct MentionSuggestions: Sendable {
     public var people: @Sendable (String) async -> [ProfileSuggestion]
     public var items: @Sendable (String) async -> [MentionItem]
+    /// A person's name for plain text, such as mail: from your contacts, or nil.
+    public var name: @Sendable (String) async -> String?
 
     public init(people: @escaping @Sendable (String) async -> [ProfileSuggestion],
-                items: @escaping @Sendable (String) async -> [MentionItem] = { _ in [] }) {
+                items: @escaping @Sendable (String) async -> [MentionItem] = { _ in [] },
+                name: @escaping @Sendable (String) async -> String? = { _ in nil }) {
         self.people = people
         self.items = items
+        self.name = name
+    }
+}
+
+/// Shares one of your Reader notes with people (Totality usernames), so they can open it. The app sets it;
+/// the text that comes back is the share card to send in the chat.
+public struct MentionSharing: Sendable {
+    public var share: @MainActor @Sendable (Mention, [String], SharedRole) async -> String?
+
+    public init(share: @escaping @MainActor @Sendable (Mention, [String], SharedRole) async -> String?) {
+        self.share = share
     }
 }
 
@@ -32,6 +46,8 @@ extension EnvironmentValues {
     @Entry public var mentionSuggestions: MentionSuggestions? = nil
     /// What tapping a mention does. Without it, mentions are drawn but don't open anything.
     @Entry public var openMention: (@MainActor (Mention) -> Void)? = nil
+    /// How a mentioned doc gets shared from a chat. Without it, the "can't open" sheet isn't offered.
+    @Entry public var mentionSharing: MentionSharing? = nil
 }
 
 extension MentionText {
@@ -165,5 +181,115 @@ public struct MentionPicker: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+    }
+}
+
+/// A text field that takes `@` mentions. The saved text keeps full mentions; while editing, the field shows
+/// each as its short `@[Title]` form, and the `@` picker comes up above it. Any module's notes or comments
+/// use it the same way, without knowing how mentions are stored.
+public struct MentionEditor<Field: View>: View {
+    @Binding private var text: String
+    private let active: Bool
+    private let field: (Binding<String>) -> Field
+    /// Picks made while editing, before the text holds them.
+    @State private var extra: [PickedMention] = []
+
+    /// `active` is whether the field is being edited; the picker shows only then.
+    public init(text: Binding<String>, active: Bool, @ViewBuilder field: @escaping (Binding<String>) -> Field) {
+        _text = text
+        self.active = active
+        self.field = field
+    }
+
+    public var body: some View {
+        let collapsed = MentionText.collapse(text)
+        let shown = Binding<String>(
+            get: { MentionText.collapse(text).shown },
+            set: { new in
+                // A pick whose words were deleted is forgotten, so typing them again by hand stays plain.
+                extra.removeAll { !new.contains($0.shown) }
+                let picks = MentionText.collapse(text).picks + extra
+                text = MentionText.expand(new, picked: picks)
+            }
+        )
+        VStack(alignment: .leading, spacing: Space.s2) {
+            if active, let typed = MentionText.typing(collapsed.shown) {
+                MentionPicker(query: typed) { mention in
+                    let picks = collapsed.picks + extra
+                    let (newShown, pick) = MentionText.picking(mention, into: collapsed.shown, picked: picks)
+                    extra.append(pick)
+                    text = MentionText.expand(newShown, picked: picks + [pick])
+                }
+            }
+            field(shown)
+        }
+    }
+}
+
+/// Before a message that mentions your doc goes to people who can't open it: share it with them, or send the
+/// mention as it is. Roles are Reader's own: Can edit, or Can view.
+public struct MentionAccessSheet: View {
+    public enum Choice: Equatable { case share(SharedRole), mentionOnly, cancel }
+
+    let who: String
+    let titles: [String]
+    let onChoice: (Choice) -> Void
+
+    public init(who: String, titles: [String], onChoice: @escaping (Choice) -> Void) {
+        self.who = who
+        self.titles = titles
+        self.onChoice = onChoice
+    }
+
+    public var body: some View {
+        let theme = Theme.current
+        let what = titles.count == 1 ? "“\(titles[0])”" : "\(titles.count) of your notes"
+        ScrollView {
+        VStack(alignment: .leading, spacing: Space.s4) {
+            VStack(alignment: .leading, spacing: Space.s2) {
+                Text("\(who) can't open \(what)")
+                    .font(Typeface.title)
+                    .foregroundStyle(theme.textPrimary.color)
+                if titles.count > 1 {
+                    // Every note that would be shared and moved, by the name it has in the message.
+                    ForEach(Array(titles.enumerated()), id: \.offset) { _, title in
+                        Label(title, systemImage: "doc.text")
+                            .font(Typeface.callout)
+                            .foregroundStyle(theme.textPrimary.color)
+                    }
+                }
+                Text(titles.count == 1
+                     ? "Sharing moves it into a shared doc everyone here can open; your private copy goes to Recently Deleted. Or send the mention by itself."
+                     : "Sharing moves each into a shared doc everyone here can open; your private copies go to Recently Deleted. Or send the mentions by themselves.")
+                    .font(Typeface.callout)
+                    .foregroundStyle(theme.textSecondary.color)
+            }
+            VStack(spacing: Space.s2) {
+                choice("Share · Can edit", systemImage: "pencil") { onChoice(.share(.editor)) }
+                choice("Share · Can view", systemImage: "eye") { onChoice(.share(.viewer)) }
+                choice("Mention without sharing", systemImage: "at") { onChoice(.mentionOnly) }
+            }
+            Button("Cancel") { onChoice(.cancel) }
+                .font(Typeface.callout)
+                .foregroundStyle(theme.textSecondary.color)
+                .frame(maxWidth: .infinity)
+        }
+        .padding(Space.s5)
+        }
+        .background(Backdrop())
+        .presentationDetents([.medium, .large])
+    }
+
+    private func choice(_ title: String, systemImage: String, action: @escaping () -> Void) -> some View {
+        let theme = Theme.current
+        return Button(action: action) {
+            Label(title, systemImage: systemImage)
+                .font(Typeface.headline)
+                .foregroundStyle(theme.textPrimary.color)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(Space.s3)
+                .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
+        }
+        .buttonStyle(SoftPress())
     }
 }

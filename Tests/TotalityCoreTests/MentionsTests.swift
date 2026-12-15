@@ -145,4 +145,57 @@ import Testing
         #expect(MentionText.expand("see @[Notes] ", picked: picks) == "see \(first.token) ")
         #expect(MentionText.expand("see @[Notes · 2] ", picked: picks) == "see \(second.token) ")
     }
+
+    @Test func savedTextShowsShortAndSavesBackTheSame() {
+        let other = Mention.item(module: .reader, kind: .doc, id: UUID(), title: "Launch plan")
+        let saved = "See \(doc.token), \(other.token) and \(doc.token) with @priya"
+        let (shown, picks) = MentionText.collapse(saved)
+        #expect(shown == "See @[Launch plan], @[Launch plan · 2] and @[Launch plan] with @priya")
+        #expect(MentionText.expand(shown, picked: picks) == saved)
+        // Typing more keeps every link.
+        #expect(MentionText.expand(shown + " today", picked: picks) == saved + " today")
+    }
+
+    @Test func collapseKeepsADateLabelAsSaved() {
+        // Picked last December, so saved without a year; read now, its label would have one.
+        let saved = "Due @[Jan 5](totality:date/2026-01-05) ok"
+        let (shown, picks) = MentionText.collapse(saved)
+        #expect(shown == "Due @[Jan 5] ok")
+        #expect(MentionText.expand(shown, picked: picks) == saved)
+    }
+
+    @Test func collapseLeavesALinkBeforeABracketWhole() {
+        let saved = doc.token + "(draft)"
+        let (shown, picks) = MentionText.collapse(saved)
+        #expect(MentionText.expand(shown, picked: picks) == saved)
+    }
+
+    @Test func unlinkedKeepsPeopleAsTyped() {
+        #expect(MentionText.unlinked("Ask @Priya about \(doc.token) · thanks") == "Ask @Priya about Launch plan · thanks")
+        #expect(MentionText.unlinked(doc.token + "(draft)") == "Launch plan(draft)")
+        #expect(MentionText.unlinked("@[Jan 5](totality:date/2001-01-05)") == MentionText.dateLabel(year: 2001, month: 1, day: 5))
+    }
+
+    @Test func collapseHandlesTitlesWithBrackets() {
+        let budget = Mention.item(module: .reader, kind: .note, id: UUID(), title: "Budget (2027)")
+        let (shown, picks) = MentionText.collapse("See " + budget.token)
+        #expect(shown == "See @[Budget (2027)]")
+        #expect(MentionText.expand(shown, picked: picks) == "See " + budget.token)
+    }
+
+    @Test func collapseKeepsPeopleAndOddTextAsTyped() {
+        let saved = "Ask @Priya, see @[not a link] and \(doc.token)"
+        let (shown, picks) = MentionText.collapse(saved)
+        #expect(shown == "Ask @Priya, see @[not a link] and @[Launch plan]")
+        #expect(MentionText.expand(shown, picked: picks) == saved)
+    }
+
+    @Test func markdownGetsLinksReadingAtName() {
+        let text = "Ask @priya about " + doc.token
+        #expect(MentionText.markdownLinked(text) == "Ask [@priya](totality-mention:person/priya) about [@Launch plan](\(doc.url.absoluteString))")
+    }
+
+    @Test func mailGetsPlainWords() {
+        #expect(MentionText.replacingTyped(in: "Thanks @pri", with: "Priya Shah") == "Thanks Priya Shah ")
+    }
 }
