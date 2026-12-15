@@ -157,6 +157,151 @@ A group is a place several people share: a workplace, a family, a club. It has t
 - **Cost.** Boards are small rows. No paid service is needed.
 - **Open:** keep "Fastest up" (it invites rushing on steep trails), or only distance and elevation? Ranked open to everyone, or only following and groups at first?
 
+## 8. Review fixes and what still needs a mockup (Codex + Antigravity, 2026-12-15)
+
+Already fixed in the mockup:
+- One bell only, on Home. Groups has a ⋯ menu for Members, Settings, Automations and Ask.
+- A list of all groups, and + Channel.
+- Voice rooms need an explicit Join, and show mute state.
+- Threads have Close and Send.
+- Doc access chips always say who has access, a person's setting wins over their role, and admin-only docs are hidden from members.
+- The agent permission card says whose phone it's on and exactly what "always" shares.
+- Publish shows Private until you publish, with a preview of what goes public, synced blocks included.
+- The share sheet never posts on Save, and a channel post is previewed first.
+- The command bar opens from a search button, because pull-down already refreshes.
+- The offline banner opens an app-wide outbox, and items can be cancelled.
+- The privacy dashboard separates outside services (Gmail, Drive, Spotify) from encrypted data, and lists group grants.
+- Hiking: Don't post replaces Keep private, a hike can be left off boards, the board can be All-time or This season, and times can be flagged.
+- Health reminder copy matches the settings.
+
+Still to mock up before each feature is built (empty, loading and error states included):
+
+**Groups: switcher and creating**
+- No groups yet: create or join
+- Full group list (reorder, mute, leave)
+- Groups Home tile
+- Template preview before Create, then “Invite people now”
+- Creating… / failed, retry
+- Removed from a group, or group deleted
+- Website: group rail
+
+**Groups: channels and threads**
+- Empty group and empty channel
+- New channel and channel settings (mute, guests, delete)
+- Message menu: reply in thread, react, pin, edit, delete
+- Composer with @, /, attachments
+- All pins, and all threads
+- Sending, failed, retry; waiting for keys
+- Website: channel list + message pane
+
+**Groups: forum**
+- Topic page with replies and Mark answered
+- New topic (title, tags, body)
+- Tag filter and empty results
+- Delete or lock topic
+- Website: list + topic side by side
+
+**Groups: docs, calendar, wiki**
+- + New (doc, table, list, upload)
+- Add a person, role default, restore inherited access
+- No access / request access
+- Event detail with RSVP, new event form
+- Group layer in your own Calendar
+- Wiki tree with add/move page, page access
+- Website versions of each
+
+**Groups: agents**
+- Turning agents on; where the Agents tab appears
+- Starting a job (what to do, who, when)
+- Requester's view and Priya's view as two phones
+- Ana approving the invite before it sends
+- Standing grants list with revoke
+- No free time found, someone offline, declined
+
+**Groups: members, voice, search**
+- Invite link options (expiry, single use, role), revoke
+- Invite received: accept or decline; expired link
+- Member detail: role, guest allowlist, remove
+- Leave, hand over, delete group confirmations
+- Export: progress and the decrypted-file warning
+- Voice: mic permission, reconnecting, room full, mini-bar while browsing
+- Search: recent searches, no results, indexing progress
+
+**@mentions**
+- Picker in Messages, Tasks, Calendar, Mail, comments
+- Tapping a mention (profile, doc, reminder)
+- Mentioning someone who can't open the doc
+- Outside mail: @name becomes a plain name
+- No matches
+- Website: popover
+
+**Home bell and Social heart**
+- Home and Social top bars with the badge
+- All caught up, loading, empty filter
+- Item whose source was deleted or access lost
+- Follow requests list (approve, decline)
+- Website: bell popover
+
+**Databases, forms, automations**
+- Gallery, Calendar and Timeline views
+- Row editor for every property type
+- Filter, sort, group, manage properties, save view
+- Form builder and form share (group vs public)
+- Form sent, errors, closed form
+- Rule builder, run history, failed runs
+- Website: wide table and board
+
+**Synced blocks and publish**
+- Making a synced block, inserting one
+- “Also in 3 docs” list, unlink, delete everywhere
+- Preview of the public page, published state with copy link and unpublish
+- The public web page itself
+
+**Ask with sources**
+- First run with no sources, choosing what it may read
+- Tapping a source opens the passage
+- Thinking, model loading, model unavailable
+- Website: how Ask works there
+
+**Share sheet, command bar, brief**
+- iOS share sheet with Totality, channel picker and post preview
+- Couldn't read this page: save the link instead
+- Command bar: recent items, no results, quick-create details
+- Daily brief tile and its settings
+- Website: ⌘K overlay
+
+**Snooze, linked items, offline**
+- Where Remind me lives in Mail, Messages, posts, docs
+- Pick a time, snoozed list, reminder arriving
+- Linked: empty, add link, item gone
+- App-wide outbox from the offline banner: cancel, retry, conflicts
+
+**Widgets, Live Activities, Siri**
+- Count-only and hidden-while-locked versions
+- Large widgets; widget settings (which list, which group)
+- Signed out / open Totality to unlock
+- Hike and timer Live Activities, Dynamic Island
+- Siri confirmation for Send to a chat, errors
+
+**Templates, places, privacy**
+- Trip template review before it creates things
+- Make and edit templates
+- Add a place: map, radius, location permission
+- Privacy drill-downs, disconnect an account, key backup status
+
+**Ranked Hiking**
+- Turning ranked on: what's shared, the trim, the delay
+- Trails and Record tabs in the new layout
+- Challenge detail, join, start one, group vs group
+- Flag a time, and “not counted” explanations
+- Season end summary; empty boards
+
+**Health reminders**
+- Editing time and threshold per goal
+- HealthKit and notification permission
+- Where a reminder opens (log dinner, start workout)
+- No goals set yet
+
 ## 7. Suggested order (after the MVP list in §0)
 1. Activity bell and heart, and Health reminders. These are small and on the MVP list.
 2. @mentions (the picker, ContentRef storage, and activity items).
