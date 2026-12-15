@@ -320,6 +320,9 @@ public enum Motion {
     /// Something the person picked up or resized, which settles with a small give.
     public static let bouncy = Animation.spring(response: 0.38, dampingFraction: 0.72)
 
+    /// How long typing rests before a suggestion list looks, so each letter doesn't start its own search.
+    public static let typingPause = Duration.milliseconds(150)
+
     /// A placeholder's slow breathing while something loads. It only fades, so it stays under Reduce Motion.
     public static let pulse = Animation.easeInOut(duration: 0.9).repeatForever(autoreverses: true)
 

@@ -68,6 +68,12 @@ struct ChatView: View {
     @Environment(\.startVoiceCall) private var startVoiceCall
     @Environment(\.calendarHandoffs) private var calendarHandoffs
     @FocusState private var writing: Bool
+    @Environment(\.openURL) private var parentOpenURL
+    @Environment(\.openMention) private var openMention
+    /// Things and dates picked from the @ list in this draft, turned into full mentions on send.
+    @State private var picked: [PickedMention] = []
+    /// While a message is on its way, the draft is empty for a moment; its picks wait here.
+    @State private var sendingPicks: [PickedMention]?
     @State private var playing: ChatMessage?
     /// A message being added to Tasks (step 4).
     @State private var taskDraft: TaskDraft?
@@ -228,9 +234,30 @@ struct ChatView: View {
             if let access = model.channelAccess, !access.canPost {
                 ChannelFollowerBar(owner: model.channelOwner) { messageOwner() }
             } else {
+                if writing, let typed = MentionText.typing(model.draft) {
+                    MentionPicker(query: typed) { mention in
+                        let (draft, pick) = MentionText.picking(mention, into: model.draft, picked: picked)
+                        picked.append(pick)
+                        model.draft = draft
+                    }
+                        .padding(.horizontal, Space.s4)
+                        .transition(.opacity)
+                }
                 composer
             }
         }
+        .environment(\.openURL, OpenURLAction { url in
+            guard let mention = Mention(url: url) else {
+                parentOpenURL(url)
+                return .handled
+            }
+            if case .person(let handle) = mention {
+                showingPerson = ShownPerson(id: "@\(handle):\(MailDomain.name)")
+            } else {
+                openMention?(mention)
+            }
+            return .handled
+        })
         .navigationTitle(chatTitle)
         .task {
             // Reply on the home square opens the chat ready to write.
@@ -674,8 +701,20 @@ struct ChatView: View {
             onPhotos: { showingPhotos = true },
             onOnce: model.channelAccess == nil ? { showingOncePhotos = true } : nil,
             onQuickCamera: model.channelAccess == nil ? { startOnceCapture() } : nil,
-            onSend: { Task { await model.send() } },
-            onDraftChanged: { Task { await model.draftChanged() } }
+            onSend: {
+                let picks = picked
+                sendingPicks = picks
+                Task {
+                    let sent = await model.send(prepare: { MentionText.expand($0, picked: picks) })
+                    sendingPicks = nil
+                    picked = sent ? picked.filter { model.draft.contains($0.shown) } : picks
+                }
+            },
+            onDraftChanged: {
+                // A pick whose words were deleted is forgotten, so typing them again by hand sends plain text.
+                if sendingPicks == nil { picked.removeAll { !model.draft.contains($0.shown) } }
+                Task { await model.draftChanged() }
+            }
         )
     }
 }
@@ -901,7 +940,7 @@ private struct ReplyBar: View {
                     .tracking(Typeface.tileLabelTracking)
                     .textCase(.uppercase)
                     .foregroundStyle(theme.accent.color)
-                Text(message.body)
+                Text(MentionText.plain(message.body))
                     .font(Typeface.caption)
                     .foregroundStyle(theme.textSecondary.color)
                     .lineLimit(1)
@@ -1058,7 +1097,7 @@ struct Bubble: View {
             }
         case .text:
             let isAccent = message.isOwn && message.decrypted
-            let text = Text(message.decrypted ? MessageLinks.linked(message.body) : AttributedString(LockedMessage.placeholder(isOwn: message.isOwn)))
+            let text = Text(message.decrypted ? MentionText.attributed(message.body, linking: MessageLinks.linked) : AttributedString(LockedMessage.placeholder(isOwn: message.isOwn)))
                 .tint(isAccent ? theme.accentOn.color : theme.textPrimary.color)
                 .font(message.decrypted ? Typeface.tileRow : Typeface.caption)
                 .italic(!message.decrypted)
@@ -1163,7 +1202,7 @@ private struct QuotedReply: View {
                     .font(Typeface.micro)
                     .foregroundStyle(theme.accent.color)
             }
-            Text(reply.text)
+            Text(MentionText.plain(reply.text))
                 .font(Typeface.caption)
                 .foregroundStyle(theme.textSecondary.color)
                 .lineLimit(2)
@@ -1174,7 +1213,7 @@ private struct QuotedReply: View {
         }
         .padding(.horizontal, Space.s2)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("Replying to: \(reply.text)")
+        .accessibilityLabel("Replying to: \(MentionText.plain(reply.text))")
     }
 }
 

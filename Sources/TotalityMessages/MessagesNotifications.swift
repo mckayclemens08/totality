@@ -9,12 +9,14 @@ import UserNotifications
 public final class MessagesNotifications: NotificationSource {
     nonisolated public static let message = NotificationKind(module: .messages, key: "message", name: "New messages", detail: "Reply or mark read from the lock screen")
     nonisolated public static let request = NotificationKind(module: .messages, key: "request", name: "Message requests", detail: "A first message from someone new")
+    /// A message that @mentions you. Its own switch, so a busy group can be quiet but still reach you.
+    nonisolated public static let mention = NotificationKind(module: .messages, key: "mention", name: "Mentions", detail: "Says who @mentioned you. Needs New messages on")
 
     /// How long a wake waits for the first sync to bring the newest messages in.
     static let settle: Duration = .seconds(10)
 
     public let module = ModuleID.messages
-    public let kinds = [message, request]
+    public let kinds = [message, mention, request]
 
     private let model: MessagesModel
     private let cursor: NotificationCursor
@@ -52,7 +54,10 @@ public final class MessagesNotifications: NotificationSource {
             try? await Task.sleep(for: .milliseconds(300))
         }
         guard expectedAccount == nil || model.connectedService?.account == expectedAccount else { return [] }
-        let notes = Self.notes(chats: model.chats, requests: model.requests, since: since, muted: MutedChats.all(defaults))
+        let own = model.connectedService.flatMap { MessagesPeople.handle(of: $0.userID) }
+        let notes = Self.notes(chats: model.chats, requests: model.requests, since: since, muted: MutedChats.all(defaults), ownHandle: own,
+                               mentionsOn: NotificationHub.shared.preferences.isOn(Self.mention)
+                                   && NotificationHub.shared.preferences.isOn(Self.message))
         cursor.date = max(since, Self.newest(model.chats + model.requests))
         return notes
     }
@@ -62,15 +67,19 @@ public final class MessagesNotifications: NotificationSource {
     }
 
     /// One alert per chat with something unread from someone else since `since`, and one per new request.
-    static func notes(chats: [ChatSummary], requests: [ChatSummary], since: Date, muted: Set<String> = []) -> [AppNotification] {
+    static func notes(chats: [ChatSummary], requests: [ChatSummary], since: Date, muted: Set<String> = [], ownHandle: String? = nil, mentionsOn: Bool = true) -> [AppNotification] {
         var notes: [AppNotification] = []
         for chat in chats {
             guard chat.unread > 0, !muted.contains(chat.id), let sender = chat.lastSender, let at = chat.lastActivity, at > since else { continue }
             let who = MessagesUsername.display(sender)
             let target = NotificationTarget(module: .messages, kind: "chat", item: chat.id)
+            // With the Mentions switch off, a mention still alerts as an ordinary message if those are on.
+            let mentioned = mentionsOn && (ownHandle.map { MentionText.mentions($0, in: chat.lastMessage ?? "") } ?? false)
             notes.append(AppNotification(
-                id: "messages.\(chat.id).\(Int(at.timeIntervalSince1970 * 1000))", kind: message,
-                title: chat.isGroup ? "\(who) in \(chat.title)" : chat.title, body: chat.lastLine ?? "New message",
+                id: "messages.\(chat.id).\(Int(at.timeIntervalSince1970 * 1000))", kind: mentioned ? mention : message,
+                title: mentioned ? (chat.isGroup ? "\(who) mentioned you in \(chat.title)" : "\(chat.title) mentioned you")
+                    : chat.isGroup ? "\(who) in \(chat.title)" : chat.title,
+                body: chat.lastLine.map { MentionText.plain($0) } ?? "New message",
                 isPrivate: true, thread: chat.id, target: target, actions: [.reply, .markRead], date: at
             ))
         }

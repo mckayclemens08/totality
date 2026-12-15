@@ -142,6 +142,9 @@ struct RootView: View {
     @State private var showingSearch = false
     /// Someone's profile, opened from their link.
     @State private var linkedProfile: LinkedProfile?
+    /// A date mention that was tapped, waiting for "Remind me" or "Show in Calendar".
+    @State private var mentionedDate: Mention?
+    @State private var reminderProblem: String?
     /// Ask Totality sheet triggered from inside a module (or focused on one item).
     @State private var askTarget: AskTotalityTarget?
     // What the home page's button chose, until the app restarts or the default changes.
@@ -262,8 +265,40 @@ struct RootView: View {
         #endif
     }
 
-    private var calendarConnectionsBody: some View {
+    /// The @ picker's suggestions, what a tapped mention does, and the choice a tapped date offers.
+    private var mentionsBody: some View {
         launchAndSignIn
+            .environment(\.mentionSuggestions, mentionSuggestions)
+            .environment(\.openMention, mentionOpener)
+
+    }
+
+    private var mentionOpener: (@MainActor (Mention) -> Void)? {
+        guard contentSession != nil else { return nil }
+        return { mention in openMention(mention) }
+    }
+
+    @ViewBuilder private var dateMentionActions: some View {
+        if case .date(let year, let month, let day, let label)? = mentionedDate {
+            if tasks != nil, Self.reminderTime(year: year, month: month, day: day, now: Date()) != nil {
+                Button("Remind me that day") { remindMe(year: year, month: month, day: day, label: label) }
+            }
+            if calendar != nil {
+                Button("Show in Calendar") {
+                    // A request, so it's applied after Calendar opens rather than reset to today.
+                    calendar?.request(.day(CalendarDay(year: year, month: month, day: day)))
+                    bringUp(.calendar)
+                }
+            }
+        }
+    }
+
+    private var dateMentionShown: Binding<Bool> {
+        Binding(get: { mentionedDate != nil }, set: { if !$0 { mentionedDate = nil } })
+    }
+
+    private var calendarConnectionsBody: some View {
+        mentionsBody
             .environment(\.calendarHandoffs, calendarHandoffs)
             .environment(\.calendarCalls, calendarCalls)
             .sheet(item: $calendarPresentation) { request in
@@ -1024,6 +1059,13 @@ struct RootView: View {
         }
         return content
             .modifier(ModuleSharingEnvironment(chatPresenter: chatSharePresenter(from: presenter), photoSaver: photoCopySaver))
+            // On whatever is on top, so a date tapped in a full-screen chat still asks.
+            .confirmationDialog(mentionedDate?.shown ?? "", isPresented: gate(dateMentionShown), titleVisibility: .visible) {
+                dateMentionActions
+            }
+            .alert(reminderProblem ?? "", isPresented: gate(Binding(get: { reminderProblem != nil }, set: { if !$0 { reminderProblem = nil } }))) {
+                Button("OK", role: .cancel) {}
+            }
             .sheet(isPresented: gate($showingAccount), onDismiss: {
                 guard let module = moduleAfterAccount else { return }
                 moduleAfterAccount = nil
@@ -2233,6 +2275,110 @@ struct RootView: View {
     }
 
     /// App-local references open in the current account's module. Received chat cards have their own resolver.
+    /// Who and what the @ picker offers: your contacts with a Totality username, then public profiles, and
+    /// your own Reader docs and task lists by title, all read on this device.
+    private var mentionSuggestions: MentionSuggestions? {
+        guard contentSession != nil, let registry else { return nil }
+        let people = registry.people
+        let providers = [ModuleID.reader, .tasks].flatMap { registry.providers(for: $0) }
+        return MentionSuggestions(
+            people: { typed in
+                // On this phone only: what's typed after @ may be a private doc's title, so it never goes to a
+                // server. Anyone else can still be mentioned by typing their whole @username.
+                let found: [ProfileSuggestion] = (people?.people(matching: typed, limit: 6) ?? []).compactMap { card in
+                    card.username.map { ProfileSuggestion(handle: $0, displayName: card.nickname ?? card.name) }
+                }
+                return Array(found.prefix(5))
+            },
+            items: { typed in
+                var items: [MentionItem] = []
+                for provider in providers {
+                    guard let refs = try? await provider.attachable() else { continue }
+                    for ref in refs where ref.preview.title.localizedCaseInsensitiveContains(typed) {
+                        items.append(MentionItem(
+                            mention: .item(module: ref.module, kind: ref.kind, id: ref.id, title: ref.preview.title),
+                            detail: ref.module == .reader ? "Reader" : "Tasks"
+                        ))
+                    }
+                }
+                return Array(items.prefix(3))
+            }
+        )
+    }
+
+    /// A tapped mention: a person's profile, one of your things where it lives, or a date to act on.
+    private func openMention(_ mention: Mention) {
+        switch mention {
+        case .person(let handle):
+            linkedProfile = LinkedProfile(username: handle)
+        case .item(let module, let kind, let id, let title):
+            let providers = registry?.providers(for: module) ?? []
+            Task {
+                var yours = false
+                for provider in providers where !yours {
+                    yours = (try? await provider.attachable())?.contains { $0.id == id } ?? false
+                }
+                if yours {
+                    show(ContentRef(module: module, kind: kind, id: id, keyRef: .crk(objectID: id), preview: .init(title: title)))
+                } else {
+                    reminderProblem = (title.isEmpty ? "That one" : "“\(title)”") + " is someone else's. Ask them to share it with you."
+                }
+            }
+        case .date:
+            mentionedDate = mention
+        }
+    }
+
+    /// A task on the mentioned day, that exact year and day.
+    private func remindMe(year: Int, month: Int, day: Int, label: String) {
+        mentionedDate = nil
+        guard let tasks else { return }
+        Task {
+            let added = await tasks.add("Reminder: \(label)", in: .anytime)
+            guard let task = added.first else {
+                reminderProblem = "Couldn't add the reminder. Try again from Tasks."
+                return
+            }
+            guard let taskDay = Self.taskDay(year: year, month: month, day: day, calendar: tasks.calendar) else { return }
+            await tasks.schedule(task.id, .day(taskDay, evening: false))
+            // A reminder, not only a date: 9 that morning, or the next hour if that's passed today.
+            let time = Self.reminderTime(year: year, month: month, day: day, now: Date())
+            if let time { await tasks.addReminder(task.id, .at(taskDay, time)) }
+            let saved = tasks.tasks.first { $0.id == task.id }
+            if saved?.when != taskDay || (time != nil && saved?.reminders.isEmpty != false) {
+                reminderProblem = "The reminder was added to Tasks, but its day or alert didn't save. Check it in Tasks."
+            } else if time != nil {
+                await tasks.refreshReminderAccess()
+                if !tasks.reminderAccess.timeWorks {
+                    reminderProblem = "Added to Tasks, but notifications are off for Totality, so it won't ring. Turn them on in Settings."
+                }
+            }
+        }
+    }
+
+    /// When a "Remind me that day" alert goes off: 9:00, or for today after that, the next whole hour.
+    /// Nil for a day that's over, which has nothing left to remind about.
+    static func reminderTime(year: Int, month: Int, day: Int, now: Date, calendar: Calendar = .autoupdatingCurrent) -> TaskTime? {
+        guard let start = gregorianStart(year: year, month: month, day: day, in: calendar) else { return nil }
+        let today = calendar.startOfDay(for: now)
+        if start > today { return TaskTime(hour: 9) }
+        guard start == today else { return nil }
+        let hour = calendar.component(.hour, from: now) + 1
+        return hour < 9 ? TaskTime(hour: 9) : TaskTime(hour: hour)
+    }
+
+    /// The start of a date mention's day (always Gregorian) in the phone's time zone.
+    static func gregorianStart(year: Int, month: Int, day: Int, in calendar: Calendar = .autoupdatingCurrent) -> Date? {
+        var gregorian = Calendar(identifier: .gregorian)
+        gregorian.timeZone = calendar.timeZone
+        return gregorian.date(from: DateComponents(year: year, month: month, day: day))
+    }
+
+    /// That day as Tasks counts days, in the phone's own calendar.
+    static func taskDay(year: Int, month: Int, day: Int, calendar: Calendar) -> TaskDay? {
+        gregorianStart(year: year, month: month, day: day, in: calendar).map { TaskDay($0, in: calendar) }
+    }
+
     private func show(_ ref: ContentRef) {
         guard contentSession != nil else { return }
         if [.reader, .contacts, .hiking, .health, .tasks, .photos, .web].contains(ref.module) {

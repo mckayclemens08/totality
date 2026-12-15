@@ -34,7 +34,7 @@ final class ShareDelivery {
 
 public extension ChatSummary {
     /// The chat list's line for the last message: a shared item reads as "Shared a post", not its link.
-    var lastLine: String? { lastMessage.map { SharedContentLink.summary(of: $0) ?? $0 } }
+    var lastLine: String? { lastMessage.map { SharedContentLink.summary(of: $0) ?? MentionText.plain($0) } }
 }
 
 extension MessagesModel {
