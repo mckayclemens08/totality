@@ -83,7 +83,9 @@ struct ChatView: View {
     /// The draft as it was when Send was pressed. The sheet's answer applies only to exactly this.
     @State private var askingDraft: String?
     /// Shared notes whose card didn't send after the message did, with the title for the retry button.
-    @State private var unsentCards: [UUID: (title: String, card: String)] = [:]
+    @State private var unsentCards: [UUID: (title: String, card: String, maybeSent: Bool)] = [:]
+    /// The picks as they were when Send was pressed, checked with the draft before sharing.
+    @State private var askingPicks: [PickedMention] = []
     @Environment(\.mentionSharing) private var mentionSharing
     @State private var playing: ChatMessage?
     /// A message being added to Tasks (step 4).
@@ -240,8 +242,15 @@ struct ChatView: View {
                 Banner(text: notice).padding(.horizontal, Space.s4)
             }
             ForEach(unsentCards.sorted(by: { $0.value.title < $1.value.title }), id: \.key) { id, unsent in
-                Button("Send the link to “\(unsent.title)” again", systemImage: "arrow.clockwise") {
-                    Task { if await model.sendShareCard(unsent.card) { unsentCards[id] = nil } }
+                Button(unsent.maybeSent ? "Not in the chat? Send the link to “\(unsent.title)” again"
+                                        : "Send the link to “\(unsent.title)” again", systemImage: "arrow.clockwise") {
+                    Task {
+                        switch await model.sendShareCard(unsent.card) {
+                        case .sent: unsentCards[id] = nil
+                        case .unknown: unsentCards[id]?.maybeSent = true
+                        case .failed: break
+                        }
+                    }
                 }
                 .font(Typeface.callout)
                 .foregroundStyle(Theme.current.textPrimary.color)
@@ -733,14 +742,16 @@ struct ChatView: View {
                 if !things.isEmpty, mentionSharing != nil, model.channelAccess == nil {
                     guard askingDraft == nil else { return }
                     let draft = model.draft
+                    let picksAtSend = picked
                     askingDraft = draft
+                    askingPicks = picksAtSend
                     Task {
                         guard let people = await model.joinedUsernames(), !people.isEmpty else {
                             askingDraft = nil
                             model.notice = "Couldn't tell who's in this chat. Nothing was shared or sent."
                             return
                         }
-                        guard model.draft == draft else {
+                        guard model.draft == draft, picked == picksAtSend else {
                             askingDraft = nil
                             return
                         }
@@ -769,6 +780,7 @@ struct ChatView: View {
                 case .cancel:
                     askingAccess = []
                     askingDraft = nil
+                    askingPicks = []
                 }
             }
         }
@@ -789,7 +801,9 @@ extension ChatView {
         askingAccess = []
         askingPeople = []
         askingDraft = nil
-        guard model.draft == draftAtStart else {
+        let picksAtSend = askingPicks
+        askingPicks = []
+        guard model.draft == draftAtStart, role == nil || picked == picksAtSend else {
             model.notice = "The message changed after you pressed Send, so nothing was shared or sent."
             return
         }
@@ -806,15 +820,19 @@ extension ChatView {
                     model.notice = "Who's in this chat changed, so nothing was shared or sent. Press Send again."
                     return
                 }
-                for thing in things {
+                var done: [String] = []
+                for (index, thing) in things.enumerated() {
                     guard case .item(_, _, let id, _) = thing.mention, pendingShares[id] == nil else { continue }
                     guard let card = await mentionSharing.share(thing.mention, people, role) else {
-                        model.notice = pendingShares.isEmpty
-                            ? "Couldn't share \(thing.mention.shown). The message wasn't sent."
-                            : "Couldn't share \(thing.mention.shown). The others are shared; press Send to try again."
+                        let left = things.dropFirst(index + 1).map { "“\($0.mention.shown)”" }
+                        var words = done.isEmpty ? "" : "Shared \(done.formatted(.list(type: .and))). "
+                        words += "Couldn't share “\(thing.mention.shown)”. "
+                        if !left.isEmpty { words += "Not tried: \(left.formatted(.list(type: .and))). " }
+                        model.notice = words + "The message wasn't sent; press Send to try again."
                         return
                     }
                     pendingShares[id] = card
+                    done.append("“\(thing.mention.shown)”")
                 }
             }
             guard model.draft == draftAtStart else {
@@ -840,7 +858,11 @@ extension ChatView {
                 guard case .item(_, _, let id, _) = pick.mention, sentIDs.insert(id).inserted,
                       let card = pendingShares[id] else { continue }
                 // The note's gone from your library now, so a card that fails gets its own retry button.
-                if !(await model.sendShareCard(card)) { unsentCards[id] = (pick.mention.shown, card) }
+                switch await model.sendShareCard(card) {
+                case .sent: break
+                case .failed: unsentCards[id] = (pick.mention.shown, card, false)
+                case .unknown: unsentCards[id] = (pick.mention.shown, card, true)
+                }
                 pendingShares[id] = nil
             }
         }

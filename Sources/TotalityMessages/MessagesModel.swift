@@ -1064,15 +1064,20 @@ public final class ChatModel {
         return try? VideoFiles.playable(data)
     }
 
-    /// Sends a share card (a shared doc or list's link) in this chat. True once sent.
+    public enum CardDelivery: Sendable { case sent, failed, unknown }
+
+    /// Sends a share card (a shared doc or list's link) in this chat. `unknown` when it may have gone.
     @discardableResult
-    public func sendShareCard(_ text: String) async -> Bool {
+    public func sendShareCard(_ text: String) async -> CardDelivery {
         do {
             try await channel.sendSharedText(text)
-            return true
+            return .sent
+        } catch MessagesError.deliveryUnknown {
+            notice = MessagesModel.describe(MessagesError.deliveryUnknown)
+            return .unknown
         } catch {
             notice = MessagesModel.describe(error)
-            return false
+            return .failed
         }
     }
 
