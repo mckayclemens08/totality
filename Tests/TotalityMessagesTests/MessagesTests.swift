@@ -1949,3 +1949,37 @@ private func privacyModel(_ privacy: FakePrivacy, chats: [ChatSummary] = []) asy
         #expect([direct, request, group, channel, unknown].filter(\.canLinkCalendarCall) == [direct])
     }
 }
+
+#if canImport(CoreGraphics)
+import CoreGraphics
+import ImageIO
+import UniformTypeIdentifiers
+
+@Suite struct PhotoPrepTransparencyTests {
+    /// A fully see-through PNG used to arrive as a black square (2026-12-15).
+    @Test func transparentPixelsBecomeWhiteNotBlack() throws {
+        let side = 64
+        let context = try #require(CGContext(
+            data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        context.clear(CGRect(x: 0, y: 0, width: side, height: side))
+        let clear = try #require(context.makeImage())
+        let png = NSMutableData()
+        let destination = try #require(CGImageDestinationCreateWithData(png, UTType.png.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(destination, clear, nil)
+        #expect(CGImageDestinationFinalize(destination))
+
+        let prepared = try PhotoPrep.prepare(png as Data)
+        let source = try #require(CGImageSourceCreateWithData(prepared.data as CFData, nil))
+        let decoded = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
+        let probe = try #require(CGContext(
+            data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+        ))
+        probe.draw(decoded, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        let pixel = try #require(probe.data?.assumingMemoryBound(to: UInt8.self))
+        #expect(pixel[0] > 240 && pixel[1] > 240 && pixel[2] > 240)
+    }
+}
+#endif
