@@ -700,9 +700,12 @@ struct ChatView: View {
             onOnce: model.channelAccess == nil ? { showingOncePhotos = true } : nil,
             onQuickCamera: model.channelAccess == nil ? { startOnceCapture() } : nil,
             onSend: {
-                model.draft = MentionText.expand(model.draft, picked: picked)
-                picked = []
-                Task { await model.send() }
+                let picks = picked
+                Task {
+                    if await model.send(prepare: { MentionText.expand($0, picked: picks) }) {
+                        picked.removeAll { picks.contains($0) }
+                    }
+                }
             },
             onDraftChanged: { Task { await model.draftChanged() } }
         )

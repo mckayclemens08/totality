@@ -56,7 +56,8 @@ public final class MessagesNotifications: NotificationSource {
         guard expectedAccount == nil || model.connectedService?.account == expectedAccount else { return [] }
         let own = model.connectedService.flatMap { MessagesPeople.handle(of: $0.userID) }
         let notes = Self.notes(chats: model.chats, requests: model.requests, since: since, muted: MutedChats.all(defaults), ownHandle: own,
-                               mentionsOn: NotificationHub.shared.preferences.isOn(Self.mention))
+                               mentionsOn: NotificationHub.shared.preferences.isOn(Self.mention)
+                                   && NotificationHub.shared.preferences.isOn(Self.message))
         cursor.date = max(since, Self.newest(model.chats + model.requests))
         return notes
     }

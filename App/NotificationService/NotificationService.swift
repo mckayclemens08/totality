@@ -69,11 +69,13 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
               !Task.isCancelled,
               // Signed out or switched account while this was being fetched: show nothing of theirs.
               SharedContainer.account == account else { return nil }
+        let preferences = NotificationSettingsStore.shared.current
+        // A mention is a kind of message: with New messages off, it doesn't alert either.
         let note = MessagesPushWords.note(
             item.message, sender: item.sender, senderName: item.senderName, roomID: room, roomName: item.roomName,
-            isDirect: item.isDirect, ownUserID: item.ownUserID, date: item.date
+            isDirect: item.isDirect, ownUserID: item.ownUserID, date: item.date,
+            asMention: preferences.isOn(MessagesNotifications.message)
         )
-        let preferences = NotificationSettingsStore.shared.current
         // Turned off since the push was sent: the plain, quiet "New message" shows instead.
         let asMessage = MessagesPushWords.note(
             item.message, sender: item.sender, senderName: item.senderName, roomID: room, roomName: item.roomName,

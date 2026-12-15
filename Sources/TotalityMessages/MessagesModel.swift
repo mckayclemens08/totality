@@ -1064,13 +1064,16 @@ public final class ChatModel {
         return try? VideoFiles.playable(data)
     }
 
-    public func send() async {
+    /// Sends the draft, through `prepare` (which turns picked mentions into links). If it fails, the
+    /// draft comes back as it was typed. Says whether it was sent.
+    @discardableResult
+    public func send(prepare: (String) -> String = { $0 }) async -> Bool {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return }
+        guard !text.isEmpty else { return false }
         // The server refuses it too. This just says so before the message is queued.
         if let access = channel.channelAccess, !access.canPost {
             notice = ChannelLabels.followerNote
-            return
+            return false
         }
         let reply = replyingTo
         draft = ""
@@ -1078,11 +1081,13 @@ public final class ChatModel {
         await draftChanged()
         do {
             notice = nil
-            try await channel.send(text, replyingTo: reply?.id)
+            try await channel.send(prepare(text), replyingTo: reply?.id)
+            return true
         } catch {
             draft = text
             replyingTo = reply
             notice = MessagesModel.describe(error)
+            return false
         }
     }
 

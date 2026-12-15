@@ -45,6 +45,21 @@ import Testing
         #expect(!label.isEmpty)
     }
 
+    @Test func impossibleDatesArentMentions() {
+        #expect(Mention(url: URL(string: "totality-mention:date/2026-02-31")!) == nil)
+        #expect(Mention(url: URL(string: "totality-mention:date/99999-01-01")!) == nil)
+        #expect(Mention(url: URL(string: "totality-mention:date/2026-1-5")!) == nil)
+        #expect(Mention(url: URL(string: "totality-mention:date/2028-02-29")!) != nil)
+    }
+
+    @Test func longTitlesStillMakeATappableMention() {
+        let long = Mention.item(module: .reader, kind: .doc, id: UUID(), title: String(repeating: "Long title ", count: 40))
+        guard case .mention(.item)? = MentionText.parse(long.token).first else {
+            Issue.record("A long title broke the token")
+            return
+        }
+    }
+
     @Test func linksRoundTrip() {
         #expect(Mention(url: Mention.person(handle: "priya").url) == .person(handle: "priya"))
         #expect(Mention(url: doc.url) == .item(module: .reader, kind: .doc, id: UUID(uuidString: "11111111-2222-3333-4444-555555555555")!, title: ""))

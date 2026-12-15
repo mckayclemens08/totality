@@ -60,8 +60,9 @@ public enum Mention: Hashable, Sendable {
                   let id = UUID(uuidString: parts[3]) else { return nil }
             self = .item(module: module, kind: kind, id: id, title: title)
         case "date" where parts.count == 2:
+            guard parts[1].wholeMatch(of: /\d{4}-\d{2}-\d{2}/) != nil else { return nil }
             let numbers = parts[1].split(separator: "-").compactMap { Int($0) }
-            guard numbers.count == 3, (1...12).contains(numbers[1]), (1...31).contains(numbers[2]) else { return nil }
+            guard numbers.count == 3, MentionText.isRealDay(year: numbers[0], month: numbers[1], day: numbers[2]) else { return nil }
             self = .date(year: numbers[0], month: numbers[1], day: numbers[2],
                          label: title.isEmpty ? MentionText.dateLabel(year: numbers[0], month: numbers[1], day: numbers[2]) : title)
         default:
@@ -87,9 +88,11 @@ public enum MentionText {
     static let englishMonths = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
 
     static func cleanTitle(_ title: String) -> String {
-        let flat = title.replacingOccurrences(of: "\n", with: " ")
+        let flat = title.replacingOccurrences(of: "\r", with: " ").replacingOccurrences(of: "\n", with: " ")
             .replacingOccurrences(of: "[", with: "(").replacingOccurrences(of: "]", with: ")")
-        return flat.isEmpty ? "Untitled" : flat
+        // Well inside the 200 characters the reader accepts, so a long title still makes a tappable link.
+        let short = flat.count > 120 ? String(flat.prefix(119)) + "…" : flat
+        return short.isEmpty ? "Untitled" : short
     }
 
     nonisolated(unsafe) private static let linked = /@\[([^\]\n]{1,200})\]\(totality:([a-z]+\/[A-Za-z0-9_\/\-]{1,120})\)/
@@ -143,6 +146,15 @@ public enum MentionText {
 
     private static func webLinks(in text: String) -> [Range<String.Index>] {
         text.matches(of: webLink).map(\.range)
+    }
+
+    /// A day that exists, in a sensible range: no February 31, which Foundation would quietly move to March.
+    public static func isRealDay(year: Int, month: Int, day: Int) -> Bool {
+        guard (2000...2200).contains(year), (1...12).contains(month), (1...31).contains(day) else { return false }
+        let calendar = Calendar(identifier: .gregorian)
+        guard let date = calendar.date(from: DateComponents(year: year, month: month, day: day)) else { return false }
+        let back = calendar.dateComponents([.year, .month, .day], from: date)
+        return back.year == year && back.month == month && back.day == day
     }
 
     /// "Fri, Dec 18" for a date mention, in the phone's language.

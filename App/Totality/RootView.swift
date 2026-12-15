@@ -280,7 +280,7 @@ struct RootView: View {
 
     @ViewBuilder private var dateMentionActions: some View {
         if case .date(let year, let month, let day, let label)? = mentionedDate {
-            if tasks != nil {
+            if tasks != nil, Self.reminderTime(year: year, month: month, day: day, now: Date()) != nil {
                 Button("Remind me that day") { remindMe(year: year, month: month, day: day, label: label) }
             }
             if calendar != nil {
@@ -2329,9 +2329,22 @@ struct RootView: View {
             }
             let taskDay = TaskDay(year: year, month: month, day: day)
             await tasks.schedule(task.id, .day(taskDay, evening: false))
-            // A reminder, not only a date: it alerts at 9 that morning.
-            if let nine = TaskTime(hour: 9) { await tasks.addReminder(task.id, .at(taskDay, nine)) }
+            // A reminder, not only a date: 9 that morning, or the next hour if that's passed today.
+            if let time = Self.reminderTime(year: year, month: month, day: day, now: Date()) {
+                await tasks.addReminder(task.id, .at(taskDay, time))
+            }
         }
+    }
+
+    /// When a "Remind me that day" alert goes off: 9:00, or for today after that, the next whole hour.
+    /// Nil for a day that's over, which has nothing left to remind about.
+    static func reminderTime(year: Int, month: Int, day: Int, now: Date, calendar: Calendar = .autoupdatingCurrent) -> TaskTime? {
+        guard let start = calendar.date(from: DateComponents(year: year, month: month, day: day)) else { return nil }
+        let today = calendar.startOfDay(for: now)
+        if start > today { return TaskTime(hour: 9) }
+        guard start == today else { return nil }
+        let hour = calendar.component(.hour, from: now) + 1
+        return hour < 9 ? TaskTime(hour: 9) : TaskTime(hour: hour)
     }
 
     private func show(_ ref: ContentRef) {
