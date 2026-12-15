@@ -156,6 +156,14 @@ import Testing
         #expect(MentionText.expand(shown + " today", picked: picks) == saved + " today")
     }
 
+    @Test func collapseKeepsADateLabelAsSaved() {
+        // Picked last December, so saved without a year; read now, its label would have one.
+        let saved = "Due @[Jan 5](totality:date/2026-01-05) ok"
+        let (shown, picks) = MentionText.collapse(saved)
+        #expect(shown == "Due @[Jan 5] ok")
+        #expect(MentionText.expand(shown, picked: picks) == saved)
+    }
+
     @Test func collapseHandlesTitlesWithBrackets() {
         let budget = Mention.item(module: .reader, kind: .note, id: UUID(), title: "Budget (2027)")
         let (shown, picks) = MentionText.collapse("See " + budget.token)

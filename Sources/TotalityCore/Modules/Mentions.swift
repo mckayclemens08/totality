@@ -298,7 +298,7 @@ extension MentionText {
             var rest = result[...]
             while let found = rest.range(of: pick.shown) {
                 out += rest[..<found.lowerBound]
-                out += rest[found.upperBound...].first == "(" ? pick.shown : pick.mention.token
+                out += rest[found.upperBound...].first == "(" ? pick.shown : (pick.saved ?? pick.mention.token)
                 rest = rest[found.upperBound...]
             }
             result = out + rest
@@ -311,7 +311,14 @@ extension MentionText {
 public struct PickedMention: Hashable, Sendable {
     public let shown: String
     public let mention: Mention
+    /// The link exactly as it was saved, when it came from saved text, so it goes back unchanged.
+    public let saved: String?
 
+    public init(shown: String, mention: Mention, saved: String? = nil) {
+        self.shown = shown
+        self.mention = mention
+        self.saved = saved
+    }
 }
 
 extension MentionText {
@@ -321,7 +328,7 @@ extension MentionText {
     public static func collapse(_ text: String) -> (shown: String, picks: [PickedMention]) {
         var shown = ""
         var picks: [PickedMention] = []
-        // Only a doc, list or date link written exactly as Totality writes it is shortened. Everything else,
+        // Only a doc, list or date link is shortened, and it goes back exactly as saved. Everything else,
         // `@Priya` in its own capitals included, stays as typed, so editing nearby changes nothing else.
         var rest = Substring(text)
         while let start = rest.range(of: "@[") {
@@ -332,25 +339,26 @@ extension MentionText {
                   let close = rest[target.upperBound...].range(of: ")"),
                   case let raw = String(rest[..<close.upperBound]),
                   case let segments = parse(raw), segments.count == 1,
-                  case .mention(let mention) = segments[0], mention.token == raw else {
+                  case .mention(let mention) = segments[0] else {
                 shown += "@["
                 rest = rest.dropFirst(2)
                 continue
             }
             rest = rest[close.upperBound...]
             do {
-                if let earlier = picks.first(where: { $0.mention == mention }) {
+                if let earlier = picks.first(where: { $0.saved == raw }) {
                     shown += earlier.shown
                     continue
                 }
-                let base = cleanTitle(mention.shown)
+                // The words as saved: a date picked last December keeps its label without a year.
+                let base = cleanTitle(String(raw.dropFirst(2).prefix(upTo: raw.range(of: "](totality:")!.lowerBound)))
                 var form = "@[\(base)]"
                 var number = 1
                 while picks.contains(where: { $0.shown == form }) {
                     number += 1
                     form = "@[\(base) · \(number)]"
                 }
-                picks.append(PickedMention(shown: form, mention: mention))
+                picks.append(PickedMention(shown: form, mention: mention, saved: raw))
                 shown += form
             }
         }

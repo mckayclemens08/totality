@@ -241,13 +241,14 @@ public struct MentionAccessSheet: View {
 
     public var body: some View {
         let theme = Theme.current
-        let what = titles.count == 1 ? "“\(titles[0])”" : "\(titles.count) of your things"
+        let what = titles.count == 1 ? "“\(titles[0])”" : "\(titles.count) of your notes"
+        ScrollView {
         VStack(alignment: .leading, spacing: Space.s4) {
             VStack(alignment: .leading, spacing: Space.s2) {
                 Text("\(who) can't open \(what)")
                     .font(Typeface.title)
                     .foregroundStyle(theme.textPrimary.color)
-                Text("Share it so the mention opens for them, or send the mention by itself.")
+                Text("Sharing moves it into a shared doc everyone here can open; your private copy goes to Recently Deleted. Or send the mention by itself.")
                     .font(Typeface.callout)
                     .foregroundStyle(theme.textSecondary.color)
             }
@@ -262,8 +263,9 @@ public struct MentionAccessSheet: View {
                 .frame(maxWidth: .infinity)
         }
         .padding(Space.s5)
+        }
         .background(Backdrop())
-        .presentationDetents([.medium])
+        .presentationDetents([.medium, .large])
     }
 
     private func choice(_ title: String, systemImage: String, action: @escaping () -> Void) -> some View {

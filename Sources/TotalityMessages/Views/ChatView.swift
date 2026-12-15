@@ -789,7 +789,12 @@ extension ChatView {
             })
             picked = sent ? picked.filter { model.draft.contains($0.shown) } : picks
             guard sent else { return }
-            for (id, card) in pendingShares.sorted(by: { $0.key.uuidString < $1.key.uuidString }) {
+            // Only the cards of notes this message mentions. A card that fails stays, and goes with the next
+            // message that mentions its note.
+            var sentIDs = Set<UUID>()
+            for pick in shared {
+                guard case .item(_, _, let id, _) = pick.mention, sentIDs.insert(id).inserted,
+                      let card = pendingShares[id] else { continue }
                 if await model.sendShareCard(card) { pendingShares[id] = nil }
             }
         }
