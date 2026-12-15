@@ -188,6 +188,9 @@ public final class SpotifyPlayer {
             deviceID = device.id
             status = .starting
             onChange?()
+            // A pause from an earlier Stop goes first, so it can't land after this song starts.
+            await lastCommand?.value
+            guard self.request?.id == request.id else { return }
             try await providers.spotifyPlay(request.source, on: device.id)
             guard self.request?.id == request.id else {
                 // Stopped while Spotify was starting it: pause what just started. A newer song replaces it anyway.
@@ -393,6 +396,13 @@ public final class SpotifyPlayer {
 
     /// While starting, only the song that was asked for (or, for a playlist, anything playing) counts as
     /// started; an older paused song still showing in Spotify doesn't.
+    static func belongs(_ state: SpotifyPlaybackState, to request: SpotifyPlaybackRequest) -> Bool {
+        switch request.source {
+        case .tracks(let uris): return state.track.map { uris.contains($0.uri) } ?? false
+        case .playlist(let playlist): return state.contextURI == "spotify:playlist:\(playlist.id)"
+        }
+    }
+
     private func startConfirmed(by state: SpotifyPlaybackState) -> Bool {
         guard startDeadline != nil, let request else { return true }
         // Playing, on this phone, and the first song asked for (any song, for a playlist).
@@ -436,6 +446,8 @@ public final class SpotifyPlayer {
             return
         }
         startDeadline = nil
+        // Picked something else in Spotify itself: still shown, but no longer Totality's to pause.
+        if let request, !Self.belongs(state, to: request) { ownsPlayback = false }
         let held = Date() < holdUntil
         if state.track?.uri != track?.uri { onPlayback?(false, nil) }
         track = state.track ?? track

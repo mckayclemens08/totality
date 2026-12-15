@@ -214,9 +214,8 @@ public final class MusicModel {
         guard catalogRead == read else { return }
         catalog = loaded
         // An earlier sync could save a Spotify entry with no name; it showed as a blank row that couldn't play.
-        let before = catalog.tracks.count
-        catalog.tracks.removeAll(where: Self.isBrokenSpotifyEntry)
-        if catalog.tracks.count != before { _ = try? await vault.saveCatalog(catalog) }
+        // Each is marked removed, so saving doesn't merge it back in from the copy on disk.
+        if dropTracks(where: Self.isBrokenSpotifyEntry) { _ = try? await vault.saveCatalog(catalog) }
         if catalogRead == read { phase = .ready }
     }
 
@@ -646,15 +645,26 @@ public final class MusicModel {
         _ = try? await vault.saveCatalog(catalog)
     }
 
+    /// Removes tracks and marks each removed, so a save's merge with the stored catalog keeps them gone.
+    @discardableResult
+    private func dropTracks(where broken: (MusicTrack) -> Bool) -> Bool {
+        let now = Date()
+        let gone = catalog.tracks.filter(broken)
+        for track in gone { catalog.removedTrackDates[track.id] = now }
+        catalog.tracks.removeAll(where: broken)
+        return !gone.isEmpty
+    }
+
     private func mergeRemoteTracks(_ fetched: [MusicTrack], source: MusicSourceKind, serverID: UUID? = nil) {
+        // Drop entries a provider sent with no name, which can't be played (an empty Spotify row), first, so a
+        // corrected copy of the same song can come in below.
+        dropTracks { $0.source == source && (!Self.hasVisibleName($0) || Self.isBrokenSpotifyEntry($0)) }
         let existingKeys = Dictionary(
             catalog.tracks
                 .filter { $0.source == source && (serverID == nil || $0.serverID == serverID) }
                 .map { ("\($0.source.rawValue):\($0.sourceID)", $0.id) },
             uniquingKeysWith: { first, _ in first }
         )
-        // Drop entries a provider sent with no name, which can't be played (an empty Spotify row).
-        catalog.tracks.removeAll { $0.source == source && (!Self.hasVisibleName($0) || Self.isBrokenSpotifyEntry($0)) }
         for item in fetched where Self.hasVisibleName(item) && !Self.isBrokenSpotifyEntry(item) {
             let key = "\(item.source.rawValue):\(item.sourceID)"
             if existingKeys[key] == nil {
