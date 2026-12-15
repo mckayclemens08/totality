@@ -82,12 +82,23 @@ extension ContentRootKey {
 }
 
 /// Secrets stay on this device: they are excluded from iCloud Keychain and device backups, and
-/// need the device to be unlocked.
+/// need the device to be unlocked (or, for Messages, to have been unlocked once since it started).
 public struct KeychainKeyStore: KeyStore {
     private let service: String
+    private let afterFirstUnlock: Bool
 
-    public init(service: String = "app.totality.keys") {
+    /// `afterFirstUnlock` lets items be read while the phone is locked, once it has been unlocked since it
+    /// started. Only Messages asks for it, so its notification extension can open a new message on the
+    /// lock screen. Items still never leave this device or its backups.
+    public init(service: String = "app.totality.keys", afterFirstUnlock: Bool = false) {
         self.service = service
+        self.afterFirstUnlock = afterFirstUnlock
+    }
+
+    /// Saves an item again so it takes this store's accessibility, for items saved before it changed.
+    public func reprotect(_ name: String) throws {
+        guard let data = try load(name) else { return }
+        try save(data, as: name)
     }
 
     private func query(_ name: String) -> [String: Any] {
@@ -113,7 +124,7 @@ public struct KeychainKeyStore: KeyStore {
     /// Replaces the item in place, or adds it when there's none. Never deletes first: a crash or a lock
     /// between a delete and an add would lose the only copy of a key or a sign-in.
     public func save(_ data: Data, as name: String) throws {
-        let accessible = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        let accessible = afterFirstUnlock ? kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly : kSecAttrAccessibleWhenUnlockedThisDeviceOnly
         try Self.upsert(
             update: {
                 let changes: [String: Any] = [kSecValueData as String: data, kSecAttrAccessible as String: accessible]

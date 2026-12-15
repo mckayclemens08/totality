@@ -7,10 +7,53 @@ public struct MessagesStorePaths: Sendable {
     public let data: URL
     public let cache: URL
 
+    /// In the app group's folder, so the notification extension can open the same store to read a new
+    /// message. A store from before is moved there once, whole, before anything opens it.
     public init(account: String, fileManager: FileManager = .default) throws {
         let support = try fileManager.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
         let caches = try fileManager.url(for: .cachesDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
-        try self.init(account: account, support: support, caches: caches, fileManager: fileManager)
+        guard let group = SharedContainer.url else {
+            try self.init(account: account, support: support, caches: caches, fileManager: fileManager)
+            return
+        }
+        let sharedSupport = group.appendingPathComponent("Library/Application Support", isDirectory: true)
+        let sharedCaches = group.appendingPathComponent("Library/Caches", isDirectory: true)
+        try Self.move(account: account, from: support, to: sharedSupport, fileManager: fileManager)
+        try Self.move(account: account, from: caches, to: sharedCaches, fileManager: fileManager)
+        try self.init(account: account, support: sharedSupport, caches: sharedCaches, fileManager: fileManager)
+    }
+
+    /// The extension's way in: the same folders, but nothing is created, moved or wiped. Nil when the
+    /// app hasn't made a store here yet.
+    public static func existing(account: String, fileManager: FileManager = .default) -> MessagesStorePaths? {
+        guard account.wholeMatch(of: /[0-9a-f-]{36}/) != nil, let group = SharedContainer.url else { return nil }
+        let paths = MessagesStorePaths(
+            data: group.appendingPathComponent("Library/Application Support/Messages/\(account)", isDirectory: true),
+            cache: group.appendingPathComponent("Library/Caches/Messages/\(account)", isDirectory: true)
+        )
+        return paths.isEmpty ? nil : paths
+    }
+
+    private init(data: URL, cache: URL) {
+        self.data = data
+        self.cache = cache
+    }
+
+    /// Moves `Messages/<account>` from the app's folder to the group's when only the app's has it. A
+    /// move within the phone's one volume is a rename: the store and its keys arrive whole or not at all.
+    /// Nothing is ever deleted here; if both exist, the old one is left alone.
+    static func move(account: String, from old: URL, to new: URL, fileManager: FileManager) throws {
+        guard account.wholeMatch(of: /[0-9a-f-]{36}/) != nil else { throw MessagesError.notSignedIn }
+        let source = old.appendingPathComponent("Messages/\(account)", isDirectory: true)
+        let target = new.appendingPathComponent("Messages/\(account)", isDirectory: true)
+        let hasOld = !((try? fileManager.contentsOfDirectory(atPath: source.path))?.isEmpty ?? true)
+        guard hasOld else { return }
+        if let inside = try? fileManager.contentsOfDirectory(atPath: target.path) {
+            guard inside.isEmpty else { return }
+            try fileManager.removeItem(at: target)
+        }
+        try fileManager.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try fileManager.moveItem(at: source, to: target)
     }
 
     init(account: String, support: URL, caches: URL, fileManager: FileManager = .default) throws {

@@ -7,8 +7,8 @@ import UserNotifications
 /// decrypted, and writes the alert. Reply and Mark read work from the lock screen.
 @MainActor
 public final class MessagesNotifications: NotificationSource {
-    public static let message = NotificationKind(module: .messages, key: "message", name: "New messages", detail: "Reply or mark read from the lock screen")
-    public static let request = NotificationKind(module: .messages, key: "request", name: "Message requests", detail: "A first message from someone new")
+    nonisolated public static let message = NotificationKind(module: .messages, key: "message", name: "New messages", detail: "Reply or mark read from the lock screen")
+    nonisolated public static let request = NotificationKind(module: .messages, key: "request", name: "Message requests", detail: "A first message from someone new")
 
     /// How long a wake waits for the first sync to bring the newest messages in.
     static let settle: Duration = .seconds(10)

@@ -5,7 +5,7 @@ import { mkdtemp, readFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Readable } from 'node:stream'
-import { APNs, DEVICE_DAYS, MATRIX_NOTIFY, MAX_DEVICES, POKES_PER_MINUTE, PushGate, PushStore, QUIET_SECONDS, WAKE, accountFrom, addressHash, apnsToken, googleKeys } from './push.mjs'
+import { APNs, DEVICE_DAYS, MATRIX_NOTIFY, messageAlert, MAX_DEVICES, POKES_PER_MINUTE, PushGate, PushStore, QUIET_SECONDS, WAKE, accountFrom, addressHash, apnsToken, googleKeys } from './push.mjs'
 
 const MCKAY = { name: 'mckayclemens', id: randomUUID() }
 const DANA = { name: 'dana_whitfield', id: randomUUID() }
@@ -430,6 +430,37 @@ describe('the Matrix push gateway', () => {
     await gate.waking
     const text = await readFile(join(root, 'push.json'), 'utf8')
     assert.ok(!text.includes('!r:') && !text.includes('$e'))
+  })
+
+  test('a phone with the notification extension gets an alert for every message, with only the two IDs', async () => {
+    const { root, gate, sent } = await newGate()
+    await call(gate, '/push/device', { body: { token: phone(1), sandbox: true, visible: true } })
+    await matrix(gate, note([{ app_id: 'app.totality.ios', pushkey: phone(1) }]))
+    await matrix(gate, note([{ app_id: 'app.totality.ios', pushkey: phone(1) }]))
+    await gate.waking
+    assert.equal(sent.length, 2)
+    for (const { headers, body } of sent) {
+      assert.equal(headers['apns-push-type'], 'alert')
+      assert.equal(headers['apns-priority'], '10')
+      assert.deepEqual(JSON.parse(body), {
+        aps: { alert: { title: 'Totality', body: 'New message' }, 'mutable-content': 1, sound: 'default' },
+        room_id: '!r:usetotality.com', event_id: '$e',
+      })
+    }
+    const text = await readFile(join(root, 'push.json'), 'utf8')
+    assert.ok(!text.includes('!r:') && !text.includes('$e'))
+  })
+
+  test('an older phone, or a note with odd IDs, still gets only the silent wake', async () => {
+    const { gate, sent } = await newGate()
+    await call(gate, '/push/device', { body: { token: phone(1), sandbox: true } })
+    await call(gate, '/push/device', { token: 'token-dana', body: { token: phone(2), sandbox: true, visible: true } })
+    await matrix(gate, note([{ app_id: 'app.totality.ios', pushkey: phone(1) }]))
+    await matrix(gate, { notification: { event_id: '$e', room_id: 'not a room <script>', devices: [{ app_id: 'app.totality.ios', pushkey: phone(2) }] } })
+    await gate.waking
+    assert.deepEqual(sent.map((s) => [s.token, s.headers['apns-push-type']]), [[phone(1), 'background'], [phone(2), 'background']])
+    assert.ok(sent.every((s) => s.body.equals(Buffer.from(JSON.stringify({ aps: { 'content-available': 1 } })))))
+    assert.equal((await call(gate, '/push/device', { body: { token: phone(3), sandbox: true, visible: 'yes' } })).status, 400)
   })
 
   test('turns away a malformed or oversized note', async () => {

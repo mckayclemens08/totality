@@ -23,6 +23,9 @@ enum NotificationsSetup {
         connectMessages(messages)
         AppRefresh.shared.extras["notifications"] = { await NotificationHub.shared.collect() }
         HealthReminders.scheduler = { await HealthReminders.schedule($0) }
+        // Messages alerts come straight from pushes now, which the phone can't hide once they arrive, so
+        // turning them off stops the pushes instead.
+        hub.preferencesChanged["matrix.pusher"] = { Task { await syncMessagesPusher() } }
         Task { await hub.askPermission() }
     }
 
@@ -31,6 +34,18 @@ enum NotificationsSetup {
         let hub = NotificationHub.shared
         guard let owner = mail.account, owner == SignedInAccount.shared.id, hub.sources[.mail] == nil else { return }
         hub.register(MailNotifications(mail: mail))
+    }
+
+    /// Whether the homeserver should push this phone for new messages.
+    static var messagesAlertsOn: Bool {
+        NotificationHub.shared.preferences.isOn(MessagesNotifications.message)
+    }
+
+    static func syncMessagesPusher() async {
+        #if canImport(MatrixRustSDK)
+        guard let matrix = MatrixMessagesService.latest, let device = PushSetup.device else { return }
+        if messagesAlertsOn { await matrix.setPusher(device: device) } else { await matrix.removePusher(device: device) }
+        #endif
     }
 
     /// A background wake must reach Messages even while Reader and the rest of Home are opening.

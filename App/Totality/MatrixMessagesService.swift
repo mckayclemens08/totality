@@ -39,13 +39,19 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
     /// and starts syncing.
     static func connect(
         account: String,
-        keys: any KeyStore = KeychainKeyStore(service: "app.totality.messages"),
+        keys: any KeyStore = KeychainKeyStore(service: "app.totality.messages", afterFirstUnlock: true),
         pass: @Sendable () async throws -> String
     ) async throws -> MatrixMessagesService {
         do {
             let paths = try MessagesStorePaths(account: account)
             let secrets = MessagesSecrets(keys: keys, account: account)
             let storeKey = try secrets.storeKey(for: paths)
+            // Saved before the notification extension existed: saved again so it can open them while the
+            // phone is locked.
+            if let keychain = keys as? KeychainKeyStore {
+                try? keychain.reprotect(secrets.storeKeyName)
+                try? keychain.reprotect(secrets.sessionName)
+            }
             let client = try await ClientBuilder()
                 .homeserverUrl(url: homeserver)
                 .sqliteStore(config: SqliteStoreBuilder(dataPath: paths.data.path, cachePath: paths.cache.path).key(key: storeKey))
@@ -54,6 +60,11 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
                 // from the backup when one can't be opened.
                 .autoEnableCrossSigning(autoEnableCrossSigning: true)
                 .backupDownloadStrategy(backupDownloadStrategy: .afterDecryptionFailure)
+                // The notification extension opens this same store to read a new message; the lock keeps
+                // the two processes from writing the crypto store at once.
+                .crossProcessLockConfig(crossProcessLockConfig: .multiProcess(holderName: "app"))
+                // With two processes, whichever refreshes the sign-in saves it where the other reads it.
+                .setSessionDelegate(sessionDelegate: KeychainSessionDelegate(keys: keys, name: secrets.sessionName))
                 .build()
             if let saved = try keys.load(secrets.sessionName), let session = try? JSONDecoder().decode(StoredSession.self, from: saved) {
                 try await client.restoreSession(session: session.sdk)
@@ -64,7 +75,10 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
             let sync = try await client.syncService().withOfflineMode().finish()
             await sync.start()
             let service = try MatrixMessagesService(account: account, client: client, sync: sync)
-            await MainActor.run { Self.latest = service }
+            await MainActor.run {
+                Self.latest = service
+                SharedContainer.account = account
+            }
             await service.ensureEncryptedPushRules()
             if let device = await MainActor.run(body: { PushSetup.device }) { await service.setPusher(device: device) }
             return service
@@ -77,9 +91,20 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
     @MainActor static weak var latest: MatrixMessagesService?
     static let pushGateway = "https://usetotality.com/_matrix/push/v1/notify"
 
+    /// Stops the homeserver pushing to this phone, for when Messages alerts are turned off: the extension
+    /// can't hide an alert once it has arrived.
+    func removePusher(device: Data) async {
+        lock.withLock { pusherRegistration = nil }
+        try? await client.deletePusher(identifiers: PusherIdentifiers(pushkey: PushClient.hex(device), appId: "app.totality.ios"))
+    }
+
     /// Registers this phone with the homeserver as a pusher (issue 232), so a new message or Friends post
     /// wakes it through `server/push`. `event_id_only` keeps message text out of the note.
     func setPusher(device: Data) async {
+        guard await MainActor.run(body: { NotificationsSetup.messagesAlertsOn }) else {
+            await removePusher(device: device)
+            return
+        }
         let hex = PushClient.hex(device)
         let shouldRegister = lock.withLock {
             guard !registeringPusher else { return false }
@@ -645,6 +670,9 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
         case let error as MessagesError: return error
         case let error as ClientError: return failure(error).error
         case is URLError: return MessagesError.offline
+        // The case's name only: the SDK's message can hold paths.
+        case let error as ClientBuildError:
+            return MatrixFailure.sdk("ClientBuildError." + String(String(describing: error).prefix { $0 != "(" })).error
         default: return MatrixFailure.sdk(String(describing: type(of: error))).error
         }
     }
@@ -1340,6 +1368,29 @@ final class MatrixChat: ChatChannel, @unchecked Sendable {
         case .truncate(let length): .truncate(Int(length))
         case .reset(let values): .reset(values)
         }
+    }
+}
+
+/// Reads and saves the SDK's session in the Keychain item the app and its notification extension share.
+/// The extension has its own copy of this; keep the two in step.
+final class KeychainSessionDelegate: ClientSessionDelegate, @unchecked Sendable {
+    private let keys: any KeyStore
+    private let name: String
+
+    init(keys: any KeyStore, name: String) {
+        self.keys = keys
+        self.name = name
+    }
+
+    func retrieveSessionFromKeychain(userId: String) throws -> Session {
+        guard let data = try keys.load(name), let stored = try? JSONDecoder().decode(StoredSession.self, from: data),
+              stored.userId == userId else { throw ClientError.Generic(msg: "No saved session", details: nil) }
+        return stored.sdk
+    }
+
+    func saveSessionInKeychain(session: Session) {
+        guard let data = try? JSONEncoder().encode(StoredSession(session)) else { return }
+        try? keys.save(data, as: name)
     }
 }
 
