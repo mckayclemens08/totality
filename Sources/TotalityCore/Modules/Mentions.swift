@@ -158,8 +158,8 @@ public enum MentionText {
     }
 
     /// "Fri, Dec 18" for a date mention, in the phone's language.
-    public static func dateLabel(year: Int, month: Int, day: Int, calendar: Calendar = .autoupdatingCurrent) -> String {
-        guard let date = calendar.date(from: DateComponents(year: year, month: month, day: day)) else { return "\(year)-\(month)-\(day)" }
+    public static func dateLabel(year: Int, month: Int, day: Int) -> String {
+        guard let date = Calendar(identifier: .gregorian).date(from: DateComponents(year: year, month: month, day: day)) else { return "\(year)-\(month)-\(day)" }
         return date.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day())
     }
 
@@ -243,8 +243,10 @@ public enum MentionText {
             }
         }
         var seen = Set<Date>()
+        var gregorian = Calendar(identifier: .gregorian)
+        gregorian.timeZone = calendar.timeZone
         return days.filter { seen.insert($0).inserted }.sorted().prefix(3).map { day in
-            let parts = calendar.dateComponents([.year, .month, .day], from: day)
+            let parts = gregorian.dateComponents([.year, .month, .day], from: day)
             let label = day.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day())
             return .date(year: parts.year ?? 0, month: parts.month ?? 1, day: parts.day ?? 1, label: label)
         }

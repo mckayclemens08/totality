@@ -76,6 +76,7 @@ public struct MentionPicker: View {
     public var body: some View {
         let theme = Theme.current
         let nothing = looked && people.isEmpty && items.isEmpty && dates.isEmpty
+        ScrollView {
         VStack(alignment: .leading, spacing: Space.s2) {
             if nothing {
                 Text(query.isEmpty ? "Type a name, a doc or a day." : "No one matches “@\(query)”. It stays as text.")
@@ -106,6 +107,10 @@ public struct MentionPicker: View {
         }
         .padding(Space.s3)
         .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .frame(maxHeight: Space.s8 * 4)
+        .fixedSize(horizontal: false, vertical: true)
         .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
         .task(id: query) { await look() }
         .accessibilityElement(children: .contain)

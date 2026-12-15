@@ -2330,8 +2330,11 @@ struct RootView: View {
             let taskDay = TaskDay(year: year, month: month, day: day)
             await tasks.schedule(task.id, .day(taskDay, evening: false))
             // A reminder, not only a date: 9 that morning, or the next hour if that's passed today.
-            if let time = Self.reminderTime(year: year, month: month, day: day, now: Date()) {
-                await tasks.addReminder(task.id, .at(taskDay, time))
+            let time = Self.reminderTime(year: year, month: month, day: day, now: Date())
+            if let time { await tasks.addReminder(task.id, .at(taskDay, time)) }
+            let saved = tasks.tasks.first { $0.id == task.id }
+            if saved?.when != taskDay || (time != nil && saved?.reminders.isEmpty != false) {
+                reminderProblem = "The reminder was added to Tasks, but its day or alert didn't save. Check it in Tasks."
             }
         }
     }

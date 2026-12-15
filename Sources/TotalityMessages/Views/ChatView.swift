@@ -707,7 +707,11 @@ struct ChatView: View {
                     }
                 }
             },
-            onDraftChanged: { Task { await model.draftChanged() } }
+            onDraftChanged: {
+                // A pick whose words were deleted is forgotten, so typing them again by hand sends plain text.
+                picked.removeAll { !model.draft.contains($0.shown) }
+                Task { await model.draftChanged() }
+            }
         )
     }
 }
@@ -933,7 +937,7 @@ private struct ReplyBar: View {
                     .tracking(Typeface.tileLabelTracking)
                     .textCase(.uppercase)
                     .foregroundStyle(theme.accent.color)
-                Text(message.body)
+                Text(MentionText.plain(message.body))
                     .font(Typeface.caption)
                     .foregroundStyle(theme.textSecondary.color)
                     .lineLimit(1)
