@@ -339,7 +339,9 @@ extension MentionText {
                   let close = rest[target.upperBound...].range(of: ")"),
                   case let raw = String(rest[..<close.upperBound]),
                   case let segments = parse(raw), segments.count == 1,
-                  case .mention(let mention) = segments[0] else {
+                  case .mention(let mention) = segments[0],
+                  // Shortened, a link right before "(" would read as Markdown's own link and not come back.
+                  rest[close.upperBound...].first != "(" else {
                 shown += "@["
                 rest = rest.dropFirst(2)
                 continue

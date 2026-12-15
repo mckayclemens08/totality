@@ -164,6 +164,12 @@ import Testing
         #expect(MentionText.expand(shown, picked: picks) == saved)
     }
 
+    @Test func collapseLeavesALinkBeforeABracketWhole() {
+        let saved = doc.token + "(draft)"
+        let (shown, picks) = MentionText.collapse(saved)
+        #expect(MentionText.expand(shown, picked: picks) == saved)
+    }
+
     @Test func collapseHandlesTitlesWithBrackets() {
         let budget = Mention.item(module: .reader, kind: .note, id: UUID(), title: "Budget (2027)")
         let (shown, picks) = MentionText.collapse("See " + budget.token)

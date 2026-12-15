@@ -828,6 +828,11 @@ extension ChatView {
                         model.notice = "Who's in this chat changed while sharing, so the rest wasn't shared and nothing was sent."
                         return
                     }
+                    // And the message: a note taken out of it meanwhile isn't shared.
+                    guard model.draft == draftAtStart, picked == picks else {
+                        model.notice = "The message changed while sharing, so the rest wasn't shared and nothing was sent."
+                        return
+                    }
                     guard let card = await mentionSharing.share(thing.mention, people, role) else {
                         let left = things.dropFirst(index + 1).map { "“\($0.mention.shown)”" }
                         var words = done.isEmpty ? "" : "Shared \(done.formatted(.list(type: .and))). "
