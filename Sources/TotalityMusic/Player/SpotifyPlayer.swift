@@ -122,6 +122,8 @@ public final class SpotifyPlayer {
     /// Set once Totality has started something in Spotify, so stopping always pauses it, even if a later
     /// start failed while the earlier song kept playing.
     @ObservationIgnored private var ownsPlayback = false
+    @ObservationIgnored private var lastCommand: Task<Void, Never>?
+    @ObservationIgnored private var toggleGeneration = 0
 
     init(providers: MusicProviderManager) {
         self.providers = providers
@@ -187,9 +189,13 @@ public final class SpotifyPlayer {
             status = .starting
             onChange?()
             try await providers.spotifyPlay(request.source, on: device.id)
+            guard self.request?.id == request.id else {
+                // Stopped while Spotify was starting it: pause what just started. A newer song replaces it anyway.
+                if self.request == nil { try? await providers.spotifyCommand(.pause, on: device.id) }
+                return
+            }
             // Only now is what's playing Totality's to pause later.
             ownsPlayback = true
-            guard self.request?.id == request.id else { return }
             openedSpotify = false
             isPlaying = true
             holdUntil = Date().addingTimeInterval(2)
@@ -227,8 +233,11 @@ public final class SpotifyPlayer {
 
     /// Stops playback and waits for Spotify to pause, for when the connection is about to be removed.
     func stopAndWait() async {
-        let owned = ownsPlayback, device = deviceID
+        // A start still on its way counts too: Spotify may already be playing it.
+        let owned = ownsPlayback || status == .starting, device = deviceID
+        let starting = startTask
         forget()
+        await starting?.value
         if owned { try? await providers.spotifyCommand(.pause, on: device) }
     }
 
@@ -304,7 +313,17 @@ public final class SpotifyPlayer {
         holdUntil = Date().addingTimeInterval(2)
         onChange?()
         let device = deviceID
-        Task { [weak self, providers] in
+        let isToggle: Bool
+        switch command {
+        case .resume, .pause: isToggle = true
+        default: isToggle = false
+        }
+        if isToggle { toggleGeneration += 1 }
+        let generation = toggleGeneration
+        let previous = lastCommand
+        lastCommand = Task { [weak self, providers] in
+            await previous?.value
+            if isToggle, let self, self.toggleGeneration != generation { return }
             do {
                 try await providers.spotifyCommand(command, on: device)
                 guard let id else { return }
@@ -366,9 +385,11 @@ public final class SpotifyPlayer {
     /// started; an older paused song still showing in Spotify doesn't.
     private func startConfirmed(by state: SpotifyPlaybackState) -> Bool {
         guard startDeadline != nil, let request else { return true }
+        // Playing, on this phone, and the first song asked for (any song, for a playlist).
+        guard state.isPlaying, state.deviceID == deviceID else { return false }
         switch request.source {
-        case .tracks(let uris): return state.track.map { uris.contains($0.uri) } ?? false
-        case .playlist: return state.isPlaying
+        case .tracks(let uris): return state.track?.uri == uris.first
+        case .playlist: return true
         }
     }
 
