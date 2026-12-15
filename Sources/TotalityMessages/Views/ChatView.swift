@@ -823,6 +823,11 @@ extension ChatView {
                 var done: [String] = []
                 for (index, thing) in things.enumerated() {
                     guard case .item(_, _, let id, _) = thing.mention, pendingShares[id] == nil else { continue }
+                    // Checked again before each note, so someone who left meanwhile gets nothing more.
+                    guard let now = await model.joinedUsernames(), Set(now) == Set(named) else {
+                        model.notice = "Who's in this chat changed while sharing, so the rest wasn't shared and nothing was sent."
+                        return
+                    }
                     guard let card = await mentionSharing.share(thing.mention, people, role) else {
                         let left = things.dropFirst(index + 1).map { "“\($0.mention.shown)”" }
                         var words = done.isEmpty ? "" : "Shared \(done.formatted(.list(type: .and))). "

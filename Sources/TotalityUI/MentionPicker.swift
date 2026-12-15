@@ -206,6 +206,8 @@ public struct MentionEditor<Field: View>: View {
         let shown = Binding<String>(
             get: { MentionText.collapse(text).shown },
             set: { new in
+                // A pick whose words were deleted is forgotten, so typing them again by hand stays plain.
+                extra.removeAll { !new.contains($0.shown) }
                 let picks = MentionText.collapse(text).picks + extra
                 text = MentionText.expand(new, picked: picks)
             }
