@@ -130,6 +130,10 @@ public final class SpotifyPlayer {
     /// Starts `request` on the person's Spotify app, opening Spotify first if it isn't running.
     func play(_ request: SpotifyPlaybackRequest) {
         seekTask?.cancel()
+        watcher?.cancel()
+        canPrevious = false
+        canNext = false
+        canSeek = false
         self.request = request
         problem = nil
         track = nil
@@ -147,13 +151,18 @@ public final class SpotifyPlayer {
     private func start(_ request: SpotifyPlaybackRequest) async {
         do {
             // Only this phone's Spotify app: playing on a speaker or computer nobody picked would be a surprise.
-            // With several phones on the account, only the one Spotify calls active, or the only one, is
-            // taken as this one; otherwise Spotify is opened here so this phone becomes active.
+            // An iPhone app can't read the phone's own name, so this phone is the account's only phone in
+            // Spotify. With several, Totality doesn't guess which is this one.
+            var morePhones = false
             func phone() async throws -> SpotifyDevice? {
                 let phones = try await providers.spotifyDevices().filter { $0.type == "Smartphone" }
-                return phones.first(where: \.isActive) ?? (phones.count == 1 ? phones.first : nil)
+                morePhones = phones.count > 1
+                return phones.count == 1 ? phones.first : nil
             }
             var device = try await phone()
+            if morePhones {
+                return fail(request, "Spotify is open on more than one phone. Play it from Spotify on this phone instead.")
+            }
             if device == nil {
                 // Spotify isn't running anywhere: open it so it comes up as a device, then look again for a while.
                 openedSpotify = await openSpotifyApp()
@@ -165,6 +174,9 @@ public final class SpotifyPlayer {
                     try await Task.sleep(for: .seconds(1.5))
                     guard self.request?.id == request.id else { return }
                     device = try await phone()
+                    if morePhones {
+                        return fail(request, "Spotify is open on more than one phone. Play it from Spotify on this phone instead.")
+                    }
                 }
             }
             guard let device else {
@@ -172,10 +184,11 @@ public final class SpotifyPlayer {
             }
             guard self.request?.id == request.id else { return }
             deviceID = device.id
-            ownsPlayback = true
             status = .starting
             onChange?()
             try await providers.spotifyPlay(request.source, on: device.id)
+            // Only now is what's playing Totality's to pause later.
+            ownsPlayback = true
             guard self.request?.id == request.id else { return }
             openedSpotify = false
             isPlaying = true
@@ -191,6 +204,14 @@ public final class SpotifyPlayer {
 
     private func fail(_ request: SpotifyPlaybackRequest, _ message: String) {
         guard self.request?.id == request.id else { return }
+        // Stop following Spotify: a song already there mustn't turn this failed start back into "playing".
+        watcher?.cancel()
+        startDeadline = nil
+        isPlaying = false
+        stopTicking()
+        canPrevious = false
+        canNext = false
+        canSeek = false
         status = .failed
         problem = message
         openedSpotify = false
@@ -228,36 +249,41 @@ public final class SpotifyPlayer {
         onChange?()
     }
 
+    /// Controls reach Spotify only once this phone is playing what was asked, never while it's still
+    /// being found, when Spotify would send them to whatever device it last used.
+    private var ready: Bool { status == .active && deviceID != nil }
+
     public func togglePlay() {
         guard request != nil else { return }
         if status == .failed, let request {
             play(request)
             return
         }
+        guard ready else { return }
         isPlaying.toggle()
         isPlaying ? keepTicking() : stopTicking()
         send(isPlaying ? .resume : .pause, for: request?.id)
     }
 
     public func pause() {
-        guard isPlaying else { return }
+        guard isPlaying, ready else { return }
         isPlaying = false
         stopTicking()
         send(.pause, for: request?.id)
     }
 
     public func next() {
-        guard canNext else { return }
+        guard canNext, ready else { return }
         send(.next, for: request?.id)
     }
 
     public func previous() {
-        guard canPrevious else { return }
+        guard canPrevious, ready else { return }
         send(.previous, for: request?.id)
     }
 
     public func seek(toProgress fraction: Double) {
-        guard canSeek, duration > 0 else { return }
+        guard canSeek, ready, duration > 0 else { return }
         let target = min(1, max(0, fraction)) * duration
         position = target
         lastReport = Date()
@@ -361,6 +387,23 @@ public final class SpotifyPlayer {
     }
 
     func apply(_ state: SpotifyPlaybackState) {
+        if let reported = state.deviceID, let deviceID, reported != deviceID {
+            // Spotify moved it to a computer or speaker: that isn't this phone's listening, or Totality's to
+            // control from here.
+            startDeadline = nil
+            watcher?.cancel()
+            ownsPlayback = false
+            isPlaying = false
+            stopTicking()
+            canPrevious = false
+            canNext = false
+            canSeek = false
+            status = .failed
+            problem = "Spotify moved playback to another device. Play it again here to bring it back."
+            onPlayback?(false, position)
+            onChange?()
+            return
+        }
         startDeadline = nil
         let held = Date() < holdUntil
         if state.track?.uri != track?.uri { onPlayback?(false, nil) }
