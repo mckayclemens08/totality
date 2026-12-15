@@ -76,6 +76,8 @@ struct ChatView: View {
     @State private var sendingPicks: [PickedMention]?
     /// Your docs or lists mentioned in the message being sent, while the "can't open" sheet asks about them.
     @State private var askingAccess: [PickedMention] = []
+    /// Notes shared from this chat whose cards haven't gone yet, by the private note's id.
+    @State private var pendingShares: [UUID: String] = [:]
     @Environment(\.mentionSharing) private var mentionSharing
     @State private var playing: ChatMessage?
     /// A message being added to Tasks (step 4).
@@ -705,11 +707,14 @@ struct ChatView: View {
             onOnce: model.channelAccess == nil ? { showingOncePhotos = true } : nil,
             onQuickCamera: model.channelAccess == nil ? { startOnceCapture() } : nil,
             onSend: {
-                // Your own docs and lists can't be opened by anyone else until they're shared, so ask first.
-                // Only Reader notes can be shared; a task or a file is mentioned as it is.
+                guard sendingPicks == nil else { return }
+                // Your own notes can't be opened by anyone else until they're shared, so ask first. Only
+                // Reader notes can be shared; a task or a file is mentioned as it is. Each note is asked about once.
+                var seen = Set<UUID>()
                 let things = picked.filter { pick in
-                    if case .item(.reader, .note, _, _) = pick.mention { return model.draft.contains(pick.shown) }
-                    return false
+                    guard case .item(.reader, .note, let id, _) = pick.mention, model.draft.contains(pick.shown),
+                          pendingShares[id] == nil else { return false }
+                    return seen.insert(id).inserted
                 }
                 if !things.isEmpty, mentionSharing != nil, model.channelAccess == nil {
                     askingAccess = things
@@ -739,35 +744,54 @@ struct ChatView: View {
 }
 
 extension ChatView {
-    /// If asked, first shares the mentioned notes with the people who've joined here. Only when every one
-    /// is shared does the message go, with each note's card after it, which is how they open it. If sharing
-    /// fails, nothing is sent and the draft stays, so trying again resends nothing.
+    /// If asked, first shares the mentioned notes with the people who've joined here. Only when every one is
+    /// shared, and the draft hasn't changed meanwhile, does the message go, then each note's card, which is
+    /// how they open it. A shared note is remembered with its card until the card is sent, so trying again
+    /// never shares it twice; its mention goes as its title in quotes, since the private note has moved.
     func sendDraft(sharing role: SharedRole?) {
+        guard sendingPicks == nil else { return }
         let picks = picked
         let things = askingAccess
         askingAccess = []
+        let draftAtStart = model.draft
         sendingPicks = picks
         Task {
-            var cards: [String] = []
+            defer { sendingPicks = nil }
             if let role, let mentionSharing {
                 guard let people = await model.joinedUsernames(), !people.isEmpty else {
                     model.notice = "Couldn't tell who's in this chat, so nothing was shared or sent."
-                    sendingPicks = nil
                     return
                 }
                 for thing in things {
+                    guard case .item(_, _, let id, _) = thing.mention, pendingShares[id] == nil else { continue }
                     guard let card = await mentionSharing.share(thing.mention, people, role) else {
-                        model.notice = "Couldn't share \(thing.mention.shown). The message wasn't sent."
-                        sendingPicks = nil
+                        model.notice = pendingShares.isEmpty
+                            ? "Couldn't share \(thing.mention.shown). The message wasn't sent."
+                            : "Couldn't share \(thing.mention.shown). The others are shared; press Send to try again."
                         return
                     }
-                    cards.append(card)
+                    pendingShares[id] = card
                 }
             }
-            let sent = await model.send(prepare: { MentionText.expand($0, picked: picks) })
-            sendingPicks = nil
+            guard model.draft == draftAtStart else {
+                model.notice = "The message changed while sharing, so it wasn't sent. Press Send again."
+                return
+            }
+            let shared = picks.filter { pick in
+                if case .item(_, _, let id, _) = pick.mention { return pendingShares[id] != nil }
+                return false
+            }
+            let linked = picks.filter { pick in !shared.contains(where: { $0.shown == pick.shown }) }
+            let sent = await model.send(prepare: { text in
+                var words = text
+                for pick in shared { words = words.replacingOccurrences(of: pick.shown, with: "“\(pick.mention.shown)”") }
+                return MentionText.expand(words, picked: linked)
+            })
             picked = sent ? picked.filter { model.draft.contains($0.shown) } : picks
-            for card in cards { await model.sendShareCard(card) }
+            guard sent else { return }
+            for (id, card) in pendingShares.sorted(by: { $0.key.uuidString < $1.key.uuidString }) {
+                if await model.sendShareCard(card) { pendingShares[id] = nil }
+            }
         }
     }
 

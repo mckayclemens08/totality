@@ -327,7 +327,9 @@ extension MentionText {
         while let start = rest.range(of: "@[") {
             shown += rest[..<start.lowerBound]
             rest = rest[start.lowerBound...]
-            guard let close = rest.range(of: ")"),
+            guard let target = rest.range(of: "](totality:"),
+                  !rest[..<target.lowerBound].contains("\n"),
+                  let close = rest[target.upperBound...].range(of: ")"),
                   case let raw = String(rest[..<close.upperBound]),
                   case let segments = parse(raw), segments.count == 1,
                   case .mention(let mention) = segments[0], mention.token == raw else {

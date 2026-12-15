@@ -156,6 +156,13 @@ import Testing
         #expect(MentionText.expand(shown + " today", picked: picks) == saved + " today")
     }
 
+    @Test func collapseHandlesTitlesWithBrackets() {
+        let budget = Mention.item(module: .reader, kind: .note, id: UUID(), title: "Budget (2027)")
+        let (shown, picks) = MentionText.collapse("See " + budget.token)
+        #expect(shown == "See @[Budget (2027)]")
+        #expect(MentionText.expand(shown, picked: picks) == "See " + budget.token)
+    }
+
     @Test func collapseKeepsPeopleAndOddTextAsTyped() {
         let saved = "Ask @Priya, see @[not a link] and \(doc.token)"
         let (shown, picks) = MentionText.collapse(saved)

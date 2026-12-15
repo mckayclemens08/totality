@@ -225,7 +225,7 @@ public struct MentionEditor<Field: View>: View {
 }
 
 /// Before a message that mentions your doc goes to people who can't open it: share it with them, or send the
-/// mention as it is. Roles are Reader's and Tasks' own: Can edit, or Can comment (which reads too).
+/// mention as it is. Roles are Reader's own: Can edit, or Can view.
 public struct MentionAccessSheet: View {
     public enum Choice: Equatable { case share(SharedRole), mentionOnly, cancel }
 
@@ -253,7 +253,7 @@ public struct MentionAccessSheet: View {
             }
             VStack(spacing: Space.s2) {
                 choice("Share · Can edit", systemImage: "pencil") { onChoice(.share(.editor)) }
-                choice("Share · Can comment", systemImage: "text.bubble") { onChoice(.share(.viewer)) }
+                choice("Share · Can view", systemImage: "eye") { onChoice(.share(.viewer)) }
                 choice("Mention without sharing", systemImage: "at") { onChoice(.mentionOnly) }
             }
             Button("Cancel") { onChoice(.cancel) }
