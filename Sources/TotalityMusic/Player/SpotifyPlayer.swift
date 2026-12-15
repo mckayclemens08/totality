@@ -119,6 +119,9 @@ public final class SpotifyPlayer {
     @ObservationIgnored private var startDeadline: Date?
     @ObservationIgnored private var failedRefreshes = 0
     @ObservationIgnored private var seekTask: Task<Void, Never>?
+    /// Set once Totality has started something in Spotify, so stopping always pauses it, even if a later
+    /// start failed while the earlier song kept playing.
+    @ObservationIgnored private var ownsPlayback = false
 
     init(providers: MusicProviderManager) {
         self.providers = providers
@@ -126,6 +129,7 @@ public final class SpotifyPlayer {
 
     /// Starts `request` on the person's Spotify app, opening Spotify first if it isn't running.
     func play(_ request: SpotifyPlaybackRequest) {
+        seekTask?.cancel()
         self.request = request
         problem = nil
         track = nil
@@ -143,8 +147,11 @@ public final class SpotifyPlayer {
     private func start(_ request: SpotifyPlaybackRequest) async {
         do {
             // Only this phone's Spotify app: playing on a speaker or computer nobody picked would be a surprise.
+            // With several phones on the account, only the one Spotify calls active, or the only one, is
+            // taken as this one; otherwise Spotify is opened here so this phone becomes active.
             func phone() async throws -> SpotifyDevice? {
-                try await providers.spotifyDevices().first { $0.type == "Smartphone" }
+                let phones = try await providers.spotifyDevices().filter { $0.type == "Smartphone" }
+                return phones.first(where: \.isActive) ?? (phones.count == 1 ? phones.first : nil)
             }
             var device = try await phone()
             if device == nil {
@@ -165,6 +172,7 @@ public final class SpotifyPlayer {
             }
             guard self.request?.id == request.id else { return }
             deviceID = device.id
+            ownsPlayback = true
             status = .starting
             onChange?()
             try await providers.spotifyPlay(request.source, on: device.id)
@@ -191,16 +199,16 @@ public final class SpotifyPlayer {
 
     /// Stops playback and forgets the request.
     func stop() {
-        let wasPlaying = isPlaying
+        let owned = ownsPlayback
         forget()
-        if wasPlaying { send(.pause, for: nil) }
+        if owned { send(.pause, for: nil) }
     }
 
     /// Stops playback and waits for Spotify to pause, for when the connection is about to be removed.
     func stopAndWait() async {
-        let wasPlaying = isPlaying, device = deviceID
+        let owned = ownsPlayback, device = deviceID
         forget()
-        if wasPlaying { try? await providers.spotifyCommand(.pause, on: device) }
+        if owned { try? await providers.spotifyCommand(.pause, on: device) }
     }
 
     private func forget() {
@@ -208,6 +216,7 @@ public final class SpotifyPlayer {
         watcher?.cancel()
         seekTask?.cancel()
         startDeadline = nil
+        ownsPlayback = false
         request = nil
         track = nil
         isPlaying = false
@@ -259,8 +268,8 @@ public final class SpotifyPlayer {
         let id = request?.id
         seekTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(300))
-            guard !Task.isCancelled else { return }
-            self?.send(.seek(target), for: id)
+            guard !Task.isCancelled, let self, self.request?.id == id else { return }
+            self.send(.seek(target), for: id)
         }
     }
 
@@ -305,7 +314,7 @@ public final class SpotifyPlayer {
             let state = try await providers.spotifyState()
             guard request?.id == id else { return }
             failedRefreshes = 0
-            if let state, state.track != nil {
+            if let state, state.track != nil, startConfirmed(by: state) {
                 apply(state)
             } else {
                 nothingPlaying()
@@ -313,6 +322,10 @@ public final class SpotifyPlayer {
         } catch {
             guard request?.id == id else { return }
             failedRefreshes += 1
+            if let startDeadline, Date() > startDeadline, let request {
+                self.startDeadline = nil
+                return fail(request, error.localizedDescription)
+            }
             // One miss is usually the network; a few in a row are worth saying.
             if failedRefreshes >= 3 {
                 isPlaying = false
@@ -320,6 +333,16 @@ public final class SpotifyPlayer {
                 problem = error.localizedDescription
                 onChange?()
             }
+        }
+    }
+
+    /// While starting, only the song that was asked for (or, for a playlist, anything playing) counts as
+    /// started; an older paused song still showing in Spotify doesn't.
+    private func startConfirmed(by state: SpotifyPlaybackState) -> Bool {
+        guard startDeadline != nil, let request else { return true }
+        switch request.source {
+        case .tracks(let uris): return state.track.map { uris.contains($0.uri) } ?? false
+        case .playlist: return state.isPlaying
         }
     }
 
@@ -348,7 +371,6 @@ public final class SpotifyPlayer {
         canPrevious = state.canPrevious
         canNext = state.canNext
         canSeek = state.canSeek
-        if let device = state.deviceID { deviceID = device }
         status = .active
         if isPlaying { problem = nil }
         lastReport = Date()
