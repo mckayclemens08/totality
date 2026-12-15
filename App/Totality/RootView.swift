@@ -142,6 +142,8 @@ struct RootView: View {
     @State private var showingSearch = false
     /// Someone's profile, opened from their link.
     @State private var linkedProfile: LinkedProfile?
+    /// A date mention that was tapped, waiting for "Remind me" or "Show in Calendar".
+    @State private var mentionedDate: Mention?
     /// Ask Totality sheet triggered from inside a module (or focused on one item).
     @State private var askTarget: AskTotalityTarget?
     // What the home page's button chose, until the app restarts or the default changes.
@@ -262,8 +264,41 @@ struct RootView: View {
         #endif
     }
 
-    private var calendarConnectionsBody: some View {
+    /// The @ picker's suggestions, what a tapped mention does, and the choice a tapped date offers.
+    private var mentionsBody: some View {
         launchAndSignIn
+            .environment(\.mentionSuggestions, mentionSuggestions)
+            .environment(\.openMention, mentionOpener)
+            .confirmationDialog(mentionedDate?.shown ?? "", isPresented: dateMentionShown, titleVisibility: .visible) {
+                dateMentionActions
+            }
+    }
+
+    private var mentionOpener: (@MainActor (Mention) -> Void)? {
+        guard contentSession != nil else { return nil }
+        return { mention in openMention(mention) }
+    }
+
+    @ViewBuilder private var dateMentionActions: some View {
+        if case .date(let year, let month, let day, let label)? = mentionedDate {
+            if tasks != nil {
+                Button("Remind me that day") { remindMe(year: year, month: month, day: day, label: label) }
+            }
+            if calendar != nil {
+                Button("Show in Calendar") {
+                    calendar?.select(CalendarDay(year: year, month: month, day: day))
+                    bringUp(.calendar)
+                }
+            }
+        }
+    }
+
+    private var dateMentionShown: Binding<Bool> {
+        Binding(get: { mentionedDate != nil }, set: { if !$0 { mentionedDate = nil } })
+    }
+
+    private var calendarConnectionsBody: some View {
+        mentionsBody
             .environment(\.calendarHandoffs, calendarHandoffs)
             .environment(\.calendarCalls, calendarCalls)
             .sheet(item: $calendarPresentation) { request in
@@ -2233,6 +2268,60 @@ struct RootView: View {
     }
 
     /// App-local references open in the current account's module. Received chat cards have their own resolver.
+    /// Who and what the @ picker offers: your contacts with a Totality username, then public profiles, and
+    /// your own Reader docs and task lists by title. All read on this device except the profile search,
+    /// which sends only what's typed, as the username field already does.
+    private var mentionSuggestions: MentionSuggestions? {
+        guard contentSession != nil, let registry else { return nil }
+        let people = registry.people
+        let profiles = registry.profiles
+        let providers = [ModuleID.reader, .tasks].flatMap { registry.providers(for: $0) }
+        return MentionSuggestions(
+            people: { typed in
+                var found: [ProfileSuggestion] = (people?.people(matching: typed, limit: 6) ?? []).compactMap { card in
+                    card.username.map { ProfileSuggestion(handle: $0, displayName: card.nickname ?? card.name) }
+                }
+                if let more = try? await profiles?.suggestions(matching: typed, limit: 6) {
+                    found += more.filter { suggestion in !found.contains { $0.handle == suggestion.handle } }
+                }
+                return Array(found.prefix(5))
+            },
+            items: { typed in
+                var items: [MentionItem] = []
+                for provider in providers {
+                    guard let refs = try? await provider.attachable() else { continue }
+                    for ref in refs where ref.preview.title.localizedCaseInsensitiveContains(typed) {
+                        items.append(MentionItem(
+                            mention: .item(module: ref.module, kind: ref.kind, id: ref.id, title: ref.preview.title),
+                            detail: ref.module == .reader ? "Reader" : "Tasks"
+                        ))
+                    }
+                }
+                return Array(items.prefix(3))
+            }
+        )
+    }
+
+    /// A tapped mention: a person's profile, one of your things where it lives, or a date to act on.
+    private func openMention(_ mention: Mention) {
+        switch mention {
+        case .person(let handle):
+            linkedProfile = LinkedProfile(username: handle)
+        case .item(let module, let kind, let id, let title):
+            show(ContentRef(module: module, kind: kind, id: id, keyRef: .crk(objectID: id), preview: .init(title: title)))
+        case .date:
+            mentionedDate = mention
+        }
+    }
+
+    /// A task on the mentioned day. Tasks reads the date from the words, as when it's typed.
+    private func remindMe(year: Int, month: Int, day: Int, label: String) {
+        guard let tasks else { return }
+        let month = MentionText.englishMonths[month - 1].prefix(3).lowercased()
+        Task { _ = await tasks.add("Reminder \(month) \(day)", in: .upcoming) }
+        mentionedDate = nil
+    }
+
     private func show(_ ref: ContentRef) {
         guard contentSession != nil else { return }
         if [.reader, .contacts, .hiking, .health, .tasks, .photos, .web].contains(ref.module) {
