@@ -226,9 +226,17 @@ public final class SpotifyPlayer {
 
     /// Stops playback and forgets the request.
     func stop() {
-        let owned = ownsPlayback
+        // A start still on its way counts too: Spotify may already be playing it.
+        let owned = ownsPlayback || status == .starting, device = deviceID
+        let starting = startTask
         forget()
-        if owned { send(.pause, for: nil) }
+        guard owned else { return }
+        let previous = lastCommand
+        lastCommand = Task { [providers] in
+            await previous?.value
+            await starting?.value
+            try? await providers.spotifyCommand(.pause, on: device)
+        }
     }
 
     /// Stops playback and waits for Spotify to pause, for when the connection is about to be removed.
@@ -324,6 +332,8 @@ public final class SpotifyPlayer {
         lastCommand = Task { [weak self, providers] in
             await previous?.value
             if isToggle, let self, self.toggleGeneration != generation { return }
+            // Pressed for a song that's since been replaced: it would land on the new one.
+            if let id, let self, self.request?.id != id { return }
             do {
                 try await providers.spotifyCommand(command, on: device)
                 guard let id else { return }
@@ -389,7 +399,7 @@ public final class SpotifyPlayer {
         guard state.isPlaying, state.deviceID == deviceID else { return false }
         switch request.source {
         case .tracks(let uris): return state.track?.uri == uris.first
-        case .playlist: return true
+        case .playlist(let playlist): return state.contextURI == "spotify:playlist:\(playlist.id)"
         }
     }
 
@@ -429,8 +439,11 @@ public final class SpotifyPlayer {
         let held = Date() < holdUntil
         if state.track?.uri != track?.uri { onPlayback?(false, nil) }
         track = state.track ?? track
-        if !held { isPlaying = state.isPlaying }
-        position = state.position
+        // Right after a press or a seek, Spotify's report can still be the old one.
+        if !held {
+            isPlaying = state.isPlaying
+            position = state.position
+        }
         duration = state.duration
         canPrevious = state.canPrevious
         canNext = state.canNext

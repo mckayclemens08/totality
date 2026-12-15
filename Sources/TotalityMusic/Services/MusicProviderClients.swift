@@ -704,6 +704,7 @@ struct SpotifyPlaybackState: Equatable, Sendable {
     let position: TimeInterval
     let duration: TimeInterval
     let deviceID: String?
+    var contextURI: String? = nil
     let canPrevious: Bool
     let canNext: Bool
     let canSeek: Bool
@@ -848,6 +849,7 @@ extension MusicProviderManager {
             position: (json["progress_ms"] as? Double ?? 0) / 1000,
             duration: (item?["duration_ms"] as? Double ?? 0) / 1000,
             deviceID: (json["device"] as? [String: Any])?["id"] as? String,
+            contextURI: (json["context"] as? [String: Any])?["uri"] as? String,
             canPrevious: disallows["skipping_prev"] as? Bool != true,
             canNext: disallows["skipping_next"] as? Bool != true,
             canSeek: disallows["seeking"] as? Bool != true

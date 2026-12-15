@@ -14,7 +14,7 @@ import Testing
 
     @Test func readsWhatSpotifyIsPlaying() throws {
         let json = """
-        {"is_playing":true,"progress_ms":61000,"device":{"id":"dev1"},
+        {"is_playing":true,"progress_ms":61000,"device":{"id":"dev1"},"context":{"uri":"spotify:playlist:abc"},
          "actions":{"disallows":{"skipping_prev":true}},
          "item":{"uri":"spotify:track:abc","name":"Funeral","duration_ms":231000,
                  "artists":[{"name":"Phoebe Bridgers"}],
@@ -25,6 +25,7 @@ import Testing
         #expect(state.track?.artists == "Phoebe Bridgers")
         #expect(state.isPlaying && state.position == 61 && state.duration == 231)
         #expect(state.deviceID == "dev1" && !state.canPrevious && state.canNext)
+        #expect(state.contextURI == "spotify:playlist:abc")
     }
 
     @Test func premiumAndScopeProblemsSayWhatToDo() {
