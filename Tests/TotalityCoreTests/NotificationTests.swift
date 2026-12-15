@@ -90,6 +90,18 @@ private final class FakeSource: NotificationSource {
     func perform(_ action: NotificationAction, on target: NotificationTarget, text: String?) async { performed.append((action, text)) }
 }
 
+/// A module whose fetch never ends, as a stalled Matrix sync.
+@MainActor
+private final class StalledSource: NotificationSource {
+    let module = ModuleID.messages
+    let kinds: [NotificationKind] = []
+    func newNotifications() async -> [AppNotification] {
+        try? await Task.sleep(for: .seconds(3600))
+        return []
+    }
+    func prepareToOpen(_ target: NotificationTarget) {}
+}
+
 @MainActor
 struct NotificationHubTests {
     private func hub(clearDelivered: @escaping @MainActor () -> Void = {}) -> (NotificationHub, FakePoster, FakeSource) {
@@ -100,6 +112,7 @@ struct NotificationHubTests {
             poster: poster, clearDelivered: clearDelivered
         )
         let source = FakeSource()
+        hub.activity = ActivityLog(directory: FileManager.default.temporaryDirectory.appendingPathComponent("activity-" + UUID().uuidString))
         hub.activate(owner: "account-a")
         hub.register(source)
         return (hub, poster, source)
@@ -115,6 +128,26 @@ struct NotificationHubTests {
         hub.preferences.setBadges(.social, on: false)
         await hub.updateBadge()
         #expect(poster.badge == 0)
+    }
+
+    @Test func aStalledModuleDoesntHoldTheRound() async {
+        let (hub, poster, source) = hub()
+        hub.roundLimit = .milliseconds(200)
+        hub.register(StalledSource())
+        source.next = [note("s1")]
+        #expect(await hub.collect() == 1)
+        source.next = [note("s2")]
+        #expect(await hub.collect() == 1)
+        #expect(poster.posted.map(\.identifier) == ["totality.s1", "totality.s2"])
+    }
+
+    @Test func inFrontStillFillsTheActivityList() async {
+        let (hub, _, source) = hub()
+        hub.isInFront = { true }
+        source.next = [note("a1"), note("a2", kind: noisy)]
+        #expect(await hub.collect() == 0)
+        // The switched-off kind stays out of the list too.
+        #expect(hub.activity.entries.map(\.id) == ["a1"])
     }
 
     @Test func inFrontMarksSeenWithoutPosting() async {
@@ -141,7 +174,7 @@ struct NotificationHubTests {
 
     @Test func kindsIncludeReminders() {
         let (hub, _, _) = hub()
-        #expect(hub.kinds.map(\.id) == ["social.like", "social.friendsPost", "tasks.reminder", "calendar.reminder", "clock.alarm", "clock.timer", "weather.warning", "weather.advisory"])
+        #expect(hub.kinds.map(\.id) == ["social.like", "social.friendsPost", "tasks.reminder", "calendar.reminder", "health.calories", "health.protein", "health.steps", "health.workout", "clock.alarm", "clock.timer", "weather.warning", "weather.advisory"])
     }
 
     @Test func coldLaunchWaitsForAccountAndAdapterThenOpensLatestTarget() async {

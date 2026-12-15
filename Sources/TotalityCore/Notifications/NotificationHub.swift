@@ -30,7 +30,13 @@ public final class NotificationHub: NSObject {
         NotificationKind(module: .clock, key: "timer", name: "Timers", detail: "Ring through quiet hours"),
         NotificationKind(module: .weather, key: "warning", name: "Severe weather warnings", detail: "Ring through quiet hours"),
         NotificationKind(module: .weather, key: "advisory", name: "Advisories and watches", detail: "Wait until quiet hours end", startsOn: false),
+        NotificationKind(module: .health, key: "calories", name: "Calorie goal", detail: "At 8 pm, only if you're short"),
+        NotificationKind(module: .health, key: "protein", name: "Protein goal", detail: "At 8 pm, only if you're short"),
+        NotificationKind(module: .health, key: "steps", name: "Steps goal", detail: "At 8 pm, only if you're short"),
+        NotificationKind(module: .health, key: "workout", name: "Workout reminder", detail: "At 6 pm, if you haven't trained today", startsOn: false),
     ]
+    /// Health's evening reminders, which Health plans on the device.
+    public static var healthGoalKinds: [NotificationKind] { Array(reminderKinds[6...9]) }
     public static var clockAlarms: NotificationKind { reminderKinds[2] }
     public static var clockTimers: NotificationKind { reminderKinds[3] }
     public static var weatherWarnings: NotificationKind { reminderKinds[4] }
@@ -53,8 +59,12 @@ public final class NotificationHub: NSObject {
     @ObservationIgnored public var isInFront: @MainActor () -> Bool = { false }
     /// Modules that schedule their own alerts, such as Clock, re-plan when a switch changes.
     @ObservationIgnored public var preferencesChanged: [String: @MainActor () -> Void] = [:]
+    /// The in-app list behind the bell and the heart. It gets every alert the switches allow, rung or not.
+    @ObservationIgnored public var activity: ActivityLog = .shared
     @ObservationIgnored public nonisolated(unsafe) var fallback: (any UNUserNotificationCenterDelegate)?
 
+    /// The longest a round waits for the slowest module. iOS gives a push about 30 seconds.
+    @ObservationIgnored public var roundLimit: Duration = .seconds(25)
     @ObservationIgnored private let store: NotificationSettingsStore
     @ObservationIgnored private let seen: SeenAlerts
     @ObservationIgnored private var poster: (any AlertPoster)?
@@ -83,7 +93,7 @@ public final class NotificationHub: NSObject {
 
     /// Every kind with a switch, in the order the page lists modules.
     public var kinds: [NotificationKind] {
-        let order: [ModuleID] = [.social, .messages, .mail, .tasks, .calendar, .clock, .weather]
+        let order: [ModuleID] = [.social, .messages, .mail, .tasks, .calendar, .health, .clock, .weather]
         let all = sources.values.flatMap(\.kinds) + Self.reminderKinds
         return all.sorted { (order.firstIndex(of: $0.module) ?? 99, $0.module.rawValue) < (order.firstIndex(of: $1.module) ?? 99, $1.module.rawValue) }
     }
@@ -93,6 +103,7 @@ public final class NotificationHub: NSObject {
         guard self.owner != owner else { return }
         if self.owner != nil { resetAccount() }
         self.owner = owner
+        activity.activate(owner: owner)
         if let target = requestedTarget, !accepts(target) { requestedTarget = nil }
         pendingActions = pendingActions.filter { accepts($0.0) }
         routingRevision = UUID()
@@ -112,6 +123,7 @@ public final class NotificationHub: NSObject {
     public func resetAccount(clearDeliveredAlerts: Bool = true) {
         if clearDeliveredAlerts { clearDelivered() }
         owner = nil
+        activity.reset()
         requestedTarget = nil
         pendingActions.removeAll()
         pendingCalendarSnoozes.removeAll()
@@ -197,6 +209,14 @@ public final class NotificationHub: NSObject {
         }
         var heard = 0
         if modules.isEmpty { finish.finish() }
+        // A module that never answers (a Matrix sync that stalls) mustn't hold the round, or every later
+        // round, which waits on this one. What it finds after this goes out with the next round.
+        let limit = roundLimit
+        let timer = Task { @MainActor in
+            try? await Task.sleep(for: limit)
+            finish.finish()
+        }
+        defer { timer.cancel() }
         for await (_, notes) in results {
             heard += 1
             if accountRevision == revision {
@@ -213,6 +233,9 @@ public final class NotificationHub: NSObject {
     /// Posts what one module found, or in front only marks it seen, so it isn't alerted later.
     private func post(_ notes: [AppNotification], revision: UUID, owner: String, poster: any AlertPoster) async -> Int {
         var posted = 0
+        if accountRevision == revision {
+            activity.record(notes.filter { preferences.isOn($0.kind) }, owner: owner)
+        }
         do {
             // Fetched even in front, so what's seen there isn't alerted later.
             guard !isInFront() else {
@@ -228,6 +251,23 @@ public final class NotificationHub: NSObject {
             }
         }
         return posted
+    }
+
+    /// Brings everything new into the in-app list: what modules fetched, and reminders this phone
+    /// scheduled itself that have gone off (Tasks, Calendar, Health). Nothing rings while doing it.
+    public func refreshActivity() async {
+        await collect()
+        guard let owner else { return }
+        let delivered = await UNUserNotificationCenter.current().deliveredNotifications()
+        for note in delivered where !note.request.identifier.hasPrefix("totality.") {
+            let content = note.request.content
+            guard let target = NotificationTarget(userInfo: content.userInfo), target.owner == nil || target.owner == owner,
+                  preferences.isOn(target.module) else { continue }
+            activity.recordDelivered(
+                id: "delivered." + note.request.identifier, title: content.title, body: content.body,
+                target: target, kind: target.kind, date: note.date
+            )
+        }
     }
 
     /// The icon's badge: what each module with badges on says is waiting.

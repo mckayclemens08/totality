@@ -177,6 +177,7 @@ public final class HealthModel {
     public func refresh() async {
         await reloadActivities()
         guard phase != .failed, !Task.isCancelled else { return }
+        defer { Task { await planGoalReminders() } }
         let today = now()
         let yearAgo = Calendar.current.date(byAdding: .year, value: -1, to: today) ?? today
         await saveHikesToHealth()

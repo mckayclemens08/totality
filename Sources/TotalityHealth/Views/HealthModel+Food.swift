@@ -93,6 +93,7 @@ extension HealthModel {
 
     func keepDay(_ day: FoodDay) async {
         if await keep(.foodDay(day)) { contents.days[day.day] = day }
+        await planGoalReminders()
     }
 
     private func writeFood(_ entry: FoodEntry) async {

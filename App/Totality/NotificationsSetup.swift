@@ -2,6 +2,7 @@
 import Foundation
 import TotalityCalendar
 import TotalityClock
+import TotalityHealth
 import TotalityTasks
 import TotalityWeather
 import TotalityCore
@@ -21,6 +22,7 @@ enum NotificationsSetup {
         hub.isInFront = { UIApplication.shared.applicationState == .active }
         connectMessages(messages)
         AppRefresh.shared.extras["notifications"] = { await NotificationHub.shared.collect() }
+        HealthReminders.scheduler = { await HealthReminders.schedule($0) }
         Task { await hub.askPermission() }
     }
 
