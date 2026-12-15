@@ -9,7 +9,7 @@ import TotalityCore
 
     private func words(_ message: PushedMessage, isDirect: Bool = true, name: String? = "Carter") -> AppNotification {
         MessagesPushWords.note(message, sender: "@carter:usetotality.com", senderName: name, roomID: room,
-                               roomName: "Boulder crew", isDirect: isDirect, ownUserID: "@me:usetotality.com", date: date)
+                               roomName: "Boulder crew", isDirect: isDirect, ownUserID: "@sam:usetotality.com", date: date)
     }
 
     @Test func aDirectMessageMatchesTheAppsOwnAlert() {
@@ -17,6 +17,23 @@ import TotalityCore
         #expect(note.title == "Carter" && note.body == "Summit at 6?" && note.isPrivate)
         #expect(note.id == "messages.\(room).\(Int(date.timeIntervalSince1970 * 1000))")
         #expect(note.kind == MessagesNotifications.message && note.target.item == room && note.actions == [.reply, .markRead])
+    }
+
+    @Test func aMentionSaysSoAndShowsPlainWords() {
+        let doc = Mention.item(module: .reader, kind: .doc, id: UUID(), title: "Launch plan").token
+        let note = words(.text("@sam can you read " + doc + "?"), isDirect: false)
+        #expect(note.kind == MessagesNotifications.mention)
+        #expect(note.title == "Carter mentioned you in Boulder crew")
+        #expect(note.body == "@sam can you read Launch plan?")
+        #expect(words(.text("@someone_else hi")).kind == MessagesNotifications.message)
+        #expect(words(.text("hi @sam"), isDirect: true).title == "Carter mentioned you")
+        let plain = MessagesPushWords.note(.text("hi @sam"), sender: "@carter:usetotality.com", senderName: "Carter", roomID: room,
+                                           roomName: "", isDirect: true, ownUserID: "@sam:usetotality.com", date: date, asMention: false)
+        #expect(plain.kind == MessagesNotifications.message && plain.title == "Carter")
+    }
+
+    @Test func openOnceCaptionsNeverCountAsMentions() {
+        #expect(words(.image(filename: "totality-once-10s.jpg", caption: "@sam")).kind == MessagesNotifications.message)
     }
 
     @Test func aGroupNamesTheChat() {

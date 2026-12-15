@@ -26,7 +26,7 @@ public enum MessagesPushWords {
     /// ID; `senderName` the name the room knows them by, if any.
     public static func note(
         _ message: PushedMessage, sender: String, senderName: String?, roomID: String, roomName: String,
-        isDirect: Bool, ownUserID: String?, date: Date
+        isDirect: Bool, ownUserID: String?, date: Date, asMention: Bool = true
     ) -> AppNotification {
         let who = senderName.flatMap { $0.isEmpty ? nil : $0 } ?? MessagesUsername.display(sender)
         let target = NotificationTarget(module: .messages, kind: "chat", item: roomID)
@@ -36,24 +36,38 @@ public enum MessagesPushWords {
                 body: "Open Messages to accept or decline.", thread: roomID, target: target, date: date
             )
         }
+        let mentioned = asMention && mentions(ownUserID, in: message)
+        let place = isDirect || roomName.isEmpty ? "" : " in \(roomName)"
         return AppNotification(
-            id: "messages.\(roomID).\(Int(date.timeIntervalSince1970 * 1000))", kind: MessagesNotifications.message,
-            title: isDirect || roomName.isEmpty ? who : "\(who) in \(roomName)",
+            id: "messages.\(roomID).\(Int(date.timeIntervalSince1970 * 1000))",
+            kind: mentioned ? MessagesNotifications.mention : MessagesNotifications.message,
+            title: mentioned ? "\(who) mentioned you\(place)" : "\(who)\(place)",
             body: body(message, ownUserID: ownUserID), isPrivate: true, thread: roomID, target: target,
             actions: [.reply, .markRead], date: date
         )
     }
 
+    /// Whether a text or caption @mentions this account.
+    static func mentions(_ ownUserID: String?, in message: PushedMessage) -> Bool {
+        guard let own = ownUserID.flatMap(MessagesPeople.handle(of:)) else { return false }
+        switch message {
+        case .text(let text): return MentionText.mentions(own, in: text)
+        case .image(let filename, let caption), .video(let filename, let caption):
+            return !ViewOnce.isViewOnce(filename: filename) && MentionText.mentions(own, in: caption ?? "")
+        default: return false
+        }
+    }
+
     /// What the alert says. Open-once media never shows a caption or a preview.
     static func body(_ message: PushedMessage, ownUserID: String?) -> String {
         switch message {
-        case .text(let text): return text.isEmpty ? "New message" : text
+        case .text(let text): return text.isEmpty ? "New message" : MentionText.plain(text)
         case .image(let filename, let caption):
             if ViewOnce.isViewOnce(filename: filename) { return "New photo" }
-            return caption.flatMap { $0.isEmpty ? nil : "Photo: \($0)" } ?? "Photo"
+            return caption.flatMap { $0.isEmpty ? nil : "Photo: \(MentionText.plain($0))" } ?? "Photo"
         case .video(let filename, let caption):
             if ViewOnce.isViewOnce(filename: filename) { return "New video" }
-            return caption.flatMap { $0.isEmpty ? nil : "Video: \($0)" } ?? "Video"
+            return caption.flatMap { $0.isEmpty ? nil : "Video: \(MentionText.plain($0))" } ?? "Video"
         case .audio: return "Audio"
         case .file: return "File"
         case .location: return "Location"

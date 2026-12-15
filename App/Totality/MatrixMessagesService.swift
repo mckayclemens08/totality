@@ -1138,7 +1138,10 @@ final class MatrixChat: ChatChannel, @unchecked Sendable {
     func send(_ text: String, replyingTo: String?) async throws {
         do {
             if !room.isSendQueueEnabled() { room.enableSendQueue(enable: true) }
-            let content = try messageEventContentNew(msgtype: .text(content: TextMessageContent(body: text, formatted: nil)))
+            // Who's @mentioned goes inside the encrypted event, so only their phones learn it.
+            let mentioned = MentionText.handles(in: text).sorted().map { "@\($0):\(MatrixMessagesService.serverName)" }
+            let plain = try messageEventContentNew(msgtype: .text(content: TextMessageContent(body: text, formatted: nil)))
+            let content = mentioned.isEmpty ? plain : plain.withMentions(mentions: MatrixRustSDK.Mentions(userIds: mentioned, room: false))
             if let replyingTo, let event = eventID(replyingTo) {
                 _ = try await timeline.sendReply(msg: content, eventId: event)
             } else {
