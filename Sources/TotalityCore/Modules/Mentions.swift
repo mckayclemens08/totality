@@ -386,12 +386,15 @@ extension MentionText {
                   !rest[..<target.lowerBound].contains("\n"),
                   let close = rest[target.upperBound...].range(of: ")"),
                   case let raw = String(rest[..<close.upperBound]),
-                  case let segments = parse(raw), segments.count == 1, case .mention = segments[0] else {
+                  case let segments = parse(raw), segments.count == 1, case .mention(let mention) = segments[0] else {
                 out += "@["
                 rest = rest.dropFirst(2)
                 continue
             }
-            out += rest[rest.index(rest.startIndex, offsetBy: 2)..<target.lowerBound]
+            // A date's words come from the date itself, with its year if it isn't this year.
+            if case .date = mention { out += mention.shown } else {
+                out += rest[rest.index(rest.startIndex, offsetBy: 2)..<target.lowerBound]
+            }
             rest = rest[close.upperBound...]
         }
         return out + rest

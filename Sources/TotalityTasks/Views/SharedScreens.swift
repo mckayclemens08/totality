@@ -270,7 +270,7 @@ struct SharedTaskScreen: View {
             }
             if list.isEncrypted { EncryptedLabel() }
             if item.hasNotes {
-                Text(item.notes).font(Typeface.body).foregroundStyle(theme.textPrimary.color)
+                Text(MentionText.attributed(item.notes)).font(Typeface.body).foregroundStyle(theme.textPrimary.color)
             }
             Text(comments.isEmpty ? "Comments" : "Comments · \(comments.count)")
                 .font(Typeface.caption.weight(.semibold))
