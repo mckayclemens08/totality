@@ -86,3 +86,43 @@ import TotalityCore
         #expect(!FileManager.default.fileExists(atPath: new.path))
     }
 }
+
+private final class KeysInMemory: KeyStore, @unchecked Sendable {
+    private let lock = NSLock()
+    private var secrets: [String: Data] = [:]
+    func load(_ name: String) throws -> Data? { lock.withLock { secrets[name] } }
+    func save(_ data: Data, as name: String) throws { lock.withLock { secrets[name] = data } }
+    func delete(_ name: String) throws { _ = lock.withLock { secrets.removeValue(forKey: name) } }
+}
+
+@Suite struct MessagesKeySafetyTests {
+    private let account = "11111111-2222-3333-4444-555555555555"
+
+    @Test func aReplacedStoreKeyIsKeptAside() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("keys-\(UUID().uuidString)")
+        let paths = try MessagesStorePaths(account: account, support: root.appendingPathComponent("s"), caches: root.appendingPathComponent("c"))
+        let keys = KeysInMemory()
+        let secrets = MessagesSecrets(keys: keys, account: account)
+        try keys.save(Data("old-key".utf8), as: secrets.storeKeyName)
+        let fresh = try secrets.storeKey(for: paths)
+        #expect(fresh != Data("old-key".utf8))
+        #expect(try keys.load(secrets.storeKeyName + ".replaced") == Data("old-key".utf8))
+    }
+
+    @Test func aStoreThatsThereKeepsItsKey() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("keys-\(UUID().uuidString)")
+        let paths = try MessagesStorePaths(account: account, support: root.appendingPathComponent("s"), caches: root.appendingPathComponent("c"))
+        try Data("db".utf8).write(to: paths.data.appendingPathComponent("matrix-sdk-crypto.sqlite3"))
+        let keys = KeysInMemory()
+        let secrets = MessagesSecrets(keys: keys, account: account)
+        try keys.save(Data("key".utf8), as: secrets.storeKeyName)
+        #expect(try secrets.storeKey(for: paths) == Data("key".utf8))
+    }
+
+    @Test func pushedAlertsAreMatchedToTheirChat() {
+        let target = NotificationTarget(module: .messages, kind: "chat", item: "!room:x", owner: "a")
+        #expect(MessagesNotifications.chat(ofPush: target.userInfo) == "!room:x")
+        #expect(MessagesNotifications.chat(ofPush: ["room_id": "!plain:x"]) == "!plain:x")
+        #expect(MessagesNotifications.chat(ofPush: [:]) == nil)
+    }
+}

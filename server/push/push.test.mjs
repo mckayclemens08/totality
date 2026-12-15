@@ -5,7 +5,7 @@ import { mkdtemp, readFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Readable } from 'node:stream'
-import { APNs, DEVICE_DAYS, MATRIX_NOTIFY, messageAlert, MAX_DEVICES, POKES_PER_MINUTE, PushGate, PushStore, QUIET_SECONDS, WAKE, accountFrom, addressHash, apnsToken, googleKeys } from './push.mjs'
+import { APNs, DEVICE_DAYS, MATRIX_NOTIFY, VISIBLE_PER_MINUTE, messageAlert, MAX_DEVICES, POKES_PER_MINUTE, PushGate, PushStore, QUIET_SECONDS, WAKE, accountFrom, addressHash, apnsToken, googleKeys } from './push.mjs'
 
 const MCKAY = { name: 'mckayclemens', id: randomUUID() }
 const DANA = { name: 'dana_whitfield', id: randomUUID() }
@@ -432,23 +432,39 @@ describe('the Matrix push gateway', () => {
     assert.ok(!text.includes('!r:') && !text.includes('$e'))
   })
 
+  const secret = 's'.repeat(40)
+  const stampedNote = (n = 1) => note([{ app_id: 'app.totality.ios', pushkey: phone(n), data: { totality_gate: secret } }])
+
   test('a phone with the notification extension gets an alert for every message, with only the two IDs', async () => {
-    const { root, gate, sent } = await newGate()
+    const { root, gate, sent } = await newGate({ pushGate: secret })
     await call(gate, '/push/device', { body: { token: phone(1), sandbox: true, visible: true } })
-    await matrix(gate, note([{ app_id: 'app.totality.ios', pushkey: phone(1) }]))
-    await matrix(gate, note([{ app_id: 'app.totality.ios', pushkey: phone(1) }]))
+    await matrix(gate, stampedNote())
+    await matrix(gate, stampedNote())
     await gate.waking
     assert.equal(sent.length, 2)
     for (const { headers, body } of sent) {
       assert.equal(headers['apns-push-type'], 'alert')
       assert.equal(headers['apns-priority'], '10')
       assert.deepEqual(JSON.parse(body), {
-        aps: { alert: { title: 'Totality', body: 'New message' }, 'mutable-content': 1, sound: 'default' },
+        aps: { alert: { title: 'Totality', body: 'New message' }, 'mutable-content': 1 },
         room_id: '!r:usetotality.com', event_id: '$e',
       })
     }
     const text = await readFile(join(root, 'push.json'), 'utf8')
     assert.ok(!text.includes('!r:') && !text.includes('$e'))
+  })
+
+  test('visible alerts need the homeserver stamp and are limited per minute', async () => {
+    const unstamped = await newGate()
+    await call(unstamped.gate, '/push/device', { body: { token: phone(1), sandbox: true, visible: true } })
+    await matrix(unstamped.gate, note([{ app_id: 'app.totality.ios', pushkey: phone(1) }]))
+    await unstamped.gate.waking
+    assert.deepEqual(unstamped.sent.map((s) => s.headers['apns-push-type']), ['background'])
+    const { gate, sent } = await newGate({ pushGate: secret })
+    await call(gate, '/push/device', { body: { token: phone(1), sandbox: true, visible: true } })
+    for (let i = 0; i < VISIBLE_PER_MINUTE + 3; i++) await matrix(gate, stampedNote())
+    await gate.waking
+    assert.equal(sent.filter((s) => s.headers['apns-push-type'] === 'alert').length, VISIBLE_PER_MINUTE)
   })
 
   test('an older phone, or a note with odd IDs, still gets only the silent wake', async () => {

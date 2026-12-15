@@ -56,6 +56,8 @@ export const MATRIX_APP_IDS = ['app.totality.ios', 'app.totality.ios.dev']
 /// open). Then a note without the stamp is refused, so the homeserver drops that old pusher (S24).
 // Device tokens one Matrix note may name.
 export const MATRIX_DEVICES = 20
+// Visible Messages alerts one phone may get a minute. Past this they fall back to the held-back silent wake.
+export const VISIBLE_PER_MINUTE = 30
 
 const DAY = 24 * 60 * 60 * 1000
 const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
@@ -255,7 +257,8 @@ const EVENT_ID = /^\$[A-Za-z0-9._=\-\/+]{1,200}(:[A-Za-z0-9.\-]{1,100})?$/
  *  with the message's own once it has decrypted it, and the two IDs it needs to find it. */
 export function messageAlert(roomId, eventId) {
   return Buffer.from(JSON.stringify({
-    aps: { alert: { title: 'Totality', body: 'New message' }, 'mutable-content': 1, sound: 'default' },
+    // No sound here: the phone adds one only if Messages alerts are on and it isn't quiet hours.
+    aps: { alert: { title: 'Totality', body: 'New message' }, 'mutable-content': 1 },
     room_id: roomId,
     event_id: eventId,
   }))
@@ -447,6 +450,8 @@ export class PushGate {
     this.quiet = new Map()
     // Names each account poked in the last minute: `{ at, count }`. Memory only.
     this.pokes = new Map()
+    // Visible alerts each phone got in the last minute: `{ at, count }`. Memory only.
+    this.visible = new Map()
     // Non-identifying counts only (no tokens, room IDs, or usernames) since the container has logging off.
     this.matrixStats = { received: 0, woken: 0, rejected: 0, stamped: 0, unstamped: 0, forged: 0, apnsSent: 0, apnsFailed: 0 }
   }
@@ -558,6 +563,7 @@ export class PushGate {
     for (const entry of devices) {
       const token = entry?.pushkey
       if (typeof token !== 'string') continue
+      let stamped = false
       if (this.pushGate) {
         const stamp = entry?.data?.totality_gate
         if (stamp === undefined) {
@@ -571,6 +577,7 @@ export class PushGate {
           continue
         } else {
           this.matrixStats.stamped += 1
+          stamped = true
         }
       }
       const device = MATRIX_APP_IDS.includes(entry?.app_id) && DEVICE.test(token) ? await this.store.device(token) : null
@@ -581,11 +588,26 @@ export class PushGate {
       }
       this.matrixStats.woken += 1
       // Every message is its own alert, so these aren't held back; silent wakes still are.
-      if (device.visible && alert) waking.push(this.wakeDevices([device], true, alert))
+      // Only for a note the homeserver stamped, so nobody else can make a phone show alerts, and only so
+      // many a minute.
+      if (device.visible && alert && stamped && this.allowVisible(token)) waking.push(this.wakeDevices([device], true, alert))
       else waking.push(this.coalesce(`d:${token}`, () => this.wakeDevices([device], true)))
     }
     this.waking = Promise.all(waking).catch(() => 0)
     return json(200, { rejected })
+  }
+
+  allowVisible(token) {
+    const now = this.clock()
+    const used = this.visible.get(token)
+    const window = used && now - used.at < 60_000 ? used : { at: now, count: 0 }
+    if (window.count >= VISIBLE_PER_MINUTE) return false
+    window.count += 1
+    this.visible.set(token, window)
+    if (this.visible.size > 10_000) {
+      for (const [key, value] of this.visible) if (now - value.at >= 60_000) this.visible.delete(key)
+    }
+    return true
   }
 
   /** Runs `run` now, or once at the end of the quiet gap if it ran for `key` just before. */

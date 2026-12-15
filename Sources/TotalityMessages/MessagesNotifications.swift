@@ -104,11 +104,21 @@ public final class MessagesNotifications: NotificationSource {
         return String(identifier[identifier.index(identifier.startIndex, offsetBy: prefix.count)..<dot])
     }
 
+    /// The chat of an alert that came as a push: the extension's words carry the target, and its plain
+    /// "New message" carries the room ID.
+    nonisolated static func chat(ofPush info: [AnyHashable: Any]) -> String? {
+        if let target = NotificationTarget(userInfo: info), target.module == .messages, target.kind == "chat" {
+            return target.item
+        }
+        return info["room_id"] as? String
+    }
+
     private nonisolated static func clearDelivered(readChats: Set<String>) async {
         let center = UNUserNotificationCenter.current()
-        let stale = await center.deliveredNotifications().map(\.request.identifier).filter {
-            chat(ofAlert: $0).map(readChats.contains) ?? false
-        }
+        let stale = await center.deliveredNotifications().map(\.request).filter {
+            let chat = chat(ofAlert: $0.identifier) ?? chat(ofPush: $0.content.userInfo)
+            return chat.map(readChats.contains) ?? false
+        }.map(\.identifier)
         if !stale.isEmpty { center.removeDeliveredNotifications(withIdentifiers: stale) }
     }
 

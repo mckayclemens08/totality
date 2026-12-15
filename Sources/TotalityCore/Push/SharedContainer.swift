@@ -30,6 +30,13 @@ public enum SharedContainer {
         set { defaults.set(newValue, forKey: "push.visible") }
     }
 
+    /// Whether the homeserver has this phone as a pusher right now. With visible alerts on and this set,
+    /// the extension shows Messages alerts and the app doesn't post them again.
+    public static var matrixPusherActive: Bool {
+        get { defaults.bool(forKey: "push.matrix") }
+        set { defaults.set(newValue, forKey: "push.matrix") }
+    }
+
     /// Copies a value saved in the app's own settings into the group's, once, so the extension sees it.
     public static func adopt(_ key: String, from old: UserDefaults = .standard) {
         let shared = defaults

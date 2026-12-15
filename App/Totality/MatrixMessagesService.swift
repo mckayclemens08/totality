@@ -75,9 +75,11 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
             let sync = try await client.syncService().withOfflineMode().finish()
             await sync.start()
             let service = try MatrixMessagesService(account: account, client: client, sync: sync)
+            // A connection that outlived a sign-out or account switch never names its account to the extension.
+            let current = await AccountSetup.accountID?()
             await MainActor.run {
                 Self.latest = service
-                SharedContainer.account = account
+                if current == account { SharedContainer.account = account }
             }
             await service.ensureEncryptedPushRules()
             if let device = await MainActor.run(body: { PushSetup.device }) { await service.setPusher(device: device) }
@@ -95,6 +97,7 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
     /// can't hide an alert once it has arrived.
     func removePusher(device: Data) async {
         lock.withLock { pusherRegistration = nil }
+        await MainActor.run { SharedContainer.matrixPusherActive = false }
         try? await client.deletePusher(identifiers: PusherIdentifiers(pushkey: PushClient.hex(device), appId: "app.totality.ios"))
     }
 
@@ -124,8 +127,10 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
                 appDisplayName: "Totality", deviceDisplayName: Self.deviceName, profileTag: nil, lang: "en", append: false
             )
             lock.withLock { pusherRegistration = (hex, Date()) }
+            await MainActor.run { SharedContainer.matrixPusherActive = true }
         } catch {
             lock.withLock { pusherRegistration = nil }
+            await MainActor.run { SharedContainer.matrixPusherActive = false }
         }
     }
 

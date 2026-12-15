@@ -95,10 +95,12 @@ public struct KeychainKeyStore: KeyStore {
         self.afterFirstUnlock = afterFirstUnlock
     }
 
-    /// Saves an item again so it takes this store's accessibility, for items saved before it changed.
+    /// Gives an item saved before this store's accessibility changed the new one. Only that attribute is
+    /// changed, never the value, so a session another process just refreshed isn't written back stale.
     public func reprotect(_ name: String) throws {
-        guard let data = try load(name) else { return }
-        try save(data, as: name)
+        let accessible = afterFirstUnlock ? kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly : kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        let status = SecItemUpdate(query(name) as CFDictionary, [kSecAttrAccessible as String: accessible] as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else { throw KeyStoreError.unexpectedStatus(status) }
     }
 
     private func query(_ name: String) -> [String: Any] {

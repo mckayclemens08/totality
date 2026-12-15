@@ -74,6 +74,7 @@ final class PushSetup {
     func unregister() async {
         SharedContainer.account = nil
         SharedContainer.showsVisibleAlerts = false
+        SharedContainer.matrixPusherActive = false
         guard let token = AccountSetup.searchToken, let device = Self.device else { return }
         try? await PushClient(token: token).remove(device: device)
     }

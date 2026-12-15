@@ -37,8 +37,10 @@ enum NotificationsSetup {
     }
 
     /// Whether the homeserver should push this phone for new messages.
+    /// Pushes also carry message requests, so they stop only when both are off.
     static var messagesAlertsOn: Bool {
-        NotificationHub.shared.preferences.isOn(MessagesNotifications.message)
+        let preferences = NotificationHub.shared.preferences
+        return preferences.isOn(MessagesNotifications.message) || preferences.isOn(MessagesNotifications.request)
     }
 
     static func syncMessagesPusher() async {

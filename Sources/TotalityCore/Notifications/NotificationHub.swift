@@ -66,7 +66,7 @@ public final class NotificationHub: NSObject {
     /// Alerts the notification extension already showed when their push arrived (Messages, once this
     /// phone asked the push service for visible alerts). The hub only marks them seen.
     @ObservationIgnored public var shownByPush: @MainActor (AppNotification) -> Bool = {
-        $0.kind.module == .messages && SharedContainer.showsVisibleAlerts
+        $0.kind.module == .messages && SharedContainer.showsVisibleAlerts && SharedContainer.matrixPusherActive
     }
     /// The longest a round waits for the slowest module. iOS gives a push about 30 seconds.
     @ObservationIgnored public var roundLimit: Duration = .seconds(25)
@@ -129,6 +129,8 @@ public final class NotificationHub: NSObject {
         if clearDeliveredAlerts { clearDelivered() }
         owner = nil
         activity.reset()
+        // The notification extension stops opening the old account's messages at once.
+        SharedContainer.account = nil
         requestedTarget = nil
         pendingActions.removeAll()
         pendingCalendarSnoozes.removeAll()
