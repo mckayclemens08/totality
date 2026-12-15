@@ -170,6 +170,10 @@ import Testing
         #expect(MentionText.expand(shown, picked: picks) == saved)
     }
 
+    @Test func unlinkedKeepsPeopleAsTyped() {
+        #expect(MentionText.unlinked("Ask @Priya about \(doc.token) · thanks") == "Ask @Priya about Launch plan · thanks")
+    }
+
     @Test func collapseHandlesTitlesWithBrackets() {
         let budget = Mention.item(module: .reader, kind: .note, id: UUID(), title: "Budget (2027)")
         let (shown, picks) = MentionText.collapse("See " + budget.token)

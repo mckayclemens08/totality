@@ -746,9 +746,15 @@ struct ChatView: View {
                     askingDraft = draft
                     askingPicks = picksAtSend
                     Task {
-                        guard let people = await model.joinedUsernames(), !people.isEmpty else {
+                        guard let people = await model.joinedUsernames() else {
                             askingDraft = nil
                             model.notice = "Couldn't tell who's in this chat. Nothing was shared or sent."
+                            return
+                        }
+                        guard !people.isEmpty else {
+                            // Nobody has joined yet, so there's no one to share with: the mention goes as it is.
+                            askingDraft = nil
+                            sendDraft(sharing: nil)
                             return
                         }
                         guard model.draft == draft, picked == picksAtSend else {

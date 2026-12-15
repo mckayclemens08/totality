@@ -562,9 +562,9 @@ struct EventEditorView: View {
                                         // Moving back before saving puts the links back, if the words weren't changed.
                                         if old == nil, new != nil {
                                             notesBeforeGoogle = draft.notes
-                                            draft.notes = MentionText.plain(draft.notes)
+                                            draft.notes = MentionText.unlinked(draft.notes)
                                         } else if new == nil, let before = notesBeforeGoogle {
-                                            if draft.notes == MentionText.plain(before) { draft.notes = before }
+                                            if draft.notes == MentionText.unlinked(before) { draft.notes = before }
                                             notesBeforeGoogle = nil
                                         }
                                     }
