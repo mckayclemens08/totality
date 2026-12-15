@@ -353,7 +353,7 @@ struct EventDetailView: View {
                 Text("No notes yet.")
                     .foregroundStyle(Theme.current.textSecondary.color)
             } else {
-                InlineMarkdown.text(notes)
+                InlineMarkdown.text(MentionText.markdownLinked(notes))
                     .textSelection(.enabled)
             }
         }
@@ -641,9 +641,11 @@ struct EventEditorView: View {
                     GlassGroup {
                         VStack(alignment: .leading, spacing: Space.s3) {
                             if showingNotes || !draft.notes.isEmpty {
-                                TextField("Notes", text: $draft.notes, axis: .vertical)
-                                    .lineLimit(3...8)
-                                    .raisedField(.block)
+                                MentionEditor(text: $draft.notes, active: google == nil && target == nil) { notes in
+                                    TextField("Notes", text: notes, axis: .vertical)
+                                        .lineLimit(3...8)
+                                        .raisedField(.block)
+                                }
                             } else {
                                 Button("Add notes", systemImage: "text.alignleft") { showingNotes = true }
                             }

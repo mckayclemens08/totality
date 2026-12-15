@@ -74,6 +74,9 @@ struct ChatView: View {
     @State private var picked: [PickedMention] = []
     /// While a message is on its way, the draft is empty for a moment; its picks wait here.
     @State private var sendingPicks: [PickedMention]?
+    /// Your docs or lists mentioned in the message being sent, while the "can't open" sheet asks about them.
+    @State private var askingAccess: [PickedMention] = []
+    @Environment(\.mentionSharing) private var mentionSharing
     @State private var playing: ChatMessage?
     /// A message being added to Tasks (step 4).
     @State private var taskDraft: TaskDraft?
@@ -702,12 +705,15 @@ struct ChatView: View {
             onOnce: model.channelAccess == nil ? { showingOncePhotos = true } : nil,
             onQuickCamera: model.channelAccess == nil ? { startOnceCapture() } : nil,
             onSend: {
-                let picks = picked
-                sendingPicks = picks
-                Task {
-                    let sent = await model.send(prepare: { MentionText.expand($0, picked: picks) })
-                    sendingPicks = nil
-                    picked = sent ? picked.filter { model.draft.contains($0.shown) } : picks
+                // Your own docs and lists can't be opened by anyone else until they're shared, so ask first.
+                let things = picked.filter { pick in
+                    if case .item = pick.mention { return model.draft.contains(pick.shown) }
+                    return false
+                }
+                if !things.isEmpty, mentionSharing != nil, model.channelAccess == nil {
+                    askingAccess = things
+                } else {
+                    sendDraft(sharing: nil)
                 }
             },
             onDraftChanged: {
@@ -716,6 +722,46 @@ struct ChatView: View {
                 Task { await model.draftChanged() }
             }
         )
+        .sheet(isPresented: accessQuestion) {
+            MentionAccessSheet(
+                who: model.isGroup ? "Some people in \(model.title)" : model.title,
+                titles: askingAccess.map(\.mention.shown)
+            ) { choice in
+                switch choice {
+                case .share(let role): sendDraft(sharing: role)
+                case .mentionOnly: sendDraft(sharing: nil)
+                case .cancel: askingAccess = []
+                }
+            }
+        }
+    }
+}
+
+extension ChatView {
+    /// Sends the draft with its mentions as links, then, if asked, shares the mentioned docs and lists with
+    /// the people here and sends each one's share card.
+    func sendDraft(sharing role: SharedRole?) {
+        let picks = picked
+        let things = askingAccess
+        askingAccess = []
+        sendingPicks = picks
+        Task {
+            let sent = await model.send(prepare: { MentionText.expand($0, picked: picks) })
+            sendingPicks = nil
+            picked = sent ? picked.filter { model.draft.contains($0.shown) } : picks
+            guard sent, let role, let mentionSharing else { return }
+            let people = await model.otherPeople()
+            guard !people.isEmpty else { return }
+            for thing in things {
+                if let card = await mentionSharing.share(thing.mention, people, role) {
+                    await model.sendShareCard(card)
+                }
+            }
+        }
+    }
+
+    var accessQuestion: Binding<Bool> {
+        Binding(get: { !askingAccess.isEmpty }, set: { if !$0 { askingAccess = [] } })
     }
 }
 

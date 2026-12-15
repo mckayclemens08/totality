@@ -313,3 +313,56 @@ public struct PickedMention: Hashable, Sendable {
     public let mention: Mention
 
 }
+
+extension MentionText {
+    /// Saved text with full mentions, as it's shown while editing: each doc, list or date becomes its short
+    /// typed form (`@[Launch plan]`, `@[Notes · 2]` for a second one with the same title), with the picks
+    /// that turn it back. `expand(collapse(t).shown, picked: collapse(t).picks) == t` for saved text.
+    public static func collapse(_ text: String) -> (shown: String, picks: [PickedMention]) {
+        var shown = ""
+        var picks: [PickedMention] = []
+        for segment in parse(text) {
+            switch segment {
+            case .text(let words):
+                shown += words
+            case .mention(let mention):
+                if case .person = mention {
+                    shown += mention.token
+                    continue
+                }
+                if let earlier = picks.first(where: { $0.mention == mention }) {
+                    shown += earlier.shown
+                    continue
+                }
+                let base = cleanTitle(mention.shown)
+                var form = "@[\(base)]"
+                var number = 1
+                while picks.contains(where: { $0.shown == form }) {
+                    number += 1
+                    form = "@[\(base) · \(number)]"
+                }
+                picks.append(PickedMention(shown: form, mention: mention))
+                shown += form
+            }
+        }
+        return (shown, picks)
+    }
+
+    /// The `@` being typed replaced by plain words and a space, for text that leaves Totality, like mail.
+    public static func replacingTyped(in text: String, with words: String) -> String {
+        guard typing(text) != nil, let at = text.lastIndex(of: "@") else { return text + words + " " }
+        return String(text[..<at]) + words + " "
+    }
+
+    /// The text for a Markdown view: each mention becomes a Markdown link reading `@Name`, so it's drawn as a
+    /// link and tapping it opens the mention. Everything else is left as written.
+    public static func markdownLinked(_ text: String) -> String {
+        parse(text).map { segment in
+            switch segment {
+            case .text(let words): words
+            case .mention(.person(let handle)): "[@\(handle)](\(Mention.person(handle: handle).url.absoluteString))"
+            case .mention(let mention): "[@\(cleanTitle(mention.shown))](\(mention.url.absoluteString))"
+            }
+        }.joined()
+    }
+}

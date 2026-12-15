@@ -145,4 +145,23 @@ import Testing
         #expect(MentionText.expand("see @[Notes] ", picked: picks) == "see \(first.token) ")
         #expect(MentionText.expand("see @[Notes · 2] ", picked: picks) == "see \(second.token) ")
     }
+
+    @Test func savedTextShowsShortAndSavesBackTheSame() {
+        let other = Mention.item(module: .reader, kind: .doc, id: UUID(), title: "Launch plan")
+        let saved = "See \(doc.token), \(other.token) and \(doc.token) with @priya"
+        let (shown, picks) = MentionText.collapse(saved)
+        #expect(shown == "See @[Launch plan], @[Launch plan · 2] and @[Launch plan] with @priya")
+        #expect(MentionText.expand(shown, picked: picks) == saved)
+        // Typing more keeps every link.
+        #expect(MentionText.expand(shown + " today", picked: picks) == saved + " today")
+    }
+
+    @Test func markdownGetsLinksReadingAtName() {
+        let text = "Ask @priya about " + doc.token
+        #expect(MentionText.markdownLinked(text) == "Ask [@priya](totality-mention:person/priya) about [@Launch plan](\(doc.url.absoluteString))")
+    }
+
+    @Test func mailGetsPlainWords() {
+        #expect(MentionText.replacingTyped(in: "Thanks @pri", with: "Priya Shah") == "Thanks Priya Shah ")
+    }
 }

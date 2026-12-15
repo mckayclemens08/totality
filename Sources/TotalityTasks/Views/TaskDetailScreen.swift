@@ -323,15 +323,18 @@ struct TaskEditor: View {
             VStack(alignment: .leading, spacing: Space.s2) {
                 sectionLabel("Notes")
                 if focus == .notes || !draft.hasNotes {
-                    TextField("Notes", text: $draft.notes, prompt: Text("Add notes").foregroundStyle(theme.textSecondary.color), axis: .vertical)
-                        .textFieldStyle(.plain)
-                        .font(Typeface.tileRow)
-                        .foregroundStyle(theme.textPrimary.color)
-                        .focused($focus, equals: .notes)
-                        .lineLimit(1...12)
+                    // `@` mentions: shown short while typing, saved as links (see MentionEditor).
+                    MentionEditor(text: $draft.notes, active: focus == .notes) { notes in
+                        TextField("Notes", text: notes, prompt: Text("Add notes").foregroundStyle(theme.textSecondary.color), axis: .vertical)
+                            .textFieldStyle(.plain)
+                            .font(Typeface.tileRow)
+                            .foregroundStyle(theme.textPrimary.color)
+                            .focused($focus, equals: .notes)
+                            .lineLimit(1...12)
+                    }
                 } else {
-                    // Markdown, shown as it reads. Tapping goes back to the words as typed.
-                    Text(Self.markdown(draft.notes))
+                    // Markdown, shown as it reads, mentions as links. Tapping goes back to the words as typed.
+                    Text(Self.markdown(MentionText.markdownLinked(draft.notes)))
                         .font(Typeface.tileRow)
                         .foregroundStyle(theme.textPrimary.color)
                         .tint(theme.accent.color)

@@ -1064,6 +1064,24 @@ public final class ChatModel {
         return try? VideoFiles.playable(data)
     }
 
+    /// Sends a share card (a shared doc or list's link) in this chat. True once sent.
+    @discardableResult
+    public func sendShareCard(_ text: String) async -> Bool {
+        do {
+            try await channel.sendSharedText(text)
+            return true
+        } catch {
+            notice = MessagesModel.describe(error)
+            return false
+        }
+    }
+
+    /// The people in this chat other than you, by Matrix ID.
+    public func otherPeople() async -> [String] {
+        if !isGroup { return otherPerson.map { [$0] } ?? [] }
+        return (try? await channel.members())?.map(\.id).filter { $0 != ownUserID } ?? []
+    }
+
     /// Sends the draft, through `prepare` (which turns picked mentions into links). If it fails, the
     /// draft comes back as it was typed. Says whether it was sent.
     @discardableResult

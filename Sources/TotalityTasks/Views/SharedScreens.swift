@@ -289,7 +289,7 @@ struct SharedTaskScreen: View {
                             Text("**\(shared.name(of: comment.author))** · \(comment.date.formatted(.relative(presentation: .named)))")
                                 .font(Typeface.caption)
                                 .foregroundStyle(theme.textSecondary.color)
-                            Text(comment.text)
+                            Text(MentionText.attributed(comment.text))
                                 .font(Typeface.body)
                                 .foregroundStyle(theme.textPrimary.color)
                                 .textSelection(.enabled)
@@ -323,9 +323,11 @@ struct CommentSheet: View {
         let theme = Theme.current
         NavigationStack {
             VStack(alignment: .leading, spacing: Space.s3) {
-                TextField("Comment", text: $text, axis: .vertical)
-                    .lineLimit(3...8)
-                    .raisedField(.block)
+                MentionEditor(text: $text, active: true) { words in
+                    TextField("Comment", text: words, axis: .vertical)
+                        .lineLimit(3...8)
+                        .raisedField(.block)
+                }
                 EncryptedLabel(detail: "End-to-end encrypted. Everyone in the list can read it, viewers too.")
                 Spacer()
             }
