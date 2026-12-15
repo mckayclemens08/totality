@@ -133,7 +133,7 @@ public struct MentionPicker: View {
     private func section(_ title: String) -> some View {
         Text(title.uppercased())
             .font(Typeface.micro)
-            .tracking(0.6)
+            .tracking(Typeface.tileLabelTracking)
             .foregroundStyle(Theme.current.textSecondary.color)
             .padding(.top, Space.s1)
     }

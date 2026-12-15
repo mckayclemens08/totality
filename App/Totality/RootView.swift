@@ -2327,7 +2327,7 @@ struct RootView: View {
                 reminderProblem = "Couldn't add the reminder. Try again from Tasks."
                 return
             }
-            let taskDay = TaskDay(year: year, month: month, day: day)
+            guard let taskDay = Self.taskDay(year: year, month: month, day: day, calendar: tasks.calendar) else { return }
             await tasks.schedule(task.id, .day(taskDay, evening: false))
             // A reminder, not only a date: 9 that morning, or the next hour if that's passed today.
             let time = Self.reminderTime(year: year, month: month, day: day, now: Date())
@@ -2342,12 +2342,24 @@ struct RootView: View {
     /// When a "Remind me that day" alert goes off: 9:00, or for today after that, the next whole hour.
     /// Nil for a day that's over, which has nothing left to remind about.
     static func reminderTime(year: Int, month: Int, day: Int, now: Date, calendar: Calendar = .autoupdatingCurrent) -> TaskTime? {
-        guard let start = calendar.date(from: DateComponents(year: year, month: month, day: day)) else { return nil }
+        guard let start = gregorianStart(year: year, month: month, day: day, in: calendar) else { return nil }
         let today = calendar.startOfDay(for: now)
         if start > today { return TaskTime(hour: 9) }
         guard start == today else { return nil }
         let hour = calendar.component(.hour, from: now) + 1
         return hour < 9 ? TaskTime(hour: 9) : TaskTime(hour: hour)
+    }
+
+    /// The start of a date mention's day (always Gregorian) in the phone's time zone.
+    static func gregorianStart(year: Int, month: Int, day: Int, in calendar: Calendar = .autoupdatingCurrent) -> Date? {
+        var gregorian = Calendar(identifier: .gregorian)
+        gregorian.timeZone = calendar.timeZone
+        return gregorian.date(from: DateComponents(year: year, month: month, day: day))
+    }
+
+    /// That day as Tasks counts days, in the phone's own calendar.
+    static func taskDay(year: Int, month: Int, day: Int, calendar: Calendar) -> TaskDay? {
+        gregorianStart(year: year, month: month, day: day, in: calendar).map { TaskDay($0, in: calendar) }
     }
 
     private func show(_ ref: ContentRef) {

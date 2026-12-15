@@ -74,7 +74,7 @@ public final class MessagesNotifications: NotificationSource {
             let who = MessagesUsername.display(sender)
             let target = NotificationTarget(module: .messages, kind: "chat", item: chat.id)
             // With the Mentions switch off, a mention still alerts as an ordinary message if those are on.
-            let mentioned = mentionsOn && (ownHandle.map { MentionText.mentions($0, in: chat.lastLine ?? "") } ?? false)
+            let mentioned = mentionsOn && (ownHandle.map { MentionText.mentions($0, in: chat.lastMessage ?? "") } ?? false)
             notes.append(AppNotification(
                 id: "messages.\(chat.id).\(Int(at.timeIntervalSince1970 * 1000))", kind: mentioned ? mention : message,
                 title: mentioned ? (chat.isGroup ? "\(who) mentioned you in \(chat.title)" : "\(chat.title) mentioned you")

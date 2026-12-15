@@ -72,6 +72,8 @@ struct ChatView: View {
     @Environment(\.openMention) private var openMention
     /// Things and dates picked from the @ list in this draft, turned into full mentions on send.
     @State private var picked: [PickedMention] = []
+    /// While a message is on its way, the draft is empty for a moment; its picks wait here.
+    @State private var sendingPicks: [PickedMention]?
     @State private var playing: ChatMessage?
     /// A message being added to Tasks (step 4).
     @State private var taskDraft: TaskDraft?
@@ -701,15 +703,16 @@ struct ChatView: View {
             onQuickCamera: model.channelAccess == nil ? { startOnceCapture() } : nil,
             onSend: {
                 let picks = picked
+                sendingPicks = picks
                 Task {
-                    if await model.send(prepare: { MentionText.expand($0, picked: picks) }) {
-                        picked.removeAll { picks.contains($0) }
-                    }
+                    let sent = await model.send(prepare: { MentionText.expand($0, picked: picks) })
+                    sendingPicks = nil
+                    picked = sent ? picked.filter { !picks.contains($0) } : picks
                 }
             },
             onDraftChanged: {
                 // A pick whose words were deleted is forgotten, so typing them again by hand sends plain text.
-                picked.removeAll { !model.draft.contains($0.shown) }
+                if sendingPicks == nil { picked.removeAll { !model.draft.contains($0.shown) } }
                 Task { await model.draftChanged() }
             }
         )
