@@ -366,66 +366,6 @@ public struct MusicProviderManager: Sendable {
         return results
     }
 
-    func spotifyStreamingAccessToken() async throws -> String {
-        let token = try await spotifyPlaybackToken()
-        guard token.scopes?.split(separator: " ").contains("streaming") == true else {
-            throw MusicProviderError.apiError("Reconnect Spotify in Music settings to grant in-app playback access.")
-        }
-        return token.accessToken
-    }
-
-    func startSpotifyPlayback(uris: [String], deviceID: String) async throws {
-        guard !uris.isEmpty, uris.allSatisfy({ $0.hasPrefix("spotify:track:") }) else {
-            throw MusicProviderError.apiError("This Spotify track is unavailable.")
-        }
-        try await startSpotifyPlayback(body: ["uris": uris], deviceID: deviceID)
-    }
-
-    func startSpotifyPlayback(playlist: SpotifyPlaylist, deviceID: String) async throws {
-        guard validSpotifyPlaylistID(playlist.id) else {
-            throw MusicProviderError.apiError("This Spotify playlist is unavailable.")
-        }
-        try await startSpotifyPlayback(body: ["context_uri": "spotify:playlist:\(playlist.id)"], deviceID: deviceID)
-    }
-
-    private func startSpotifyPlayback<Body: Encodable>(body: Body, deviceID: String) async throws {
-        let token = try await spotifyStreamingAccessToken()
-        var components = URLComponents(string: "https://api.spotify.com/v1/me/player/play")!
-        components.queryItems = [URLQueryItem(name: "device_id", value: deviceID)]
-        var request = URLRequest(url: components.url!)
-        request.httpMethod = "PUT"
-        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONEncoder().encode(body)
-        let (data, response) = try await spotifyRequest(request)
-        switch (response as? HTTPURLResponse)?.statusCode {
-        case let code? where (200..<300).contains(code): return
-        case 401: throw MusicProviderError.apiError("Reconnect Spotify in Music settings.")
-        case 403:
-            throw MusicProviderError.apiError(Self.spotifyPlaybackForbidden(data))
-        case 404: throw MusicProviderError.apiError("The embedded Spotify player disconnected. Close the player and try again.")
-        case 429: throw MusicProviderError.apiError("Spotify is receiving too many requests. Try again shortly.")
-        default: throw MusicProviderError.apiError("Spotify couldn't start playback.")
-        }
-    }
-
-    static func spotifyPlaybackForbidden(_ data: Data) -> String {
-        let body = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-        let problem = body?["error"] as? [String: Any]
-        let reason = (problem?["reason"] as? String)?.uppercased()
-        let message = (problem?["message"] as? String)?.lowercased() ?? ""
-        if reason == "PREMIUM_REQUIRED" || message.contains("premium required") {
-            return "Spotify says this account needs Premium to play here."
-        }
-        if reason == "INSUFFICIENT_SCOPE" || message.contains("insufficient client scope") {
-            return "Spotify denied playback permission. Reconnect Spotify in Music settings."
-        }
-        if reason == "RESTRICTION_VIOLATED" || message.contains("restriction violated") {
-            return "Spotify restricted this item or playback device. Try another track."
-        }
-        return "Spotify refused to start playback in Totality (403)."
-    }
-
     private func spotifyPlaybackToken() async throws -> OAuthTokenBundle {
         guard let token = loadToken(from: spotifyStore, name: "spotify.oauth") else {
             throw MusicProviderError.notConnected("Spotify")

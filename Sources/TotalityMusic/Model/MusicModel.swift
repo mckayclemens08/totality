@@ -610,7 +610,11 @@ public final class MusicModel {
     }
 
     public func disconnectSpotify() async {
-        stopSpotify()
+        // Pause first and wait: once the sign-in is gone, Spotify can't be told to stop.
+        if spotify.request != nil {
+            spotifySample = nil
+            await spotify.stopAndWait()
+        }
         providers.disconnectSpotify()
         let now = Date()
         for track in catalog.tracks where track.source == .spotify {

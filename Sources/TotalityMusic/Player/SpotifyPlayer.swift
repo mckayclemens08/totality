@@ -58,7 +58,8 @@ public struct SpotifyCurrentTrack: Equatable, Sendable {
 }
 
 /// Plays Spotify through the person's own Spotify app (Spotify Connect). Spotify's web player can't play on
-/// iPhone, so Totality asks Spotify to play on the phone's Spotify app and shows what it's playing; every
+/// iPhone, so Totality asks Spotify to play on this phone's Spotify app (never a speaker or computer it
+/// wasn't asked to use) and shows what it's playing; every
 /// control on screen is native. If Spotify isn't running, Totality opens it once so it can start, and
 /// carries on when the person comes back (owner's choice, 2026-12-15).
 @MainActor
@@ -114,6 +115,10 @@ public final class SpotifyPlayer {
     @ObservationIgnored private var lastReport = Date()
     /// After a control is pressed, Spotify's report can lag a moment; until then the screen keeps the press.
     @ObservationIgnored private var holdUntil = Date.distantPast
+    /// Until Spotify reports the song, a start that never shows up fails here instead of spinning forever.
+    @ObservationIgnored private var startDeadline: Date?
+    @ObservationIgnored private var failedRefreshes = 0
+    @ObservationIgnored private var seekTask: Task<Void, Never>?
 
     init(providers: MusicProviderManager) {
         self.providers = providers
@@ -137,7 +142,11 @@ public final class SpotifyPlayer {
 
     private func start(_ request: SpotifyPlaybackRequest) async {
         do {
-            var device = try await providers.spotifyDevices().first
+            // Only this phone's Spotify app: playing on a speaker or computer nobody picked would be a surprise.
+            func phone() async throws -> SpotifyDevice? {
+                try await providers.spotifyDevices().first { $0.type == "Smartphone" }
+            }
+            var device = try await phone()
             if device == nil {
                 // Spotify isn't running anywhere: open it so it comes up as a device, then look again for a while.
                 openedSpotify = await openSpotifyApp()
@@ -148,7 +157,7 @@ public final class SpotifyPlayer {
                 for _ in 0..<20 where device == nil {
                     try await Task.sleep(for: .seconds(1.5))
                     guard self.request?.id == request.id else { return }
-                    device = try await providers.spotifyDevices().first
+                    device = try await phone()
                 }
             }
             guard let device else {
@@ -163,6 +172,8 @@ public final class SpotifyPlayer {
             openedSpotify = false
             isPlaying = true
             holdUntil = Date().addingTimeInterval(2)
+            startDeadline = Date().addingTimeInterval(12)
+            failedRefreshes = 0
             watch(request.id)
         } catch is CancellationError {
         } catch {
@@ -180,9 +191,23 @@ public final class SpotifyPlayer {
 
     /// Stops playback and forgets the request.
     func stop() {
+        let wasPlaying = isPlaying
+        forget()
+        if wasPlaying { send(.pause, for: nil) }
+    }
+
+    /// Stops playback and waits for Spotify to pause, for when the connection is about to be removed.
+    func stopAndWait() async {
+        let wasPlaying = isPlaying, device = deviceID
+        forget()
+        if wasPlaying { try? await providers.spotifyCommand(.pause, on: device) }
+    }
+
+    private func forget() {
         startTask?.cancel()
         watcher?.cancel()
-        if isPlaying { send(.pause) }
+        seekTask?.cancel()
+        startDeadline = nil
         request = nil
         track = nil
         isPlaying = false
@@ -202,24 +227,24 @@ public final class SpotifyPlayer {
         }
         isPlaying.toggle()
         isPlaying ? keepTicking() : stopTicking()
-        send(isPlaying ? .resume : .pause)
+        send(isPlaying ? .resume : .pause, for: request?.id)
     }
 
     public func pause() {
         guard isPlaying else { return }
         isPlaying = false
         stopTicking()
-        send(.pause)
+        send(.pause, for: request?.id)
     }
 
     public func next() {
         guard canNext else { return }
-        send(.next)
+        send(.next, for: request?.id)
     }
 
     public func previous() {
         guard canPrevious else { return }
-        send(.previous)
+        send(.previous, for: request?.id)
     }
 
     public func seek(toProgress fraction: Double) {
@@ -227,20 +252,31 @@ public final class SpotifyPlayer {
         let target = min(1, max(0, fraction)) * duration
         position = target
         lastReport = Date()
-        send(.seek(target))
+        holdUntil = Date().addingTimeInterval(2)
+        onChange?()
+        // A drag moves the slider many times a second; only where it rests is sent.
+        seekTask?.cancel()
+        let id = request?.id
+        seekTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(300))
+            guard !Task.isCancelled else { return }
+            self?.send(.seek(target), for: id)
+        }
     }
 
-    private func send(_ command: SpotifyCommand) {
+    /// Sends a control to Spotify. Its answer only counts while `id` is still what's playing here.
+    private func send(_ command: SpotifyCommand, for id: UUID?) {
         holdUntil = Date().addingTimeInterval(2)
         onChange?()
         let device = deviceID
         Task { [weak self, providers] in
             do {
                 try await providers.spotifyCommand(command, on: device)
+                guard let id else { return }
                 try? await Task.sleep(for: .milliseconds(400))
-                await self?.refresh()
+                await self?.refresh(id)
             } catch {
-                guard let self else { return }
+                guard let self, let id, self.request?.id == id else { return }
                 self.problem = error.localizedDescription
                 self.onChange?()
             }
@@ -255,20 +291,54 @@ public final class SpotifyPlayer {
         watcher = Task { [weak self] in
             while !Task.isCancelled {
                 guard let self, self.request?.id == id else { return }
-                await self.refresh()
+                await self.refresh(id)
                 try? await Task.sleep(for: .seconds(self.isPlaying ? 3 : 6))
             }
         }
     }
 
-    func refresh() async {
-        guard request != nil else { return }
-        guard let state = try? await providers.spotifyState() else { return }
-        guard request != nil else { return }
-        apply(state)
+    /// One look at what Spotify is playing, for request `id`. A reply that comes back after another song
+    /// was picked is dropped, so it can't overwrite the new one or its device.
+    func refresh(_ id: UUID) async {
+        guard request?.id == id else { return }
+        do {
+            let state = try await providers.spotifyState()
+            guard request?.id == id else { return }
+            failedRefreshes = 0
+            if let state, state.track != nil {
+                apply(state)
+            } else {
+                nothingPlaying()
+            }
+        } catch {
+            guard request?.id == id else { return }
+            failedRefreshes += 1
+            // One miss is usually the network; a few in a row are worth saying.
+            if failedRefreshes >= 3 {
+                isPlaying = false
+                stopTicking()
+                problem = error.localizedDescription
+                onChange?()
+            }
+        }
+    }
+
+    /// Spotify reports nothing playing: before the song starts, wait until the deadline; after, show paused.
+    private func nothingPlaying() {
+        if let startDeadline {
+            guard Date() > startDeadline, let request else { return }
+            self.startDeadline = nil
+            return fail(request, "Spotify didn't start the song. Open Spotify, then try again.")
+        }
+        guard isPlaying, Date() >= holdUntil else { return }
+        isPlaying = false
+        stopTicking()
+        onPlayback?(false, position)
+        onChange?()
     }
 
     func apply(_ state: SpotifyPlaybackState) {
+        startDeadline = nil
         let held = Date() < holdUntil
         if state.track?.uri != track?.uri { onPlayback?(false, nil) }
         track = state.track ?? track
