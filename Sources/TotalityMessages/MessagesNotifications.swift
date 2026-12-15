@@ -55,7 +55,8 @@ public final class MessagesNotifications: NotificationSource {
         }
         guard expectedAccount == nil || model.connectedService?.account == expectedAccount else { return [] }
         let own = model.connectedService.flatMap { MessagesPeople.handle(of: $0.userID) }
-        let notes = Self.notes(chats: model.chats, requests: model.requests, since: since, muted: MutedChats.all(defaults), ownHandle: own)
+        let notes = Self.notes(chats: model.chats, requests: model.requests, since: since, muted: MutedChats.all(defaults), ownHandle: own,
+                               mentionsOn: NotificationHub.shared.preferences.isOn(Self.mention))
         cursor.date = max(since, Self.newest(model.chats + model.requests))
         return notes
     }
@@ -65,13 +66,14 @@ public final class MessagesNotifications: NotificationSource {
     }
 
     /// One alert per chat with something unread from someone else since `since`, and one per new request.
-    static func notes(chats: [ChatSummary], requests: [ChatSummary], since: Date, muted: Set<String> = [], ownHandle: String? = nil) -> [AppNotification] {
+    static func notes(chats: [ChatSummary], requests: [ChatSummary], since: Date, muted: Set<String> = [], ownHandle: String? = nil, mentionsOn: Bool = true) -> [AppNotification] {
         var notes: [AppNotification] = []
         for chat in chats {
             guard chat.unread > 0, !muted.contains(chat.id), let sender = chat.lastSender, let at = chat.lastActivity, at > since else { continue }
             let who = MessagesUsername.display(sender)
             let target = NotificationTarget(module: .messages, kind: "chat", item: chat.id)
-            let mentioned = ownHandle.map { MentionText.mentions($0, in: chat.lastLine ?? "") } ?? false
+            // With the Mentions switch off, a mention still alerts as an ordinary message if those are on.
+            let mentioned = mentionsOn && (ownHandle.map { MentionText.mentions($0, in: chat.lastLine ?? "") } ?? false)
             notes.append(AppNotification(
                 id: "messages.\(chat.id).\(Int(at.timeIntervalSince1970 * 1000))", kind: mentioned ? mention : message,
                 title: mentioned ? (chat.isGroup ? "\(who) mentioned you in \(chat.title)" : "\(chat.title) mentioned you")

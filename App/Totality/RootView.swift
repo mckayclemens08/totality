@@ -144,6 +144,7 @@ struct RootView: View {
     @State private var linkedProfile: LinkedProfile?
     /// A date mention that was tapped, waiting for "Remind me" or "Show in Calendar".
     @State private var mentionedDate: Mention?
+    @State private var reminderProblem: String?
     /// Ask Totality sheet triggered from inside a module (or focused on one item).
     @State private var askTarget: AskTotalityTarget?
     // What the home page's button chose, until the app restarts or the default changes.
@@ -271,6 +272,9 @@ struct RootView: View {
             .environment(\.openMention, mentionOpener)
             .confirmationDialog(mentionedDate?.shown ?? "", isPresented: dateMentionShown, titleVisibility: .visible) {
                 dateMentionActions
+            }
+            .alert(reminderProblem ?? "", isPresented: Binding(get: { reminderProblem != nil }, set: { if !$0 { reminderProblem = nil } })) {
+                Button("OK", role: .cancel) {}
             }
     }
 
@@ -2270,7 +2274,7 @@ struct RootView: View {
     /// App-local references open in the current account's module. Received chat cards have their own resolver.
     /// Who and what the @ picker offers: your contacts with a Totality username, then public profiles, and
     /// your own Reader docs and task lists by title. All read on this device except the profile search,
-    /// which sends only what's typed, as the username field already does.
+    /// which gets only a typed word that could be a username, as the username field already does.
     private var mentionSuggestions: MentionSuggestions? {
         guard contentSession != nil, let registry else { return nil }
         let people = registry.people
@@ -2281,7 +2285,8 @@ struct RootView: View {
                 var found: [ProfileSuggestion] = (people?.people(matching: typed, limit: 6) ?? []).compactMap { card in
                     card.username.map { ProfileSuggestion(handle: $0, displayName: card.nickname ?? card.name) }
                 }
-                if let more = try? await profiles?.suggestions(matching: typed, limit: 6) {
+                // Only a word that could be a username goes to the profile search, never a doc's title.
+                if MentionText.handle(typed) != nil, let more = try? await profiles?.suggestions(matching: typed, limit: 6) {
                     found += more.filter { suggestion in !found.contains { $0.handle == suggestion.handle } }
                 }
                 return Array(found.prefix(5))
@@ -2314,12 +2319,18 @@ struct RootView: View {
         }
     }
 
-    /// A task on the mentioned day. Tasks reads the date from the words, as when it's typed.
+    /// A task on the mentioned day, that exact year and day.
     private func remindMe(year: Int, month: Int, day: Int, label: String) {
-        guard let tasks else { return }
-        let month = MentionText.englishMonths[month - 1].prefix(3).lowercased()
-        Task { _ = await tasks.add("Reminder \(month) \(day)", in: .upcoming) }
         mentionedDate = nil
+        guard let tasks else { return }
+        Task {
+            let added = await tasks.add("Reminder: \(label)", in: .anytime)
+            guard let task = added.first else {
+                reminderProblem = "Couldn't add the reminder. Try again from Tasks."
+                return
+            }
+            await tasks.schedule(task.id, .day(TaskDay(year: year, month: month, day: day), evening: false))
+        }
     }
 
     private func show(_ ref: ContentRef) {

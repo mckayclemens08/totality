@@ -101,7 +101,14 @@ public enum MentionText {
         var plain = ""
         var index = text.startIndex
         func flush() { if !plain.isEmpty { segments.append(.text(plain)); plain = "" } }
+        // Web addresses are skipped whole, so `https://example.com/@priya` isn't a mention.
+        let links = webLinks(in: text)
         while index < text.endIndex {
+            if let link = links.first(where: { $0.lowerBound == index }) {
+                plain += text[link]
+                index = link.upperBound
+                continue
+            }
             if text[index] == "@" {
                 let rest = text[index...]
                 let before = index > text.startIndex ? text[text.index(before: index)] : nil
@@ -129,6 +136,12 @@ public enum MentionText {
         }
         flush()
         return segments
+    }
+
+    nonisolated(unsafe) private static let webLink = /(?i)\b(?:https?:\/\/|www\.)[^\s<>"]+/
+
+    private static func webLinks(in text: String) -> [Range<String.Index>] {
+        text.matches(of: webLink).map(\.range)
     }
 
     /// Every person mentioned, by handle.
@@ -238,21 +251,38 @@ extension MentionText {
 
     /// The text ready to save or send: each `@[Title]` that was picked becomes its full token. One that was
     /// typed by hand, or whose words were changed, stays as it is.
+    /// Picks are matched to what's in the text one by one, in order, so two docs with the same title each
+    /// keep their own link. When there are more picks of a title than places it still appears (one was
+    /// deleted and another picked), the latest picks count.
     public static func expand(_ text: String, picked: [Mention]) -> String {
-        var result = text
+        var byShown: [String: [Mention]] = [:]
+        var order: [String] = []
         for mention in picked {
             if case .person = mention { continue }
             let shown = typedForm(mention)
-            var out = ""
-            var rest = result[...]
-            while let found = rest.range(of: shown) {
-                out += rest[..<found.lowerBound]
+            if byShown[shown] == nil { order.append(shown) }
+            byShown[shown, default: []].append(mention)
+        }
+        var result = text
+        for shown in order {
+            guard let picks = byShown[shown] else { continue }
+            var places: [Range<String.Index>] = []
+            var searchFrom = result.startIndex
+            while let found = result.range(of: shown, range: searchFrom..<result.endIndex) {
                 // Already a full token: leave it, so expanding twice changes nothing.
-                let full = rest[found.upperBound...].first == "("
-                out += full ? shown : mention.token
-                rest = rest[found.upperBound...]
+                if result[found.upperBound...].first != "(" { places.append(found) }
+                searchFrom = found.upperBound
             }
-            result = out + rest
+            let used = Array(picks.suffix(places.count))
+            let skipped = places.count - used.count
+            var out = ""
+            var last = result.startIndex
+            for (number, place) in places.enumerated() {
+                out += result[last..<place.lowerBound]
+                out += number < skipped ? String(result[place]) : used[number - skipped].token
+                last = place.upperBound
+            }
+            result = out + result[last...]
         }
         return result
     }

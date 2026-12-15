@@ -25,8 +25,16 @@ import Testing
     }
 
     @Test func titlesCantBreakTheToken() {
-        let odd = Mention.item(module: .tasks, kind: .taskList, id: UUID(), title: "Q1 [draft]\nnotes")
-        #expect(MentionText.parse(odd.token).count == 1)
+        let listID = UUID()
+        let odd = Mention.item(module: .tasks, kind: .taskList, id: listID, title: "Q1 [draft]\nnotes")
+        let parsed = MentionText.parse(odd.token)
+        #expect(parsed.count == 1)
+        guard case .mention(.item(_, _, let id, let title)) = parsed.first else {
+            Issue.record("The token didn't come back as a mention")
+            return
+        }
+        #expect(id == listID)
+        #expect(title == "Q1 (draft) notes")
     }
 
     @Test func linksRoundTrip() {
@@ -63,12 +71,28 @@ import Testing
         let now = calendar.date(from: DateComponents(year: 2026, month: 12, day: 15, hour: 12))!
         let fri = MentionText.dates(for: "fri", now: now, calendar: calendar)
         #expect(fri.count == 1)
-        if case .date(let year, let month, let day, _) = fri.first { #expect([year, month, day] as [Int] == [2026, 12, 18]) }
-        if case .date(_, _, let day, _) = MentionText.dates(for: "tue", now: now, calendar: calendar).first { #expect(day as Int == 22) }
-        if case .date(let year, let month, let day, _) = MentionText.dates(for: "jan 2", now: now, calendar: calendar).first {
-            #expect([year, month, day] as [Int] == [2027, 1, 2])
+        func day(_ typed: String) -> [Int]? {
+            guard case .date(let year, let month, let day, _) = MentionText.dates(for: typed, now: now, calendar: calendar).first else { return nil }
+            return [year, month, day]
         }
+        #expect(day("fri") == [2026, 12, 18])
+        #expect(day("tue") == [2026, 12, 22])
+        #expect(day("jan 2") == [2027, 1, 2])
         #expect(MentionText.dates(for: "t", now: now, calendar: calendar).count == 2)
         #expect(MentionText.dates(for: "zz", now: now, calendar: calendar).isEmpty)
+    }
+
+    @Test func webAddressesArentMentions() {
+        #expect(MentionText.handles(in: "see https://example.com/@priya and www.site.com/@sam_1").isEmpty)
+        #expect(MentionText.handles(in: "https://example.com then @priya") == ["priya"])
+    }
+
+    @Test func sameTitledPicksKeepTheirOwnLinks() {
+        let first = Mention.item(module: .reader, kind: .doc, id: UUID(), title: "Notes")
+        let second = Mention.item(module: .reader, kind: .doc, id: UUID(), title: "Notes")
+        let draft = "see @[Notes] and @[Notes] "
+        #expect(MentionText.expand(draft, picked: [first, second]) == "see \(first.token) and \(second.token) ")
+        // One was deleted and another picked: the latest pick counts.
+        #expect(MentionText.expand("see @[Notes] ", picked: [first, second]) == "see \(second.token) ")
     }
 }

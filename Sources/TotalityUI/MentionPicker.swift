@@ -112,8 +112,11 @@ public struct MentionPicker: View {
         .accessibilityLabel("Mention suggestions")
     }
 
+    /// How long typing rests before the picker looks, so each letter doesn't start its own search.
+    static let pause = Duration.milliseconds(150)
+
     private func look() async {
-        try? await Task.sleep(for: .milliseconds(150))
+        try? await Task.sleep(for: MentionPicker.pause)
         guard !Task.isCancelled else { return }
         let typed = query
         async let foundPeople = typed.isEmpty ? [] : (source?.people(typed) ?? [])
@@ -147,7 +150,7 @@ public struct MentionPicker: View {
                 .foregroundStyle(theme.textSecondary.color)
                 .frame(width: Space.s6, height: Space.s6)
                 .neumorphic(.raised, in: Circle())
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: Space.s1 / 2) {
                     Text(title).font(Typeface.callout).foregroundStyle(theme.textPrimary.color).lineLimit(1)
                     Text(detail).font(Typeface.caption).foregroundStyle(theme.textSecondary.color).lineLimit(1)
                 }
