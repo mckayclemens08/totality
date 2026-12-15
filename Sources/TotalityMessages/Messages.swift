@@ -619,7 +619,7 @@ public enum ViewOnce {
     public static func parse(filename: String) -> (mediaKind: MediaKind, seconds: Int)? {
         if filename == Self.filename { return (.photo, defaultDurationSeconds) }
         if filename == "totality-once.mp4" { return (.video, defaultDurationSeconds) }
-        guard filename.hasPrefix("totality-once-") else { return nil }
+        guard filename.hasPrefix("totality-once-") else { return lenient(filename) }
         let mediaKind: MediaKind
         let suffix: String
         if filename.hasSuffix("s.jpg") {
@@ -629,11 +629,22 @@ public enum ViewOnce {
             mediaKind = .video
             suffix = "s.mp4"
         } else {
-            return nil
+            return lenient(filename)
         }
         let middle = filename.dropFirst("totality-once-".count).dropLast(suffix.count)
-        guard let seconds = Int(middle), (1...60).contains(seconds) else { return nil }
+        guard let seconds = Int(middle), (1...60).contains(seconds) else { return lenient(filename) }
         return (mediaKind, seconds)
+    }
+
+    /// Any other "totality-once…" name is still open-once media, just in a shape this version doesn't
+    /// know (a new extension, a duration outside today's range). Showing it as an ordinary photo would
+    /// leak a view-once picture, so it's treated as open-once with the default time (a friend saw one as
+    /// a plain photo bubble, 2026-12-15).
+    private static func lenient(_ filename: String) -> (mediaKind: MediaKind, seconds: Int)? {
+        let lower = filename.lowercased()
+        guard lower.hasPrefix("totality-once") else { return nil }
+        let video = [".mp4", ".mov", ".m4v"].contains { lower.hasSuffix($0) }
+        return (video ? .video : .photo, defaultDurationSeconds)
     }
 
     public static func isViewOnce(filename: String) -> Bool { parse(filename: filename) != nil }

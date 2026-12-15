@@ -1,4 +1,5 @@
 import Foundation
+import CoreGraphics
 import ImageIO
 import UniformTypeIdentifiers
 
@@ -46,9 +47,10 @@ public enum PhotoPrep {
             kCGImageSourceThumbnailMaxPixelSize: side,
             kCGImageSourceShouldCacheImmediately: true,
         ]
-        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
+        guard let decoded = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
             throw MessagesError.failed("That photo couldn't be opened.")
         }
+        let image = flattened(decoded)
         let out = NSMutableData()
         guard let destination = CGImageDestinationCreateWithData(out, UTType.jpeg.identifier as CFString, 1, nil) else {
             throw MessagesError.failed("That photo couldn't be prepared.")
@@ -56,6 +58,25 @@ public enum PhotoPrep {
         CGImageDestinationAddImage(destination, image, [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary)
         guard CGImageDestinationFinalize(destination) else { throw MessagesError.failed("That photo couldn't be prepared.") }
         return (out as Data, image.width, image.height)
+    }
+
+    /// JPEG has no transparency: see-through pixels (a PNG sticker, a logo, a cut-out) would be written
+    /// black. They're drawn over white first, so what arrives is what was sent.
+    static func flattened(_ image: CGImage) -> CGImage {
+        switch image.alphaInfo {
+        case .none, .noneSkipFirst, .noneSkipLast: return image
+        default: break
+        }
+        guard let context = CGContext(
+            data: nil, width: image.width, height: image.height, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!,
+            bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+        ) else { return image }
+        let bounds = CGRect(x: 0, y: 0, width: image.width, height: image.height)
+        context.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+        context.fill(bounds)
+        context.draw(image, in: bounds)
+        return context.makeImage() ?? image
     }
 }
 

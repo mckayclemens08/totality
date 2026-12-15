@@ -581,3 +581,14 @@ private func waitSync() async {
         carol.close()
     }
 }
+
+@Suite struct OnceLenientNameTests {
+    @Test func unknownOnceNamesStayOpenOnce() {
+        #expect(ViewOnce.parse(filename: "totality-once-90s.jpg")?.mediaKind == .photo)
+        #expect(ViewOnce.parse(filename: "totality-once-10s.heic")?.mediaKind == .photo)
+        #expect(ViewOnce.parse(filename: "totality-once-5s.mov")?.mediaKind == .video)
+        #expect(ViewOnce.parse(filename: "totality-once-90s.jpg")?.seconds == ViewOnce.defaultDurationSeconds)
+        #expect(ViewOnce.parse(filename: "photo.jpg") == nil)
+        #expect(ViewOnce.parse(filename: "IMG_4491.JPG") == nil)
+    }
+}
