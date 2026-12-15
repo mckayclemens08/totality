@@ -131,6 +131,29 @@ A group is a place several people share: a workplace, a family, a club. It has t
   - It's cancelled the moment the goal is met.
 - **The Notifications page** gets a Health section: Calorie goal, Protein goal, Workout goal, Steps goal, with a time and an on/off switch for each.
 
+## 6b. Hiking, made a game (owner asked 2026-12-15: "ranked, competitions, trail leaderboards")
+- **Ranked seasons.** Opt-in, off by default. Tiers from Trailhead to Switchback, Ridge, Summit and Peak, three steps each.
+  - Points come from distance, elevation and new trails, weighted by difficulty.
+  - Repeating the same loop earns less each time.
+  - A season lasts about three months and resets you one tier lower.
+- **Trail leaderboards** on popular trails.
+  - Fastest up a timed climb, most visits in 90 days (the trail regular), and this month.
+  - Filter to everyone, people you follow, or a group.
+- **Challenges.** Monthly ones anyone can join (for example 10,000 ft in December). Group vs group (uses Groups), trail lists ("Five Flatirons") and streaks. Anyone can start one for friends or a group.
+- **Friends board.** Elevation, distance, hikes or streak for the people you follow.
+- **Badges.** Firsts, streaks and trail lists, drawn as quiet ink icons. Unearned ones show progress.
+- **Finish screen.** Personal bests, points and challenge progress. Posting to Social stays your choice.
+- **Privacy.**
+  - A board stores only the result (time, distance, trail ID, date) in a Supabase table with `owner_id`, `visibility` and RLS. The route stays encrypted.
+  - Start and end are trimmed (0.25 mi by default) so a home area never shows.
+  - Who sees your times: Everyone, Following or Only me.
+- **Fair play.**
+  - Only hikes recorded in Totality count, not imported GPX.
+  - Impossible walking speeds and gaps in the GPS track keep a time off the boards.
+  - Anyone can flag a time for review. Speed checks run on the device before upload, and again on the server.
+- **Cost.** Boards are small rows. No paid service is needed.
+- **Open:** keep "Fastest up" (it invites rushing on steep trails), or only distance, elevation and visits? Ranked open to everyone, or only following and groups at first?
+
 ## 7. Suggested order (after the MVP list in §0)
 1. Activity bell and heart, and Health reminders. These are small and on the MVP list.
 2. @mentions (the picker, ContentRef storage, and activity items).
