@@ -30,8 +30,11 @@ public struct PushClient: Sendable {
     }
 
     /// `sandbox` names Apple's development push service, which builds signed for development use.
-    public func register(device: Data, sandbox: Bool) async throws {
-        try await post("push/device", ["token": Self.hex(device), "sandbox": sandbox])
+    /// `visible`: this build has the notification extension, so Messages pushes can arrive as alerts
+    /// (with only the Matrix room and event IDs) that the phone fills in, instead of silent wakes that
+    /// iOS holds back and delivers in bunches.
+    public func register(device: Data, sandbox: Bool, visible: Bool = true) async throws {
+        try await post("push/device", ["token": Self.hex(device), "sandbox": sandbox, "visible": visible])
     }
 
     public func remove(device: Data) async throws {

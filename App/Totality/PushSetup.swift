@@ -56,7 +56,9 @@ final class PushSetup {
         }
         #endif
         guard let token = AccountSetup.searchToken else { return }
-        try? await PushClient(token: token).register(device: device, sandbox: PushClient.isSandbox)
+        if (try? await PushClient(token: token).register(device: device, sandbox: PushClient.isSandbox)) != nil {
+            SharedContainer.showsVisibleAlerts = true
+        }
     }
 
     func registerMatrixDevice(_ device: Data, for account: String) async throws {
@@ -64,11 +66,15 @@ final class PushSetup {
               Self.device == device else { throw CancellationError() }
         try await PushClient(token: token).register(device: device, sandbox: PushClient.isSandbox)
         guard await AccountSetup.accountID?() == account, Self.device == device else { throw CancellationError() }
+        SharedContainer.showsVisibleAlerts = true
     }
 
     /// Before signing out: the server forgets this phone for the account, so its Gmail, Matrix and
     /// Social pushes stop waking it. Best effort; the server also drops a token after 60 days unused.
     func unregister() async {
+        SharedContainer.account = nil
+        SharedContainer.showsVisibleAlerts = false
+        SharedContainer.matrixPusherActive = false
         guard let token = AccountSetup.searchToken, let device = Self.device else { return }
         try? await PushClient(token: token).remove(device: device)
     }

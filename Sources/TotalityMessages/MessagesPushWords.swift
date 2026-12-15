@@ -1,0 +1,74 @@
+import Foundation
+import TotalityCore
+
+/// A new message as the notification extension found it, after opening and decrypting it on this phone.
+/// The extension turns the SDK's event into this, and `MessagesPushWords` words the alert, so the words
+/// can be tested away from the phone.
+public enum PushedMessage: Sendable, Equatable {
+    case text(String)
+    case image(filename: String, caption: String?)
+    case video(filename: String, caption: String?)
+    case audio
+    case file
+    case location
+    case sticker
+    case poll(String)
+    /// An open-once status (opened, screenshot, saved), as its JSON body.
+    case onceStatus(String)
+    case reaction
+    case invite
+    /// Something with nothing to show, or a message that couldn't be opened.
+    case unknown
+}
+
+public enum MessagesPushWords {
+    /// The alert for one pushed message, worded as the hub words Messages alerts. `sender` is the Matrix
+    /// ID; `senderName` the name the room knows them by, if any.
+    public static func note(
+        _ message: PushedMessage, sender: String, senderName: String?, roomID: String, roomName: String,
+        isDirect: Bool, ownUserID: String?, date: Date
+    ) -> AppNotification {
+        let who = senderName.flatMap { $0.isEmpty ? nil : $0 } ?? MessagesUsername.display(sender)
+        let target = NotificationTarget(module: .messages, kind: "chat", item: roomID)
+        if message == .invite {
+            return AppNotification(
+                id: "messages.request.\(roomID)", kind: MessagesNotifications.request, title: "Message request from \(who)",
+                body: "Open Messages to accept or decline.", thread: roomID, target: target, date: date
+            )
+        }
+        return AppNotification(
+            id: "messages.\(roomID).\(Int(date.timeIntervalSince1970 * 1000))", kind: MessagesNotifications.message,
+            title: isDirect || roomName.isEmpty ? who : "\(who) in \(roomName)",
+            body: body(message, ownUserID: ownUserID), isPrivate: true, thread: roomID, target: target,
+            actions: [.reply, .markRead], date: date
+        )
+    }
+
+    /// What the alert says. Open-once media never shows a caption or a preview.
+    static func body(_ message: PushedMessage, ownUserID: String?) -> String {
+        switch message {
+        case .text(let text): return text.isEmpty ? "New message" : text
+        case .image(let filename, let caption):
+            if ViewOnce.isViewOnce(filename: filename) { return "New photo" }
+            return caption.flatMap { $0.isEmpty ? nil : "Photo: \($0)" } ?? "Photo"
+        case .video(let filename, let caption):
+            if ViewOnce.isViewOnce(filename: filename) { return "New video" }
+            return caption.flatMap { $0.isEmpty ? nil : "Video: \($0)" } ?? "Video"
+        case .audio: return "Audio"
+        case .file: return "File"
+        case .location: return "Location"
+        case .sticker: return "Sticker"
+        case .poll(let question): return "Poll: \(question)"
+        case .reaction: return "Reacted to your message"
+        case .onceStatus(let json):
+            guard let event = try? JSONDecoder().decode(OnceEvent.self, from: Data(json.utf8)) else { return "New message" }
+            let what = event.media == .video ? "video" : "photo"
+            switch event.kind {
+            case .opened, .replayed, .unsaved: return "Opened your \(what)"
+            case .screenshot: return "Took a screenshot of your \(what)"
+            case .saved: return "Saved your \(what) in the chat"
+            }
+        case .invite, .unknown: return "New message"
+        }
+    }
+}

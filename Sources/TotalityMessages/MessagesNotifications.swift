@@ -7,8 +7,8 @@ import UserNotifications
 /// decrypted, and writes the alert. Reply and Mark read work from the lock screen.
 @MainActor
 public final class MessagesNotifications: NotificationSource {
-    public static let message = NotificationKind(module: .messages, key: "message", name: "New messages", detail: "Reply or mark read from the lock screen")
-    public static let request = NotificationKind(module: .messages, key: "request", name: "Message requests", detail: "A first message from someone new")
+    nonisolated public static let message = NotificationKind(module: .messages, key: "message", name: "New messages", detail: "Reply or mark read from the lock screen")
+    nonisolated public static let request = NotificationKind(module: .messages, key: "request", name: "Message requests", detail: "A first message from someone new")
 
     /// How long a wake waits for the first sync to bring the newest messages in.
     static let settle: Duration = .seconds(10)
@@ -104,11 +104,21 @@ public final class MessagesNotifications: NotificationSource {
         return String(identifier[identifier.index(identifier.startIndex, offsetBy: prefix.count)..<dot])
     }
 
+    /// The chat of an alert that came as a push: the extension's words carry the target, and its plain
+    /// "New message" carries the room ID.
+    nonisolated static func chat(ofPush info: [AnyHashable: Any]) -> String? {
+        if let target = NotificationTarget(userInfo: info), target.module == .messages, target.kind == "chat" {
+            return target.item
+        }
+        return info["room_id"] as? String
+    }
+
     private nonisolated static func clearDelivered(readChats: Set<String>) async {
         let center = UNUserNotificationCenter.current()
-        let stale = await center.deliveredNotifications().map(\.request.identifier).filter {
-            chat(ofAlert: $0).map(readChats.contains) ?? false
-        }
+        let stale = await center.deliveredNotifications().map(\.request).filter {
+            let chat = chat(ofAlert: $0.identifier) ?? chat(ofPush: $0.content.userInfo)
+            return chat.map(readChats.contains) ?? false
+        }.map(\.identifier)
         if !stale.isEmpty { center.removeDeliveredNotifications(withIdentifiers: stale) }
     }
 

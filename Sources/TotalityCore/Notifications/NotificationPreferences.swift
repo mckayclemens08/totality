@@ -87,7 +87,11 @@ public struct NotificationPreferences: Codable, Equatable, Sendable {
 
 /// Where this device keeps its choices.
 public final class NotificationSettingsStore: @unchecked Sendable {
-    public static let shared = NotificationSettingsStore()
+    /// Kept in the app group, so the notification extension words alerts with the same choices.
+    public static let shared: NotificationSettingsStore = {
+        SharedContainer.adopt("notifications.preferences")
+        return NotificationSettingsStore(defaults: SharedContainer.defaults)
+    }()
     private let defaults: UserDefaults
     private let key: String
     private let lock = NSLock()

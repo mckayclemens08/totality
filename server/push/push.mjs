@@ -6,7 +6,10 @@
 // - Gmail, below.
 // - The Matrix homeserver, as a Matrix push gateway (`/_matrix/push/v1/notify`). Its pushers use the
 //   `event_id_only` format, so a note holds a room ID and an event ID and never message or post text. Push
-//   reads only the device token from it and keeps nothing.
+//   keeps nothing from it. A phone whose app has the notification extension registers as `visible`: it
+//   gets an alert saying only "New message" with those two IDs, and the extension on the phone fetches
+//   and decrypts that one message and writes the alert's words. Apple shows an alert at once, where it
+//   holds silent wakes back and delivers them in bunches. Older phones still get the empty wake.
 // - A poke: a signed-in phone asking to wake other accounts by username after a like, comment or follow.
 //   It names no kind and no content; the woken phone asks Supabase what's new itself, so a poke with
 //   nothing behind it shows nothing. Pokes are limited and held only in memory.
@@ -53,6 +56,8 @@ export const MATRIX_APP_IDS = ['app.totality.ios', 'app.totality.ios.dev']
 /// open). Then a note without the stamp is refused, so the homeserver drops that old pusher (S24).
 // Device tokens one Matrix note may name.
 export const MATRIX_DEVICES = 20
+// Visible Messages alerts one phone may get a minute. Past this they fall back to the held-back silent wake.
+export const VISIBLE_PER_MINUTE = 30
 
 const DAY = 24 * 60 * 60 * 1000
 const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
@@ -134,7 +139,7 @@ export class PushStore {
 
   /** Adds or refreshes a phone. A token belongs to one account at a time, so a phone that signs in to
    *  another account moves with it. */
-  async addDevice(account, token, sandbox, name = null) {
+  async addDevice(account, token, sandbox, name = null, visible = false) {
     await this.load()
     if (name && NAME.test(name)) {
       const hash = this.nameHash(name)
@@ -147,7 +152,7 @@ export class PushStore {
       if (kept.length !== list.length) this.setDevices(other, kept)
     }
     const mine = (await this.devices(account)).filter((device) => device.token !== token)
-    mine.push({ token, sandbox, seen: this.clock() })
+    mine.push({ token, sandbox, seen: this.clock(), ...(visible ? { visible: true } : {}) })
     mine.sort((a, b) => b.seen - a.seen)
     this.setDevices(account, mine.slice(0, MAX_DEVICES))
     await this.save()
@@ -241,8 +246,23 @@ export function apnsToken({ key, keyId, teamId, now = Date.now() }) {
   return `${data}.${signature.toString('base64url')}`
 }
 
-/** What every push says: nothing but "wake up and look". */
+/** What every silent push says: nothing but "wake up and look". */
 export const WAKE = Buffer.from(JSON.stringify({ aps: { 'content-available': 1 } }))
+
+// The shapes Matrix gives room and event IDs, so nothing else rides along in an alert.
+const ROOM_ID = /^![A-Za-z0-9._=\-\/+]{1,200}:[A-Za-z0-9.\-]{1,100}$/
+const EVENT_ID = /^\$[A-Za-z0-9._=\-\/+]{1,200}(:[A-Za-z0-9.\-]{1,100})?$/
+
+/** A Messages alert for a phone with the notification extension: generic words, which the phone replaces
+ *  with the message's own once it has decrypted it, and the two IDs it needs to find it. */
+export function messageAlert(roomId, eventId) {
+  return Buffer.from(JSON.stringify({
+    // No sound here: the phone adds one only if Messages alerts are on and it isn't quiet hours.
+    aps: { alert: { title: 'Totality', body: 'New message' }, 'mutable-content': 1 },
+    room_id: roomId,
+    event_id: eventId,
+  }))
+}
 
 /** Sends silent pushes over one HTTP/2 connection per Apple host. `request(host, headers, body)` returns
  *  `{ status, reason }`, and is swapped out in tests. */
@@ -264,15 +284,16 @@ export class APNs {
    * on one service is tried once on the other before it counts as gone, because a phone can't always tell
    * which service its build uses (a TestFlight build carries no profile to read). When the other service
    * takes it, the device's `sandbox` flag is corrected in place. */
-  async wake(device) {
-    const first = await this.send(device.token, device.sandbox)
+  async wake(device, alert = null) {
+    const first = await this.send(device.token, device.sandbox, alert)
     if (first !== 'bad') return first
-    const second = await this.send(device.token, !device.sandbox)
+    const second = await this.send(device.token, !device.sandbox, alert)
     if (second === 'sent') { device.sandbox = !device.sandbox; return 'sent' }
     return second === 'bad' ? 'gone' : second
   }
 
-  async send(token, sandbox) {
+  /** `alert` is a visible alert's body; without one the push is a silent wake. */
+  async send(token, sandbox, alert = null) {
     const host = sandbox ? 'api.sandbox.push.apple.com' : 'api.push.apple.com'
     try {
       const { status, reason } = await this.request(host, {
@@ -280,13 +301,13 @@ export class APNs {
         ':path': `/3/device/${token}`,
         authorization: `bearer ${this.bearer()}`,
         'apns-topic': this.topic,
-        'apns-push-type': 'background',
-        'apns-priority': '5',
+        'apns-push-type': alert ? 'alert' : 'background',
+        'apns-priority': alert ? '10' : '5',
         // Kept by Apple for an hour, so a phone out of signal still wakes when it's back. Apple keeps only
         // the newest wake per phone, so this never piles up.
         'apns-expiration': String(Math.floor(Date.now() / 1000) + 3600),
         'content-type': 'application/json',
-      }, WAKE)
+      }, alert ?? WAKE)
       if (status === 200) return 'sent'
       if (status === 400 && reason === 'BadDeviceToken') return 'bad'
       if (status === 410 || (status === 400 && reason === 'DeviceTokenNotForTopic')) return 'gone'
@@ -429,6 +450,8 @@ export class PushGate {
     this.quiet = new Map()
     // Names each account poked in the last minute: `{ at, count }`. Memory only.
     this.pokes = new Map()
+    // Visible alerts each phone got in the last minute: `{ at, count }`. Memory only.
+    this.visible = new Map()
     // Non-identifying counts only (no tokens, room IDs, or usernames) since the container has logging off.
     this.matrixStats = { received: 0, woken: 0, rejected: 0, stamped: 0, unstamped: 0, forged: 0, apnsSent: 0, apnsFailed: 0 }
   }
@@ -450,7 +473,8 @@ export class PushGate {
     if (typeof device !== 'string' || !DEVICE.test(device)) return empty(400)
     if (path === '/push/device') {
       if (typeof request.sandbox !== 'boolean') return empty(400)
-      await this.store.addDevice(account.id, device, request.sandbox, account.name)
+      if (request.visible !== undefined && typeof request.visible !== 'boolean') return empty(400)
+      await this.store.addDevice(account.id, device, request.sandbox, account.name, request.visible === true)
       return empty(204)
     }
     await this.store.removeDevice(account.id, device)
@@ -527,12 +551,19 @@ export class PushGate {
     const request = await jsonBody(body, 16_384)
     const devices = request?.notification?.devices
     if (!Array.isArray(devices) || devices.length > MATRIX_DEVICES) return empty(400)
+    // Only for a phone that asked for visible alerts, and only IDs of the right shape.
+    const roomId = request.notification.room_id
+    const eventId = request.notification.event_id
+    const alert = typeof roomId === 'string' && ROOM_ID.test(roomId) && typeof eventId === 'string' && EVENT_ID.test(eventId)
+      ? messageAlert(roomId, eventId)
+      : null
     this.matrixStats.received += devices.length
     const rejected = []
     const waking = []
     for (const entry of devices) {
       const token = entry?.pushkey
       if (typeof token !== 'string') continue
+      let stamped = false
       if (this.pushGate) {
         const stamp = entry?.data?.totality_gate
         if (stamp === undefined) {
@@ -546,6 +577,7 @@ export class PushGate {
           continue
         } else {
           this.matrixStats.stamped += 1
+          stamped = true
         }
       }
       const device = MATRIX_APP_IDS.includes(entry?.app_id) && DEVICE.test(token) ? await this.store.device(token) : null
@@ -555,10 +587,27 @@ export class PushGate {
         continue
       }
       this.matrixStats.woken += 1
-      waking.push(this.coalesce(`d:${token}`, () => this.wakeDevices([device], true)))
+      // Every message is its own alert, so these aren't held back; silent wakes still are.
+      // Only for a note the homeserver stamped, so nobody else can make a phone show alerts, and only so
+      // many a minute.
+      if (device.visible && alert && stamped && this.allowVisible(token)) waking.push(this.wakeDevices([device], true, alert))
+      else waking.push(this.coalesce(`d:${token}`, () => this.wakeDevices([device], true)))
     }
     this.waking = Promise.all(waking).catch(() => 0)
     return json(200, { rejected })
+  }
+
+  allowVisible(token) {
+    const now = this.clock()
+    const used = this.visible.get(token)
+    const window = used && now - used.at < 60_000 ? used : { at: now, count: 0 }
+    if (window.count >= VISIBLE_PER_MINUTE) return false
+    window.count += 1
+    this.visible.set(token, window)
+    if (this.visible.size > 10_000) {
+      for (const [key, value] of this.visible) if (now - value.at >= 60_000) this.visible.delete(key)
+    }
+    return true
   }
 
   /** Runs `run` now, or once at the end of the quiet gap if it ran for `key` just before. */
@@ -600,13 +649,13 @@ export class PushGate {
     return this.wakeDevices(devices)
   }
 
-  async wakeDevices(devices, isMatrix = false) {
+  async wakeDevices(devices, isMatrix = false, alert = null) {
     if (!this.apns) return 0
     let sent = 0
     let sandboxChanged = false
     for (const device of devices) {
       const before = device.sandbox
-      const result = await this.apns.wake(device)
+      const result = await this.apns.wake(device, alert)
       if (device.sandbox !== before) sandboxChanged = true
       if (result === 'sent') {
         sent += 1

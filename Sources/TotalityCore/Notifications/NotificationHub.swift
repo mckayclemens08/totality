@@ -63,6 +63,11 @@ public final class NotificationHub: NSObject {
     @ObservationIgnored public var activity: ActivityLog = .shared
     @ObservationIgnored public nonisolated(unsafe) var fallback: (any UNUserNotificationCenterDelegate)?
 
+    /// Alerts the notification extension already showed when their push arrived (Messages, once this
+    /// phone asked the push service for visible alerts). The hub only marks them seen.
+    @ObservationIgnored public var shownByPush: @MainActor (AppNotification) -> Bool = {
+        $0.kind.module == .messages && SharedContainer.showsVisibleAlerts && SharedContainer.matrixPusherActive
+    }
     /// The longest a round waits for the slowest module. iOS gives a push about 30 seconds.
     @ObservationIgnored public var roundLimit: Duration = .seconds(25)
     @ObservationIgnored private let store: NotificationSettingsStore
@@ -124,6 +129,8 @@ public final class NotificationHub: NSObject {
         if clearDeliveredAlerts { clearDelivered() }
         owner = nil
         activity.reset()
+        // The notification extension stops opening the old account's messages at once.
+        SharedContainer.account = nil
         requestedTarget = nil
         pendingActions.removeAll()
         pendingCalendarSnoozes.removeAll()
@@ -244,6 +251,7 @@ public final class NotificationHub: NSObject {
             }
             for note in notes.sorted(by: { $0.date < $1.date }) where !seen.contains(note.id) {
                 seen.add([note.id])
+                if shownByPush(note) { continue }
                 guard accountRevision == revision else { return posted }
                 guard let alert = PlannedAlert.plan(note, preferences: preferences, now: clock(), owner: owner) else { continue }
                 await poster.post(alert)
