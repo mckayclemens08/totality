@@ -33,8 +33,10 @@ public struct AlarmKitAlarms: AlarmScheduling {
 
     /// The ringing screen is always dark, whatever the app's appearance, so its colours are fixed: buttons
     /// filled white with black words. Following the app's accent made Snooze white on white in dark mode.
-    static let fill = Color.white
-    static let onFill = Color.black
+    /// From the dark theme's tokens, since alarms show on the dark Lock Screen whatever the app's mode.
+    static let fill = Theme.dark.accent.color
+    static let onFill = Theme.dark.accentOn.color
+    static let stopText = Theme.dark.textPrimary.color
 
     private var openButton: AlarmButton {
         AlarmButton(text: "Open", textColor: Self.onFill, systemImageName: "arrow.up.forward.app")
@@ -66,7 +68,7 @@ public struct AlarmKitAlarms: AlarmScheduling {
         await cancelAlarm(alarm.id)
         guard alarm.isOn else { return }
         guard await ready() else { throw AlarmSchedulingError.notAllowed }
-        let stop = AlarmButton(text: "Stop", textColor: .white, systemImageName: "stop.circle")
+        let stop = AlarmButton(text: "Stop", textColor: Self.stopText, systemImageName: "stop.circle")
         let snooze = AlarmButton(text: "Snooze", textColor: Self.onFill, systemImageName: "zzz")
         let openIntent = alarmOpenIntent(for: alarm)
         let alert = AlarmPresentation.Alert(
@@ -115,7 +117,7 @@ public struct AlarmKitAlarms: AlarmScheduling {
         let title = LocalizedStringResource(stringLiteral: timer.label.isEmpty ? "Timer" : timer.label)
         let presentation = AlarmPresentation(
             alert: AlarmPresentation.Alert(
-                title: title, stopButton: AlarmButton(text: "Stop", textColor: .white, systemImageName: "stop.circle"),
+                title: title, stopButton: AlarmButton(text: "Stop", textColor: Self.stopText, systemImageName: "stop.circle"),
                 secondaryButton: openButton, secondaryButtonBehavior: .custom
             ),
             countdown: AlarmPresentation.Countdown(title: title, pauseButton: AlarmButton(text: "Pause", textColor: Self.onFill, systemImageName: "pause.fill")),
