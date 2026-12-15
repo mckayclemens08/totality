@@ -62,7 +62,8 @@ public enum Mention: Hashable, Sendable {
         case "date" where parts.count == 2:
             let numbers = parts[1].split(separator: "-").compactMap { Int($0) }
             guard numbers.count == 3, (1...12).contains(numbers[1]), (1...31).contains(numbers[2]) else { return nil }
-            self = .date(year: numbers[0], month: numbers[1], day: numbers[2], label: title)
+            self = .date(year: numbers[0], month: numbers[1], day: numbers[2],
+                         label: title.isEmpty ? MentionText.dateLabel(year: numbers[0], month: numbers[1], day: numbers[2]) : title)
         default:
             return nil
         }
@@ -142,6 +143,12 @@ public enum MentionText {
 
     private static func webLinks(in text: String) -> [Range<String.Index>] {
         text.matches(of: webLink).map(\.range)
+    }
+
+    /// "Fri, Dec 18" for a date mention, in the phone's language.
+    public static func dateLabel(year: Int, month: Int, day: Int, calendar: Calendar = .autoupdatingCurrent) -> String {
+        guard let date = calendar.date(from: DateComponents(year: year, month: month, day: day)) else { return "\(year)-\(month)-\(day)" }
+        return date.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day())
     }
 
     /// Every person mentioned, by handle.
@@ -243,47 +250,46 @@ extension MentionText {
         }
     }
 
-    /// The text with the `@` being typed replaced by the picked mention's typed form and a space.
-    public static func picking(_ mention: Mention, into text: String) -> String {
-        guard typing(text) != nil, let at = text.lastIndex(of: "@") else { return text + typedForm(mention) + " " }
-        return String(text[..<at]) + typedForm(mention) + " "
+    /// The text with the `@` being typed replaced by the picked mention's typed form and a space. A second
+    /// thing with the same title shows as `@[Notes · 2]`, so each place in the draft names exactly one pick,
+    /// whichever gets deleted later.
+    public static func picking(_ mention: Mention, into text: String, picked: [PickedMention] = []) -> (text: String, picked: PickedMention) {
+        var shown = typedForm(mention)
+        if case .person = mention {} else {
+            let base = cleanTitle(mention.shown)
+            var number = 1
+            while picked.contains(where: { $0.shown == shown && $0.mention != mention }) {
+                number += 1
+                shown = "@[\(base) · \(number)]"
+            }
+        }
+        let pick = PickedMention(shown: shown, mention: mention)
+        guard typing(text) != nil, let at = text.lastIndex(of: "@") else { return (text + shown + " ", pick) }
+        return (String(text[..<at]) + shown + " ", pick)
     }
 
-    /// The text ready to save or send: each `@[Title]` that was picked becomes its full token. One that was
-    /// typed by hand, or whose words were changed, stays as it is.
-    /// Picks are matched to what's in the text one by one, in order, so two docs with the same title each
-    /// keep their own link. When there are more picks of a title than places it still appears (one was
-    /// deleted and another picked), the latest picks count.
-    public static func expand(_ text: String, picked: [Mention]) -> String {
-        var byShown: [String: [Mention]] = [:]
-        var order: [String] = []
-        for mention in picked {
-            if case .person = mention { continue }
-            let shown = typedForm(mention)
-            if byShown[shown] == nil { order.append(shown) }
-            byShown[shown, default: []].append(mention)
-        }
+    /// The text ready to save or send: each picked `@[Title]` still in it becomes its full token. One typed
+    /// by hand, or whose words were changed, stays as it is. Expanding twice changes nothing.
+    public static func expand(_ text: String, picked: [PickedMention]) -> String {
         var result = text
-        for shown in order {
-            guard let picks = byShown[shown] else { continue }
-            var places: [Range<String.Index>] = []
-            var searchFrom = result.startIndex
-            while let found = result.range(of: shown, range: searchFrom..<result.endIndex) {
-                // Already a full token: leave it, so expanding twice changes nothing.
-                if result[found.upperBound...].first != "(" { places.append(found) }
-                searchFrom = found.upperBound
-            }
-            let used = Array(picks.suffix(places.count))
-            let skipped = places.count - used.count
+        for pick in picked {
+            if case .person = pick.mention { continue }
             var out = ""
-            var last = result.startIndex
-            for (number, place) in places.enumerated() {
-                out += result[last..<place.lowerBound]
-                out += number < skipped ? String(result[place]) : used[number - skipped].token
-                last = place.upperBound
+            var rest = result[...]
+            while let found = rest.range(of: pick.shown) {
+                out += rest[..<found.lowerBound]
+                out += rest[found.upperBound...].first == "(" ? pick.shown : pick.mention.token
+                rest = rest[found.upperBound...]
             }
-            result = out + result[last...]
+            result = out + rest
         }
         return result
     }
+}
+
+/// A mention picked from the @ list, and how it shows in the draft until it's sent.
+public struct PickedMention: Hashable, Sendable {
+    public let shown: String
+    public let mention: Mention
+
 }

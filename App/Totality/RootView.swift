@@ -270,12 +270,7 @@ struct RootView: View {
         launchAndSignIn
             .environment(\.mentionSuggestions, mentionSuggestions)
             .environment(\.openMention, mentionOpener)
-            .confirmationDialog(mentionedDate?.shown ?? "", isPresented: dateMentionShown, titleVisibility: .visible) {
-                dateMentionActions
-            }
-            .alert(reminderProblem ?? "", isPresented: Binding(get: { reminderProblem != nil }, set: { if !$0 { reminderProblem = nil } })) {
-                Button("OK", role: .cancel) {}
-            }
+
     }
 
     private var mentionOpener: (@MainActor (Mention) -> Void)? {
@@ -1063,6 +1058,13 @@ struct RootView: View {
         }
         return content
             .modifier(ModuleSharingEnvironment(chatPresenter: chatSharePresenter(from: presenter), photoSaver: photoCopySaver))
+            // On whatever is on top, so a date tapped in a full-screen chat still asks.
+            .confirmationDialog(mentionedDate?.shown ?? "", isPresented: gate(dateMentionShown), titleVisibility: .visible) {
+                dateMentionActions
+            }
+            .alert(reminderProblem ?? "", isPresented: gate(Binding(get: { reminderProblem != nil }, set: { if !$0 { reminderProblem = nil } }))) {
+                Button("OK", role: .cancel) {}
+            }
             .sheet(isPresented: gate($showingAccount), onDismiss: {
                 guard let module = moduleAfterAccount else { return }
                 moduleAfterAccount = nil
@@ -2273,21 +2275,17 @@ struct RootView: View {
 
     /// App-local references open in the current account's module. Received chat cards have their own resolver.
     /// Who and what the @ picker offers: your contacts with a Totality username, then public profiles, and
-    /// your own Reader docs and task lists by title. All read on this device except the profile search,
-    /// which gets only a typed word that could be a username, as the username field already does.
+    /// your own Reader docs and task lists by title, all read on this device.
     private var mentionSuggestions: MentionSuggestions? {
         guard contentSession != nil, let registry else { return nil }
         let people = registry.people
-        let profiles = registry.profiles
         let providers = [ModuleID.reader, .tasks].flatMap { registry.providers(for: $0) }
         return MentionSuggestions(
             people: { typed in
-                var found: [ProfileSuggestion] = (people?.people(matching: typed, limit: 6) ?? []).compactMap { card in
+                // On this phone only: what's typed after @ may be a private doc's title, so it never goes to a
+                // server. Anyone else can still be mentioned by typing their whole @username.
+                let found: [ProfileSuggestion] = (people?.people(matching: typed, limit: 6) ?? []).compactMap { card in
                     card.username.map { ProfileSuggestion(handle: $0, displayName: card.nickname ?? card.name) }
-                }
-                // Only a word that could be a username goes to the profile search, never a doc's title.
-                if MentionText.handle(typed) != nil, let more = try? await profiles?.suggestions(matching: typed, limit: 6) {
-                    found += more.filter { suggestion in !found.contains { $0.handle == suggestion.handle } }
                 }
                 return Array(found.prefix(5))
             },
@@ -2329,7 +2327,10 @@ struct RootView: View {
                 reminderProblem = "Couldn't add the reminder. Try again from Tasks."
                 return
             }
-            await tasks.schedule(task.id, .day(TaskDay(year: year, month: month, day: day), evening: false))
+            let taskDay = TaskDay(year: year, month: month, day: day)
+            await tasks.schedule(task.id, .day(taskDay, evening: false))
+            // A reminder, not only a date: it alerts at 9 that morning.
+            if let nine = TaskTime(hour: 9) { await tasks.addReminder(task.id, .at(taskDay, nine)) }
         }
     }
 

@@ -10,7 +10,7 @@ public final class MessagesNotifications: NotificationSource {
     nonisolated public static let message = NotificationKind(module: .messages, key: "message", name: "New messages", detail: "Reply or mark read from the lock screen")
     nonisolated public static let request = NotificationKind(module: .messages, key: "request", name: "Message requests", detail: "A first message from someone new")
     /// A message that @mentions you. Its own switch, so a busy group can be quiet but still reach you.
-    nonisolated public static let mention = NotificationKind(module: .messages, key: "mention", name: "Mentions", detail: "When someone @mentions you in a chat")
+    nonisolated public static let mention = NotificationKind(module: .messages, key: "mention", name: "Mentions", detail: "Says who @mentioned you. Needs New messages on")
 
     /// How long a wake waits for the first sync to bring the newest messages in.
     static let settle: Duration = .seconds(10)

@@ -37,6 +37,14 @@ import Testing
         #expect(title == "Q1 (draft) notes")
     }
 
+    @Test func tappedDatesKeepALabel() {
+        guard case .date(2026, 12, 18, let label)? = Mention(url: URL(string: "totality-mention:date/2026-12-18")!) else {
+            Issue.record("The date link didn't come back")
+            return
+        }
+        #expect(!label.isEmpty)
+    }
+
     @Test func linksRoundTrip() {
         #expect(Mention(url: Mention.person(handle: "priya").url) == .person(handle: "priya"))
         #expect(Mention(url: doc.url) == .item(module: .reader, kind: .doc, id: UUID(uuidString: "11111111-2222-3333-4444-555555555555")!, title: ""))
@@ -55,11 +63,11 @@ import Testing
     }
 
     @Test func pickedThingsShowShortAndExpandOnce() {
-        let typed = MentionText.picking(doc, into: "Read @lau")
+        let (typed, pick) = MentionText.picking(doc, into: "Read @lau")
         #expect(typed == "Read @[Launch plan] ")
-        let sent = MentionText.expand(typed, picked: [doc])
+        let sent = MentionText.expand(typed, picked: [pick])
         #expect(sent == "Read " + doc.token + " ")
-        #expect(MentionText.expand(sent, picked: [doc]) == sent)
+        #expect(MentionText.expand(sent, picked: [pick]) == sent)
         #expect(MentionText.expand("Read @[Launch plan]", picked: []) == "Read @[Launch plan]")
     }
 
@@ -90,9 +98,13 @@ import Testing
     @Test func sameTitledPicksKeepTheirOwnLinks() {
         let first = Mention.item(module: .reader, kind: .doc, id: UUID(), title: "Notes")
         let second = Mention.item(module: .reader, kind: .doc, id: UUID(), title: "Notes")
-        let draft = "see @[Notes] and @[Notes] "
-        #expect(MentionText.expand(draft, picked: [first, second]) == "see \(first.token) and \(second.token) ")
-        // One was deleted and another picked: the latest pick counts.
-        #expect(MentionText.expand("see @[Notes] ", picked: [first, second]) == "see \(second.token) ")
+        let (one, firstPick) = MentionText.picking(first, into: "see @no")
+        let (both, secondPick) = MentionText.picking(second, into: one + "and @no", picked: [firstPick])
+        #expect(both == "see @[Notes] and @[Notes · 2] ")
+        let picks = [firstPick, secondPick]
+        #expect(MentionText.expand(both, picked: picks) == "see \(first.token) and \(second.token) ")
+        // Either one deleted: the one left keeps its own link.
+        #expect(MentionText.expand("see @[Notes] ", picked: picks) == "see \(first.token) ")
+        #expect(MentionText.expand("see @[Notes · 2] ", picked: picks) == "see \(second.token) ")
     }
 }

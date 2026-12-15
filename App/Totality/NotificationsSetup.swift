@@ -37,11 +37,11 @@ enum NotificationsSetup {
     }
 
     /// Whether the homeserver should push this phone for new messages.
-    /// Pushes also carry message requests and mentions, so they stop only when all three are off.
+    /// Pushes also carry message requests, so they stop only when both are off. Mentions ride on these
+    /// pushes: a phone can't hide a push once it arrives, so "mentions only" would still show every message.
     static var messagesAlertsOn: Bool {
         let preferences = NotificationHub.shared.preferences
         return preferences.isOn(MessagesNotifications.message) || preferences.isOn(MessagesNotifications.request)
-            || preferences.isOn(MessagesNotifications.mention)
     }
 
     static func syncMessagesPusher() async {

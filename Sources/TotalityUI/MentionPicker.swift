@@ -112,11 +112,8 @@ public struct MentionPicker: View {
         .accessibilityLabel("Mention suggestions")
     }
 
-    /// How long typing rests before the picker looks, so each letter doesn't start its own search.
-    static let pause = Duration.milliseconds(150)
-
     private func look() async {
-        try? await Task.sleep(for: MentionPicker.pause)
+        try? await Task.sleep(for: Motion.typingPause)
         guard !Task.isCancelled else { return }
         let typed = query
         async let foundPeople = typed.isEmpty ? [] : (source?.people(typed) ?? [])

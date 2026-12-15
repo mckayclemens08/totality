@@ -71,7 +71,7 @@ struct ChatView: View {
     @Environment(\.openURL) private var parentOpenURL
     @Environment(\.openMention) private var openMention
     /// Things and dates picked from the @ list in this draft, turned into full mentions on send.
-    @State private var picked: [Mention] = []
+    @State private var picked: [PickedMention] = []
     @State private var playing: ChatMessage?
     /// A message being added to Tasks (step 4).
     @State private var taskDraft: TaskDraft?
@@ -234,8 +234,9 @@ struct ChatView: View {
             } else {
                 if writing, let typed = MentionText.typing(model.draft) {
                     MentionPicker(query: typed) { mention in
-                        picked.append(mention)
-                        model.draft = MentionText.picking(mention, into: model.draft)
+                        let (draft, pick) = MentionText.picking(mention, into: model.draft, picked: picked)
+                        picked.append(pick)
+                        model.draft = draft
                     }
                         .padding(.horizontal, Space.s4)
                         .transition(.opacity)
