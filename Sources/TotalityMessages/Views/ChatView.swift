@@ -78,6 +78,10 @@ struct ChatView: View {
     @State private var askingAccess: [PickedMention] = []
     /// Notes shared from this chat whose cards haven't gone yet, by the private note's id.
     @State private var pendingShares: [UUID: String] = [:]
+    /// Who the "can't open" sheet names, read when Send was pressed: exactly who a share goes to.
+    @State private var askingPeople: [String] = []
+    /// Shared notes whose card didn't send after the message did, with the title for the retry button.
+    @State private var unsentCards: [UUID: (title: String, card: String)] = [:]
     @Environment(\.mentionSharing) private var mentionSharing
     @State private var playing: ChatMessage?
     /// A message being added to Tasks (step 4).
@@ -232,6 +236,14 @@ struct ChatView: View {
             .topEdgeFade()
             if let notice = model.notice {
                 Banner(text: notice).padding(.horizontal, Space.s4)
+            }
+            ForEach(unsentCards.sorted(by: { $0.value.title < $1.value.title }), id: \.key) { id, unsent in
+                Button("Send the link to “\(unsent.title)” again", systemImage: "arrow.clockwise") {
+                    Task { if await model.sendShareCard(unsent.card) { unsentCards[id] = nil } }
+                }
+                .font(Typeface.callout)
+                .foregroundStyle(Theme.current.textPrimary.color)
+                .padding(.horizontal, Space.s4)
             }
             if let reply = model.replyingTo {
                 ReplyBar(message: reply) { model.replyingTo = nil }
@@ -717,7 +729,14 @@ struct ChatView: View {
                     return seen.insert(id).inserted
                 }
                 if !things.isEmpty, mentionSharing != nil, model.channelAccess == nil {
-                    askingAccess = things
+                    Task {
+                        guard let people = await model.joinedUsernames(), !people.isEmpty else {
+                            model.notice = "Couldn't tell who's in this chat. Nothing was shared or sent."
+                            return
+                        }
+                        askingPeople = people
+                        askingAccess = things
+                    }
                 } else {
                     sendDraft(sharing: nil)
                 }
@@ -730,7 +749,7 @@ struct ChatView: View {
         )
         .sheet(isPresented: accessQuestion) {
             MentionAccessSheet(
-                who: model.isGroup ? "Some people in \(model.title)" : model.title,
+                who: askingPeople.map { "@\($0)" }.formatted(.list(type: .and)),
                 titles: askingAccess.map(\.mention.shown)
             ) { choice in
                 switch choice {
@@ -752,14 +771,17 @@ extension ChatView {
         guard sendingPicks == nil else { return }
         let picks = picked
         let things = askingAccess
+        let named = askingPeople
         askingAccess = []
+        askingPeople = []
         let draftAtStart = model.draft
         sendingPicks = picks
         Task {
             defer { sendingPicks = nil }
             if let role, let mentionSharing {
-                guard let people = await model.joinedUsernames(), !people.isEmpty else {
-                    model.notice = "Couldn't tell who's in this chat, so nothing was shared or sent."
+                // Shared only with exactly the people the sheet named.
+                guard let people = await model.joinedUsernames(), !people.isEmpty, Set(people) == Set(named) else {
+                    model.notice = "Who's in this chat changed, so nothing was shared or sent. Press Send again."
                     return
                 }
                 for thing in things {
@@ -795,7 +817,9 @@ extension ChatView {
             for pick in shared {
                 guard case .item(_, _, let id, _) = pick.mention, sentIDs.insert(id).inserted,
                       let card = pendingShares[id] else { continue }
-                if await model.sendShareCard(card) { pendingShares[id] = nil }
+                // The note's gone from your library now, so a card that fails gets its own retry button.
+                if !(await model.sendShareCard(card)) { unsentCards[id] = (pick.mention.shown, card) }
+                pendingShares[id] = nil
             }
         }
     }

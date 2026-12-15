@@ -493,6 +493,8 @@ struct EventEditorView: View {
     @State private var choosingScope = false
     @State private var attaching = false
     @State private var showingNotes = false
+    /// The notes, with their mention links, from before a new event was moved to Google.
+    @State private var notesBeforeGoogle: String?
     @State private var choosingCallChat = false
     @State private var confirmedTime = false
     @State private var savingAppointment = false
@@ -555,9 +557,16 @@ struct EventEditorView: View {
                                             Text("\(target.title) (\(target.account))").tag(Optional(target))
                                         }
                                     }
-                                    .onChange(of: target) { _, new in
+                                    .onChange(of: target) { old, new in
                                         // Moving to Google: mentions become plain words before anything is sent there.
-                                        if new != nil { draft.notes = MentionText.plain(draft.notes) }
+                                        // Moving back before saving puts the links back, if the words weren't changed.
+                                        if old == nil, new != nil {
+                                            notesBeforeGoogle = draft.notes
+                                            draft.notes = MentionText.plain(draft.notes)
+                                        } else if new == nil, let before = notesBeforeGoogle {
+                                            if draft.notes == MentionText.plain(before) { draft.notes = before }
+                                            notesBeforeGoogle = nil
+                                        }
                                     }
                                 }
                                 .padding(.vertical, Space.s2)
