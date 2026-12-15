@@ -707,7 +707,7 @@ struct ChatView: View {
                 Task {
                     let sent = await model.send(prepare: { MentionText.expand($0, picked: picks) })
                     sendingPicks = nil
-                    picked = sent ? picked.filter { !picks.contains($0) } : picks
+                    picked = sent ? picked.filter { model.draft.contains($0.shown) } : picks
                 }
             },
             onDraftChanged: {

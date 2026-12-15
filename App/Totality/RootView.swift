@@ -2335,6 +2335,11 @@ struct RootView: View {
             let saved = tasks.tasks.first { $0.id == task.id }
             if saved?.when != taskDay || (time != nil && saved?.reminders.isEmpty != false) {
                 reminderProblem = "The reminder was added to Tasks, but its day or alert didn't save. Check it in Tasks."
+            } else if time != nil {
+                await tasks.refreshReminderAccess()
+                if !tasks.reminderAccess.timeWorks {
+                    reminderProblem = "Added to Tasks, but notifications are off for Totality, so it won't ring. Turn them on in Settings."
+                }
             }
         }
     }
