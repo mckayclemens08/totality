@@ -39,6 +39,8 @@ public struct Group: Hashable, Sendable, Identifiable {
     public var retired: [GroupChannel] = []
     /// Some of the group room's posts couldn't be opened on this device, so its channel list may be short.
     public var hasUnreadable = false
+    /// The channel list itself may be missing something: a gap no later snapshot covered.
+    public var listingIncomplete = false
     public var adminTags = false
 
     public var id: String { room }
@@ -186,6 +188,7 @@ public struct Group: Hashable, Sendable, Identifiable {
         group.renameIDs = renameIDs
         group.adminTags = header.adminTags ?? false
         group.hasUnreadable = sawGap
+        group.listingIncomplete = unreadable
         group.retired = retired.values.sorted { $0.name < $1.name }
         return group
     }

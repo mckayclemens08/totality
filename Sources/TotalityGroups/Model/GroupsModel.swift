@@ -807,7 +807,8 @@ public final class GroupsModel {
             guard !closed else { return false }
             if rooms.membership(in: id) == .joined { try await rooms.leave(id) }
             guard !closed else { return false }
-            try await rooms.forget(id)
+            // A forget whose reply was lost leaves no local room behind to forget again.
+            if rooms.membership(in: id) != nil { try await rooms.forget(id) }
             clearChannelCopies(id)
             awaitingForget.remove(key)
             unfinishedDeletions[id] = nil
@@ -1254,7 +1255,8 @@ public final class GroupsModel {
         // Every channel first, checked, so nobody leaves the group while a channel still sends to them.
         let rechecked = await recheck(group)
         var stuck = rechecked.unknown.map { "#\($0.name)" }
-        if group.hasUnreadable { stuck.append("channels this phone can't read yet") }
+        // Leaving only needs a complete list of channels, which a later snapshot can supply.
+        if group.listingIncomplete { stuck.append("channels this phone can't read yet") }
         // Only channels bound to this group: a room some admin merely listed is never left on its say-so.
         if stale.contains(group.room) { stuck.append("channels added on another phone") }
         for channel in channels(of: group) + retiredChannels(of: group) + rechecked.bound {
