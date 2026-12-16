@@ -61,12 +61,20 @@ struct Forum: Sendable {
     private struct Snapshot {
         let sender: String
         let parts: Int
+        let start: Int
         var chunks: [Int: Data] = [:]
     }
 
     private var pending: [UUID: Snapshot] = [:]
     private var finished = Set<UUID>()
     private(set) var hasUnreadable = false
+    // Replay position, the last undecryptable event, and how far complete snapshots cover.
+    private var position = 0
+    private var lastUnreadable: Int?
+    private var covered = -1
+    private var badSnapshot = false
+    // Removals of items this device hasn't seen yet, by sender. They count only once the item's author is known.
+    private var pendingRemovals: [UUID: Set<String>] = [:]
 
     var tags: [String] {
         var seen = Set<String>()
@@ -108,9 +116,10 @@ struct Forum: Sendable {
         guard history.isEncrypted else { return forum }
         var levels: [String: Int] = [:]
         for event in history.events {
+            forum.position += 1
             switch event {
             case .roles(let now): levels = now
-            case .unreadable: forum.hasUnreadable = true
+            case .unreadable: forum.lastUnreadable = forum.position
             case .post(let eventID, let sender, let date, let body):
                 guard let role = GroupRole(level: levels[sender] ?? 0), role >= .member,
                       let post = ForumPost.decode(body) else { continue }
@@ -125,8 +134,11 @@ struct Forum: Sendable {
                 forum.items[id]?.markedBy = nil
             }
         }
+        forum.hasUnreadable = forum.badSnapshot || !forum.pending.isEmpty
+            || (forum.lastUnreadable.map { $0 > forum.covered } ?? false)
         forum.pending.removeAll()
         forum.finished.removeAll()
+        forum.pendingRemovals.removeAll()
         return forum
     }
 
@@ -145,8 +157,16 @@ struct Forum: Sendable {
         if let topic = item.topic {
             guard let question = items[topic], question.topic == nil, question.lockedBy == nil || restoredTopics.contains(topic) else { return }
             if let parent = item.parent {
-                guard let reply = items[parent], reply.topic == topic else { return }
-                item.parent = reply.parent ?? parent
+                if let reply = items[parent] {
+                    guard reply.topic == topic else { return }
+                    item.parent = reply.parent ?? parent
+                } else {
+                    // A parent removed earlier in this history drops the reply. A parent never seen here, such as one
+                    // whose creation was redacted after its removal, puts the reply at the top level, the same as
+                    // when a parent is removed after its replies.
+                    guard !known.contains(parent) else { return }
+                    item.parent = nil
+                }
             }
         } else {
             item.tags = tags(item.tags, admin: admin, restricted: restricted)
@@ -154,6 +174,21 @@ struct Forum: Sendable {
         known.insert(item.id)
         order.append(item.id)
         items[item.id] = item
+        if pendingRemovals.removeValue(forKey: item.id)?.contains(item.author) == true {
+            remove(item.id)
+        }
+    }
+
+    private mutating func remove(_ id: UUID) {
+        guard let item = items.removeValue(forKey: id) else { return }
+        if let topic = item.topic, items[topic]?.answer == id {
+            items[topic]?.answer = nil
+            items[topic]?.markedBy = nil
+        }
+        for other in Array(items.values) {
+            if other.topic == id { items[other.id] = nil }
+            else if other.parent == id { items[other.id]?.parent = nil }
+        }
     }
 
     private mutating func apply(_ post: ForumPost, sender: String, admin: Bool, date: Date, event: String, restricted: Bool) {
@@ -195,25 +230,17 @@ struct Forum: Sendable {
         case .remove:
             guard let id = post.id else { return }
             guard let item = items[id] else {
-                known.insert(id)
+                // Unknown item: an admin's removal is a tombstone. Anyone else's waits until the author is known.
+                if admin { known.insert(id) } else if !known.contains(id) { pendingRemovals[id, default: []].insert(sender) }
                 return
             }
             guard admin || sender == item.author else { return }
-            items[id] = nil
-            if let topic = item.topic, items[topic]?.answer == id {
-                items[topic]?.answer = nil
-                items[topic]?.markedBy = nil
-            }
-            for other in Array(items.values) {
-                if other.topic == id { items[other.id] = nil }
-                else if other.parent == id { items[other.id]?.parent = nil }
-            }
+            remove(id)
         case .contentSnapshot:
             guard admin, let id = post.id, !finished.contains(id),
                   let part = post.part, let parts = post.parts, let chunk = post.chunk else { return }
             if pending[id] == nil {
-                pending[id] = Snapshot(sender: sender, parts: parts)
-                hasUnreadable = true
+                pending[id] = Snapshot(sender: sender, parts: parts, start: position)
             }
             guard pending[id]?.sender == sender, pending[id]?.parts == parts,
                   pending[id]?.chunks[part] == nil else { return }
@@ -226,14 +253,15 @@ struct Forum: Sendable {
                 data.append(bytes)
             }
             guard let entries = try? JSONDecoder().decode([Item].self, from: data),
-                  Self.validSnapshot(entries) else { hasUnreadable = true; return }
+                  Self.validSnapshot(entries) else { badSnapshot = true; return }
 
             var restored = Set<UUID>()
             for item in entries where !known.contains(item.id) {
                 insert(item, admin: true, restricted: restricted, restoredTopics: restored)
                 if item.topic == nil { restored.insert(item.id) }
             }
-            hasUnreadable = false
+            // A snapshot covers what came before its first part, not gaps after it.
+            covered = max(covered, snapshot.start)
         }
     }
 

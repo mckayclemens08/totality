@@ -112,25 +112,26 @@ struct ForumTests {
     }
 
     @Test func liveParentsAndAnswersStayInTheirTopic() throws {
-        let child = UUID(), grandchild = UUID(), foreign = UUID()
+        let child = UUID(), grandchild = UUID(), foreign = UUID(), orphan = UUID()
         var events = try [
             post(response(first, UUID())), post(question(first)), post(question(second)),
             post(response(first, reply)), post(response(first, child, parent: reply)),
             post(response(first, grandchild, parent: child)), post(response(second, foreign)),
-            post(response(second, UUID(), parent: reply)), post(response(first, UUID(), parent: UUID())),
+            post(response(second, UUID(), parent: reply)), post(response(first, orphan, parent: UUID())),
             post(ForumPost(kind: .answer, topic: first, reply: grandchild)),
             post(ForumPost(kind: .answer, topic: first, reply: foreign), "ana"),
         ]
         let forum = read(events)
-        #expect(forum.items.count == 6)
+        // The reply naming a parent never seen here shows at the top level (its parent may have been redacted).
+        #expect(forum.items.count == 7)
         #expect(forum.items[grandchild]?.parent == reply)
         let topic = try #require(forum.items[first])
-        #expect(forum.replies(to: topic).map(\.id) == [grandchild, reply, child])
+        #expect(forum.replies(to: topic).map(\.id) == [grandchild, reply, child, orphan])
         events += try [post(ForumPost(kind: .remove, id: grandchild), "ana"),
                        post(ForumPost(kind: .answer, topic: first, reply: grandchild)),
                        post(response(first, UUID(), parent: grandchild))]
         #expect(read(events).items[first]?.answer == nil)
-        #expect(read(events).items.count == 5)
+        #expect(read(events).items.count == 6)
         events += try [post(ForumPost(kind: .remove, id: first)), post(question(first)), post(question(reply)), post(response(first, UUID()))]
         #expect(Set(read(events).items.keys) == [second, foreign])
     }
@@ -164,12 +165,40 @@ struct ForumTests {
         let snapshot = try read([topic, creation]).snapshots().map {
             SharedRoomEvent.post(id: UUID().uuidString, sender: "ana", date: now, body: $0)
         }
-        let blocked = try read([post(remove, "priya"), topic, creation, post(question(reply))] + snapshot)
+        let blocked = try read([post(remove, "ana"), topic, creation, post(question(reply))] + snapshot)
         #expect(Set(blocked.items.keys) == [first])
+        // A member's removal of an item not yet seen can't hide someone else's item from a late joiner.
+        let early = try read([post(remove, "priya"), topic, creation] + snapshot)
+        #expect(early.items[reply]?.author == "sam")
+        let ownEarly = try read([post(remove), topic, creation])
+        #expect(ownEarly.items[reply] == nil)
         let guest = try read([post(remove, "lee"), topic, creation])
         #expect(guest.items[reply] != nil)
         let unauthorized = try read([topic, creation, post(remove, "priya")])
         #expect(unauthorized.items[reply] != nil)
+    }
+
+    @Test func repliesUnderARedactedParentStayVisible() throws {
+        let child = UUID()
+        // The parent's creation was redacted after its removal, so replay never sees it.
+        let forum = try read([post(question(first)), post(response(first, child, parent: reply)),
+                              post(ForumPost(kind: .remove, id: reply), "ana")])
+        #expect(forum.items[child]?.parent == nil)
+        #expect(forum.items[child]?.topic == first)
+    }
+
+    @Test func aCompleteSnapshotDoesNotHideAnotherPendingOneOrLaterGaps() throws {
+        var large = question(first)
+        large.body = String(repeating: "a", count: 19_000)
+        let original = try read([post(large)])
+        func chunks() throws -> [SharedRoomEvent] {
+            try original.snapshots().map { .post(id: UUID().uuidString, sender: "ana", date: now, body: $0) }
+        }
+        let gap = SharedRoomEvent.unreadable(id: "missing", sender: "sam", date: now)
+        let complete = try chunks(), other = try chunks()
+        #expect(read([gap] + complete + [other[0]]).hasUnreadable)
+        #expect(read([gap] + complete + [gap]).hasUnreadable)
+        #expect(!read([gap] + complete).hasUnreadable)
     }
 
     @Test func onlyACompleteValidatedSnapshotResolvesUnreadableHistory() throws {

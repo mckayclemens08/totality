@@ -38,7 +38,7 @@ Rules every reader applies (Codex review, 2026-12-16):
 
 Posts:
 - `topic {id, title, tags[≤3], body}`: from any member.
-- `reply {id, topic, parent?, body}`: `parent` is a top-level reply's id. A reply to a reply that has a parent is shown under the top-level one, so threading stays one level deep. A reply whose topic or parent doesn't exist, was removed, or belongs to another topic is dropped. `answer` must name a live reply in that topic.
+- `reply {id, topic, parent?, body}`: `parent` is a top-level reply's id. A reply to a reply that has a parent is shown under the top-level one, so threading stays one level deep. A reply whose topic doesn't exist or was removed, whose parent was removed earlier in the history, or whose parent belongs to another topic is dropped. A reply whose parent this device never saw (for example, a parent removed and then redacted) is shown at the top level, the same as when a parent is removed after its replies. A member's removal of an item this device hasn't seen yet counts only once the item turns out to be theirs. An admin's counts at once, as a tombstone. `answer` must name a live reply in that topic.
 - `answer {topic, reply?}`: counts only from the topic's author or an admin. A `reply` of nil clears the answer.
 - `lock {topic, locked}`: from the topic's author or an admin. Every device drops a `reply`, `edit` or `answer` sent while the topic was locked, so the lock holds even against a hand-made client.
 - `edit {id, title?, tags?, body?}`: from the author only. "Edited" is shown.
