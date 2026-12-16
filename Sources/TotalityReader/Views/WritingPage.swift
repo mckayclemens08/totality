@@ -201,7 +201,7 @@ enum WritingMessage: Equatable {
             let active = message["active"] as? Bool ?? false
             guard active else { return .mention(WritingSlashState()) }
             let query = message["query"] as? String ?? ""
-            guard query.count <= 40,
+            guard query.count <= 40, !query.contains(where: \.isNewline),
                   let from = message["from"] as? Int, let to = message["to"] as? Int,
                   from >= 0, to > from, to <= maxText
             else { return nil }

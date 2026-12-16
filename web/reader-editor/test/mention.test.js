@@ -11,8 +11,13 @@ test("an @ after a space opens the picker with what follows", () => {
   assert.deepEqual(at("@"), { query: "", from: 0, to: 1 });
 });
 
+test("a date being typed keeps the picker open past one space", () => {
+  assert.deepEqual(at("Due @dec 18"), { query: "dec 18", from: 4, to: 11 });
+});
+
 test("an email address, a finished word or code doesn't", () => {
   assert.equal(at("write to sam@example"), null);
-  assert.equal(at("Ask @priya "), null);
+  // After a space only digits may follow (a date); Swift decides whether the word is a month.
+  assert.equal(at("Ask @priya and"), null);
   assert.equal(at("`@pri"), null);
 });

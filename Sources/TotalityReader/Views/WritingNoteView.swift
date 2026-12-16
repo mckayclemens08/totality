@@ -450,7 +450,8 @@ struct NoteEditor<ReaderActions: View>: View {
         }
         .safeAreaInset(edge: .bottom) {
             VStack(spacing: Space.s2) {
-                if editor.mention.active, !editor.slash.active {
+                // The page reports any "@word"; the same rules as everywhere else decide (a space only in a date).
+                if editor.mention.active, !editor.slash.active, MentionText.typing("@" + editor.mention.query) != nil {
                     MentionPicker(query: editor.mention.query) { picked in editor.insertMention(picked) }
                         .padding(.horizontal, Space.s4)
                 }

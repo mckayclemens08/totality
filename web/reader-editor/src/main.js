@@ -476,8 +476,11 @@ const tools = {
     const to = Number(choice.to);
     const text = String(choice.text || "");
     if (!Number.isInteger(from) || !Number.isInteger(to) || from < 0 || to <= from || to > view.state.doc.length) return false;
-    if (!/^@(?:[\p{L}\p{N}._-]{1,40}|\[[^\[\]\n]{1,120}\]\(totality:(?:item|date)\/[A-Za-z0-9\/-]{1,80}\))$/u.test(text)) return false;
-    if (view.state.sliceDoc(from, from + 1) !== "@") return false;
+    // Swift has checked the title's length in characters; this only keeps the shape.
+    if (!/^@(?:[\p{L}\p{N}._-]{1,40}|\[[^\[\]\n]{1,600}\]\(totality:(?:item|date)\/[A-Za-z0-9\/-]{1,80}\))$/u.test(text)) return false;
+    // Only where the "@" is still being typed: if the text moved meanwhile, nothing is replaced.
+    const now = mentionAt(view.state);
+    if (!now || now.from !== from || now.to !== to) return false;
     const insert = text + " ";
     view.dispatch({ changes: { from, to, insert }, selection: { anchor: from + insert.length }, userEvent: "input.mention" });
     sendMention(null);
