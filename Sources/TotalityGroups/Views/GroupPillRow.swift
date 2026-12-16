@@ -40,7 +40,9 @@ public struct GroupPillRow: View {
                     // Groups appear once Messages has connected; until then the row is Home and +.
                     EmptyView()
                 }
-                HeaderPill("New group", systemImage: "plus", iconOnly: true) { making = true }
+                // The same pill as the rest of the row, so they line up (mockup screen 1).
+                FilterPill("+", isSelected: false) { making = true }
+                    .accessibilityLabel("New group")
             }
             .padding(Space.s2)
         }
