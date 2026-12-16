@@ -147,8 +147,7 @@ struct ChatView: View {
                     if history.isEmpty {
                         if model.isManaged {
                             if model.loaded {
-                                EmptyCard("Start the conversation", systemImage: "bubble.left.and.bubble.right",
-                                          detail: "Messages here are visible to everyone in \(chatTitle).")
+                                EmptyCard("Start the conversation", systemImage: "bubble.left.and.bubble.right")
                             } else {
                                 ProgressView("Opening channel…")
                                     .font(Typeface.caption)

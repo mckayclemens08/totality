@@ -26,6 +26,9 @@ final class FakeRooms: GroupRooms {
         changes[me]?[room]
     }
 
+    var unknownMembership: Set<String> = []
+    var throwAfterAccept: Set<String> = []
+    var beforeGroups: (() async -> Void)?
     var failAccept: Set<String> = []
     var onAccept: ((String) -> Void)?
     var failKick: Set<String> = []
@@ -106,6 +109,7 @@ final class FakeRooms: GroupRooms {
         changes[me]?[room] = nil
         r.joined.insert(me)
         rooms[room] = r
+        if throwAfterAccept.contains(room) { throw SharedRoomError.failed("Response lost.") }
     }
 
     func leave(_ room: String) async throws {
@@ -116,7 +120,7 @@ final class FakeRooms: GroupRooms {
     }
 
     func membership(in room: String) -> GroupMembership? {
-        guard let r = rooms[room] else { return nil }
+        guard !unknownMembership.contains(room), let r = rooms[room] else { return nil }
         if r.joined.contains(me) { return .joined }
         if r.invited.contains(me) { return .invited }
         return .left

@@ -161,23 +161,25 @@ struct GroupInvitesView: View {
                                     Text("@\(handle) invited you · \(role.name)")
                                         .font(Typeface.headline)
                                         .foregroundStyle(theme.textPrimary.color)
-                                    Text("The group name stays encrypted until you join. Accepting also joins your channels.")
-                                        .font(Typeface.caption)
-                                        .foregroundStyle(theme.textSecondary.color)
                                 }
-                                let failed = model.failedJoins.contains(invite) || model.inviteRoles[invite] == nil
+                                let partial = model.pendingChannels.contains(invite)
+                                let failed = partial || model.failedJoins.contains(invite) || model.inviteRoles[invite] == nil
                                 if model.failedDecline == invite {
                                     StateBanner("Couldn’t decline this invitation.", systemImage: "exclamationmark.circle")
+                                } else if partial {
+                                    StateBanner("Couldn’t finish joining the group and its channels.", systemImage: "exclamationmark.circle")
+                                } else if model.failedJoins.contains(invite), model.inviteRoles[invite] != nil {
+                                    StateBanner("Couldn’t join this group.", systemImage: "exclamationmark.circle")
                                 } else if failed {
                                     StateBanner("Couldn’t verify this invitation.", systemImage: "exclamationmark.circle")
                                 }
                                 HStack(spacing: Space.s3) {
-                                    if !model.pendingChannels.contains(invite) {
+                                    if !partial {
                                         HeaderPill("Decline") { Task { await model.decline(invite) } }
                                     }
                                     HeaderPill(failed ? "Try again" : "Accept", isProminent: true) {
                                         Task {
-                                            if model.inviteRoles[invite] == nil && !model.pendingChannels.contains(invite) {
+                                            if model.inviteRoles[invite] == nil && !partial {
                                                 await model.load()
                                             } else {
                                                 await model.accept(invite)

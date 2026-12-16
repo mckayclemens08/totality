@@ -17,7 +17,9 @@ public final class GroupsModel {
     private(set) var failedJoins: Set<SharedRoomInvite> = []
     // A successful Matrix join can precede the keys for the group or its channels.
     // Retrying that step only refreshes history. Never join or decline the room twice.
-    private(set) var pendingChannels: Set<SharedRoomInvite> = []
+    private var partialJoins: [String: (invite: SharedRoomInvite, role: GroupRole)] = [:]
+    var pendingChannels: Set<SharedRoomInvite> { Set(partialJoins.values.map { $0.invite }) }
+    private var pendingOpen: (group: String, channel: String)?
     private(set) var refreshing = false
 
     enum ChannelState { case loading, failed, ready }
@@ -345,25 +347,52 @@ public final class GroupsModel {
             ownUsername = own
             forumRevision += 1
             groups = read.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
-            inviteRoles = roles
-            failedJoins.formIntersection(waiting)
             verified = checked
             stale = behind
             mismatched = elsewhere
-            pendingChannels = pendingChannels.filter { invite in
-                guard rooms.membership(in: invite.room) == .joined else { return false }
-                guard let group = group(invite.room), !behind.contains(group.room),
+            // Sync may confirm a join only after the failed response and an earlier
+            // refresh both showed the invitation. Preserve its last verified details.
+            for invite in failedJoins where partialJoins[invite.room] == nil {
+                if let role = inviteRoles[invite], rooms.membership(in: invite.room) == .joined {
+                    partialJoins[invite.room] = (invite, role)
+                }
+            }
+            partialJoins = partialJoins.filter { room, _ in
+                switch rooms.membership(in: room) {
+                case nil: return true
+                case .left: return false
+                case .invited:
+                    guard let current = waiting.first(where: { $0.room == room }) else { return true }
+                    failedJoins.insert(current)
+                    return false
+                case .joined: break
+                }
+                guard let group = group(room), !behind.contains(room), !group.hasUnreadable,
                       let role = ownRole(in: group) else { return true }
                 return group.channels.contains { channel in
                     if channel.kind == .adminWiki && !role.manages { return false }
-                    if role == .guest && rooms.membership(in: channel.room) != .invited { return false }
+                    if role == .guest {
+                        let membership = rooms.membership(in: channel.room)
+                        guard membership == .invited || membership == .joined else { return false }
+                    }
                     return !checked.contains(Self.pair(group.room, channel))
                 }
             }
-            invites = waiting + pendingChannels.filter { !waiting.contains($0) }
+            let outstanding = waiting.filter { partialJoins[$0.room] == nil }
+            failedJoins.formIntersection(outstanding)
+            for partial in partialJoins.values { roles[partial.invite] = partial.role }
+            inviteRoles = roles
+            invites = outstanding + pendingChannels.sorted { $0.room < $1.room }
             unread = counts
             phase = .ready
             isIncomplete = trouble
+            // Only the winning refresh can consume the request, once the binding is verified.
+            if let request = pendingOpen, !behind.contains(request.group),
+               let updated = group(request.group),
+               let created = channels(of: updated).first(where: { $0.room == request.channel && $0.kind == .text }) {
+                pendingOpen = nil
+                openChannel?(created.room, "#\(created.name)")
+            }
             let readable = groups.filter { !behind.contains($0.room) }.flatMap { channels(of: $0) }
                 .filter { $0.kind == .wiki || $0.kind == .adminWiki }
             let allowed = Set(readable.map(\.room))
@@ -706,11 +735,8 @@ public final class GroupsModel {
         if !leftover.isEmpty {
             notice = "#\(name) is made, but check \(leftover.formatted(.list(type: .and))) in Members: they may have been removed from the group while it was being made."
         }
+        if kind == .text { pendingOpen = (group.room, channel) }
         await load()
-        if kind == .text, let updated = self.group(group.room), !stale.contains(group.room),
-           let created = channels(of: updated).first(where: { $0.room == channel && $0.kind == .text }) {
-            openChannel?(created.room, "#\(created.name)")
-        }
         return true
     }
 
@@ -1069,13 +1095,17 @@ public final class GroupsModel {
         }
         do {
             try await rooms.accept(invite.room)
-            pendingChannels.insert(invite)
         } catch {
-            failedJoins.insert(invite)
-            return
+            // A lost response can follow a committed join. Only retry the group
+            // when Matrix still reports an invitation.
+            if rooms.membership(in: invite.room) == .invited {
+                failedJoins.insert(invite)
+                await load()
+                return
+            }
         }
+        partialJoins[invite.room] = (invite, role)
         await load()
-        if invites.contains(invite) { failedJoins.insert(invite) }
     }
 
     public func decline(_ invite: SharedRoomInvite) async {

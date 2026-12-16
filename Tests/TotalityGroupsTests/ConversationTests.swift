@@ -66,4 +66,102 @@ import TotalityCore
         #expect(model.channelState(in: joined) == .ready)
         #expect(model.channels(of: joined).contains(text))
     }
+
+    @Test(arguments: [false, true])
+    func lostJoinResponseAndIncompleteHistoryKeepRecoveryUntilVerified(delayedSync: Bool) async throws {
+        let rooms = FakeRooms()
+        let owner = GroupsModel(rooms: rooms)
+        let room = try #require(await owner.create(name: "Studio North", template: .empty, showStatus: false))
+        let group = try #require(owner.group(room))
+        #expect(await owner.invite("ana", as: .member, to: group))
+        rooms.me = "ana"
+        let model = GroupsModel(rooms: rooms)
+        await model.load()
+        let invite = try #require(model.invites.first)
+        let complete = try #require(rooms.rooms[room]?.timeline)
+        rooms.rooms[room]?.timeline.append(.unreadable(id: "listing", sender: "mckay", date: .now))
+        if delayedSync { rooms.failAccept = [room] }
+        else { rooms.throwAfterAccept = [room] }
+        var attempts = 0
+        rooms.onAccept = { if $0 == room { attempts += 1 } }
+        await model.accept(invite)
+        if delayedSync {
+            #expect(model.failedJoins.contains(invite))
+            rooms.rooms[room]?.invited.remove("ana")
+            rooms.rooms[room]?.joined.insert("ana")
+            await model.load()
+        }
+        #expect(model.group(room)?.hasUnreadable == true)
+        #expect(model.pendingChannels.contains(invite))
+        #expect(!model.failedJoins.contains(invite))
+        rooms.rooms[room]?.timeline = complete
+        rooms.unknownMembership = [room]
+        await model.load()
+        #expect(model.invites == [invite])
+        #expect(model.inviteRoles[invite] == .member)
+        rooms.unknownMembership = []
+        await model.accept(invite)
+        #expect(attempts == 1)
+        #expect(model.invites.isEmpty)
+        #expect(model.inviteRoles[invite] == nil)
+    }
+
+    @Test func joinedGuestChannelsKeepSeparateInvitersAndRolesWhileBindingsAreUnreadable() async throws {
+        let rooms = FakeRooms()
+        var bindings: [String: [SharedRoomEvent]] = [:]
+        for (name, role) in [("mckay", GroupRole.guest), ("sam", .admin)] {
+            rooms.me = name
+            let owner = GroupsModel(rooms: rooms)
+            let room = try #require(await owner.create(name: "Studio", template: .empty, showStatus: false))
+            let group = try #require(owner.group(room))
+            let text = try #require(group.channels.first { $0.kind == .text })
+            if role == .guest {
+                // A Matrix guest is invited to just one channel.
+                try await rooms.invite("ana", level: role.rawValue, to: room)
+                try await rooms.invite("ana", level: role.rawValue, to: text.room)
+            } else {
+                #expect(await owner.invite("ana", as: role, to: group))
+            }
+            bindings[text.room] = rooms.rooms[text.room]?.timeline
+            rooms.rooms[text.room]?.timeline = [.roles([name: GroupRole.owner.rawValue]), .unreadable(id: "binding", sender: name, date: .now)]
+        }
+        rooms.me = "ana"
+        let model = GroupsModel(rooms: rooms)
+        await model.load()
+        let invites = model.invites
+        #expect(invites.count == 2)
+        for invite in invites { await model.accept(invite) }
+        await model.load()
+        #expect(model.pendingChannels == Set(invites))
+        for invite in invites {
+            #expect(model.inviteRoles[invite] == (invite.inviter == "sam" ? .admin : .guest))
+        }
+        for (room, history) in bindings {
+            #expect(rooms.membership(in: room) == .joined)
+            rooms.rooms[room]?.timeline = history
+        }
+        await model.load()
+        #expect(model.invites.isEmpty)
+        #expect(model.inviteRoles.isEmpty)
+    }
+
+    @Test func supersededCreationRefreshLeavesOpenForNextVerifiedLoad() async throws {
+        let rooms = FakeRooms()
+        let model = GroupsModel(rooms: rooms)
+        let room = try #require(await model.create(name: "Studio North", template: .empty, showStatus: false))
+        let group = try #require(model.group(room))
+        var opened: [String] = []
+        model.openChannel = { _, title in opened.append(title) }
+        rooms.beforeGroups = {
+            rooms.beforeGroups = nil
+            rooms.unavailableReason = "Offline"
+            await model.load()
+            rooms.unavailableReason = nil
+        }
+        #expect(await model.addChannel("Proofs", to: group))
+        #expect(opened.isEmpty)
+        await model.load()
+        await model.load()
+        #expect(opened == ["#proofs"])
+    }
 }
