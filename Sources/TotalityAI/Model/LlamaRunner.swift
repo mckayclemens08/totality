@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import llama
 import os
@@ -44,10 +45,35 @@ private final class LlamaCancellation: @unchecked Sendable {
 /// A queued inference keeps the weights alive even if the cache is cleared.
 private final class LoadedLlamaModel: @unchecked Sendable {
     let raw: OpaquePointer
+    /// Ask's plan adapter, loaded only for the model it was trained on.
+    let planAdapter: OpaquePointer?
 
-    init(raw: OpaquePointer) { self.raw = raw }
+    init(raw: OpaquePointer, planAdapter: OpaquePointer? = nil) {
+        self.raw = raw
+        self.planAdapter = planAdapter
+    }
 
-    deinit { llama_model_free(raw) }
+    deinit {
+        if let planAdapter { llama_adapter_lora_free(planAdapter) }
+        llama_model_free(raw)
+    }
+}
+
+/// The LoRA adapter bundled for planning with the pinned Qwen 2.5 1.5B. It's checked against its pinned hash
+/// before use, and skipped (plain model) if it's missing or changed.
+enum PlanAdapter {
+    static let sha256 = "672ea9fe251ce860c2fc7dc0c3882fc5e0c8b6e6290ca95e1c627cb1032ac44b"
+
+    static func applies(to file: VerifiedGGUF) -> Bool {
+        file.url.lastPathComponent == LocalOpenModel.qwen1_5B.filename
+    }
+
+    static var verifiedURL: URL? {
+        guard let url = Bundle.module.url(forResource: "ask-plan-1.5b-lora", withExtension: "gguf"),
+              let data = try? Data(contentsOf: url, options: .mappedIfSafe) else { return nil }
+        let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        return digest == sha256 ? url : nil
+    }
 }
 
 /// Manages `llama.cpp` model weights and runs C inference on a dedicated serial queue so cooperative
@@ -77,7 +103,8 @@ public actor LlamaRunner {
         userPrompt: String,
         maxTokens: Int = 384,
         preservePlayback: Bool = false,
-        grammar: String? = nil
+        grammar: String? = nil,
+        usePlanAdapter: Bool = false
     ) async throws -> String {
         _ = Self.backendInitOnce
         let loadedModel = try await ensureModel(for: file)
@@ -91,6 +118,7 @@ public actor LlamaRunner {
                         let output = try withExtendedLifetime(loadedModel) {
                             try Self.runInference(
                                 model: loadedModel.raw,
+                                adapter: usePlanAdapter ? loadedModel.planAdapter : nil,
                                 systemPrompt: systemPrompt,
                                 userPrompt: userPrompt,
                                 maxTokens: maxTokens,
@@ -128,7 +156,10 @@ public actor LlamaRunner {
                 do {
                     let model = try file.withFile { handle in
                         guard let ptr = llama_model_load_from_file_ptr(handle, params) else { throw LlamaError.loadFailed }
-                        return LoadedLlamaModel(raw: ptr)
+                        let adapter = PlanAdapter.applies(to: file)
+                            ? PlanAdapter.verifiedURL.flatMap { llama_adapter_lora_init(ptr, $0.path) }
+                            : nil
+                        return LoadedLlamaModel(raw: ptr, planAdapter: adapter)
                     }
                     continuation.resume(returning: model)
                 } catch {
@@ -144,6 +175,7 @@ public actor LlamaRunner {
 
     private static func runInference(
         model: OpaquePointer,
+        adapter: OpaquePointer?,
         systemPrompt: String,
         userPrompt: String,
         maxTokens: Int,
@@ -168,6 +200,11 @@ public actor LlamaRunner {
             throw LlamaError.contextFailed
         }
         defer { llama_free(ctx) }
+        if let adapter {
+            var adapters: [OpaquePointer?] = [adapter]
+            var scales: [Float] = [1]
+            guard llama_set_adapters_lora(ctx, &adapters, 1, &scales) == 0 else { throw LlamaError.contextFailed }
+        }
 
         guard let vocab = llama_model_get_vocab(model) else {
             throw LlamaError.loadFailed
