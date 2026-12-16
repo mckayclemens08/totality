@@ -182,6 +182,8 @@ final class WritingEditorController: NSObject {
         words = words.replacingOccurrences(of: "|", with: "/")
         // An "@" in the words would read as a citation key and reach the bibliography; "＠" reads the same.
         words = words.replacingOccurrences(of: "@", with: "＠")
+        // A backtick would start code for the rest of the line.
+        words = words.replacingOccurrences(of: "`", with: "'")
         return "@[" + (words.isEmpty ? "…" : words) + token[end.lowerBound...]
     }
 

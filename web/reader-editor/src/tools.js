@@ -296,7 +296,7 @@ export function mentionAt(state) {
   // Not the "@" of a mention already written, which starts "@[".
   // Nor inside a link or image, where a mention would nest one link in another.
   for (let node = syntaxTree(state).resolveInner(selection.head, -1); node; node = node.parent) {
-    if (node.name === "Link" || node.name === "Image" || node.name === "WikiLink") return null;
+    if (node.name === "Link" || node.name === "Image" || node.name === "WikiLink" || node.name === "InlineNote") return null;
   }
   // Nor the middle of a word: picking there would leave the rest of the word behind.
   const next = state.sliceDoc(selection.head, selection.head + 2);
