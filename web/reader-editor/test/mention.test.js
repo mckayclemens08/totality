@@ -33,6 +33,10 @@ test("a sentence-ending period after the cursor still lets it open", () => {
   assert.deepEqual(mentionAt(state), { query: "pri", from: 4, to: 8 });
 });
 
+test("a period just typed closes it, so a pick never swallows it", () => {
+  assert.equal(at("Ask @pri."), null);
+});
+
 test("the cursor inside a word doesn't open the picker", () => {
   const state = EditorState.create({ doc: "Ask @priya", selection: EditorSelection.cursor(8), extensions: [markdown()] });
   assert.equal(mentionAt(state), null);
