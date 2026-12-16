@@ -38,6 +38,10 @@ test("combining marks keep it open: decomposed accents and Hindi", () => {
   assert.deepEqual(at("Ask @प्रिया"), { query: "प्रिया", from: 4, to: 11 });
 });
 
+test("a citation being typed doesn't open it", () => {
+  assert.equal(at("As shown [@smi"), null);
+});
+
 test("a period just typed closes it, so a pick never swallows it", () => {
   assert.equal(at("Ask @pri."), null);
 });

@@ -296,13 +296,15 @@ export function mentionAt(state) {
   // Not the "@" of a mention already written, which starts "@[".
   // Nor inside a link or image, where a mention would nest one link in another.
   for (let node = syntaxTree(state).resolveInner(selection.head, -1); node; node = node.parent) {
-    if (node.name === "Link" || node.name === "Image" || node.name === "WikiLink" || node.name === "InlineNote") return null;
+    if (node.name === "Link" || node.name === "Image" || node.name === "WikiLink" || node.name === "InlineNote"
+        || node.name === "Citation" || node.name === "NarrativeCitation" || node.name === "FootnoteRef") return null;
   }
   // Nor the middle of a word: picking there would leave the rest of the word behind.
   const next = state.sliceDoc(selection.head, selection.head + 2);
   // A "." or "-" ending a sentence or phrase is fine; one with more of the word after it isn't.
   if (next[0] === "[" || /^(?:[\p{L}\p{M}\p{N}_]|[.-][\p{L}\p{M}\p{N}_])/u.test(next)) return null;
   // A query ends in a letter or digit, so a sentence's period after it isn't swallowed by the pick.
-  const match = /(?:^|[\s(\[{"'“‘])(@((?:[\p{L}\p{M}\p{N}._-]{0,39}[\p{L}\p{M}\p{N}_])?|\p{L}{3,20} \p{N}{0,2}))$/u.exec(before);
+  // Not after "[": in a doc, "[@" starts a citation.
+  const match = /(?:^|[\s({"'“‘])(@((?:[\p{L}\p{M}\p{N}._-]{0,39}[\p{L}\p{M}\p{N}_])?|\p{L}{3,20} \p{N}{0,2}))$/u.exec(before);
   return match ? { query: match[2], from: selection.head - match[1].length, to: selection.head } : null;
 }

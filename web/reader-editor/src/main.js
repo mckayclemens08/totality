@@ -328,7 +328,13 @@ function create(text, options) {
           return true;
         },
         // Leaving the page is the last chance to send what was typed.
+        focus(event, v) {
+          sendMention(mentionAt(v.state));
+          return false;
+        },
         blur() {
+          // The picker belongs to the page while it's being typed in; it comes back with the cursor.
+          sendMention(null);
           if (sendTimer) sendText();
           return false;
         },
