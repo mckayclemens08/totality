@@ -125,6 +125,7 @@ final class WritingEditorController: NSObject {
         typedRevision = 0
         countedWords = nil
         slash = WritingSlashState()
+        mention = WritingSlashState()
         lastLibraryData = library
         self.settings = settings
         options = ["placeholder": placeholder, "settings": settings.dictionary, "library": Self.items(library),
@@ -176,8 +177,9 @@ final class WritingEditorController: NSObject {
         let token = mention.token
         guard let end = token.range(of: "](totality:") else { return token }
         var words = token[token.index(token.startIndex, offsetBy: 2)..<end.lowerBound].replacingOccurrences(of: "\\", with: "")
-        // A leading "^" would make it a footnote.
+        // A leading "^" would make it a footnote, and a "|" would split a table cell.
         while words.hasPrefix("^") { words.removeFirst() }
+        words = words.replacingOccurrences(of: "|", with: "/")
         return "@[" + (words.isEmpty ? "…" : words) + token[end.lowerBound...]
     }
 
