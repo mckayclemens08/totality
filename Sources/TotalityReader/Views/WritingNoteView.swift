@@ -146,9 +146,9 @@ struct NoteEditor<ReaderActions: View>: View {
                 Button("Open") { openURL(link) }
                 Button("Remove", role: .destructive) { editor.run("link", "") }
             } else if let mention = DocMentionLink.mention(at: editor.format.link) {
-                // A mention's link: opens where it lives, as a tapped mention does anywhere else.
+                // A mention's link: opens where it lives, as a tapped mention does anywhere else. It's taken
+                // out like any other words, so no stray "@Title" is left behind.
                 Button("Open") { openURL(mention.url) }
-                Button("Remove", role: .destructive) { editor.run("link", "") }
             }
             Button("Cancel", role: .cancel) {}
         }

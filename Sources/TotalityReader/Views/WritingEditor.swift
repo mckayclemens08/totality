@@ -168,12 +168,19 @@ final class WritingEditorController: NSObject {
         Task { _ = try? await webView.callAsyncJavaScript("window.totality.focus()", arguments: [:], in: nil, contentWorld: .page) }
     }
 
+    /// How a mention is written in a doc. A person goes in as a link too, since in a doc a bare `@priya` is
+    /// a citation key.
+    nonisolated static func docText(_ mention: Mention) -> String {
+        if case .person(let handle) = mention { return "@[\(handle)](totality:person/\(handle))" }
+        return mention.token
+    }
+
     /// Puts a picked mention where the "@" was typed.
     func insertMention(_ picked: Mention) {
         let place = mention
         guard place.active else { return }
         mention = WritingSlashState()
-        run("mention", ["from": place.from, "to": place.to, "text": picked.token])
+        run("mention", ["from": place.from, "to": place.to, "text": Self.docText(picked)])
     }
 
     func run(_ command: String, _ argument: Any? = nil) {

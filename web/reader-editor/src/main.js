@@ -477,7 +477,7 @@ const tools = {
     const text = String(choice.text || "");
     if (!Number.isInteger(from) || !Number.isInteger(to) || from < 0 || to <= from || to > view.state.doc.length) return false;
     // Swift has checked the title's length in characters; this only keeps the shape.
-    if (!/^@(?:[\p{L}\p{N}._-]{1,40}|\[[^\[\]\n]{1,600}\]\(totality:(?:item|date)\/[A-Za-z0-9\/-]{1,80}\))$/u.test(text)) return false;
+    if (!/^@\[[^\[\]\n]{1,600}\]\(totality:(?:item|date|person)\/[A-Za-z0-9._\/-]{1,80}\)$/u.test(text)) return false;
     // Only where the "@" is still being typed: if the text moved meanwhile, nothing is replaced.
     const now = mentionAt(view.state);
     if (!now || now.from !== from || now.to !== to) return false;

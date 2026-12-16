@@ -67,6 +67,10 @@ import WebKit
         }
         #expect(found == id)
         #expect(DocMentionLink.mention(at: "https://example.com") == nil)
+        // People go in as links, since a bare @name is a citation key in a doc.
+        let person = WritingEditorController.docText(.person(handle: "priya"))
+        #expect(person == "@[priya](totality:person/priya)")
+        #expect(DocMentionLink.mention(at: "totality:person/priya") == .person(handle: "priya"))
         #expect(DocMentionLink.mention(at: "totality:item/nowhere") == nil)
     }
 
