@@ -1560,6 +1560,7 @@ struct RootView: View {
             }
             sharedLists = makeSharedLists(directory: content.registry.profiles)
             groups = groupModel
+            groupModel?.documentEditor = content.registry.documentEditor
             groupModel?.documents = content.registry.providers(for: .messages).first { $0.module == .reader }
             groupModel?.openReference = { [weak groupModel] ref, room in
                 guard let groupModel, groups === groupModel, let registry else { return false }

@@ -49,7 +49,7 @@ public struct Group: Hashable, Sendable, Identifiable {
     /// owner (only the owner makes rooms, and nobody else is ever given the creator's level), and its first
     /// binding post from an admin or the owner must name this group: a channel belongs to one group for good.
     /// Unknown when posts before the first readable binding couldn't be opened.
-    public static func binding(_ channel: SharedRoomHistory, to group: String, owner: String?) -> Binding {
+    public static func binding(_ channel: SharedRoomHistory, to group: String, owner: String?, adminsOnly: Bool = false) -> Binding {
         guard channel.isEncrypted, let owner else { return .notBound }
         guard case .roles(let opening)? = channel.events.first else { return .notBound }
         let creators = Set(opening.filter { $0.value >= GroupRole.owner.rawValue }.map { $0.key.lowercased() })
@@ -62,7 +62,7 @@ public struct Group: Hashable, Sendable, Identifiable {
                 levels = now
             case .post(_, let sender, _, let body):
                 guard (levels[sender] ?? 0) >= GroupRole.manageLevel, let post = GroupPost.decode(body), post.kind == .binding else { continue }
-                if post.room == group { return .bound }
+                if post.room == group && (post.channelKind == .adminWiki) == adminsOnly { return .bound }
                 // A first binding naming some other group settles it, unless an earlier one couldn't be read.
                 return unreadable ? .unknown : .notBound
             case .unreadable:

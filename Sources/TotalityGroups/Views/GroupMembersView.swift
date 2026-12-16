@@ -80,9 +80,6 @@ struct GroupMembersView: View {
                         .foregroundStyle(theme.textPrimary.color)
                 }
             }
-            Text(role == .guest ? "Guests see only the channels they're added to." : "They're added to every channel.")
-                .font(Typeface.caption)
-                .foregroundStyle(theme.textSecondary.color)
             HeaderPill("Invite", isProminent: true) {
                 let typed = handle
                 Task { if await model.invite(typed, as: role, to: current) { handle = "" } }

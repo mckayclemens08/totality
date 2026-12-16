@@ -216,7 +216,7 @@ struct GroupsTests {
         let room = try #require(await model.create(name: "Studio North", template: .workplace, showStatus: false))
         let group = try #require(model.group(room))
         #expect(group.name == "Studio North")
-        #expect(model.channels(of: group).map(\.name) == ["general", "random", "forum", "calendar"])
+        #expect(model.channels(of: group).map(\.name) == ["general", "random", "forum", "calendar", "wiki", "admin-wiki"])
         #expect(model.ownRole(in: group) == .owner)
         #expect(model.phase == .ready)
     }
@@ -237,7 +237,7 @@ struct GroupsTests {
         #expect(try await model.invite("@Priya", as: .member, to: #require(model.group(room))))
         #expect(try await model.invite("sam", as: .guest, to: #require(model.group(room))) == false)
         let group = try #require(model.group(room))
-        for channel in group.channels {
+        for channel in group.channels where channel.kind != .adminWiki {
             #expect(rooms.rooms[channel.room]?.invited == ["priya"])
             #expect(rooms.rooms[channel.room]?.levels["priya"] == GroupRole.member.rawValue)
         }
@@ -254,7 +254,7 @@ struct GroupsTests {
         #expect(model.notice?.contains("again") == true)
         rooms.failInvite = []
         #expect(try await model.invite("priya", as: .member, to: #require(model.group(room))))
-        for channel in group.channels { #expect(rooms.rooms[channel.room]?.invited == ["priya"]) }
+        for channel in group.channels where channel.kind != .adminWiki { #expect(rooms.rooms[channel.room]?.invited == ["priya"]) }
     }
 
     @Test func anInviteFinishesAfterTheyJoinedTheGroup() async throws {
@@ -320,7 +320,7 @@ struct GroupsTests {
         let priya = GroupsModel(rooms: rooms)
         await priya.load()
         #expect(rooms.membership(in: extra) == .invited)
-        #expect(try priya.channels(of: #require(priya.group(room))).map(\.name) == ["general", "forum", "calendar"])
+        #expect(try priya.channels(of: #require(priya.group(room))).map(\.name) == ["general", "forum", "calendar", "wiki"])
     }
 
     @Test func aRoomThatDoesntNameTheGroupIsNoChannel() async throws {
@@ -336,7 +336,7 @@ struct GroupsTests {
         try await rooms.post(GroupPost.channel(elsewhere, name: "elsewhere", order: 6).encoded(), to: room)
         await model.load()
         let group = try #require(model.group(room))
-        #expect(model.channels(of: group).map(\.name) == ["general", "forum", "calendar"])
+        #expect(model.channels(of: group).map(\.name) == ["general", "forum", "calendar", "wiki", "admin-wiki"])
         // Rooms that fully read and never name the group are simply not channels; nothing is waiting.
         #expect(!model.isIncomplete)
     }
@@ -351,7 +351,7 @@ struct GroupsTests {
             if case .post(_, _, _, let body) = event { return GroupPost.decode(body) } else { return nil }
         }
         #expect(posts.map(\.kind) == [.snapshot])
-        #expect(posts.first?.entries?.map(\.name) == ["chat", "forum", "calendar"])
+        #expect(posts.first?.entries?.map(\.name) == ["chat", "forum", "calendar", "wiki", "admin-wiki"])
     }
 
     @Test func membersCantInviteOrAddChannels() async throws {
@@ -365,10 +365,10 @@ struct GroupsTests {
         await priya.load()
         let group = try #require(priya.group(room))
         #expect(priya.ownRole(in: group) == .member)
-        #expect(priya.channels(of: group).map(\.name) == ["general", "forum", "calendar"])
+        #expect(priya.channels(of: group).map(\.name) == ["general", "forum", "calendar", "wiki"])
         #expect(await priya.invite("sam", as: .guest, to: group) == false)
         #expect(await priya.addChannel("random", to: group) == false)
-        #expect(rooms.rooms.count == 4)
+        #expect(rooms.rooms.count == 6)
     }
 
     @Test func removalChecksEveryRoomAndSaysWhatsLeft() async throws {
@@ -471,7 +471,7 @@ struct GroupsTests {
         try await rooms.post(GroupPost.channelRemoved(random.room).encoded(), to: room)
         await model.load()
         let group = try #require(model.group(room))
-        #expect(group.channels.map(\.name) == ["general", "forum", "calendar"])
+        #expect(group.channels.map(\.name) == ["general", "forum", "calendar", "wiki", "admin-wiki"])
         #expect(group.retired.map(\.name) == ["random"])
         let priya = try #require(group.members.first { $0.username == "priya" })
         #expect(await model.remove(priya, from: group))
@@ -551,7 +551,7 @@ struct GroupsTests {
         let priya = try #require(group.members.first { $0.username == "priya" })
         rooms.rooms[room]!.invited.remove("priya")
         #expect(await model.setRole(.admin, for: priya, in: group) == false)
-        for channel in group.channels { #expect(rooms.rooms[channel.room]?.levels["priya"] == GroupRole.member.rawValue) }
+        for channel in group.channels where channel.kind != .adminWiki { #expect(rooms.rooms[channel.room]?.levels["priya"] == GroupRole.member.rawValue) }
     }
 
     @Test func theOwnerCantLeave() async throws {

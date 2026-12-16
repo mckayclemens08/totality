@@ -1,7 +1,7 @@
 import Foundation
 
 public enum ChannelKind: String, Codable, Sendable {
-    case text, forum, calendar, wiki, voice
+    case text, forum, calendar, wiki, adminWiki, voice
 }
 
 private extension KeyedDecodingContainer {
@@ -68,8 +68,8 @@ public struct GroupPost: Codable, Equatable, Sendable {
         return GroupPost(kind: .snapshot, name: group.name, template: group.template, showStatus: group.showStatus, entries: entries, adminTags: group.adminTags)
     }
 
-    public static func binding(to group: String) -> GroupPost {
-        GroupPost(kind: .binding, room: group)
+    public static func binding(to group: String, kind: ChannelKind = .text) -> GroupPost {
+        GroupPost(kind: .binding, room: group, channelKind: kind)
     }
 
     public func encoded() throws -> String {
