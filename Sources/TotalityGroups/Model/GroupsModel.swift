@@ -35,6 +35,7 @@ public final class GroupsModel {
 
     private let rooms: any GroupRooms
     private var loadNumber = 0
+    private(set) var forumRevision = 0
 
     public init(rooms: any GroupRooms) {
         self.rooms = rooms
@@ -140,6 +141,7 @@ public final class GroupsModel {
             let counts = await rooms.unreadCounts(Array(joined))
             guard number == loadNumber else { return }
             ownUsername = own
+            forumRevision += 1
             groups = read.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
             invites = waiting
             verified = checked
@@ -383,6 +385,44 @@ public final class GroupsModel {
             throw SharedRoomError.failed("This phone can't read all of the group yet, so it can't bring them up to date.")
         }
         try await rooms.post(GroupPost.snapshot(of: group).encoded(), to: group.room)
+        if let channel = channels(of: group).first(where: { $0.kind == .forum }) {
+            let forum = try await forum(in: group)
+            guard !forum.hasUnreadable else {
+                throw SharedRoomError.failed("This phone can't read all of the forum yet.")
+            }
+            for chunk in try forum.snapshots() { try await rooms.post(chunk, to: channel.room) }
+        }
+    }
+
+    // MARK: Forum
+
+    func forum(in group: Group) async throws -> Forum {
+        guard let channel = channels(of: group).first(where: { $0.kind == .forum }),
+              let role = ownRole(in: group), role >= .member else { throw SharedRoomError.notAllowed }
+        let history = try await rooms.history(of: channel.room)
+        guard history.isEncrypted else { throw SharedRoomError.notEncrypted }
+        return Forum.reading(history: history, group: group)
+    }
+
+    /// Redact only events this device saw the author send. A snapshot can hold other people's posts too.
+    func send(_ post: ForumPost, in shown: Group) async throws {
+        guard let group = group(shown.room), let role = ownRole(in: group), role >= .member,
+              let channel = channels(of: group).first(where: { $0.kind == .forum }) else { throw SharedRoomError.notAllowed }
+        var redact: [String] = []
+        if post.kind == .remove, let id = post.id {
+            let forum = try await forum(in: group)
+            guard let item = forum.items[id], role.manages || item.author == ownUsername else { throw SharedRoomError.notAllowed }
+            redact = forum.events[id] ?? []
+            if role.manages {
+                for reply in forum.replies(to: item) { redact += forum.events[reply.id] ?? [] }
+            }
+        }
+        try await rooms.post(post.encoded(), to: channel.room)
+        for event in redact {
+            do { try await rooms.redact(event, in: channel.room) }
+            catch { notice = "Removed from the forum, but some earlier messages couldn't be redacted." }
+        }
+        forumRevision += 1
     }
 
     /// Changes someone's role in every channel, then the group room. Channels go first, so someone stepping

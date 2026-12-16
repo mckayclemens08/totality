@@ -122,6 +122,9 @@ final class FakeRooms: GroupRooms {
         rooms[room]!.timeline.append(.post(id: UUID().uuidString, sender: me, date: .now, body: body))
     }
 
+    var redactions: [String] = []
+    func redact(_ event: String, in room: String) async throws { redactions.append(event) }
+
     func unreadCounts(_ rooms: [String]) async -> [String: Int] { [:] }
 
     /// Someone else posting, as the server would let them.

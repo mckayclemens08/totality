@@ -38,6 +38,7 @@ public protocol GroupRooms: AnyObject {
     /// A room's history, oldest first, opened on this device.
     func history(of room: String) async throws -> SharedRoomHistory
     func post(_ body: String, to room: String) async throws
+    func redact(_ event: String, in room: String) async throws
     /// Unread messages in each room, from this device's state.
     func unreadCounts(_ rooms: [String]) async -> [String: Int]
 }
