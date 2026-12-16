@@ -40,9 +40,12 @@ public struct ModuleRegistry: Sendable {
     /// Public profiles, which Account looks up. Account isn't a content module, so it has its own slot.
     public let profiles: (any ProfileDirectory)?
 
+    public let documentEditor: (any DocumentEditing)?
     public let groupEvents: (any GroupEventSource)?
 
-    public init(handlers: [any ContentHandler], profiles: (any ProfileDirectory)? = nil, groupEvents: (any GroupEventSource)? = nil) throws {
+    public init(handlers: [any ContentHandler], profiles: (any ProfileDirectory)? = nil, groupEvents: (any GroupEventSource)? = nil,
+                documentEditor: (any DocumentEditing)? = nil) throws {
+        self.documentEditor = documentEditor
         self.groupEvents = groupEvents
         self.profiles = profiles
         var modules = Set<ModuleID>()

@@ -155,12 +155,19 @@ final class WritingEditorController: NSObject {
 
     /// Gets anything typed since the last pause. Called before saving when the screen is going away.
     func flush() async {
-        guard let webView, pageReady, typedRevision > pageRevision else { return }
+        guard typedRevision > pageRevision else { return }
+        _ = await currentMarkdown()
+    }
+
+    /// Explicit sends must read the live page even if the last change notification is still in flight.
+    func currentMarkdown() async -> String? {
+        guard let webView, pageReady else { return nil }
         guard let result = try? await webView.callAsyncJavaScript("return window.totality.text()", arguments: [:], in: nil, contentWorld: .page),
               let reply = result as? [String: Any], let revision = reply["revision"] as? Int, let text = reply["text"] as? String,
               text.utf8.count <= WritingMessage.maxText
-        else { return }
+        else { return nil }
         accept(text, revision: revision)
+        return pageRevision >= typedRevision ? latestText : nil
     }
 
     /// Puts the cursor in the page, ready to type.

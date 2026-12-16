@@ -84,6 +84,9 @@ extension GroupsModel: GroupEventSource {
         guard !closed else { return }
         closed = true
         calendars = [:]
+        wikis = [:]
+        wikiFailures = []
+        documentEditor = nil
         visibleLayers = []
         mutedLayers = []
         openReference = nil

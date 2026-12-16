@@ -32,7 +32,7 @@ struct ForumTests {
         let snapshot = #"{"v":1,"kind":"snapshot","name":"Club","template":"club","entries":[{"room":"!chat","name":"chat","order":0,"retired":false}]}"#
         #expect(GroupPost.decode(channel)?.channelKind == .text)
         #expect(GroupPost.decode(snapshot)?.entries?.first?.channelKind == .text)
-        for kind in [ChannelKind.text, .forum, .calendar, .wiki, .voice] {
+        for kind in [ChannelKind.text, .forum, .calendar, .wiki, .adminWiki, .voice] {
             let body = try GroupPost.channel("!room", name: "chat", order: 0, channelKind: kind).encoded()
             #expect(GroupPost.decode(body)?.channelKind == kind)
         }
