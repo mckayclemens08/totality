@@ -10,6 +10,9 @@ public struct GroupPost: Codable, Equatable, Sendable {
         case channel
         /// A channel taken away.
         case channelRemoved
+        /// Posted in a channel's own room: which group it belongs to. A channel is shown only when the
+        /// group lists it and the channel names that group, so nobody can list some other room as a channel.
+        case binding
     }
 
     public var v = 1
@@ -32,6 +35,10 @@ public struct GroupPost: Codable, Equatable, Sendable {
         GroupPost(kind: .channelRemoved, room: room)
     }
 
+    public static func binding(to group: String) -> GroupPost {
+        GroupPost(kind: .binding, room: group)
+    }
+
     public func encoded() throws -> String {
         String(decoding: try JSONEncoder().encode(self), as: UTF8.self)
     }
@@ -46,7 +53,7 @@ public struct GroupPost: Codable, Equatable, Sendable {
         case .channel:
             guard let room = post.room, GroupNames.isRoomID(room), let name = post.name,
                   GroupNames.channel(name) == name, let order = post.order, (0...10_000).contains(order) else { return nil }
-        case .channelRemoved:
+        case .channelRemoved, .binding:
             guard let room = post.room, GroupNames.isRoomID(room) else { return nil }
         }
         return post

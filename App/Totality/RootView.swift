@@ -883,8 +883,9 @@ struct RootView: View {
         }
         // Groups load once Messages is connected; Home never signs in to it. They load again when rooms
         // change, as when an invite arrives or someone joins.
-        .task(id: GroupsLoadKey(ready: messages.phase == .ready, revision: messages.sharedContentRevision, model: groups.map(ObjectIdentifier.init))) {
-            guard messages.phase == .ready, let groups else { return }
+        .task(id: GroupsLoadKey(phase: String(describing: messages.phase), revision: messages.sharedContentRevision, model: groups.map(ObjectIdentifier.init))) {
+            guard let groups else { return }
+            if case .unavailable = messages.phase {} else if messages.phase != .ready { return }
             await groups.load()
         }
         // Home's layout is the signed-in account's own, and a new account's Home starts fresh.
@@ -901,7 +902,7 @@ struct RootView: View {
     }
 
     private struct GroupsLoadKey: Equatable {
-        let ready: Bool
+        let phase: String
         let revision: UUID
         let model: ObjectIdentifier?
     }

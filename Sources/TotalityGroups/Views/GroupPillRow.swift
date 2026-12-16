@@ -9,6 +9,7 @@ public struct GroupPillRow: View {
     @Binding var selected: String?
     @State private var making = false
     @State private var answering = false
+    @State private var explaining: String?
 
     public init(model: GroupsModel, selected: Binding<String?>) {
         self.model = model
@@ -28,11 +29,32 @@ public struct GroupPillRow: View {
                         answering = true
                     }
                 }
+                switch model.phase {
+                case .unavailable(let reason):
+                    FilterPill("Groups unavailable", isSelected: false) { explaining = reason }
+                case .loading, .ready:
+                    // Groups appear once Messages has connected; until then the row is Home and +.
+                    EmptyView()
+                }
                 HeaderPill("New group", systemImage: "plus", iconOnly: true) { making = true }
             }
             .padding(Space.s2)
         }
         .scrollClipDisabled()
+        // Names, channels, unread counts and invites change in rooms Home doesn't watch one by one, so it
+        // looks again every half minute while it's showing.
+        .task {
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(30))
+                if !Task.isCancelled, model.phase != .loading { await model.load() }
+            }
+        }
+        .alert("Groups", isPresented: Binding(get: { explaining != nil }, set: { if !$0 { explaining = nil } })) {
+            Button("Try again") { Task { await model.load() } }
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(explaining ?? "")
+        }
         .sheet(isPresented: $making) {
             NewGroupView(model: model) { room in
                 making = false
@@ -81,6 +103,10 @@ struct GroupInvitesView: View {
                     Text("A group's name is encrypted, so you'll see it once you join.")
                         .font(Typeface.caption)
                         .foregroundStyle(theme.textSecondary.color)
+                    if let notice = model.notice {
+                        StateBanner(notice, systemImage: "exclamationmark.circle")
+                            .onTapGesture { model.notice = nil }
+                    }
                     if model.invites.isEmpty {
                         EmptyCard("No invites", systemImage: "person.3", detail: "When someone asks you into a group, it shows here.")
                     }

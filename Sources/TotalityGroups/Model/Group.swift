@@ -37,6 +37,25 @@ public struct Group: Hashable, Sendable, Identifiable {
 
     public var id: String { room }
 
+    /// Whether a channel room's history binds it to `group`: a binding post naming it, from someone who was
+    /// an admin or the owner of the channel when they sent it.
+    public static func isBound(_ channel: SharedRoomHistory, to group: String) -> Bool {
+        guard channel.isEncrypted else { return false }
+        var levels: [String: Int] = [:]
+        for event in channel.events {
+            switch event {
+            case .roles(let now):
+                levels = now
+            case .post(_, let sender, _, let body):
+                guard (levels[sender] ?? 0) >= GroupRole.manageLevel, let post = GroupPost.decode(body), post.kind == .binding else { continue }
+                if post.room == group { return true }
+            case .unreadable:
+                continue
+            }
+        }
+        return false
+    }
+
     public func role(of username: String?) -> GroupRole? {
         guard let username else { return nil }
         return members.first { $0.username.lowercased() == username.lowercased() && !$0.isInvited }?.role
@@ -64,6 +83,8 @@ public struct Group: Hashable, Sendable, Identifiable {
                     }
                 case .channelRemoved:
                     if let channelRoom = post.room { channels[channelRoom] = nil }
+                case .binding:
+                    continue
                 }
             case .unreadable:
                 continue
