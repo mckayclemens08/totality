@@ -157,6 +157,17 @@ public final class GroupsModel {
         }
     }
 
+    /// The group as it is right now, read straight from its room, for a change to act on. A refresh that
+    /// another load overtook never stands in for it. Nil, with `notice` saying so, when it can't be read.
+    private func current(_ shown: Group) async -> Group? {
+        await load()
+        guard let history = try? await rooms.history(of: shown.room), let group = Group.reading(history, room: shown.room) else {
+            notice = "\(shown.name) didn't load just now. Try again in a moment."
+            return nil
+        }
+        return group
+    }
+
     /// Bindings already checked on this device, by group and channel. A binding never goes away.
     private var bound: Set<String> = []
 
@@ -256,7 +267,14 @@ public final class GroupsModel {
             uniquingKeysWith: { first, _ in first }
         )
         let order = (group.channels.map(\.order).max() ?? -1) + 1
-        guard await makeChannel(name, order: order, in: group.room, members: people) != nil else { return false }
+        guard let channel = await makeChannel(name, order: order, in: group.room, members: people) else { return false }
+        // Anyone removed from the group on another phone while this was being made is taken back out.
+        if let now = try? await rooms.members(of: group.room) {
+            let still = Set(now.map { $0.username.lowercased() })
+            for person in people.keys where !still.contains(person.lowercased()) {
+                try? await rooms.remove(person, from: channel)
+            }
+        }
         await load()
         return true
     }
@@ -282,8 +300,7 @@ public final class GroupsModel {
     @discardableResult
     public func invite(_ typed: String, as role: GroupRole, to shown: Group) async -> Bool {
         // The group as it is now, so someone another admin just removed isn't let back into its channels.
-        await load()
-        let group = self.group(shown.room) ?? shown
+        guard let group = await current(shown) else { return false }
         guard !stale.contains(group.room) else {
             notice = "\(group.name) didn't load just now. Try again in a moment."
             return false
@@ -350,8 +367,7 @@ public final class GroupsModel {
     @discardableResult
     public func setRole(_ role: GroupRole, for shown: GroupMember, in shownGroup: Group) async -> Bool {
         // The group as it is now, so a channel added on another phone a moment ago is included.
-        await load()
-        let group = self.group(shownGroup.room) ?? shownGroup
+        guard let group = await current(shownGroup) else { return false }
         guard let member = group.members.first(where: { $0.username.lowercased() == shown.username.lowercased() }) else {
             notice = "@\(shown.username) isn't in \(group.name) any more."
             return false
@@ -412,8 +428,7 @@ public final class GroupsModel {
     @discardableResult
     public func remove(_ member: GroupMember, from shown: Group) async -> Bool {
         // The group as it is now, so a channel added on another phone a moment ago is included.
-        await load()
-        let group = self.group(shown.room) ?? shown
+        guard let group = await current(shown) else { return false }
         guard let own = ownRole(in: group), own.canChange(member.role, to: .guest) || (own.manages && member.isInvited && member.role < own) else {
             notice = "You can remove only people below you."
             return false
@@ -455,8 +470,7 @@ public final class GroupsModel {
     /// Leaves every channel and the group. The owner can't leave while they own it.
     @discardableResult
     public func leave(_ shown: Group) async -> Bool {
-        await load()
-        let group = self.group(shown.room) ?? shown
+        guard let group = await current(shown) else { return false }
         guard ownRole(in: group) != .owner else {
             notice = "You own \(group.name), so you can't leave it yet."
             return false
