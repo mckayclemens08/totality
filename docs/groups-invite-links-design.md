@@ -1,30 +1,35 @@
 # Groups invite links
 
-## Owner questions
+## Decisions (owner delegated, 2026-12-16)
 
-**Proposal only. Get explicit approval on all five items and the revised mockup before building.**
+The owner asked Claude to settle these by what is most intuitive and premium, keeping
+every security fix from the reviews, and approved building.
 
-1. **May the directory see who applies to which group?** Recommend yes, limited to the
-   metadata below. This new plaintext relationship includes people who never join.
-2. **Approve the trust model?** Recommend yes only after independent verification works.
-   A Supabase operator can block or delay requests but cannot admit someone through
-   this flow without a creator-signed link and proof from its holder. Signatures alone
-   cannot protect Matrix accounts. Resolve the login and enforcement gaps below first.
-3. **Approve the wording and behavior changes?** Recommend the following replacements,
-   including the waiting screen and the device restriction on Copy.
-4. **How long should closed requests stay?** Recommend seven days after closure.
-5. **Distinguish Expired and Used?** Recommend one failure for every unusable code.
-   Separate states tell a stranger which links once existed.
+1. **Yes, the directory may see who asks to join which group**, limited to the metadata
+   below. The preview (group and inviter names) stays encrypted on the phone.
+2. **The trust model is approved.** Every in-flow protection below ships: fragment-only
+   secrets, creator-signed links, holder proof, manual acceptance, fenced revocation,
+   authority checked across history, channels only after membership. The wider gap,
+   Supabase holding the Matrix login signing key, predates invite links and is not made
+   worse by them. It moves to the security sweep. Until it is fixed, no screen claims
+   that a server operator can't admit someone.
+3. **Wording.** Short, warm and literally true, replacing both the mockup and the
+   first-draft recommendations:
 
-| Earlier mockup or design | → Recommended wording or behavior |
+| Where | Wording |
 | --- | --- |
-| Not encrypted: link settings and expiration. The directory stores a keyed hash of the code. | The directory can see the group ID, creator, applicants, settings, usage and request status. The preview is encrypted. |
-| Nobody else can use this link. People who already joined keep their access. | Stops new requests. Invitations already sent may still be accepted. People who already joined keep their access. |
-| &lt;inviter&gt; invited you as a member | Member link created by @verifiedhandle. |
-| Accept → Joining… / Waiting for an admin's phone | Request invite → Waiting for an admin to process your request. Tap Accept on the Matrix invitation to join. |
-| Copy on every active link | Disable when unavailable and show “Only the device that created this link can copy it while it still has the original.” |
-| Keep no permanent join history. | The directory deletes closed requests after 7 days. Matrix retains membership history. |
-| Expired / Link already used / Failed | Couldn't verify this invitation. |
+| Link settings disclosure | Totality's server sees who made this link, who asks to join and the link's limits. The group name in the preview is encrypted. |
+| Revoke confirmation | **Revoke link?** No one new can ask to join with it. People already in the group stay. |
+| Preview, inviter line | Invited by @handle (the verified handle, shown apart from the creator-supplied names) |
+| Primary button | Ask to join |
+| After asking | **Request sent.** An admin's phone will send your invite. It shows up here and in Messages. |
+| Invite arrives | **You're invited to Book Club.** Join |
+| Copy when this phone lacks the original | Copy is greyed out, with "Only on the phone that made this link". |
+| Any unusable code | **This invite link doesn't work anymore.** Ask whoever sent it for a new one. |
+
+4. **Closed requests are deleted after 7 days.** Matrix keeps membership history.
+5. **One failure for every unusable code** (wording above). Separate Expired and Used
+   states would tell a stranger which links once existed.
 
 ## Who can authorize a join
 
@@ -90,7 +95,7 @@ acknowledge it. Prove these protections in security review before claiming the g
    already disclose names. A passive directory sees ciphertext for the preview.
    Matrix sees membership, power, timing and ordinary room name/topic markers.
    Matching names or markers never authenticate a room. Decline clears the preview.
-4. Only Request invite spends a use. Generate and persist a random request ID before
+4. Only Ask to join spends a use. Generate and persist a random request ID before
    sending. Sign the authorization hash, request ID, applicant account and Matrix ID,
    fresh guard challenge and deadline with both the redemption seed and the applicant's
    verified device key. The guard binds the challenge to that account and link, accepts
@@ -102,7 +107,7 @@ acknowledge it. Prove these protections in security review before claiming the g
    require activation, no revocation, time left and a spare use. Increment and insert
    together or roll both back. Recovery after a lost response must reuse the receipt.
    The last use covers its own pending work. Cancellation never refunds a use.
-6. Show the waiting screen. People can leave Home and return. If no admin responds
+6. Show "Request sent". People can leave Home and return. If no admin responds
    before expiry, stop processing. Applicants can check only their own requests.
 
 ## Directory storage and access
