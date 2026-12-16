@@ -17,7 +17,7 @@ public struct GroupPillRow: View {
     }
 
     public var body: some View {
-        VStack(spacing: Space.s2) {
+        VStack(spacing: Space.s3) {
             pills
             if selected == nil {
                 ForEach(model.removals) { removal in
@@ -32,6 +32,34 @@ public struct GroupPillRow: View {
                     }
                     .itemCard()
                 }
+            }
+            if model.groups.isEmpty {
+                switch model.phase {
+                case .loading:
+                    HStack(spacing: Space.s3) {
+                        ProgressView()
+                        Text("Checking your groups…").font(Typeface.body)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .itemCard()
+                case .ready where !model.isIncomplete:
+                    if model.invites.isEmpty {
+                        EmptyCard("No groups yet", systemImage: "person.3") {
+                            HeaderPill("Create a group", isProminent: true) { making = true }
+                        }
+                    }
+                case .ready, .unavailable:
+                    EmptyCard("Couldn’t check your groups", systemImage: "wifi.slash") {
+                        HeaderPill("Try again") { Task { await model.load() } }
+                    }
+                }
+            }
+        }
+        .foregroundStyle(Theme.current.textPrimary.color)
+        .sheet(isPresented: $making) {
+            NewGroupView(model: model) { room in
+                making = false
+                if let room { choose(room) }
             }
         }
     }
@@ -50,13 +78,13 @@ public struct GroupPillRow: View {
                     }
                 }
                 switch model.phase {
-                case .unavailable(let reason):
+                case .unavailable(let reason) where !model.groups.isEmpty:
                     FilterPill("Groups unavailable", isSelected: false) { explaining = reason }
-                case .ready where model.isIncomplete:
+                case .ready where model.isIncomplete && !model.groups.isEmpty:
                     FilterPill("Didn't fully load", isSelected: false) {
-                        explaining = "Some of your groups or channels didn't load on this phone. They may need a moment to arrive."
+                        explaining = "Some groups or channels didn’t load."
                     }
-                case .loading, .ready:
+                case .loading, .ready, .unavailable:
                     // Groups appear once Messages has connected; until then the row is Home and +.
                     EmptyView()
                 }
@@ -80,12 +108,6 @@ public struct GroupPillRow: View {
             Button("OK", role: .cancel) {}
         } message: {
             Text(explaining ?? "")
-        }
-        .sheet(isPresented: $making) {
-            NewGroupView(model: model) { room in
-                making = false
-                if let room { choose(room) }
-            }
         }
         .sheet(isPresented: $answering) {
             GroupInvitesView(model: model) { answering = false }

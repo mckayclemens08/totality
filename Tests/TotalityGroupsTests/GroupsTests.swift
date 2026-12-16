@@ -31,6 +31,8 @@ final class FakeRooms: GroupRooms {
     var failInvite: Set<String> = []
     var failLevel: Set<String> = []
     var failCreateAfter: Int?
+    var onCreate: (() -> Void)?
+    var failPostTo: Set<String> = []
     private var made = 0
 
     init(me: String = "mckay") { self.me = me }
@@ -49,6 +51,7 @@ final class FakeRooms: GroupRooms {
     }
 
     func create(_ kind: GroupRoomKind, inviting people: [String: Int]) async throws -> String {
+        onCreate?()
         if let limit = failCreateAfter, made >= limit { throw SharedRoomError.failed("No more rooms.") }
         made += 1
         let id = "!r\(made):totality"
@@ -129,6 +132,7 @@ final class FakeRooms: GroupRooms {
     }
 
     func post(_ body: String, to room: String) async throws {
+        if failPostTo.contains(room) { throw SharedRoomError.failed("Couldn’t publish room.") }
         guard rooms[room] != nil else { throw SharedRoomError.failed("No room.") }
         rooms[room]!.timeline.append(.post(id: UUID().uuidString, sender: me, date: .now, body: body))
     }
@@ -232,6 +236,57 @@ struct GroupsTests {
         #expect(model.phase == .ready)
     }
 
+    @Test func creationProgressFollowsRoomWork() async throws {
+        let rooms = FakeRooms()
+        let model = GroupsModel(rooms: rooms)
+        var stages: [GroupsModel.CreationProgress] = []
+        rooms.onCreate = { [weak model] in
+            if let progress = model?.creationProgress { stages.append(progress) }
+        }
+        _ = try #require(await model.create(name: "Studio North", template: .workplace, showStatus: false))
+        #expect(stages.map(\.stage) == ["Creating group…", "Setting up #general", "Setting up #random",
+            "Setting up Forum", "Setting up Calendar", "Setting up Wiki", "Setting up Admin wiki"])
+        #expect(stages.map(\.completed) == Array(0..<7))
+        #expect(stages.allSatisfy { $0.total == 7 })
+        #expect(model.creationProgress == nil)
+        #expect(model.pendingSetup == nil)
+    }
+
+    @Test func retryReusesAllocatedRoomsAfterPostFailures() async throws {
+        let rooms = FakeRooms()
+        let model = GroupsModel(rooms: rooms)
+        rooms.failPostTo = ["!r1:totality"]
+        let failed = await model.create(name: "Sunday dinners", template: .family, showStatus: false)
+        #expect(failed == nil)
+        rooms.failPostTo = ["!r3:totality"]
+        let room = try #require(await model.retryCreation())
+        #expect(room == "!r1:totality")
+        #expect(model.pendingSetup?.missing.map(\.label) == ["Forum"])
+        rooms.failPostTo = []
+        let resumed = await model.retryCreation()
+        #expect(resumed == room)
+        #expect(rooms.rooms.count == 6)
+        #expect(model.group(room)?.channels.first { $0.kind == .forum }?.room == "!r3:totality")
+        #expect(model.pendingSetup == nil)
+        #expect(model.notice == nil)
+    }
+
+    @Test func retryAfterFailedRefreshOnlyReloads() async throws {
+        let rooms = FakeRooms()
+        let model = GroupsModel(rooms: rooms)
+        rooms.unavailableReason = "Offline"
+        let room = try #require(await model.create(name: "Trail club", template: .club, showStatus: false))
+        #expect(model.phase == .unavailable("Offline"))
+        #expect(model.pendingSetup?.missing.isEmpty == true)
+        rooms.unavailableReason = nil
+        rooms.failCreateAfter = 0
+        let retried = await model.retryCreation()
+        #expect(retried == room)
+        #expect(model.pendingSetup == nil)
+        #expect(model.group(room)?.name == "Trail club")
+        #expect(rooms.rooms.count == 7)
+    }
+
     @Test func aChannelThatFailsIsNamed() async throws {
         let rooms = FakeRooms()
         rooms.failCreateAfter = 2
@@ -239,6 +294,22 @@ struct GroupsTests {
         let room = try #require(await model.create(name: "Studio North", template: .workplace, showStatus: false))
         #expect(model.group(room)?.channels.map(\.name) == ["general"])
         #expect(model.notice?.contains("#random") == true)
+        let general = try #require(model.group(room)?.channels.first)
+        rooms.failCreateAfter = 5
+        let partial = await model.retryCreation()
+        #expect(partial == room)
+        #expect(model.pendingSetup?.missing.map(\.kind) == [.wiki, .adminWiki])
+        rooms.failCreateAfter = nil
+        let resumed = await model.retryCreation()
+        #expect(resumed == room)
+        #expect(model.pendingSetup == nil)
+        #expect(model.notice == nil)
+        #expect(rooms.rooms.count == 7)
+        let group = try #require(model.group(room))
+        #expect(group.channels.first == general)
+        #expect(model.channels(of: group).map(\.name) == ["general", "random", "forum", "calendar", "wiki", "admin-wiki"])
+        let again = await model.retryCreation()
+        #expect(again == nil)
     }
 
     @Test func membersGoIntoEveryChannelAndGuestsWait() async throws {
