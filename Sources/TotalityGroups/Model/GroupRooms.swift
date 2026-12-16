@@ -28,6 +28,9 @@ public protocol GroupRooms: AnyObject {
     /// Joins a room you're invited to. Fails, leaving it, if the room isn't end-to-end encrypted.
     func accept(_ room: String) async throws
     func leave(_ room: String) async throws
+    func forget(_ room: String) async throws
+    /// Fresh joined and invited users, including anyone outside the group roster.
+    func channelOccupants(_ room: String) async throws -> Set<String>
     /// Your membership of a room, from this device's state. Nil when the device doesn't know the room.
     func membership(in room: String) -> GroupMembership?
     /// The local account's departure event, if the device knows who sent it.

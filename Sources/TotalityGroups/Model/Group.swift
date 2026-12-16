@@ -82,6 +82,7 @@ public struct Group: Hashable, Sendable, Identifiable {
     }
 
     // Identify the accepted edit even when two editors sent identical names.
+    var emptiedRooms: Set<String> = []
     var renameIDs: [String: UUID] = [:]
 
     /// Replays a group room's history. Posts count only from someone who was an admin or the owner when they
@@ -93,10 +94,18 @@ public struct Group: Hashable, Sendable, Identifiable {
         var channels: [String: GroupChannel] = [:]
         var retired: [String: GroupChannel] = [:]
         var renameIDs: [String: UUID] = [:]
+        // Truncated histories open with current powers. Only a subsequent power event
+        // establishes historical authority for a destructive post.
+        var sawOpening = false
+        var historicalPower = history.reachedStart
+        var removed = Set<String>()
+        var emptied = Set<String>()
         var unreadable = false
         for event in history.events {
             switch event {
             case .roles(let now):
+                if sawOpening { historicalPower = true }
+                sawOpening = true
                 levels = now
             case .post(_, let sender, _, let body):
                 guard (levels[sender] ?? 0) >= GroupRole.manageLevel, let post = GroupPost.decode(body) else { continue }
@@ -104,17 +113,23 @@ public struct Group: Hashable, Sendable, Identifiable {
                 case .group:
                     header = post
                 case .channel:
-                    if let channelRoom = post.room, let name = post.name, let order = post.order {
+                    if let channelRoom = post.room, !removed.contains(channelRoom), let name = post.name, let order = post.order {
                         // Decoding requires canonical names. Resolve collisions in timeline order.
                         guard !channels.values.contains(where: {
                             $0.room != channelRoom && $0.kind == post.channelKind && $0.name == name
                         }) else { continue }
                         renameIDs[channelRoom] = post.renameID
-                        retired[channelRoom] = nil
                         channels[channelRoom] = GroupChannel(room: channelRoom, name: name, order: order, kind: post.channelKind)
                     }
                 case .channelRemoved:
-                    if let channelRoom = post.room, let gone = channels.removeValue(forKey: channelRoom) { retired[channelRoom] = gone }
+                    guard historicalPower, let id = post.room else { continue }
+                    removed.insert(id)
+                    renameIDs[id] = nil
+                    if let gone = channels.removeValue(forKey: id) { retired[id] = gone }
+                case .channelEmptied:
+                    if historicalPower, let id = post.room, removed.contains(id), (levels[sender] ?? 0) >= GroupRole.owner.rawValue {
+                        emptied.insert(id)
+                    }
                 case .binding:
                     continue
                 case .snapshot:
@@ -124,7 +139,12 @@ public struct Group: Hashable, Sendable, Identifiable {
                     if header == nil { header = post }
                     for entry in post.entries ?? [] where channels[entry.room] == nil && retired[entry.room] == nil {
                         let channel = GroupChannel(room: entry.room, name: entry.name, order: entry.order, kind: entry.channelKind)
-                        if entry.retired { retired[entry.room] = channel } else { channels[entry.room] = channel }
+                        if entry.retired || removed.contains(entry.room) {
+                            removed.insert(entry.room)
+                            retired[entry.room] = channel
+                        } else {
+                            channels[entry.room] = channel
+                        }
                     }
                     unreadable = false
                 }
@@ -142,6 +162,7 @@ public struct Group: Hashable, Sendable, Identifiable {
             room: room, name: name, template: template, showStatus: header.showStatus ?? false,
             channels: channels.values.sorted { ($0.order, $0.name) < ($1.order, $1.name) }, members: members
         )
+        group.emptiedRooms = emptied
         group.renameIDs = renameIDs
         group.adminTags = header.adminTags ?? false
         group.hasUnreadable = unreadable

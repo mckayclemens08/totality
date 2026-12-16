@@ -32,6 +32,7 @@ final class FakeRooms: GroupRooms {
     var failAccept: Set<String> = []
     var onAccept: ((String) -> Void)?
     var failKick: Set<String> = []
+    var ignoreKick = Set<String>()
     var failLeave: Set<String> = []
     var failInvite: Set<String> = []
     var failLevel: Set<String> = []
@@ -93,6 +94,7 @@ final class FakeRooms: GroupRooms {
     }
 
     func remove(_ username: String, from room: String) async throws {
+        if ignoreKick.contains(username) { return }
         guard !failKick.contains(room) else { throw SharedRoomError.failed("Kick failed.") }
         guard var r = rooms[room], r.joined.contains(me), power(me, in: r) >= 75, power(username, in: r) < power(me, in: r) else { throw SharedRoomError.notAllowed }
         changes[username, default: [:]][room] = .kicked(by: me, eventID: UUID().uuidString)
@@ -117,6 +119,17 @@ final class FakeRooms: GroupRooms {
         changes[me, default: [:]][room] = .ownLeave
         rooms[room]?.joined.remove(me)
         rooms[room]?.invited.remove(me)
+    }
+
+    var forgotten = Set<String>()
+    var failForget = Set<String>()
+    func forget(_ room: String) async throws {
+        guard membership(in: room) == .left, !failForget.contains(room) else { throw SharedRoomError.notAllowed }
+        forgotten.insert(room)
+    }
+
+    func channelOccupants(_ room: String) async throws -> Set<String> {
+        Set(try await members(of: room).map(\.username))
     }
 
     func membership(in room: String) -> GroupMembership? {

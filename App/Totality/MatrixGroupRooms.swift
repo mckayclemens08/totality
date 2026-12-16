@@ -123,6 +123,40 @@ final class MatrixGroupRooms: GroupRooms {
         try await groupRooms.leave(id)
     }
 
+    func forget(_ id: String) async throws {
+        try await room(id).forget()
+    }
+
+    // The SDK member cache may lag a kick or omit a recent invite.
+    func channelOccupants(_ id: String) async throws -> Set<String> {
+        struct Response: Decodable {
+            struct Event: Decodable {
+                struct Content: Decodable { let membership: String }
+                let state_key: String
+                let content: Content
+            }
+            let chunk: [Event]
+        }
+        let service = try await groupRooms.service()
+        guard let url = MatrixMessagesService.clientURL(path: "/rooms/\(id)/members") else {
+            throw SharedRoomError.notAllowed
+        }
+        let request = try MatrixMessagesService.freshRead(url, client: service.client)
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw SharedRoomError.notAllowed }
+        var names = Set<String>()
+        for event in try JSONDecoder().decode(Response.self, from: data).chunk {
+            switch event.content.membership {
+            case "leave", "ban", "knock": continue
+            case "join", "invite":
+                guard let name = MatrixTaskRooms.handle(event.state_key) else { throw SharedRoomError.notAllowed }
+                names.insert(name)
+            default: throw SharedRoomError.notAllowed
+            }
+        }
+        return names
+    }
+
     func membership(in id: String) -> GroupMembership? {
         _ = messages.sharedContentRevision
         guard let service = messages.connectedService as? MatrixMessagesService,

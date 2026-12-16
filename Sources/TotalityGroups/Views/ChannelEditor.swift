@@ -7,6 +7,8 @@ struct ChannelEditor: View {
     let channel: GroupChannel?
     @Environment(\.dismiss) private var dismiss
     @State private var name: String
+    @State private var confirmingDelete = false
+    @State private var deleting = false
     @State private var saving = false
     @State private var failure: String?
 
@@ -19,12 +21,17 @@ struct ChannelEditor: View {
 
     private var canEdit: Bool { model.ownRole(in: group)?.manages == true }
 
+    private var retired: Bool {
+        guard let channel else { return false }
+        return model.group(group.room)?.retired.contains(channel) == true
+    }
+
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.s4) {
                     Text(channel.map { "#\($0.name)" } ?? group.name).font(Typeface.headline)
-                    if let channel, model.muting != nil {
+                    if let channel, !retired, model.muting != nil {
                         Toggle("Mute channel", isOn: Binding(
                             get: { model.groupMuted(group) || model.channelMuted(channel) },
                             set: { on in Task { await model.muteChannel(channel, in: group, muted: on) } }
@@ -33,7 +40,7 @@ struct ChannelEditor: View {
                         .disabled(model.groupMuted(group) || model.updatingMutes)
                         .itemCard()
                     }
-                    if canEdit {
+                    if canEdit && !retired {
                         Text("Channel name").font(Typeface.callout)
                         HStack(spacing: Space.s2) {
                             Image(systemName: "number").accessibilityHidden(true)
@@ -47,17 +54,30 @@ struct ChannelEditor: View {
                         .raisedField()
                     }
                     if let failure { StateBanner(failure, systemImage: "exclamationmark.circle") }
-                    if saving {
+                    if deleting {
+                        ProgressView("Deleting channel…")
+                    } else if saving {
                         ProgressView(channel == nil ? "Creating channel…" : "Saving changes…")
                     } else if channel == nil {
                         HeaderPill("Create channel", isProminent: true, expands: true, action: save)
                             .disabled(model.isWorking)
+                    } else if let channel, canEdit, channel.kind == .text {
+                        Button(retired ? "Retry" : "Delete channel", role: .destructive) {
+                            if retired { delete(channel) } else { confirmingDelete = true }
+                        }
+                        .disabled(model.isWorking)
+                        .confirmationDialog("Delete #\(channel.name)?", isPresented: $confirmingDelete, titleVisibility: .visible) {
+                            Button("Delete channel", role: .destructive) { delete(channel) }
+                            Button("Cancel", role: .cancel) {}
+                        } message: {
+                            Text("Messages in this channel will no longer be shown to anyone in the group. This can’t be undone.")
+                        }
                     }
                 }
                 .font(Typeface.body)
                 .foregroundStyle(Theme.current.textPrimary.color)
                 .padding(Space.s4)
-                .disabled(saving)
+                .disabled(saving || deleting)
             }
             .background(Backdrop().ignoresSafeArea())
             .navigationTitle(channel == nil ? "New channel" : "Channel settings")
@@ -66,17 +86,31 @@ struct ChannelEditor: View {
             #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(canEdit ? "Cancel" : "Done") { dismiss() }.disabled(saving)
+                    Button(canEdit ? "Cancel" : "Done") { dismiss() }.disabled(saving || deleting)
                 }
-                if let channel, canEdit {
+                if let channel, canEdit, !retired {
                     ToolbarItem(placement: .confirmationAction) {
                         Button("Save", action: save)
-                            .disabled(saving || model.isWorking || GroupNames.channel(name) == channel.name)
+                            .disabled(saving || deleting || model.isWorking || GroupNames.channel(name) == channel.name)
                     }
                 }
             }
         }
-        .interactiveDismissDisabled(saving)
+        .interactiveDismissDisabled(saving || deleting)
+    }
+
+    private func delete(_ channel: GroupChannel) {
+        deleting = true
+        failure = nil
+        Task {
+            let done = await model.deleteChannel(channel, in: group)
+            deleting = false
+            if done { dismiss() }
+            else {
+                failure = model.notice ?? "Couldn’t delete the channel."
+                model.notice = nil
+            }
+        }
     }
 
     private func save() {

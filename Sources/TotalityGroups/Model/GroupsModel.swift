@@ -182,6 +182,7 @@ public final class GroupsModel {
     /// Retired channels this device couldn't check, so a removal can't be said to have reached them.
     private func uncheckedRetired(in group: Group) -> [GroupChannel] {
         group.retired.filter {
+            !($0.kind == .text && group.emptiedRooms.contains($0.room)) &&
             !verified.contains(Self.pair(group.room, $0)) && !mismatched.contains(Self.pair(group.room, $0))
         }
     }
@@ -693,6 +694,87 @@ public final class GroupsModel {
     @discardableResult
     public func addChannel(_ typed: String, to group: Group) async -> Bool {
         await addChannel(typed, kind: .text, to: group)
+    }
+
+    // The retired listing survives relaunch. Only local progress needs to live in the model.
+    private(set) var unfinishedDeletions: [String: [String]] = [:]
+    private var awaitingForget = Set<String>()
+
+    func pendingDeletions(in group: Group) -> [GroupChannel] {
+        guard ownRole(in: group)?.manages == true else { return [] }
+        return group.retired.filter {
+            $0.kind == .text && (verified.contains(Self.pair(group.room, $0)) ||
+                awaitingForget.contains(Self.pair(group.room, $0)))
+        }
+    }
+
+    func deleteChannel(_ channel: GroupChannel, in shown: Group) async -> Bool {
+        guard !isWorking, !closed, channel.kind == .text else { return false }
+        isWorking = true
+        notice = nil
+        defer { isWorking = false }
+        let id = channel.room
+        let key = Self.pair(shown.room, channel)
+        do {
+            await load()
+            let history = try await rooms.publicationHistory(of: shown.room)
+            guard !closed, let me = ownUsername, history.reachedStart,
+                  let group = Group.reading(history, room: shown.room), !group.hasUnreadable,
+                  ownRole(in: group)?.manages == true else { throw SharedRoomError.notAllowed }
+
+            if !awaitingForget.contains(key) {
+                guard verified.contains(key), rooms.membership(in: id) == .joined else {
+                    throw SharedRoomError.notAllowed
+                }
+                if group.channels.contains(channel) {
+                    do {
+                        try await rooms.post(GroupPost.channelRemoved(id).encoded(), to: group.room)
+                    } catch SharedRoomError.deliveryUnknown {
+                        // Only an accepted removal in server history authorizes any kicks.
+                    }
+                    await load()
+                }
+                let replay = try await rooms.publicationHistory(of: group.room)
+                guard !closed, replay.reachedStart, let latest = Group.reading(replay, room: group.room),
+                      !latest.hasUnreadable, latest.retired.contains(channel),
+                      latest.role(of: me)?.manages == true else { throw SharedRoomError.deliveryUnknown }
+
+                let before = try await rooms.channelOccupants(id)
+                guard before.contains(me) else { throw SharedRoomError.notAllowed }
+                unfinishedDeletions[id] = before.subtracting([me]).sorted()
+                for handle in before.sorted() where handle != me {
+                    guard !closed else { return false }
+                    try? await rooms.remove(handle, from: id)
+                }
+                // One fresh full roster verifies every kick and catches concurrent invites.
+                let after = try await rooms.channelOccupants(id)
+                guard after.contains(me), !closed else { throw SharedRoomError.notAllowed }
+                let remaining = after.subtracting([me]).sorted()
+                unfinishedDeletions[id] = remaining
+                guard remaining.isEmpty else {
+                    notice = "Still in #\(channel.name): " + remaining.map { "@\($0)" }.joined(separator: ", ")
+                    return false
+                }
+                // Once forgotten, the owner can no longer inspect this room during future
+                // member removals. Record the verified result separately from retirement.
+                if latest.role(of: me) == .owner && !latest.emptiedRooms.contains(id) {
+                    try await rooms.post(GroupPost(kind: .channelEmptied, room: id).encoded(), to: group.room)
+                }
+                guard !closed else { return false }
+                try await rooms.leave(id)
+                awaitingForget.insert(key)
+            }
+            guard !closed else { return false }
+            try await rooms.forget(id)
+            awaitingForget.remove(key)
+            unfinishedDeletions[id] = nil
+            verified.remove(key)
+            await load()
+            return true
+        } catch {
+            notice = "Couldn’t finish deleting #\(channel.name)."
+            return false
+        }
     }
 
     func renameChannel(_ channel: GroupChannel, to typed: String, in shown: Group) async -> Bool {
