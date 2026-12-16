@@ -5,11 +5,18 @@ import TotalityUI
 struct NewGroupView: View {
     let model: GroupsModel
     let onDone: (String?) -> Void
-    @State private var name = ""
-    @State private var template: GroupTemplate = .workplace
+    @State private var draftName = ""
+    @State private var draftTemplate: GroupTemplate = .workplace
+    private var pending: GroupsModel.Setup? { created == nil ? model.pendingSetup : nil }
+    var name: String { pending?.name ?? draftName }
+    var template: GroupTemplate { pending?.template ?? draftTemplate }
+    var retrying: Bool { failed || pending != nil }
+    var canSubmit: Bool { !model.isWorking && (pending != nil || GroupNames.group(name) != nil) }
     @State private var created: String?
     @State private var inviting = false
     @State private var failed = false
+
+    func dismissSheet() { onDone(nil) }
 
     var body: some View {
         NavigationStack {
@@ -44,11 +51,8 @@ struct NewGroupView: View {
             #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(created != nil || model.pendingSetup?.room != nil ? "Done" : "Cancel") {
-                        model.discardSetup()
-                        onDone(nil)
-                    }
-                    .disabled(model.isWorking)
+                    Button(created != nil || pending != nil ? "Done" : "Cancel", action: dismissSheet)
+                        .disabled(model.isWorking)
                 }
             }
             .sheet(isPresented: $inviting) {
@@ -57,57 +61,68 @@ struct NewGroupView: View {
                 }
             }
         }
-        .interactiveDismissDisabled(model.isWorking || model.pendingSetup != nil)
+        .interactiveDismissDisabled(model.isWorking)
     }
 
     @ViewBuilder private var preview: some View {
         SwiftUI.Group {
-            TextField("", text: $name, prompt: placeholder("Group name"))
+            TextField("", text: Binding(get: { name }, set: { draftName = $0 }), prompt: placeholder("Group name"))
                 .font(Typeface.headline)
                 .raisedField()
                 .accessibilityLabel("Group name")
             Text("Template").font(Typeface.headline)
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: Space.s8 * 2), spacing: Space.s2)], spacing: Space.s2) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: Space.s2) {
                 ForEach(GroupTemplate.allCases) { option in
-                    FilterPill(option.name, isSelected: template == option) { template = option }
+                    FilterPill(option.name, isSelected: template == option) { draftTemplate = option }
+                }
                 }
             }
+            .scrollClipDisabled()
         }
-        .disabled(model.pendingSetup?.room != nil || model.isWorking)
+        .disabled(pending != nil || model.isWorking)
         contents
         Label("The group’s name, its channels’ names and every message are end-to-end encrypted. The server sees who’s in it and when things are sent.", systemImage: "lock")
             .font(Typeface.body)
             .foregroundStyle(Theme.current.textSecondary.color)
-        if failed {
+        if retrying {
             StateBanner(model.notice ?? "Couldn’t create the group.", systemImage: "exclamationmark.circle")
         }
-        HeaderPill(failed ? "Retry" : "Create group", isProminent: true, expands: true) {
+        HeaderPill(retrying ? "Retry" : "Create group", isProminent: true, expands: true) {
             Task {
                 let room: String?
-                if model.pendingSetup?.room != nil {
-                    room = await model.retryCreation()
+                draftName = name
+                draftTemplate = template
+                if let id = pending?.room {
+                    room = await model.retryCreation(in: id)
                 } else {
                     room = await model.create(name: name, template: template, showStatus: false)
                 }
-                failed = room == nil || model.pendingSetup != nil
+                failed = room.map { model.setups[$0] != nil } ?? true
                 if !failed { created = room }
             }
         }
-        .disabled(model.isWorking || GroupNames.group(name) == nil)
+        .disabled(!canSubmit)
     }
 
     private var contents: some View {
         VStack(alignment: .leading, spacing: Space.s3) {
             Text("Channels").font(Typeface.headline)
             ForEach(template.channels, id: \.self) { channel in
-                Label(channel, systemImage: "number")
+                HStack(spacing: Space.s2) {
+                    Image(systemName: "number").frame(width: Space.s6)
+                    Text(channel)
+                }
             }
             Divider()
             Text("Tabs").font(Typeface.headline)
-            Label("Chat", systemImage: "bubble.left.and.bubble.right")
-            Label("Forum", systemImage: "text.bubble")
-            Label("Calendar", systemImage: "calendar")
-            Label("Wiki", systemImage: "book")
+            ForEach([("Chat", "bubble.left.and.bubble.right"), ("Forum", "text.bubble"), ("Calendar", "calendar"),
+                     ("Wiki", "book")], id: \.0) { name, icon in
+                HStack(spacing: Space.s2) {
+                    Image(systemName: icon).frame(width: Space.s6)
+                    Text(name)
+                }
+            }
         }
         .font(Typeface.body)
         .frame(maxWidth: .infinity, alignment: .leading)

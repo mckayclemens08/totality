@@ -39,7 +39,7 @@ final class MatrixGroupRooms: GroupRooms {
 
     func invites() async throws -> [SharedRoomInvite] { try await groupRooms.invites() }
 
-    func create(_ kind: GroupRoomKind, inviting people: [String: Int]) async throws -> String {
+    func allocate(_ kind: GroupRoomKind, inviting people: [String: Int]) async throws -> GroupRoomAllocation {
         let service = try await groupRooms.service()
         let marker = kind == .group ? SharedRoomMarker.group : SharedRoomMarker.groupChannel
         do {
@@ -62,11 +62,9 @@ final class MatrixGroupRooms: GroupRooms {
                 visibility: .private, preset: .privateChat,
                 invite: names.isEmpty ? nil : names.map(MatrixTaskRooms.userID), powerLevelContentOverride: levels
             ))
-            let arrived = try await MatrixWait.until(attempts: 50) { (try? service.client.getRoom(roomId: id)) != nil }
-            guard arrived, try service.client.getRoom(roomId: id) != nil else {
-                throw SharedRoomError.failed("The new room didn't arrive from the server. Try again.")
-            }
-            return id
+            // createRoom committed. Even cancellation during local sync must preserve its ID.
+            let arrived = try? await MatrixWait.until(attempts: 50) { (try? service.client.getRoom(roomId: id)) != nil }
+            return GroupRoomAllocation(id: id, arrived: arrived == true)
         } catch {
             throw MatrixTaskRooms.translate(error)
         }
@@ -169,6 +167,10 @@ final class MatrixGroupRooms: GroupRooms {
 
     func history(of id: String) async throws -> SharedRoomHistory {
         try await groupRooms.history(of: id)
+    }
+
+    func publicationHistory(of id: String) async throws -> SharedRoomHistory {
+        try await groupRooms.publicationHistory(of: id)
     }
 
     func post(_ body: String, to id: String) async throws {

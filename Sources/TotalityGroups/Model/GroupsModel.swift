@@ -191,14 +191,20 @@ public final class GroupsModel {
     // MARK: Loading
 
     public func load() async {
-        guard !closed else { return }
+        _ = await refresh(checking: nil)
+    }
+
+    /// Only the newest refresh updates shared state. Creation still gets its own verified channels.
+    private func refresh(checking target: String?) async -> [GroupChannel]? {
+        var result: [GroupChannel]?
+        guard !closed else { return result }
         if groups.isEmpty && (phase != .ready || isIncomplete) { phase = .loading }
         loadNumber += 1
         let number = loadNumber
         if let reason = rooms.unavailableReason {
             stale = Set(groups.map(\.room))
             if groups.isEmpty { phase = .unavailable(reason) } else { notice = reason }
-            return
+            return nil
         }
         do {
             let own = await rooms.ownUsername
@@ -207,7 +213,20 @@ public final class GroupsModel {
             var behind: Set<String> = []
             var elsewhere: Set<String> = []
             let joinedGroups = try await rooms.groups()
-            guard !closed, number == loadNumber else { return }
+            guard !closed else { return nil }
+            if number != loadNumber {
+                // Superseded before reading any histories. Check just the new group without
+                // applying an old membership list or accepting invites.
+                guard let target, joinedGroups.contains(target),
+                      let group = Group.reading(try await rooms.history(of: target), room: target) else { return nil }
+                var channels: [GroupChannel] = []
+                for channel in group.channels {
+                    if channel.kind == .adminWiki && group.role(of: own)?.manages != true { continue }
+                    if rooms.membership(in: channel.room) == .joined,
+                       await binding(channel, in: group) == .bound { channels.append(channel) }
+                }
+                return channels
+            }
             if own != ownUsername { wikis.removeAll() }
             for old in groups where !joinedGroups.contains(old.room) { forgetWiki(old) }
             let departed = Set(calendars.keys).union(visibleLayers).union(mutedLayers).subtracting(joinedGroups)
@@ -266,15 +285,18 @@ public final class GroupsModel {
                     }
                 }
             }
+            if let target, !behind.contains(target), let group = read.first(where: { $0.room == target }) {
+                result = group.channels.filter { checked.contains(Self.pair(target, $0)) }
+            }
             let joined = Set(checked.compactMap { $0.split(separator: " ").last.map(String.init) })
             let counts = await rooms.unreadCounts(Array(joined))
-            guard !closed, number == loadNumber else { return }
+            guard !closed, number == loadNumber else { return result }
             let joinedRooms = Set(joinedGroups)
             var changes: [String: GroupMembershipChange] = [:]
             let departedRooms = Set(currentNames.keys).subtracting(joinedRooms)
             for room in departedRooms {
                 changes[room] = await rooms.membershipChange(in: room)
-                guard !closed, number == loadNumber else { return }
+                guard !closed, number == loadNumber else { return result }
             }
             var names = currentNames
             for group in read { names[group.room] = group.name }
@@ -315,10 +337,10 @@ public final class GroupsModel {
                         let wiki = try await readWiki(channel, in: group)
                         loaded[channel.room] = wiki
                     } catch {
-                        guard !closed, number == loadNumber else { return }
+                        guard !closed, number == loadNumber else { return result }
                         wikiFailures.insert(channel.room)
                     }
-                    guard !closed, number == loadNumber else { return }
+                    guard !closed, number == loadNumber else { return result }
                 }
             }
             wikis = loaded
@@ -334,18 +356,19 @@ public final class GroupsModel {
                     failures.insert(group.room)
                     if let earlier = calendars[group.room] { fresh[group.room] = earlier }
                 }
-                guard !closed, number == loadNumber else { return }
+                guard !closed, number == loadNumber else { return result }
             }
             calendars = fresh
             calendarFailures = failures
             await updateReminders()
         } catch {
-            guard !closed, number == loadNumber else { return }
+            guard !closed, number == loadNumber else { return result }
             // Nothing shown can be trusted as current, so no change counts as done until a load succeeds.
             stale = Set(groups.map(\.room))
             isIncomplete = true
             if groups.isEmpty { phase = .unavailable(Self.describe(error)) } else { notice = Self.describe(error) }
         }
+        return result
     }
 
     /// The group as it is right now, read straight from its room, for a change to act on. A refresh that
@@ -397,11 +420,15 @@ public final class GroupsModel {
     // MARK: Making
 
     struct Setup {
+        enum Delivery { case unsent, uncertain, confirmed }
+
         struct Piece {
             let name: String
             let kind: ChannelKind
             let order: Int
             var room: String?
+            var binding: Delivery = .unsent
+            var listing: Delivery = .unsent
 
             func matches(_ channel: GroupChannel) -> Bool {
                 channel.kind == kind && (kind != .text || channel.name == name)
@@ -420,7 +447,8 @@ public final class GroupsModel {
         let template: GroupTemplate
         let showStatus: Bool
         var room: String?
-        var posted = false
+        var details: Delivery = .unsent
+        var posted: Bool { details == .confirmed }
         var missing: [Piece]
         let plan: [Piece]
         var total: Int { plan.count + 1 }
@@ -443,7 +471,8 @@ public final class GroupsModel {
     }
 
     private(set) var creationProgress: CreationProgress?
-    private(set) var pendingSetup: Setup?
+    private(set) var setups: [String: Setup] = [:]
+    var pendingSetup: Setup? { setups.keys.sorted().first.flatMap { setups[$0] } }
 
     @discardableResult
     public func create(name typed: String, template: GroupTemplate, showStatus: Bool) async -> String? {
@@ -455,24 +484,43 @@ public final class GroupsModel {
         return await finish(Setup(name: name, template: template, showStatus: showStatus))
     }
 
-    func retryCreation() async -> String? {
-        guard let pendingSetup, !isWorking, !closed else { return nil }
-        return await finish(pendingSetup)
+    func retryCreation(in room: String? = nil) async -> String? {
+        let draft = room.map { setups[$0] } ?? pendingSetup
+        guard let draft, !isWorking, !closed else { return nil }
+        return await finish(draft)
     }
 
-    func discardSetup() {
-        guard !isWorking else { return }
-        pendingSetup = nil
-        notice = nil
+    // A thrown send may have committed. Only a complete, readable history can establish absence.
+    private func publish(_ post: GroupPost, to room: String, delivery: inout Setup.Delivery) async throws {
+        if delivery == .confirmed { return }
+        if delivery == .uncertain {
+            let history = try await rooms.publicationHistory(of: room)
+            guard history.isEncrypted, let own = await rooms.ownUsername else { throw SharedRoomError.deliveryUnknown }
+            var complete = history.reachedStart
+            for event in history.events {
+                switch event {
+                case let .post(_, sender, _, body) where sender == own && GroupPost.decode(body) == post:
+                    delivery = .confirmed
+                    return
+                case .unreadable: complete = false
+                default: break
+                }
+            }
+            guard complete else { throw SharedRoomError.deliveryUnknown }
+        }
+        let body = try post.encoded()
+        delivery = .uncertain
+        try await rooms.post(body, to: room)
+        delivery = .confirmed
     }
 
-    // Keep allocated IDs even when a post fails. Reposting the same binding or listing
-    // updates the same channel, including when the server already received the first post.
     private func finish(_ draft: Setup) async -> String? {
         var setup = draft
+        var complete = false
         isWorking = true
         notice = nil
         defer {
+            if let room = setup.room { setups[room] = complete ? nil : setup }
             creationProgress = nil
             isWorking = false
         }
@@ -497,15 +545,16 @@ public final class GroupsModel {
                     }
                 }
             } else {
-                room = try await rooms.create(.group, inviting: [:])
+                let allocation = try await rooms.allocate(.group, inviting: [:])
+                room = allocation.id
                 setup.room = room
+                try allocation.requireArrival()
             }
             if !setup.posted {
-                try await rooms.post(GroupPost.group(name: setup.name, template: setup.template, showStatus: setup.showStatus).encoded(), to: room)
-                setup.posted = true
+                try await publish(.group(name: setup.name, template: setup.template, showStatus: setup.showStatus),
+                                  to: room, delivery: &setup.details)
             }
         } catch {
-            pendingSetup = setup
             notice = Self.describe(error)
             return nil
         }
@@ -516,10 +565,14 @@ public final class GroupsModel {
                 if let existing = piece.room {
                     channel = existing
                 } else {
-                    channel = try await rooms.create(.channel, inviting: [:])
+                    let allocation = try await rooms.allocate(.channel, inviting: [:])
+                    channel = allocation.id
                     piece.room = channel
+                    try allocation.requireArrival()
                 }
-                try await publishChannel(channel, name: piece.name, order: piece.order, in: room, kind: piece.kind)
+                try await publish(.binding(to: room, kind: piece.kind), to: channel, delivery: &piece.binding)
+                try await publish(.channel(channel, name: piece.name, order: piece.order, channelKind: piece.kind),
+                                  to: room, delivery: &piece.listing)
                 setup.missing.removeAll { $0.order == piece.order }
             } catch {
                 if let index = setup.missing.firstIndex(where: { $0.order == piece.order }) {
@@ -528,16 +581,13 @@ public final class GroupsModel {
             }
         }
         progress("Checking group…")
-        await load()
+        let fresh = await refresh(checking: room)
         if !setup.missing.isEmpty {
             notice = "\(setup.name) is made, but not \(setup.missing.map(\.label).formatted(.list(type: .and)))."
-            pendingSetup = setup
-        } else if let group = group(room), !stale.contains(room),
-                  setup.plan.allSatisfy({ channels(of: group).contains(where: $0.matches) }) {
-            pendingSetup = nil
+        } else if let fresh, setup.plan.allSatisfy({ fresh.contains(where: $0.matches) }) {
+            complete = true
         } else {
             notice = "Couldn’t load \(setup.name)."
-            pendingSetup = setup
         }
         return room
     }

@@ -17,7 +17,8 @@ public protocol GroupRooms: AnyObject {
     func invites() async throws -> [SharedRoomInvite]
     /// Makes a new encrypted room of the kind given, with you as its creator and everyone listed at their
     /// level in its first power levels.
-    func create(_ kind: GroupRoomKind, inviting people: [String: Int]) async throws -> String
+    /// Once allocated, always return the ID, even if local sync times out or is cancelled.
+    func allocate(_ kind: GroupRoomKind, inviting people: [String: Int]) async throws -> GroupRoomAllocation
     /// Gives someone a level, then invites them. They never hold more than given.
     func invite(_ username: String, level: Int, to room: String) async throws
     func setLevel(_ level: Int, for username: String, in room: String) async throws
@@ -39,6 +40,8 @@ public protocol GroupRooms: AnyObject {
     func members(of room: String) async throws -> [SharedRoomMember]
     /// A room's history, oldest first, opened on this device.
     func history(of room: String) async throws -> SharedRoomHistory
+    /// Server history only. An offline cache cannot establish that a send failed.
+    func publicationHistory(of room: String) async throws -> SharedRoomHistory
     func post(_ body: String, to room: String) async throws
     func redact(_ event: String, in room: String) async throws
     /// Unread messages in each room, from this device's state.
@@ -80,5 +83,27 @@ extension GroupMembershipChange {
         case "ban": return .banned(by: sender, eventID: eventID)
         default: return nil
         }
+    }
+}
+
+public struct GroupRoomAllocation: Sendable {
+    public let id: String
+    public let arrived: Bool
+
+    public init(id: String, arrived: Bool) {
+        self.id = id
+        self.arrived = arrived
+    }
+
+    func requireArrival() throws {
+        guard arrived else { throw SharedRoomError.failed("The new room hasn't arrived yet. Try again.") }
+    }
+}
+
+extension GroupRooms {
+    func create(_ kind: GroupRoomKind, inviting people: [String: Int]) async throws -> String {
+        let allocation = try await allocate(kind, inviting: people)
+        try allocation.requireArrival()
+        return allocation.id
     }
 }

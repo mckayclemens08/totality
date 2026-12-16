@@ -33,6 +33,10 @@ final class FakeRooms: GroupRooms {
     var failCreateAfter: Int?
     var onCreate: (() -> Void)?
     var failPostTo: Set<String> = []
+    var delayed: Set<String> = []
+    var failListing: Set<String> = []
+    var loseReceipt: Set<GroupPost.Kind> = []
+    var beforeGroups: (() async -> Void)?
     private var made = 0
 
     init(me: String = "mckay") { self.me = me }
@@ -42,7 +46,8 @@ final class FakeRooms: GroupRooms {
     private func power(_ who: String, in room: Room) -> Int { who == room.creator ? 100 : room.levels[who] ?? 0 }
 
     func groups() async throws -> [String] {
-        rooms.filter { $0.value.kind == .group && $0.value.joined.contains(me) }.map(\.key).sorted()
+        await beforeGroups?()
+        return rooms.filter { $0.value.kind == .group && $0.value.joined.contains(me) }.map(\.key).sorted()
     }
 
     func invites() async throws -> [SharedRoomInvite] {
@@ -50,13 +55,13 @@ final class FakeRooms: GroupRooms {
             .map { SharedRoomInvite(room: $0.key, inviter: $0.value.creator, date: nil) }.sorted { $0.room < $1.room }
     }
 
-    func create(_ kind: GroupRoomKind, inviting people: [String: Int]) async throws -> String {
+    func allocate(_ kind: GroupRoomKind, inviting people: [String: Int]) async throws -> GroupRoomAllocation {
         onCreate?()
         if let limit = failCreateAfter, made >= limit { throw SharedRoomError.failed("No more rooms.") }
         made += 1
         let id = "!r\(made):totality"
         rooms[id] = Room(kind: kind, creator: me, levels: people, joined: [me], invited: Set(people.keys), timeline: [.roles(people.merging([me: 100]) { a, _ in a })])
-        return id
+        return GroupRoomAllocation(id: id, arrived: !delayed.contains(id))
     }
 
     func invite(_ username: String, level: Int, to room: String) async throws {
@@ -131,10 +136,26 @@ final class FakeRooms: GroupRooms {
         return SharedRoomHistory(events: r.timeline, members: try await members(of: room), isEncrypted: true)
     }
 
+    var incompleteHistory: Set<String> = []
+
+    func publicationHistory(of room: String) async throws -> SharedRoomHistory {
+        var result = try await history(of: room)
+        if incompleteHistory.contains(room) {
+            result = SharedRoomHistory(events: [], members: result.members, isEncrypted: true)
+            result.reachedStart = false
+        }
+        return result
+    }
+
     func post(_ body: String, to room: String) async throws {
+        let post = GroupPost.decode(body)
+        if post?.kind == .channel, let id = post?.room, failListing.contains(id) {
+            throw SharedRoomError.failed("Listing failed.")
+        }
         if failPostTo.contains(room) { throw SharedRoomError.failed("Couldn’t publish room.") }
         guard rooms[room] != nil else { throw SharedRoomError.failed("No room.") }
         rooms[room]!.timeline.append(.post(id: UUID().uuidString, sender: me, date: .now, body: body))
+        if let kind = post?.kind, loseReceipt.remove(kind) != nil { throw SharedRoomError.deliveryUnknown }
     }
 
     var redactions: [String] = []
@@ -250,6 +271,106 @@ struct GroupsTests {
         #expect(stages.allSatisfy { $0.total == 7 })
         #expect(model.creationProgress == nil)
         #expect(model.pendingSetup == nil)
+    }
+
+    @Test func syncTimeoutPreservesBothAllocatedIDs() async throws {
+        let rooms = FakeRooms()
+        let model = GroupsModel(rooms: rooms)
+        rooms.delayed = ["!r1:totality", "!r2:totality"]
+        let initial = await model.create(name: "Sunday dinners", template: .family, showStatus: false)
+        #expect(initial == nil)
+        #expect(model.pendingSetup?.room == "!r1:totality")
+        #expect(rooms.rooms["!r1:totality"]?.timeline.count == 1)
+        let group = try #require(await model.retryCreation())
+        #expect(group == "!r1:totality")
+        #expect(model.pendingSetup?.missing.first?.room == "!r2:totality")
+        #expect(rooms.rooms["!r2:totality"]?.timeline.count == 1)
+        rooms.delayed = []
+        _ = await model.retryCreation()
+        #expect(model.pendingSetup == nil)
+        #expect(model.group(group)?.channels.first?.room == "!r2:totality")
+        #expect(rooms.rooms.count == 6)
+    }
+
+    @Test func listingFailureDoesNotRepeatSuccessfulBinding() async throws {
+        let rooms = FakeRooms()
+        let model = GroupsModel(rooms: rooms)
+        rooms.failListing = ["!r2:totality"]
+        let group = try #require(await model.create(name: "Sunday dinners", template: .family, showStatus: false))
+        let bound = try #require(rooms.rooms["!r2:totality"]?.timeline)
+        #expect(bound.count == 2)
+        #expect(model.pendingSetup?.missing.count == 1)
+        rooms.failListing = []
+        _ = await model.retryCreation()
+        #expect(rooms.rooms["!r2:totality"]?.timeline == bound)
+        #expect(model.group(group)?.channels.count == 5)
+        #expect(model.pendingSetup == nil)
+    }
+
+    @Test func lostReceiptsAreReconciledInEachTargetRoom() async throws {
+        let rooms = FakeRooms()
+        let model = GroupsModel(rooms: rooms)
+        rooms.loseReceipt = [.group, .binding, .channel]
+        await model.create(name: "Sunday dinners", template: .family, showStatus: false)
+        #expect(model.pendingSetup?.posted == false)
+        rooms.incompleteHistory = ["!r1:totality"]
+        let uncertain = await model.retryCreation()
+        #expect(uncertain == nil)
+        #expect(rooms.rooms["!r1:totality"]?.timeline.count == 2)
+        rooms.incompleteHistory = []
+        let group = try #require(await model.retryCreation())
+        #expect(model.pendingSetup?.missing.count == 2)
+        _ = await model.retryCreation()
+        #expect(model.pendingSetup == nil)
+        #expect(rooms.rooms[group]?.timeline.count == 7) // roles, details and five listings
+        for room in rooms.rooms.values where room.kind == .channel {
+            #expect(room.timeline.count == 2) // roles and one binding
+        }
+    }
+
+    @Test func reopenedSheetResumesOriginalTemplateAndRoom() async throws {
+        let rooms = FakeRooms()
+        let model = GroupsModel(rooms: rooms)
+        rooms.failListing = ["!r2:totality"]
+        let id = try #require(await model.create(name: "Sunday dinners", template: .family, showStatus: false))
+        var dismissed = false
+        let original = NewGroupView(model: model) { room in dismissed = room == nil }
+        original.dismissSheet()
+        #expect(dismissed)
+        model.notice = nil
+        let reopened = NewGroupView(model: model) { _ in }
+        #expect(reopened.name == "Sunday dinners")
+        #expect(reopened.template == .family)
+        #expect(reopened.retrying && reopened.canSubmit)
+        rooms.failListing = []
+        let resumed = await model.retryCreation(in: id)
+        #expect(resumed == id)
+        #expect(model.pendingSetup == nil)
+        #expect(rooms.rooms.count == 6)
+    }
+
+    @Test func creationChecksItsOwnReadWhileNewerLoadIsSuspended() async throws {
+        let rooms = FakeRooms()
+        let model = GroupsModel(rooms: rooms)
+        let (started, signal) = AsyncStream<Void>.makeStream()
+        let (resume, release) = AsyncStream<Void>.makeStream()
+        var newer: Task<Void, Never>?
+        rooms.beforeGroups = {
+            rooms.beforeGroups = {
+                signal.finish()
+                for await _ in resume {}
+            }
+            newer = Task { await model.load() }
+            for await _ in started {}
+        }
+        let id = await model.create(name: "Sunday dinners", template: .family, showStatus: false)
+        #expect(id != nil)
+        #expect(model.groups.isEmpty)
+        #expect(model.pendingSetup == nil)
+        #expect(model.notice == nil)
+        release.finish()
+        await newer?.value
+        #expect(model.groups.first?.room == id)
     }
 
     @Test func retryReusesAllocatedRoomsAfterPostFailures() async throws {
