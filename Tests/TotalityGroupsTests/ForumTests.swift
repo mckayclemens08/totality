@@ -177,7 +177,10 @@ struct ForumTests {
         large.body = String(repeating: "界", count: 12_000)
         let original = try read([post(large)])
         func snapshot() throws -> [SharedRoomEvent] {
-            try original.snapshots().map {
+            let bodies = try original.snapshots()
+            #expect(bodies.count > 1)
+            #expect(bodies.allSatisfy { $0.utf8.count <= 24_000 })
+            return bodies.map {
                 .post(id: UUID().uuidString, sender: "ana", date: now, body: $0)
             }
         }
@@ -188,7 +191,8 @@ struct ForumTests {
         let incomplete = read([gap, start, start] + Array(other.dropFirst()))
         #expect(incomplete.hasUnreadable)
         #expect(incomplete.items.isEmpty)
-        let restored = read([gap, start, start] + Array(chunks.dropFirst().reversed()))
+        let last = try #require(chunks.last)
+        let restored = read([gap, last, last] + Array(chunks.dropLast().reversed()))
         #expect(!restored.hasUnreadable)
         #expect(restored.items == original.items)
         #expect(read([gap] + chunks + [gap] + chunks).hasUnreadable)
