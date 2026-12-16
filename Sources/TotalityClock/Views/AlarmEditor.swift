@@ -485,6 +485,7 @@ extension TaskSource {
         case .social: "Social"
         case .hiking: "Hiking"
         case .health: "Health"
+        case .groups: "Groups"
         case .news: "News"
         case .weather: "Weather"
         case .clock: "Clock"

@@ -876,6 +876,10 @@ struct RootView: View {
                 homeGroup.flatMap(model.group).map { AnyView(GroupView(model: model, group: $0)) }
             }
         ) { module in
+            if module == .groups {
+                homeGroup = groups?.openHomeTile()
+                return
+            }
             if [.reader, .calendar, .web, .mail, .photos, .tasks, .weather, .clock, .contacts, .hiking, .ai, .player, .news, .health].contains(module) { prepareContent() }
             bringUp(module)
         } onSearch: {
@@ -1241,6 +1245,7 @@ struct RootView: View {
         glances[.player] = music?.glance
         glances[.social] = social?.glance
         glances[.mail] = mail.current.glance
+        glances[.groups] = groups?.homeGlance ?? ModuleGlance(lines: ["Groups unavailable"], isQuiet: true)
         glances[.messages] = messages.glance
         glances[.photos] = photos.glance
         return glances
@@ -1249,6 +1254,9 @@ struct RootView: View {
     /// A module's own view for a big tile. Nil falls back to the lines, which say why it's quiet.
     private func bigTile(_ module: ModuleID, size: TileSize) -> AnyView? {
         switch module {
+        case .groups:
+            guard let groups else { return nil }
+            return AnyView(GroupsHomeTile(model: groups, size: size) { homeGroup = $0 })
         case .reader:
             guard let reader, reader.glance?.isQuiet == false else { return nil }
             return AnyView(ReaderHomeTile(model: reader, size: size) { bringUp(.reader) })

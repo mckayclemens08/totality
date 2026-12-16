@@ -23,6 +23,8 @@ public struct ModuleEntry: Identifiable, Sendable, Equatable {
     public static let all: [ModuleEntry] = [
         .init(id: .messages, name: "Messages", systemImage: "bubble.left",
               summary: "End-to-end encrypted chats and groups.", keeps: "Your chats"),
+        .init(id: .groups, name: "Groups", systemImage: "person.3",
+              summary: "Group channels and unread messages.", keeps: "Your groups"),
         .init(id: .reader, name: "Reader", systemImage: "book",
               summary: "Your files, notes and docs, with Listen.", keeps: "Your files and notes"),
         .init(id: .calendar, name: "Calendar", systemImage: "calendar",
