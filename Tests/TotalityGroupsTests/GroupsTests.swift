@@ -507,6 +507,22 @@ struct GroupsTests {
         #expect(group.retired.map(\.name) == ["old"])
     }
 
+    @Test func aSnapshotNeverUndoesWhatThisPhoneAlreadyRead() throws {
+        let stale = GroupPost(kind: .snapshot, name: "Old name", template: .club, showStatus: false, entries: [
+            .init(room: "!a:totality", name: "chat", order: 0, retired: false),
+        ])
+        let history = SharedRoomHistory(events: [
+            .roles(["mckay": 100, "sam": 75]),
+            .post(id: "1", sender: "mckay", date: .now, body: try GroupPost.group(name: "New name", template: .club, showStatus: false).encoded()),
+            .post(id: "2", sender: "mckay", date: .now, body: try GroupPost.channel("!a:totality", name: "renamed", order: 0).encoded()),
+            .post(id: "3", sender: "mckay", date: .now, body: try GroupPost.channel("!b:totality", name: "added", order: 1).encoded()),
+            .post(id: "4", sender: "sam", date: .now, body: try stale.encoded()),
+        ], members: [], isEncrypted: true)
+        let group = try #require(Group.reading(history, room: "!g:totality"))
+        #expect(group.name == "New name")
+        #expect(group.channels.map(\.name) == ["renamed", "added"])
+    }
+
     @Test func aRoleChangeForSomeoneWhoLeftStops() async throws {
         let rooms = FakeRooms()
         let model = GroupsModel(rooms: rooms)

@@ -62,7 +62,6 @@ public final class GroupsModel {
     private func uncheckedRetired(in group: Group) -> [GroupChannel] {
         group.retired.filter {
             !verified.contains(Self.pair(group.room, $0.room)) && !mismatched.contains(Self.pair(group.room, $0.room))
-                && rooms.membership(in: $0.room) == .joined
         }
     }
 
@@ -281,7 +280,14 @@ public final class GroupsModel {
     /// to finish the channels. Afterwards the group's details and each channel's binding are posted again,
     /// since someone joining can't read posts from before they were invited.
     @discardableResult
-    public func invite(_ typed: String, as role: GroupRole, to group: Group) async -> Bool {
+    public func invite(_ typed: String, as role: GroupRole, to shown: Group) async -> Bool {
+        // The group as it is now, so someone another admin just removed isn't let back into its channels.
+        await load()
+        let group = self.group(shown.room) ?? shown
+        guard !stale.contains(group.room) else {
+            notice = "\(group.name) didn't load just now. Try again in a moment."
+            return false
+        }
         guard let own = ownRole(in: group), own.manages, own.grantable.contains(role) else {
             notice = "Only admins and the owner can invite people."
             return false
@@ -498,10 +504,15 @@ public final class GroupsModel {
     /// stays open to someone the group no longer lists. A group's channels can't be read before joining,
     /// so the inviter is what ties them together.
     public func decline(_ invite: SharedRoomInvite) async {
-        do { try await rooms.leave(invite.room) } catch { notice = Self.describe(error) }
+        do {
+            try await rooms.leave(invite.room)
+        } catch {
+            notice = Self.describe(error)
+            return
+        }
         // Only when no other group from the same person is waiting, since then the channels could be either's.
         let others = invites.filter { $0.room != invite.room && $0.inviter?.lowercased() == invite.inviter?.lowercased() }
-        if others.isEmpty, let inviter = invite.inviter?.lowercased(), let channels = try? await rooms.channelInvites() {
+        if others.isEmpty, !isIncomplete, stale.isEmpty, let inviter = invite.inviter?.lowercased(), let channels = try? await rooms.channelInvites() {
             // Never a channel one of your groups lists, even if the same person invited you to both.
             let listed = Set(groups.flatMap { $0.channels + $0.retired }.map(\.room))
             for channel in channels where channel.inviter?.lowercased() == inviter && !listed.contains(channel.room) {

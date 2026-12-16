@@ -106,11 +106,11 @@ public struct Group: Hashable, Sendable, Identifiable {
                 case .binding:
                     continue
                 case .snapshot:
-                    // A whole group from an admin: what came before, readable or not, is settled by it.
-                    header = post
-                    channels = [:]
-                    retired = [:]
-                    for entry in post.entries ?? [] {
+                    // A whole group from an admin, for whoever couldn't read what came before. It only fills
+                    // in what this device doesn't already know, so it never undoes a change made at the same
+                    // moment on another phone; what came before it, readable or not, is then accounted for.
+                    if header == nil { header = post }
+                    for entry in post.entries ?? [] where channels[entry.room] == nil && retired[entry.room] == nil {
                         let channel = GroupChannel(room: entry.room, name: entry.name, order: entry.order)
                         if entry.retired { retired[entry.room] = channel } else { channels[entry.room] = channel }
                     }

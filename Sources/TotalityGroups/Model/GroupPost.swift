@@ -15,7 +15,7 @@ public struct GroupPost: Codable, Equatable, Sendable {
         case binding
         /// Everything at once: name, settings, every channel and every retired one. Posted after each
         /// invite, so someone who joined later, and can't open what came before, still has the whole group.
-        /// Whatever came before it no longer matters.
+        /// It fills in only what a device doesn't already know.
         case snapshot
     }
 
