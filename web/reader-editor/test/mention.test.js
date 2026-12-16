@@ -53,6 +53,13 @@ test("a period just typed closes it, so a pick never swallows it", () => {
   assert.equal(at("Ask @pri."), null);
 });
 
+test("the cursor before the day of a date, or in front matter, doesn't open it", () => {
+  const date = EditorState.create({ doc: "Due @dec 18", selection: EditorSelection.cursor(8), extensions: [parser()] });
+  assert.equal(mentionAt(date), null);
+  const front = EditorState.create({ doc: "---\nauthor: @pri\n---\nText", selection: EditorSelection.cursor(16), extensions: [parser()] });
+  assert.equal(mentionAt(front), null);
+});
+
 test("the cursor inside a word doesn't open the picker", () => {
   const state = EditorState.create({ doc: "Ask @priya", selection: EditorSelection.cursor(8), extensions: [parser()] });
   assert.equal(mentionAt(state), null);
