@@ -91,7 +91,7 @@ struct Forum: Sendable {
             }
         }
         // A snapshot may name an answer that arrives in a later chunk.
-        for id in order {
+        for id in forum.order {
             if let topic = forum.items[id]?.topic { forum.counts[topic, default: 0] += 1 }
             if let answer = forum.items[id]?.answer, forum.items[answer]?.topic != id {
                 forum.items[id]?.answer = nil
