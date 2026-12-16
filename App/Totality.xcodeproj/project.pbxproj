@@ -27,6 +27,7 @@
 		A1B2C3D400000000000000C0 /* TotalitySocial in Frameworks */ = {isa = PBXBuildFile; productRef = A1B2C3D400000000000000C1 /* TotalitySocial */; };
 		A1B2C3D400000000000000D0 /* TotalityWeather in Frameworks */ = {isa = PBXBuildFile; productRef = A1B2C3D400000000000000D1 /* TotalityWeather */; };
 		A1B2C3D400000000000000E0 /* TotalityClock in Frameworks */ = {isa = PBXBuildFile; productRef = A1B2C3D400000000000000E1 /* TotalityClock */; };
+		A1B2C3D400000000000000FC /* TotalityGroups in Frameworks */ = {isa = PBXBuildFile; productRef = A1B2C3D400000000000000FD /* TotalityGroups */; };
 		A1B2C3D400000000000000E2 /* TotalityContacts in Frameworks */ = {isa = PBXBuildFile; productRef = A1B2C3D400000000000000E3 /* TotalityContacts */; };
 		A1B2C3D400000000000000F0 /* TotalityHiking in Frameworks */ = {isa = PBXBuildFile; productRef = A1B2C3D400000000000000F1 /* TotalityHiking */; };
 		A1B2C3D400000000000000F2 /* TotalityAI in Frameworks */ = {isa = PBXBuildFile; productRef = A1B2C3D400000000000000F3 /* TotalityAI */; };
@@ -104,6 +105,7 @@
 				A1B2C3D400000000000000C0 /* TotalitySocial in Frameworks */,
 				A1B2C3D400000000000000D0 /* TotalityWeather in Frameworks */,
 				A1B2C3D400000000000000E0 /* TotalityClock in Frameworks */,
+				A1B2C3D400000000000000FC /* TotalityGroups in Frameworks */,
 				A1B2C3D400000000000000E2 /* TotalityContacts in Frameworks */,
 				A1B2C3D400000000000000F0 /* TotalityHiking in Frameworks */,
 				A1B2C3D400000000000000F2 /* TotalityAI in Frameworks */,
@@ -188,6 +190,7 @@
 				A1B2C3D400000000000000C1 /* TotalitySocial */,
 				A1B2C3D400000000000000D1 /* TotalityWeather */,
 				A1B2C3D400000000000000E1 /* TotalityClock */,
+				A1B2C3D400000000000000FD /* TotalityGroups */,
 				A1B2C3D400000000000000E3 /* TotalityContacts */,
 				A1B2C3D400000000000000F1 /* TotalityHiking */,
 				A1B2C3D400000000000000F3 /* TotalityAI */,
@@ -583,6 +586,10 @@
 		A1B2C3D400000000000000E1 /* TotalityClock */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = TotalityClock;
+		};
+		A1B2C3D400000000000000FD /* TotalityGroups */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = TotalityGroups;
 		};
 		A1B2C3D400000000000000E3 /* TotalityContacts */ = {
 			isa = XCSwiftPackageProductDependency;

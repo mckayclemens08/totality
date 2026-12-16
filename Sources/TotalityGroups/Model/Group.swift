@@ -1,0 +1,138 @@
+import Foundation
+import TotalityCore
+
+/// Someone in a group, with their role.
+public struct GroupMember: Hashable, Sendable, Identifiable {
+    public let username: String
+    public let role: GroupRole
+    public let isInvited: Bool
+
+    public var id: String { username }
+
+    public init(username: String, role: GroupRole, isInvited: Bool = false) {
+        self.username = username
+        self.role = role
+        self.isInvited = isInvited
+    }
+}
+
+/// One of a group's channels.
+public struct GroupChannel: Hashable, Sendable, Identifiable {
+    public let room: String
+    public let name: String
+    public let order: Int
+
+    public var id: String { room }
+}
+
+/// A group as this device reads it from its room's history.
+public struct Group: Hashable, Sendable, Identifiable {
+    public let room: String
+    public let name: String
+    public let template: GroupTemplate
+    public let showStatus: Bool
+    /// Every channel the group lists, in order. Whether you're in each is separate.
+    public let channels: [GroupChannel]
+    public let members: [GroupMember]
+    /// Channels the group took away. Their rooms still exist, so removing someone still cleans them up.
+    public var retired: [GroupChannel] = []
+    /// Some of the group room's posts couldn't be opened on this device, so its channel list may be short.
+    public var hasUnreadable = false
+
+    public var id: String { room }
+
+    public enum Binding: Equatable { case bound, notBound, unknown }
+
+    /// Whether a channel room's history binds it to `group`. The channel must have been made by the group's
+    /// owner (only the owner makes rooms, and nobody else is ever given the creator's level), and its first
+    /// binding post from an admin or the owner must name this group: a channel belongs to one group for good.
+    /// Unknown when posts before the first readable binding couldn't be opened.
+    public static func binding(_ channel: SharedRoomHistory, to group: String, owner: String?) -> Binding {
+        guard channel.isEncrypted, let owner else { return .notBound }
+        guard case .roles(let opening)? = channel.events.first else { return .notBound }
+        let creators = Set(opening.filter { $0.value >= GroupRole.owner.rawValue }.map { $0.key.lowercased() })
+        guard creators == [owner.lowercased()] else { return .notBound }
+        var levels: [String: Int] = [:]
+        var unreadable = false
+        for event in channel.events {
+            switch event {
+            case .roles(let now):
+                levels = now
+            case .post(_, let sender, _, let body):
+                guard (levels[sender] ?? 0) >= GroupRole.manageLevel, let post = GroupPost.decode(body), post.kind == .binding else { continue }
+                if post.room == group { return .bound }
+                // A first binding naming some other group settles it, unless an earlier one couldn't be read.
+                return unreadable ? .unknown : .notBound
+            case .unreadable:
+                unreadable = true
+            }
+        }
+        // A binding older than what loaded can't be ruled out.
+        return unreadable || !channel.reachedStart ? .unknown : .notBound
+    }
+
+    /// The group's owner: the one member at the creator's level.
+    public var owner: String? { members.first { $0.role == .owner && !$0.isInvited }?.username }
+
+    public func role(of username: String?) -> GroupRole? {
+        guard let username else { return nil }
+        return members.first { $0.username.lowercased() == username.lowercased() && !$0.isInvited }?.role
+    }
+
+    /// Replays a group room's history. Posts count only from someone who was an admin or the owner when they
+    /// sent them; anything else is ignored. Nil until a group post has come from one.
+    public static func reading(_ history: SharedRoomHistory, room: String) -> Group? {
+        guard history.isEncrypted else { return nil }
+        var levels: [String: Int] = [:]
+        var header: GroupPost?
+        var channels: [String: GroupChannel] = [:]
+        var retired: [String: GroupChannel] = [:]
+        var unreadable = false
+        for event in history.events {
+            switch event {
+            case .roles(let now):
+                levels = now
+            case .post(_, let sender, _, let body):
+                guard (levels[sender] ?? 0) >= GroupRole.manageLevel, let post = GroupPost.decode(body) else { continue }
+                switch post.kind {
+                case .group:
+                    header = post
+                case .channel:
+                    if let channelRoom = post.room, let name = post.name, let order = post.order {
+                        retired[channelRoom] = nil
+                        channels[channelRoom] = GroupChannel(room: channelRoom, name: name, order: order)
+                    }
+                case .channelRemoved:
+                    if let channelRoom = post.room, let gone = channels.removeValue(forKey: channelRoom) { retired[channelRoom] = gone }
+                case .binding:
+                    continue
+                case .snapshot:
+                    // A whole group from an admin, for whoever couldn't read what came before. It only fills
+                    // in what this device doesn't already know, so it never undoes a change made at the same
+                    // moment on another phone; what came before it, readable or not, is then accounted for.
+                    if header == nil { header = post }
+                    for entry in post.entries ?? [] where channels[entry.room] == nil && retired[entry.room] == nil {
+                        let channel = GroupChannel(room: entry.room, name: entry.name, order: entry.order)
+                        if entry.retired { retired[entry.room] = channel } else { channels[entry.room] = channel }
+                    }
+                    unreadable = false
+                }
+            case .unreadable:
+                unreadable = true
+            }
+        }
+        guard let header, let name = header.name, let template = header.template else { return nil }
+        let members = history.members.compactMap { member -> GroupMember? in
+            let level = levels[member.username] ?? member.role.rawValue
+            return GroupMember(username: member.username, role: GroupRole(level: level) ?? .guest, isInvited: member.isInvited)
+        }
+        .sorted { ($0.role, $1.username) > ($1.role, $0.username) }
+        var group = Group(
+            room: room, name: name, template: template, showStatus: header.showStatus ?? false,
+            channels: channels.values.sorted { ($0.order, $0.name) < ($1.order, $1.name) }, members: members
+        )
+        group.hasUnreadable = unreadable
+        group.retired = retired.values.sorted { $0.name < $1.name }
+        return group
+    }
+}

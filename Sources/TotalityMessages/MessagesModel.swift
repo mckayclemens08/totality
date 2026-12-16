@@ -535,6 +535,7 @@ public final class MessagesModel {
         }
         let model = ChatModel(channel: channel, ownUserID: service.userID)
         model.connectionGeneration = generation
+        if let name = managedChats[chat] { model.manage(title: name) }
         if let hooks = sharedContent {
             model.sharedContent = SharedContentHooks(
                 resolve: { [weak self] ref, author in
@@ -631,6 +632,9 @@ public final class MessagesModel {
 
     /// A chat another part of the app asked to open, such as the home tile or search.
     public var requestedChat: String?
+    /// Chats another part of the app runs, such as a group's channels, by room, with the name to show.
+    /// Their name, members and settings belong to that part, so the chat screen offers none of them.
+    public var managedChats: [String: String] = [:]
     private var requestedAppointmentSource: AppointmentSource?
 
     public func requestAppointmentSource(_ source: AppointmentSource) -> Bool {
@@ -806,6 +810,14 @@ public final class ChatModel {
     private var photoCopiesClosed = false
 
     public private(set) var title: String
+    /// Run by another part of the app, such as a group's channel: no rename, people, settings or leaving here.
+    public private(set) var isManaged = false
+
+    /// Shows the chat under the name another part of the app gives it, with its settings kept out.
+    func manage(title name: String) {
+        title = name
+        isManaged = true
+    }
     public private(set) var groupPhotoLocation: String?
     public var isGroup: Bool { channel.isGroup }
     public var chatID: String { channel.id }
@@ -843,6 +855,7 @@ public final class ChatModel {
         self.ownUserID = ownUserID
         self.title = channel.title
         self.groupPhotoLocation = channel.photo
+        self.isManaged = channel.isManaged
         self.defaults = defaults
     }
 
@@ -949,6 +962,7 @@ public final class ChatModel {
 
     /// Renames a group. Nil or empty takes the name away, and it's shown by its members again.
     public func rename(_ typed: String) async -> Bool {
+        guard !isManaged else { return false }
         do {
             notice = nil
             let name = GroupName.clean(typed)
@@ -1009,6 +1023,7 @@ public final class ChatModel {
     }
 
     public func setDisappearing(_ setting: Disappearing) async {
+        guard !isManaged else { return }
         do {
             notice = nil
             try await channel.setDisappearing(setting)

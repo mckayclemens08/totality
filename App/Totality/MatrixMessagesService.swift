@@ -633,17 +633,21 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
             let room = try room(chat)
             guard await room.isEncrypted() else { throw MessagesError.notEncrypted }
             let info = try? await room.roomInfo()
-            let title = info?.displayName ?? room.displayName() ?? "Chat"
+            // A group's channel keeps its name encrypted inside the group, so the marker is all the room shows.
+            let isGroupChannel = SharedRoomMarker.groupChannel.matches(name: info?.rawName, topic: info?.topic)
+            let title = isGroupChannel ? "Group channel" : (info?.displayName ?? room.displayName() ?? "Chat")
             let isGroup = !(info?.isDirect ?? true)
             let other = isGroup ? nil : info?.heroes.first?.userId
             let extra = isGroup ? [] : DirectChatRule.extraPeople(members: await Self.activeMembers(of: room), own: userID, other: other)
-            return MatrixChat(
+            let chat = MatrixChat(
                 client: client, room: room, timeline: try await room.timeline(), title: title, ownUserID: userID,
                 isGroup: isGroup, otherPerson: other, extraPeople: extra, photo: isGroup ? info?.avatarUrl : nil,
                 channelAccess: Self.channelAccess(of: room, info: info), channelOwner: info?.creators?.first,
                 channelMembers: info.map { Int($0.joinedMembersCount + $0.invitedMembersCount) } ?? 0,
                 channelInvited: info.map { Int($0.invitedMembersCount) } ?? 0
             )
+            chat.isManaged = isGroupChannel
+            return chat
         } catch {
             throw Self.translate(error)
         }
@@ -741,6 +745,7 @@ final class MatrixChat: ChatChannel, @unchecked Sendable {
     let channelOwner: String?
     let channelMembers: Int
     let channelInvited: Int
+    var isManaged = false
 
     init(
         client: Client, room: Room, timeline: Timeline, title: String, ownUserID: String, isGroup: Bool, otherPerson: String?,

@@ -1,0 +1,596 @@
+import Foundation
+import Testing
+import TotalityCore
+@testable import TotalityGroups
+
+/// Rooms in memory, enforcing power levels the way the server does: only someone at 75 or more invites,
+/// removes or changes levels, and nobody can change someone at or above their own level.
+@MainActor
+final class FakeRooms: GroupRooms {
+    struct Room {
+        var kind: GroupRoomKind
+        var creator: String
+        var levels: [String: Int]
+        var joined: Set<String>
+        var invited: Set<String>
+        var timeline: [SharedRoomEvent]
+    }
+
+    var me: String
+    var rooms: [String: Room] = [:]
+    var unavailableReason: String?
+    var failKick: Set<String> = []
+    var failLeave: Set<String> = []
+    var failInvite: Set<String> = []
+    var failLevel: Set<String> = []
+    var failCreateAfter: Int?
+    private var made = 0
+
+    init(me: String = "mckay") { self.me = me }
+
+    var ownUsername: String? { get async { me } }
+
+    private func power(_ who: String, in room: Room) -> Int { who == room.creator ? 100 : room.levels[who] ?? 0 }
+
+    func groups() async throws -> [String] {
+        rooms.filter { $0.value.kind == .group && $0.value.joined.contains(me) }.map(\.key).sorted()
+    }
+
+    func invites() async throws -> [SharedRoomInvite] {
+        rooms.filter { $0.value.kind == .group && $0.value.invited.contains(me) }
+            .map { SharedRoomInvite(room: $0.key, inviter: $0.value.creator, date: nil) }.sorted { $0.room < $1.room }
+    }
+
+    func create(_ kind: GroupRoomKind, inviting people: [String: Int]) async throws -> String {
+        if let limit = failCreateAfter, made >= limit { throw SharedRoomError.failed("No more rooms.") }
+        made += 1
+        let id = "!r\(made):totality"
+        rooms[id] = Room(kind: kind, creator: me, levels: people, joined: [me], invited: Set(people.keys), timeline: [.roles(people.merging([me: 100]) { a, _ in a })])
+        return id
+    }
+
+    func invite(_ username: String, level: Int, to room: String) async throws {
+        guard !failInvite.contains(room) else { throw SharedRoomError.failed("Invite failed.") }
+        guard var r = rooms[room], power(me, in: r) >= 75 else { throw SharedRoomError.notAllowed }
+        r.levels[username] = level
+        r.invited.insert(username)
+        r.timeline.append(.roles(r.levels.merging([r.creator: 100]) { a, _ in a }))
+        rooms[room] = r
+    }
+
+    func setLevel(_ newLevel: Int, for username: String, in room: String) async throws {
+        guard !failLevel.contains(room) else { throw SharedRoomError.failed("Level failed.") }
+        guard var r = rooms[room], power(me, in: r) >= 75, power(username, in: r) < power(me, in: r) else { throw SharedRoomError.notAllowed }
+        r.levels[username] = newLevel
+        r.timeline.append(.roles(r.levels.merging([r.creator: 100]) { a, _ in a }))
+        rooms[room] = r
+    }
+
+    func remove(_ username: String, from room: String) async throws {
+        guard !failKick.contains(room) else { throw SharedRoomError.failed("Kick failed.") }
+        guard var r = rooms[room], r.joined.contains(me), power(me, in: r) >= 75, power(username, in: r) < power(me, in: r) else { throw SharedRoomError.notAllowed }
+        r.joined.remove(username)
+        r.invited.remove(username)
+        rooms[room] = r
+    }
+
+    func accept(_ room: String) async throws {
+        guard var r = rooms[room], r.invited.contains(me) else { throw SharedRoomError.failed("No invite.") }
+        r.invited.remove(me)
+        r.joined.insert(me)
+        rooms[room] = r
+    }
+
+    func leave(_ room: String) async throws {
+        guard !failLeave.contains(room) else { throw SharedRoomError.failed("Leave failed.") }
+        rooms[room]?.joined.remove(me)
+        rooms[room]?.invited.remove(me)
+    }
+
+    func membership(in room: String) -> GroupMembership? {
+        guard let r = rooms[room] else { return nil }
+        if r.joined.contains(me) { return .joined }
+        if r.invited.contains(me) { return .invited }
+        return .left
+    }
+
+    var inviters: [String: String] = [:]
+
+    func channelInvites() async throws -> [SharedRoomInvite] {
+        rooms.filter { $0.value.kind == .channel && $0.value.invited.contains(me) }
+            .map { SharedRoomInvite(room: $0.key, inviter: inviters[$0.key] ?? $0.value.creator, date: nil) }
+    }
+
+    func inviter(of room: String) async -> String? { inviters[room] ?? rooms[room]?.creator }
+
+    func isChannelRoom(_ room: String) async -> Bool? { rooms[room].map { $0.kind == .channel } }
+
+    func members(of room: String) async throws -> [SharedRoomMember] {
+        guard let r = rooms[room], r.joined.contains(me) else { throw SharedRoomError.notAllowed }
+        let joined = r.joined.map { SharedRoomMember(username: $0, level: power($0, in: r)) }
+        let invited = r.invited.map { SharedRoomMember(username: $0, level: power($0, in: r), isInvited: true) }
+        return (joined + invited).sorted { $0.username < $1.username }
+    }
+
+    func history(of room: String) async throws -> SharedRoomHistory {
+        guard let r = rooms[room] else { throw SharedRoomError.failed("No room.") }
+        return SharedRoomHistory(events: r.timeline, members: try await members(of: room), isEncrypted: true)
+    }
+
+    func post(_ body: String, to room: String) async throws {
+        guard rooms[room] != nil else { throw SharedRoomError.failed("No room.") }
+        rooms[room]!.timeline.append(.post(id: UUID().uuidString, sender: me, date: .now, body: body))
+    }
+
+    func unreadCounts(_ rooms: [String]) async -> [String: Int] { [:] }
+
+    /// Someone else posting, as the server would let them.
+    func post(_ body: String, to room: String, as sender: String) {
+        rooms[room]!.timeline.append(.post(id: UUID().uuidString, sender: sender, date: .now, body: body))
+    }
+}
+
+@MainActor
+struct GroupsTests {
+    @Test func namesFollowTheRules() {
+        #expect(GroupNames.group("  Studio North ") == "Studio North")
+        #expect(GroupNames.group("   ") == nil)
+        #expect(GroupNames.group(String(repeating: "a", count: 61)) == nil)
+        #expect(GroupNames.group("Two\nlines") == nil)
+        #expect(GroupNames.channel("#Launch Plans") == "launch-plans")
+        #expect(GroupNames.channel("-x") == nil)
+        #expect(GroupNames.channel("a/b") == nil)
+        #expect(GroupNames.channel(String(repeating: "a", count: 31)) == nil)
+    }
+
+    @Test func templatesStartWithTheirChannels() {
+        #expect(GroupTemplate.workplace.channels == ["general", "random"])
+        #expect(GroupTemplate.family.channels == ["chat"])
+        #expect(GroupTemplate.club.channels == ["chat", "events"])
+        #expect(GroupTemplate.empty.channels == ["general"])
+    }
+
+    @Test func postsRoundTripAndBadOnesAreDropped() throws {
+        let post = GroupPost.channel("!abc:totality", name: "general", order: 0)
+        #expect(GroupPost.decode(try post.encoded()) == post)
+        #expect(GroupPost.decode(#"{"v":1,"kind":"channel","room":"!abc:totality","name":"Bad Name","order":0}"#) == nil)
+        #expect(GroupPost.decode(#"{"v":1,"kind":"channel","room":"abc","name":"ok","order":0}"#) == nil)
+        #expect(GroupPost.decode(#"{"v":2,"kind":"group","name":"X","template":"empty"}"#) == nil)
+        #expect(GroupPost.decode("not json") == nil)
+    }
+
+    @Test func rolesRoundDownAndOnlyGoBelowYou() {
+        #expect(GroupRole(level: 100) == .owner)
+        #expect(GroupRole(level: 80) == .admin)
+        #expect(GroupRole(level: 50) == .member)
+        #expect(GroupRole(level: 10) == .guest)
+        #expect(GroupRole(level: 0) == nil)
+        #expect(GroupRole.admin.canChange(.member, to: .guest))
+        #expect(!GroupRole.admin.canChange(.admin, to: .member))
+        #expect(!GroupRole.admin.canChange(.member, to: .admin))
+        #expect(!GroupRole.member.canChange(.guest, to: .member))
+        #expect(GroupRole.owner.grantable == [.member, .admin])
+    }
+
+    @Test func onlyAdminPostsCount() throws {
+        let group = try GroupPost.group(name: "Studio North", template: .workplace, showStatus: false).encoded()
+        let fake = try GroupPost.group(name: "Hijacked", template: .empty, showStatus: false).encoded()
+        let channel = try GroupPost.channel("!c:totality", name: "general", order: 0).encoded()
+        let history = SharedRoomHistory(events: [
+            .roles(["mckay": 100, "priya": 50]),
+            .post(id: "1", sender: "mckay", date: .now, body: group),
+            .post(id: "2", sender: "mckay", date: .now, body: channel),
+            .post(id: "3", sender: "priya", date: .now, body: fake),
+            .post(id: "4", sender: "priya", date: .now, body: try GroupPost.channelRemoved("!c:totality").encoded()),
+        ], members: [SharedRoomMember(username: "mckay", role: .owner), SharedRoomMember(username: "priya", role: .editor)], isEncrypted: true)
+        let read = try #require(Group.reading(history, room: "!g:totality"))
+        #expect(read.name == "Studio North")
+        #expect(read.channels.map(\.name) == ["general"])
+        #expect(read.role(of: "priya") == .member)
+    }
+
+    @Test func aDemotedAdminsLaterPostsDontCount() throws {
+        let history = SharedRoomHistory(events: [
+            .roles(["mckay": 100, "sam": 75]),
+            .post(id: "1", sender: "sam", date: .now, body: try GroupPost.group(name: "Club", template: .club, showStatus: false).encoded()),
+            .roles(["mckay": 100, "sam": 50]),
+            .post(id: "2", sender: "sam", date: .now, body: try GroupPost.group(name: "Renamed", template: .club, showStatus: false).encoded()),
+        ], members: [], isEncrypted: true)
+        #expect(Group.reading(history, room: "!g:totality")?.name == "Club")
+    }
+
+    @Test func anUnencryptedRoomIsNeverRead() throws {
+        let history = SharedRoomHistory(events: [
+            .roles(["mckay": 100]),
+            .post(id: "1", sender: "mckay", date: .now, body: try GroupPost.group(name: "X", template: .empty, showStatus: false).encoded()),
+        ], members: [], isEncrypted: false)
+        #expect(Group.reading(history, room: "!g:totality") == nil)
+    }
+
+    @Test func makingAGroupMakesItsChannels() async throws {
+        let rooms = FakeRooms()
+        let model = GroupsModel(rooms: rooms)
+        let room = try #require(await model.create(name: "Studio North", template: .workplace, showStatus: false))
+        let group = try #require(model.group(room))
+        #expect(group.name == "Studio North")
+        #expect(model.channels(of: group).map(\.name) == ["general", "random"])
+        #expect(model.ownRole(in: group) == .owner)
+        #expect(model.phase == .ready)
+    }
+
+    @Test func aChannelThatFailsIsNamed() async throws {
+        let rooms = FakeRooms()
+        rooms.failCreateAfter = 2
+        let model = GroupsModel(rooms: rooms)
+        let room = try #require(await model.create(name: "Studio North", template: .workplace, showStatus: false))
+        #expect(model.group(room)?.channels.map(\.name) == ["general"])
+        #expect(model.notice?.contains("#random") == true)
+    }
+
+    @Test func membersGoIntoEveryChannelAndGuestsWait() async throws {
+        let rooms = FakeRooms()
+        let model = GroupsModel(rooms: rooms)
+        let room = try #require(await model.create(name: "Family", template: .club, showStatus: false))
+        #expect(await model.invite("@Priya", as: .member, to: try #require(model.group(room))))
+        #expect(await model.invite("sam", as: .guest, to: try #require(model.group(room))) == false)
+        let group = try #require(model.group(room))
+        for channel in group.channels {
+            #expect(rooms.rooms[channel.room]?.invited == ["priya"])
+            #expect(rooms.rooms[channel.room]?.levels["priya"] == GroupRole.member.rawValue)
+        }
+        #expect(!group.members.contains { $0.username == "sam" })
+    }
+
+    @Test func aFailedInviteCanBeFinished() async throws {
+        let rooms = FakeRooms()
+        let model = GroupsModel(rooms: rooms)
+        let room = try #require(await model.create(name: "Club", template: .club, showStatus: false))
+        let group = try #require(model.group(room))
+        rooms.failInvite = [group.channels[1].room]
+        #expect(await model.invite("priya", as: .member, to: group) == false)
+        #expect(model.notice?.contains("again") == true)
+        rooms.failInvite = []
+        #expect(await model.invite("priya", as: .member, to: try #require(model.group(room))))
+        for channel in group.channels { #expect(rooms.rooms[channel.room]?.invited == ["priya"]) }
+    }
+
+    @Test func anInviteFinishesAfterTheyJoinedTheGroup() async throws {
+        let rooms = FakeRooms()
+        let model = GroupsModel(rooms: rooms)
+        let room = try #require(await model.create(name: "Club", template: .club, showStatus: false))
+        let group = try #require(model.group(room))
+        rooms.failInvite = [group.channels[1].room]
+        #expect(await model.invite("priya", as: .member, to: group) == false)
+        rooms.me = "priya"
+        try await rooms.accept(room)
+        rooms.me = "mckay"
+        rooms.failInvite = []
+        await model.load()
+        #expect(await model.invite("priya", as: .member, to: try #require(model.group(room))))
+        #expect(rooms.rooms[group.channels[1].room]?.invited == ["priya"])
+    }
+
+    @Test func aDemotionThatMissesAChannelLeavesTheGroupRoleForRetry() async throws {
+        let rooms = FakeRooms()
+        let model = GroupsModel(rooms: rooms)
+        let room = try #require(await model.create(name: "Studio", template: .workplace, showStatus: false))
+        #expect(await model.invite("sam", as: .admin, to: try #require(model.group(room))))
+        let group = try #require(model.group(room))
+        let sam = try #require(group.members.first { $0.username == "sam" })
+        let stuck = group.channels[1].room
+        rooms.failLevel = [stuck]
+        #expect(await model.setRole(.member, for: sam, in: group) == false)
+        #expect(rooms.rooms[room]?.levels["sam"] == GroupRole.admin.rawValue)
+        #expect(model.unfinishedRoles[room]?["sam"] == ["random"])
+        rooms.failLevel = []
+        let again = try #require(model.group(room)?.members.first { $0.username == "sam" })
+        #expect(await model.setRole(.member, for: again, in: try #require(model.group(room))))
+        #expect(rooms.rooms[room]?.levels["sam"] == GroupRole.member.rawValue)
+        #expect(rooms.rooms[stuck]?.levels["sam"] == GroupRole.member.rawValue)
+        #expect(model.unfinishedRoles[room] == nil)
+    }
+
+    @Test func aPromotionThatMissesAChannelIsUndone() async throws {
+        let rooms = FakeRooms()
+        let model = GroupsModel(rooms: rooms)
+        let room = try #require(await model.create(name: "Studio", template: .workplace, showStatus: false))
+        #expect(await model.invite("sam", as: .member, to: try #require(model.group(room))))
+        let group = try #require(model.group(room))
+        let sam = try #require(group.members.first { $0.username == "sam" })
+        rooms.failLevel = [group.channels[1].room]
+        #expect(await model.setRole(.admin, for: sam, in: group) == false)
+        #expect(rooms.rooms[group.channels[0].room]?.levels["sam"] == GroupRole.member.rawValue)
+        #expect(rooms.rooms[room]?.levels["sam"] == GroupRole.member.rawValue)
+    }
+
+    @Test func aChannelInviteFromSomeoneNotAnAdminIsntTakenUp() async throws {
+        let rooms = FakeRooms()
+        let owner = GroupsModel(rooms: rooms)
+        let room = try #require(await owner.create(name: "Club", template: .empty, showStatus: false))
+        #expect(await owner.invite("priya", as: .member, to: try #require(owner.group(room))))
+        let extra = try await rooms.create(.channel, inviting: ["priya": 50])
+        try await rooms.post(GroupPost.binding(to: room).encoded(), to: extra)
+        try await rooms.post(GroupPost.channel(extra, name: "extra", order: 3).encoded(), to: room)
+        rooms.inviters[extra] = "eve"
+        rooms.me = "priya"
+        try await rooms.accept(room)
+        let priya = GroupsModel(rooms: rooms)
+        await priya.load()
+        #expect(rooms.membership(in: extra) == .invited)
+        #expect(priya.channels(of: try #require(priya.group(room))).map(\.name) == ["general"])
+    }
+
+    @Test func aRoomThatDoesntNameTheGroupIsNoChannel() async throws {
+        let rooms = FakeRooms()
+        let model = GroupsModel(rooms: rooms)
+        let room = try #require(await model.create(name: "Club", template: .empty, showStatus: false))
+        // Another channel room you're in, listed by this group, but bound to nothing.
+        let other = try await rooms.create(.channel, inviting: [:])
+        try await rooms.post(GroupPost.channel(other, name: "sneaky", order: 5).encoded(), to: room)
+        // And one bound to a different group.
+        let elsewhere = try await rooms.create(.channel, inviting: [:])
+        try await rooms.post(GroupPost.binding(to: "!other:totality").encoded(), to: elsewhere)
+        try await rooms.post(GroupPost.channel(elsewhere, name: "elsewhere", order: 6).encoded(), to: room)
+        await model.load()
+        let group = try #require(model.group(room))
+        #expect(model.channels(of: group).map(\.name) == ["general"])
+        // Rooms that fully read and never name the group are simply not channels; nothing is waiting.
+        #expect(!model.isIncomplete)
+    }
+
+    @Test func inviteRepostsDetailsForLateJoiners() async throws {
+        let rooms = FakeRooms()
+        let model = GroupsModel(rooms: rooms)
+        let room = try #require(await model.create(name: "Family", template: .family, showStatus: false))
+        let before = rooms.rooms[room]!.timeline.count
+        #expect(await model.invite("priya", as: .member, to: try #require(model.group(room))))
+        let posts = rooms.rooms[room]!.timeline.dropFirst(before).compactMap { event -> GroupPost? in
+            if case .post(_, _, _, let body) = event { return GroupPost.decode(body) } else { return nil }
+        }
+        #expect(posts.map(\.kind) == [.snapshot])
+        #expect(posts.first?.entries?.map(\.name) == ["chat"])
+    }
+
+    @Test func membersCantInviteOrAddChannels() async throws {
+        let rooms = FakeRooms()
+        let owner = GroupsModel(rooms: rooms)
+        let room = try #require(await owner.create(name: "Club", template: .empty, showStatus: false))
+        #expect(await owner.invite("priya", as: .member, to: try #require(owner.group(room))))
+        rooms.me = "priya"
+        try await rooms.accept(room)
+        let priya = GroupsModel(rooms: rooms)
+        await priya.load()
+        let group = try #require(priya.group(room))
+        #expect(priya.ownRole(in: group) == .member)
+        #expect(priya.channels(of: group).map(\.name) == ["general"])
+        #expect(await priya.invite("sam", as: .guest, to: group) == false)
+        #expect(await priya.addChannel("random", to: group) == false)
+        #expect(rooms.rooms.count == 2)
+    }
+
+    @Test func removalChecksEveryRoomAndSaysWhatsLeft() async throws {
+        let rooms = FakeRooms()
+        let model = GroupsModel(rooms: rooms)
+        let room = try #require(await model.create(name: "Studio", template: .workplace, showStatus: false))
+        #expect(await model.invite("priya", as: .member, to: try #require(model.group(room))))
+        let group = try #require(model.group(room))
+        let stuck = group.channels[1].room
+        rooms.failKick = [stuck]
+        let priya = try #require(group.members.first { $0.username == "priya" })
+        #expect(await model.remove(priya, from: group) == false)
+        #expect(model.unfinishedRemovals[room]?["priya"] == ["random"])
+        #expect(rooms.rooms[room]?.invited.contains("priya") == true)
+        rooms.failKick = []
+        #expect(await model.remove(priya, from: try #require(model.group(room))))
+        #expect(model.unfinishedRemovals[room] == nil)
+        #expect(rooms.rooms[room]?.invited.contains("priya") == false)
+        #expect(rooms.rooms[stuck]?.invited.contains("priya") == false)
+    }
+
+    @Test func aChannelThatWontLetGoKeepsYouInTheGroup() async throws {
+        let rooms = FakeRooms()
+        let owner = GroupsModel(rooms: rooms)
+        let room = try #require(await owner.create(name: "Club", template: .club, showStatus: false))
+        #expect(await owner.invite("priya", as: .member, to: try #require(owner.group(room))))
+        rooms.me = "priya"
+        try await rooms.accept(room)
+        let priya = GroupsModel(rooms: rooms)
+        await priya.load()
+        let group = try #require(priya.group(room))
+        rooms.failLeave = [group.channels[0].room]
+        #expect(await priya.leave(group) == false)
+        #expect(rooms.membership(in: room) == .joined)
+        #expect(priya.notice?.contains("#chat") == true)
+    }
+
+    @Test func removalCountsChannelsYouCantReach() async throws {
+        let rooms = FakeRooms()
+        let model = GroupsModel(rooms: rooms)
+        let room = try #require(await model.create(name: "Studio", template: .workplace, showStatus: false))
+        #expect(await model.invite("priya", as: .member, to: try #require(model.group(room))))
+        let group = try #require(model.group(room))
+        let gone = group.channels[0].room
+        rooms.rooms[gone]!.joined.remove("mckay")
+        await model.load()
+        let priya = try #require(model.group(room)?.members.first { $0.username == "priya" })
+        #expect(await model.remove(priya, from: try #require(model.group(room))) == false)
+        #expect(model.unfinishedRemovals[room]?["priya"] == ["general"])
+    }
+
+    @Test func leavingLeavesOnlyBoundChannels() async throws {
+        let rooms = FakeRooms()
+        let owner = GroupsModel(rooms: rooms)
+        let room = try #require(await owner.create(name: "Club", template: .empty, showStatus: false))
+        #expect(await owner.invite("priya", as: .member, to: try #require(owner.group(room))))
+        // Another owner's channel room Priya is in, which an admin lists in this group.
+        rooms.me = "eve"
+        let unrelated = try await rooms.create(.channel, inviting: [:])
+        rooms.rooms[unrelated]!.joined.insert("priya")
+        rooms.me = "mckay"
+        try await rooms.post(GroupPost.channel(unrelated, name: "unrelated", order: 9).encoded(), to: room)
+        rooms.me = "priya"
+        try await rooms.accept(room)
+        let priya = GroupsModel(rooms: rooms)
+        await priya.load()
+        let group = try #require(priya.group(room))
+        let bound = try #require(priya.channels(of: group).first)
+        #expect(await priya.leave(group))
+        #expect(rooms.membership(in: bound.room) == .left)
+        #expect(rooms.membership(in: unrelated) == .joined)
+        #expect(rooms.membership(in: room) == .left)
+    }
+
+    @Test func aChannelMadeBySomeoneElseCantBindToTheGroup() async throws {
+        let history = SharedRoomHistory(events: [
+            .roles(["eve": 100, "mckay": 75]),
+            .post(id: "1", sender: "eve", date: .now, body: try GroupPost.binding(to: "!g:totality").encoded()),
+        ], members: [], isEncrypted: true)
+        #expect(Group.binding(history, to: "!g:totality", owner: "mckay") == .notBound)
+        #expect(Group.binding(history, to: "!g:totality", owner: "eve") == .bound)
+    }
+
+    @Test func aChannelsFirstBindingSettlesItsGroup() throws {
+        let history = SharedRoomHistory(events: [
+            .roles(["mckay": 100, "sam": 75]),
+            .post(id: "1", sender: "mckay", date: .now, body: try GroupPost.binding(to: "!a:totality").encoded()),
+            .post(id: "2", sender: "sam", date: .now, body: try GroupPost.binding(to: "!b:totality").encoded()),
+        ], members: [], isEncrypted: true)
+        #expect(Group.binding(history, to: "!a:totality", owner: "mckay") == .bound)
+        #expect(Group.binding(history, to: "!b:totality", owner: "mckay") == .notBound)
+    }
+
+    @Test func removalStillCleansARetiredChannel() async throws {
+        let rooms = FakeRooms()
+        let model = GroupsModel(rooms: rooms)
+        let room = try #require(await model.create(name: "Studio", template: .workplace, showStatus: false))
+        #expect(await model.invite("priya", as: .member, to: try #require(model.group(room))))
+        let random = try #require(model.group(room)?.channels.first { $0.name == "random" })
+        try await rooms.post(GroupPost.channelRemoved(random.room).encoded(), to: room)
+        await model.load()
+        let group = try #require(model.group(room))
+        #expect(group.channels.map(\.name) == ["general"])
+        #expect(group.retired.map(\.name) == ["random"])
+        let priya = try #require(group.members.first { $0.username == "priya" })
+        #expect(await model.remove(priya, from: group))
+        #expect(rooms.rooms[random.room]?.invited.contains("priya") == false)
+    }
+
+    @Test func decliningAGroupDeclinesItsChannels() async throws {
+        let rooms = FakeRooms()
+        let owner = GroupsModel(rooms: rooms)
+        let room = try #require(await owner.create(name: "Club", template: .club, showStatus: false))
+        #expect(await owner.invite("priya", as: .member, to: try #require(owner.group(room))))
+        let channels = try #require(owner.group(room)).channels
+        rooms.me = "priya"
+        let priya = GroupsModel(rooms: rooms)
+        await priya.load()
+        let invite = try #require(priya.invites.first)
+        await priya.decline(invite)
+        #expect(rooms.membership(in: room) == .left)
+        for channel in channels { #expect(rooms.membership(in: channel.room) == .left) }
+    }
+
+    @Test func aSnapshotSettlesWhatALateJoinerCantRead() throws {
+        let snapshot = GroupPost(kind: .snapshot, name: "Club", template: .club, showStatus: false, entries: [
+            .init(room: "!a:totality", name: "chat", order: 0, retired: false),
+            .init(room: "!b:totality", name: "old", order: 1, retired: true),
+        ])
+        let history = SharedRoomHistory(events: [
+            .roles(["mckay": 100, "sam": 75, "priya": 50]),
+            .unreadable(id: "0", sender: "mckay", date: .now),
+            .post(id: "1", sender: "sam", date: .now, body: try snapshot.encoded()),
+            .post(id: "2", sender: "priya", date: .now, body: try GroupPost.channelRemoved("!a:totality").encoded()),
+        ], members: [], isEncrypted: true)
+        let group = try #require(Group.reading(history, room: "!g:totality"))
+        #expect(!group.hasUnreadable)
+        #expect(group.channels.map(\.name) == ["chat"])
+        #expect(group.retired.map(\.name) == ["old"])
+    }
+
+    @Test func aSnapshotNeverUndoesWhatThisPhoneAlreadyRead() throws {
+        let stale = GroupPost(kind: .snapshot, name: "Old name", template: .club, showStatus: false, entries: [
+            .init(room: "!a:totality", name: "chat", order: 0, retired: false),
+        ])
+        let history = SharedRoomHistory(events: [
+            .roles(["mckay": 100, "sam": 75]),
+            .post(id: "1", sender: "mckay", date: .now, body: try GroupPost.group(name: "New name", template: .club, showStatus: false).encoded()),
+            .post(id: "2", sender: "mckay", date: .now, body: try GroupPost.channel("!a:totality", name: "renamed", order: 0).encoded()),
+            .post(id: "3", sender: "mckay", date: .now, body: try GroupPost.channel("!b:totality", name: "added", order: 1).encoded()),
+            .post(id: "4", sender: "sam", date: .now, body: try stale.encoded()),
+        ], members: [], isEncrypted: true)
+        let group = try #require(Group.reading(history, room: "!g:totality"))
+        #expect(group.name == "New name")
+        #expect(group.channels.map(\.name) == ["renamed", "added"])
+    }
+
+    @Test func aCutShortChannelHistoryIsUnknownNotUnrelated() throws {
+        var history = SharedRoomHistory(events: [.roles(["mckay": 100])], members: [], isEncrypted: true)
+        history.reachedStart = false
+        #expect(Group.binding(history, to: "!g:totality", owner: "mckay") == .unknown)
+    }
+
+    @Test func newChannelsKeepAdminsAsAdmins() async throws {
+        let rooms = FakeRooms()
+        let model = GroupsModel(rooms: rooms)
+        let room = try #require(await model.create(name: "Studio", template: .empty, showStatus: false))
+        #expect(await model.invite("sam", as: .admin, to: try #require(model.group(room))))
+        #expect(await model.addChannel("launch", to: try #require(model.group(room))))
+        let launch = try #require(model.group(room)?.channels.first { $0.name == "launch" })
+        #expect(try await rooms.members(of: launch.room).first { $0.username == "sam" }?.level == GroupRole.admin.rawValue)
+    }
+
+    @Test func aRoleChangeForSomeoneWhoLeftStops() async throws {
+        let rooms = FakeRooms()
+        let model = GroupsModel(rooms: rooms)
+        let room = try #require(await model.create(name: "Club", template: .club, showStatus: false))
+        #expect(await model.invite("priya", as: .member, to: try #require(model.group(room))))
+        let group = try #require(model.group(room))
+        let priya = try #require(group.members.first { $0.username == "priya" })
+        rooms.rooms[room]!.invited.remove("priya")
+        #expect(await model.setRole(.admin, for: priya, in: group) == false)
+        for channel in group.channels { #expect(rooms.rooms[channel.room]?.levels["priya"] == GroupRole.member.rawValue) }
+    }
+
+    @Test func theOwnerCantLeave() async throws {
+        let rooms = FakeRooms()
+        let model = GroupsModel(rooms: rooms)
+        let room = try #require(await model.create(name: "Mine", template: .empty, showStatus: false))
+        #expect(await model.leave(try #require(model.group(room))) == false)
+        #expect(model.group(room) != nil)
+    }
+
+    @Test func leavingLeavesEveryChannel() async throws {
+        let rooms = FakeRooms()
+        let owner = GroupsModel(rooms: rooms)
+        let room = try #require(await owner.create(name: "Club", template: .club, showStatus: false))
+        #expect(await owner.invite("priya", as: .member, to: try #require(owner.group(room))))
+        rooms.me = "priya"
+        try await rooms.accept(room)
+        let priya = GroupsModel(rooms: rooms)
+        await priya.load()
+        let group = try #require(priya.group(room))
+        #expect(await priya.leave(group))
+        #expect(priya.groups.isEmpty)
+        for channel in group.channels { #expect(rooms.membership(in: channel.room) == .left) }
+    }
+
+    @Test func aChannelInviteTheGroupDoesntListIsIgnored() async throws {
+        let rooms = FakeRooms(me: "sam")
+        let stray = try await rooms.create(.channel, inviting: [:])
+        rooms.rooms[stray]!.creator = "eve"
+        rooms.rooms[stray]!.joined = ["eve"]
+        rooms.rooms[stray]!.invited = ["mckay"]
+        rooms.me = "mckay"
+        let model = GroupsModel(rooms: rooms)
+        await model.load()
+        #expect(rooms.membership(in: stray) == .invited)
+    }
+
+    @Test func unavailableSaysWhy() async {
+        let rooms = FakeRooms()
+        rooms.unavailableReason = "Open Messages to connect."
+        let model = GroupsModel(rooms: rooms)
+        await model.load()
+        #expect(model.phase == .unavailable("Open Messages to connect."))
+    }
+}

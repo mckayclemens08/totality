@@ -1,0 +1,151 @@
+import SwiftUI
+import TotalityCore
+import TotalityUI
+
+/// A group opened from its pill, in place of Home's tiles (mockup screen 2). Only the Chat tab is built so
+/// far; the others appear as they are, so nothing on screen goes nowhere.
+public struct GroupView: View {
+    let model: GroupsModel
+    let group: Group
+    @State private var sheet: Sheet?
+    @State private var addingChannel = false
+    @State private var newChannel = ""
+    @State private var confirmingLeave = false
+
+    enum Sheet: String, Identifiable {
+        case members, settings
+        var id: String { rawValue }
+    }
+
+    public init(model: GroupsModel, group: Group) {
+        self.model = model
+        self.group = group
+    }
+
+    private var ownRole: GroupRole? { model.ownRole(in: group) }
+
+    public var body: some View {
+        let theme = Theme.current
+        VStack(alignment: .leading, spacing: Space.s4) {
+            HStack(alignment: .firstTextBaseline, spacing: Space.s3) {
+                VStack(alignment: .leading, spacing: Space.s1) {
+                    Text(group.name)
+                        .font(Typeface.display)
+                        .foregroundStyle(theme.textPrimary.color)
+                        .accessibilityAddTraits(.isHeader)
+                    Text(summary)
+                        .font(Typeface.caption)
+                        .foregroundStyle(theme.textSecondary.color)
+                }
+                Spacer(minLength: Space.s2)
+                HeaderMenu("More for \(group.name)", systemImage: "ellipsis") {
+                    Button("Members", systemImage: "person.2") { sheet = .members }
+                    if ownRole?.manages == true {
+                        Button("Settings", systemImage: "gearshape") { sheet = .settings }
+                    }
+                    if ownRole != .owner {
+                        Button("Leave \(group.name)", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) {
+                            confirmingLeave = true
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, Space.s1)
+
+            FilterPills(["Chat"], selection: .constant("Chat")) { $0 }
+
+            if let notice = model.notice {
+                StateBanner(notice, systemImage: "exclamationmark.circle")
+                    .onTapGesture { model.notice = nil }
+            }
+
+            channelList
+        }
+        .sheet(item: $sheet) { sheet in
+            switch sheet {
+            case .members: GroupMembersView(model: model, group: group) { self.sheet = nil }
+            case .settings: GroupSettingsView(model: model, group: group) { self.sheet = nil }
+            }
+        }
+        .alert("New channel", isPresented: $addingChannel) {
+            TextField("Name", text: $newChannel)
+                #if os(iOS)
+                .textInputAutocapitalization(.never)
+                #endif
+            Button("Add") {
+                let name = newChannel
+                newChannel = ""
+                Task { await model.addChannel(name, to: group) }
+            }
+            Button("Cancel", role: .cancel) { newChannel = "" }
+        } message: {
+            Text("Everyone in \(group.name) except guests is added to it.")
+        }
+        .confirmationDialog("Leave \(group.name)?", isPresented: $confirmingLeave, titleVisibility: .visible) {
+            Button("Leave", role: .destructive) { Task { await model.leave(group) } }
+        } message: {
+            Text("You'll stop getting its messages. What you wrote stays. To come back, someone will need to invite you again.")
+        }
+    }
+
+    private var summary: String {
+        let people = group.members.filter { !$0.isInvited }.count
+        let label = people == 1 ? "1 member" : "\(people) members"
+        return [label, ownRole?.name].compactMap { $0 }.joined(separator: " · ")
+    }
+
+    @ViewBuilder
+    private var channelList: some View {
+        let theme = Theme.current
+        let channels = model.channels(of: group)
+        VStack(alignment: .leading, spacing: Space.s2) {
+            Text("TEXT")
+                .font(Typeface.tileLabel)
+                .tracking(Typeface.tileLabelTracking)
+                .foregroundStyle(theme.textSecondary.color)
+                .padding(.horizontal, Space.s1)
+            if channels.isEmpty {
+                EmptyCard(
+                    group.channels.isEmpty ? "No channels yet" : "No channels for you yet",
+                    systemImage: "number",
+                    detail: group.channels.isEmpty
+                        ? (ownRole == .owner ? "Add one to start talking." : "The owner hasn't added any yet.")
+                        : "Guests see the channels they're added to."
+                )
+            }
+            ForEach(channels) { channel in
+                Button { model.openChannel?(channel.room, "#\(channel.name)") } label: {
+                    HStack(spacing: Space.s3) {
+                        Image(systemName: "number")
+                            .foregroundStyle(theme.textSecondary.color)
+                            .accessibilityHidden(true)
+                        Text(channel.name)
+                            .font(Typeface.body)
+                            .foregroundStyle(theme.textPrimary.color)
+                        Spacer(minLength: Space.s2)
+                        if let count = model.unread[channel.room], count > 0 {
+                            Text(count > 99 ? "99+" : "\(count)")
+                                .font(Typeface.micro)
+                                .foregroundStyle(theme.accentOn.color)
+                                .padding(.horizontal, Space.s2)
+                                .padding(.vertical, Space.s1)
+                                .background(Capsule().fill(theme.accent.color))
+                        }
+                    }
+                    .itemCard()
+                }
+                .buttonStyle(SoftPress())
+                .accessibilityLabel(channelLabel(channel))
+            }
+            if ownRole == .owner {
+                HeaderPill("Channel", systemImage: "plus") { addingChannel = true }
+                    .disabled(model.isWorking)
+            }
+        }
+    }
+
+    private func channelLabel(_ channel: GroupChannel) -> String {
+        let count = model.unread[channel.room] ?? 0
+        return count > 0 ? "#\(channel.name), \(count) unread" : "#\(channel.name)"
+    }
+}

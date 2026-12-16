@@ -1,0 +1,142 @@
+import Foundation
+
+/// One encrypted post in a group's room. Only posts from an admin or the owner, at the time they were sent,
+/// count; anything else is ignored by every device.
+public struct GroupPost: Codable, Equatable, Sendable {
+    public enum Kind: String, Codable, Sendable {
+        /// The group's name and settings. The latest one wins.
+        case group
+        /// A channel's room, name and place. The latest one about a room wins.
+        case channel
+        /// A channel taken away.
+        case channelRemoved
+        /// Posted in a channel's own room: which group it belongs to. A channel is shown only when the
+        /// group lists it and the channel names that group, so nobody can list some other room as a channel.
+        case binding
+        /// Everything at once: name, settings, every channel and every retired one. Posted after each
+        /// invite, so someone who joined later, and can't open what came before, still has the whole group.
+        /// It fills in only what a device doesn't already know.
+        case snapshot
+    }
+
+    /// One channel in a snapshot.
+    public struct Entry: Codable, Equatable, Sendable {
+        public var room: String
+        public var name: String
+        public var order: Int
+        public var retired: Bool
+    }
+
+    public var v = 1
+    public var kind: Kind
+    public var name: String?
+    public var template: GroupTemplate?
+    public var showStatus: Bool?
+    public var room: String?
+    public var order: Int?
+    public var entries: [Entry]?
+
+    public static func group(name: String, template: GroupTemplate, showStatus: Bool) -> GroupPost {
+        GroupPost(kind: .group, name: name, template: template, showStatus: showStatus)
+    }
+
+    public static func channel(_ room: String, name: String, order: Int) -> GroupPost {
+        GroupPost(kind: .channel, name: name, room: room, order: order)
+    }
+
+    public static func channelRemoved(_ room: String) -> GroupPost {
+        GroupPost(kind: .channelRemoved, room: room)
+    }
+
+    public static func snapshot(of group: Group) -> GroupPost {
+        let entries = group.channels.map { Entry(room: $0.room, name: $0.name, order: $0.order, retired: false) }
+            + group.retired.map { Entry(room: $0.room, name: $0.name, order: $0.order, retired: true) }
+        return GroupPost(kind: .snapshot, name: group.name, template: group.template, showStatus: group.showStatus, entries: entries)
+    }
+
+    public static func binding(to group: String) -> GroupPost {
+        GroupPost(kind: .binding, room: group)
+    }
+
+    public func encoded() throws -> String {
+        String(decoding: try JSONEncoder().encode(self), as: UTF8.self)
+    }
+
+    /// A post as read from a room, or nil if it isn't one this version understands.
+    public static func decode(_ body: String) -> GroupPost? {
+        guard body.utf8.count <= 65_536, let post = try? JSONDecoder().decode(GroupPost.self, from: Data(body.utf8)),
+              post.v == 1 else { return nil }
+        switch post.kind {
+        case .group:
+            guard let name = post.name, GroupNames.group(name) == name, post.template != nil else { return nil }
+        case .channel:
+            guard let room = post.room, GroupNames.isRoomID(room), let name = post.name,
+                  GroupNames.channel(name) == name, let order = post.order, (0...10_000).contains(order) else { return nil }
+        case .channelRemoved, .binding:
+            guard let room = post.room, GroupNames.isRoomID(room) else { return nil }
+        case .snapshot:
+            guard let name = post.name, GroupNames.group(name) == name, post.template != nil,
+                  let entries = post.entries, entries.count <= 500,
+                  entries.allSatisfy({ GroupNames.isRoomID($0.room) && GroupNames.channel($0.name) == $0.name && (0...10_000).contains($0.order) })
+            else { return nil }
+        }
+        return post
+    }
+}
+
+/// What a new group starts with, so it isn't empty.
+public enum GroupTemplate: String, Codable, Sendable, CaseIterable, Identifiable {
+    case workplace, family, club, empty
+
+    public var id: String { rawValue }
+
+    public var name: String {
+        switch self {
+        case .workplace: "Workplace"
+        case .family: "Family"
+        case .club: "Club"
+        case .empty: "Empty"
+        }
+    }
+
+    /// The channels it starts with, in order.
+    public var channels: [String] {
+        switch self {
+        case .workplace: ["general", "random"]
+        case .family: ["chat"]
+        case .club: ["chat", "events"]
+        case .empty: ["general"]
+        }
+    }
+
+    public var summary: String { channels.map { "#\($0)" }.joined(separator: ", ") }
+}
+
+/// The rules for names, checked when typed and again when read from a room.
+public enum GroupNames {
+    public static let groupLimit = 60
+    public static let channelLimit = 30
+
+    /// A group's name trimmed, or nil if it's empty or too long.
+    public static func group(_ typed: String) -> String? {
+        let name = typed.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, name.count <= groupLimit, !name.contains(where: \.isNewline) else { return nil }
+        return name
+    }
+
+    /// A channel's name as Totality writes it: lowercase letters, digits and dashes, with spaces as dashes
+    /// and any leading # dropped. Nil if nothing is left or it's too long.
+    public static func channel(_ typed: String) -> String? {
+        var name = typed.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        while name.hasPrefix("#") { name.removeFirst() }
+        name = name.replacingOccurrences(of: " ", with: "-")
+        guard !name.isEmpty, name.count <= channelLimit,
+              name.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "-" }),
+              name.first != "-", name.last != "-" else { return nil }
+        return name
+    }
+
+    public static func isRoomID(_ room: String) -> Bool {
+        room.hasPrefix("!") && (2...255).contains(room.utf8.count) && !room.contains(where: { $0.isWhitespace })
+    }
+}

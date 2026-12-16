@@ -18,6 +18,7 @@ import TotalitySocial
 import TotalityTasks
 import TotalityUI
 import TotalityHealth
+import TotalityGroups
 import TotalityHiking
 import TotalityNews
 import TotalityWeather
@@ -83,6 +84,9 @@ struct RootView: View {
     @State private var gpxNotice: String?
     /// Shared task lists, over Messages' Matrix connection (step 6).
     @State private var sharedLists: SharedListsModel?
+    /// Groups (issue 350), over Messages' Matrix connection, and the one shown on Home, if any.
+    @State private var groups: GroupsModel?
+    @State private var homeGroup: String?
     /// Social, made the first time it's opened (issue 149). It needs the sign-in, not the content key.
     @State private var social: SocialModel?
     /// A post Social asked to send to a chat, which Messages' picker takes over (share to chat, 2026-11-26).
@@ -857,6 +861,10 @@ struct RootView: View {
                     guard contentSession == session else { return }
                     await pushLocalHomeLayout(data)
                 }
+            },
+            groupBar: groups.map { AnyView(GroupPillRow(model: $0, selected: $homeGroup)) },
+            groupScreen: groups.flatMap { model in
+                homeGroup.flatMap(model.group).map { AnyView(GroupView(model: model, group: $0)) }
             }
         ) { module in
             if [.reader, .calendar, .web, .mail, .photos, .tasks, .weather, .clock, .contacts, .hiking, .ai, .player, .news, .health].contains(module) { prepareContent() }
@@ -873,6 +881,13 @@ struct RootView: View {
         } onActivity: {
             showingActivity = true
         }
+        // Groups load once Messages is connected; Home never signs in to it. They load again when rooms
+        // change, as when an invite arrives or someone joins.
+        .task(id: GroupsLoadKey(phase: String(describing: messages.phase), revision: messages.sharedContentRevision, model: groups.map(ObjectIdentifier.init))) {
+            guard let groups else { return }
+            if case .unavailable = messages.phase {} else if messages.phase != .ready { return }
+            await groups.load()
+        }
         // Home's layout is the signed-in account's own, and a new account's Home starts fresh.
         .defaultAppStorage(accountDefaults)
         .id("\(followedAccount ?? "")-\(homeLayoutRevision)")
@@ -884,6 +899,12 @@ struct RootView: View {
         } message: {
             Text(homeChatNotice ?? "")
         }
+    }
+
+    private struct GroupsLoadKey: Equatable {
+        let phase: String
+        let revision: UUID
+        let model: ObjectIdentifier?
     }
 
     private static let homeLayoutStampKey = "home.layoutUpdatedAt"
@@ -1518,6 +1539,7 @@ struct RootView: View {
                 if !shareToSocial(draft) { model.notice = "Sign in to share to Social." }
             }
             sharedLists = makeSharedLists(directory: content.registry.profiles)
+            groups = makeGroups()
             content.reader.shared = makeSharedDocs(directory: content.registry.profiles)
             // Shared docs answer asks for a copy on the refresh beat, at launch, on coming back and in
             // the background, so someone who joined later isn't left waiting for the Reader to be opened.
@@ -1840,6 +1862,8 @@ struct RootView: View {
         web = nil
         tasks = nil
         sharedLists = nil
+        groups = nil
+        homeGroup = nil
         await mailWiring.disconnect()
         installedMailVault = nil
         mail.keyChanged()
@@ -1908,6 +1932,10 @@ struct RootView: View {
             clearContentPresentations()
             social = nil
             if sharedLists != nil, let registry { sharedLists = makeSharedLists(directory: registry.profiles) }
+            if groups != nil {
+                groups = makeGroups()
+                homeGroup = nil
+            }
             if reader?.shared != nil, let registry { reader?.shared = makeSharedDocs(directory: registry.profiles) }
             if open == .social { open = nil }
             Task {
@@ -1930,6 +1958,22 @@ struct RootView: View {
             Task { social?.requestedProfile = await AccountSetup.username?() }
             bringUp(.social)
         }
+    }
+
+    /// Groups live in their own encrypted rooms over Messages' connection. A channel opens in Messages' chat
+    /// screen under its own name, with the group's settings kept out of it.
+    private func makeGroups() -> GroupsModel? {
+        #if canImport(MatrixRustSDK)
+        let model = GroupsModel(rooms: MatrixGroupRooms(messages: messages))
+        model.openChannel = { [messages] room, name in
+            messages.managedChats[room] = name
+            messages.requestedChat = room
+            bringUp(.messages)
+        }
+        return model
+        #else
+        return nil
+        #endif
     }
 
     private func makeSharedLists(directory: (any ProfileDirectory)?) -> SharedListsModel? {

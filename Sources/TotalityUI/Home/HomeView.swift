@@ -18,6 +18,10 @@ public struct HomeView: View {
     private let onRemove: (ModuleID) -> Void
     private let onRestore: (ModuleID) -> Void
     private let onLayoutChanged: ((Data) -> Void)?
+    /// The row of group pills under the date, when there's one (Groups, mockup screen 1).
+    private let groupBar: AnyView?
+    /// A group opened from its pill, shown in place of the greeting and tiles.
+    private let groupScreen: AnyView?
     // Module names and sizes, never content.
     @AppStorage("home.layout") private var savedLayout = Data()
     @State private var isEditing = false
@@ -38,6 +42,8 @@ public struct HomeView: View {
         onRemove: @escaping (ModuleID) -> Void = { _ in },
         onRestore: @escaping (ModuleID) -> Void = { _ in },
         onLayoutChanged: ((Data) -> Void)? = nil,
+        groupBar: AnyView? = nil,
+        groupScreen: AnyView? = nil,
         onOpen: @escaping (ModuleID) -> Void,
         onSearch: @escaping () -> Void = {},
         onAsk: (() -> Void)? = nil,
@@ -51,6 +57,8 @@ public struct HomeView: View {
         self.onRemove = onRemove
         self.onRestore = onRestore
         self.onLayoutChanged = onLayoutChanged
+        self.groupBar = groupBar
+        self.groupScreen = groupScreen
         self.modules = modules
         self.glances = glances
         self.bigTile = bigTile
@@ -85,9 +93,20 @@ public struct HomeView: View {
                 ScrollViewReader { scroller in
                     ScrollView {
                         VStack(spacing: Space.s4) {
-                            heading
-                                .frame(width: width)
-                            if shown.isEmpty {
+                            if let groupBar, !isEditing {
+                                groupBar
+                                    .frame(width: width)
+                            }
+                            if let groupScreen, !isEditing {
+                                groupScreen
+                                    .frame(width: width)
+                            } else {
+                                heading
+                                    .frame(width: width)
+                            }
+                            if groupScreen != nil, !isEditing {
+                                EmptyView()
+                            } else if shown.isEmpty {
                                 EmptyHome(width: width) { adding = true }
                             } else {
                                 BentoGrid(
