@@ -11,7 +11,7 @@ public struct MessagesHomeView: View {
     @State private var opened: String?
     @State private var composing = false
     @State private var query = ""
-    @State private var mutedChats = MutedChats.all()
+    private var mutedChats: Set<String> { model.mutedChats }
     @State private var pinnedChats = ChatPlacement.pinned()
     @State private var archivedChats = ChatPlacement.archived()
     @State private var showingArchived = false
@@ -222,7 +222,6 @@ public struct MessagesHomeView: View {
             }
             .tint(theme.textSecondary.color)
             Button(isMuted ? "Unmute" : "Mute", systemImage: isMuted ? "bell" : "bell.slash") {
-                mutedChats.formSymmetricDifference([chat.id])
                 Task { await model.setMuted(chat.id, !isMuted) }
             }
             .tint(theme.textSecondary.color)
@@ -364,8 +363,6 @@ public struct MessagesHomeView: View {
         }
         .environment(\.defaultMinListRowHeight, 0)
         .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)) { _ in
-            let current = MutedChats.all()
-            if mutedChats != current { mutedChats = current }
             let pinned = ChatPlacement.pinned()
             if pinnedChats != pinned { pinnedChats = pinned }
             let archived = ChatPlacement.archived()

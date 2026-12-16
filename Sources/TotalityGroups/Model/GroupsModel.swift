@@ -91,7 +91,9 @@ public final class GroupsModel {
     let muting: (any RoomMuting)?
     let muteKey: String
     var inheritedMutes: [String: [String]]
+    let muteAccountID: UUID?
     var updatingMutes = false
+    var needsMuteRefresh = false
     var muteRevision = 0
     let scheduler: (any ReminderScheduler)?
     var closed = false
@@ -139,7 +141,8 @@ public final class GroupsModel {
         homeOrder = key.flatMap { defaults?.stringArray(forKey: $0 + ".order") } ?? []
         hiddenRooms = Set(key.flatMap { defaults?.stringArray(forKey: $0 + ".hidden") } ?? [])
         self.muting = muting
-        let mutes = "groups.inheritedMutes." + (accountID?.uuidString ?? "local")
+        muteAccountID = accountID
+        let mutes = Self.muteKey(for: accountID)
         muteKey = mutes
         inheritedMutes = defaults?.dictionary(forKey: mutes) as? [String: [String]] ?? [:]
         dismissalKey = accountID.map { "groups.dismissedRemovals.\($0.uuidString)" }
@@ -705,9 +708,17 @@ public final class GroupsModel {
         guard let name = validatedName(typed, kind: .text, in: group, excluding: channel.room) else { return false }
         if name == channel.name { return true }
         do {
-            let listing = GroupPost.channel(channel.room, name: name, order: channel.order)
+            var listing = GroupPost.channel(channel.room, name: name, order: channel.order)
+            let edit = UUID()
+            listing.renameID = edit
             try await rooms.post(listing.encoded(), to: group.room)
             await load()
+            guard !closed, !stale.contains(group.room), let latest = self.group(group.room),
+                  !latest.hasUnreadable, latest.renameIDs[channel.room] == edit,
+                  latest.channels.contains(where: { $0.room == channel.room && $0.name == name }) else {
+                notice = "Couldn’t confirm this rename. Check the channel names and try again."
+                return false
+            }
             return true
         } catch {
             notice = Self.describe(error)

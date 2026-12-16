@@ -476,20 +476,59 @@ func mutingReachesTheServer() async {
         ChatSummary(id: "!dm", title: "ana_ruiz", lastActivity: jan1),
         ChatSummary(id: "!team", title: "Run club", lastActivity: jan1, isGroup: true),
     ])
-    let model = MessagesModel(account: { mckay }, connector: { _ in service })
+    let model = MessagesModel(account: { mckay }, connector: { _ in service }, defaults: defaults)
     await model.connect()
     await settle()
-    await model.setMuted("!dm", true, defaults: defaults)
-    #expect(MutedChats.isMuted("!dm", defaults))
+    await model.setMuted("!dm", true)
+    #expect(model.isRoomMuted("!dm"))
     #expect(service.actions.contains("mute !dm dm"))
     service.refuseMute = true
-    await model.setMuted("!team", true, defaults: defaults)
-    #expect(MutedChats.isMuted("!team", defaults), "the phone's mute holds even when the server can't be reached")
+    await model.setMuted("!team", true)
+    #expect(model.isRoomMuted("!team"), "the phone's mute holds even when the server can't be reached")
     service.refuseMute = false
-    await model.sendEarlierMutes(defaults: defaults)
+    await model.sendEarlierMutes()
     #expect(service.actions.contains("mute !team group"))
-    await model.setMuted("!dm", false, defaults: defaults)
-    #expect(service.actions.contains("unmute !dm dm") && !MutedChats.isMuted("!dm", defaults))
+    await model.setMuted("!dm", false)
+    #expect(service.actions.contains("unmute !dm dm") && !model.isRoomMuted("!dm"))
+}
+
+@MainActor @Test func accountMutesMigrateOnceAndRetryUnmuteAfterReconnect() async throws {
+    let suite = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    defaults.set(["!team"], forKey: "messages.mutedChats")
+    defaults.set(true, forKey: "messages.mutesSentToServer")
+    let first = FakeService(account: mckay, user: "mckay", chats: [])
+    let second = FakeService(account: test, user: "ana", chats: [])
+    let owner = MessagesModel(account: { mckay }, connector: { _ in first }, defaults: defaults)
+    await owner.connect()
+    #expect(first.actions.contains("mute !team group"))
+    #expect(defaults.object(forKey: "messages.mutedChats") == nil)
+    #expect(defaults.stringArray(forKey: "messages.mutedChats." + mckay) == ["!team"])
+    await owner.setGroupMute("!proofs", group: "!studio", muted: true)
+    await owner.setMuted("!proofs", false)
+    await owner.setMuted("!proofs", true)
+    await owner.setGroupMute("!proofs", group: "!studio", muted: false)
+    #expect(owner.isRoomMuted("!proofs"))
+    first.refuseMute = true
+    await owner.setMuted("!team", false)
+    #expect(!owner.isRoomMuted("!team"))
+    await owner.disconnect()
+    let other = MessagesModel(account: { test }, connector: { _ in second }, defaults: defaults)
+    await other.connect()
+    #expect(other.mutedChats.isEmpty)
+    #expect(!second.actions.contains("unmute !team group"))
+    #expect(!defaults.bool(forKey: "messages.mutesSentToServer." + mckay))
+    #expect(defaults.bool(forKey: "messages.mutesSentToServer." + test))
+    await other.disconnect()
+    first.refuseMute = false
+    await owner.connect()
+    await owner.wakeSync()
+    #expect(first.actions.filter { $0 == "unmute !team group" }.count == 1)
+    #expect(owner.isRoomMuted("!proofs"))
+    await owner.setGroupMute("!general", group: "!studio", muted: true)
+    owner.discardGroupMutes(for: mckay)
+    #expect(owner.mutedChats == ["!proofs"])
 }
 
 @Test("Pinned chats go first; archived ones leave the list until an unmuted one gets a new message")

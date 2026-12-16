@@ -14,7 +14,6 @@ struct ChatInfoView: View {
     @State private var members: [ChatMember] = []
     @State private var loaded = false
     @State private var photo: Data?
-    @State private var muted = false
     @State private var editing = false
     @State private var adding = false
     @State private var confirmingLeave = false
@@ -68,7 +67,6 @@ struct ChatInfoView: View {
             guard let location = chat.groupPhotoLocation else { photo = nil; return }
             photo = await messages.groupPhoto(location)
         }
-        .onAppear { muted = MutedChats.isMuted(chat.chatID) }
         .sheet(isPresented: $editing, onDismiss: { Task { await reload() } }) {
             GroupDetailsView(chat: chat, messages: messages) { editing = false }
         }
@@ -236,8 +234,7 @@ struct ChatInfoView: View {
                     }
                 }
             }
-            Toggle(isOn: Binding(get: { muted }, set: { on in
-                muted = on
+            Toggle(isOn: Binding(get: { messages.isRoomMuted(chat.chatID) }, set: { on in
                 Task { await messages.setMuted(chat.chatID, on) }
             })) {
                 VStack(alignment: .leading, spacing: Space.s1) {

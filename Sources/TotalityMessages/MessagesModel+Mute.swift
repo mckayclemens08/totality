@@ -1,40 +1,72 @@
 import Foundation
 import TotalityCore
 
-extension MessagesModel {
-    static let mutesSentKey = "messages.mutesSentToServer"
-
-    /// Mutes or unmutes a chat: on this phone at once, then its room on the homeserver so a muted chat
-    /// stops waking the phone (N17). If the homeserver can't be reached, the phone's mute still holds and
-    /// the next connect sends it again.
-    public func setMuted(_ chatID: String, _ muted: Bool, defaults: UserDefaults = .standard) async {
-        MutedChats.set(chatID, muted: muted, defaults)
-        guard let service else { return }
-        let oneToOne = chats.first { $0.id == chatID }.map { !$0.isGroup && !$0.isChannel } ?? false
-        do {
-            try await service.setMuted(chatID, muted: muted, isOneToOne: oneToOne)
-        } catch {
-            defaults.set(false, forKey: Self.mutesSentKey)
-        }
-    }
-
-    /// Chats muted before rooms were muted on the homeserver, or while it couldn't be reached, are sent
-    /// once after connecting.
-    func sendEarlierMutes(defaults: UserDefaults = .standard) async {
-        guard let service, !defaults.bool(forKey: Self.mutesSentKey) else { return }
-        var allSent = true
-        for chatID in MutedChats.all(defaults) {
-            let oneToOne = chats.first { $0.id == chatID }.map { !$0.isGroup && !$0.isChannel } ?? false
-            do { try await service.setMuted(chatID, muted: true, isOneToOne: oneToOne) } catch { allSent = false }
-        }
-        if allSent { defaults.set(true, forKey: Self.mutesSentKey) }
-    }
-}
-
 extension MessagesModel: RoomMuting {
-    public func isRoomMuted(_ room: String) -> Bool { MutedChats.isMuted(room) }
+    public var muteAccount: String? { muteStore?.account }
+
+    public func discardGroupMutes(for account: String) {
+        let store = MutedChats(account: account, defaults: defaults, migrate: false)
+        for room in store.origins.keys { store.set(room, muted: false) }
+        if muteAccount == account { mutedChats = store.all }
+    }
+
+    public func isRoomMuted(_ room: String) -> Bool { mutedChats.contains(room) }
 
     public func setRoomMuted(_ room: String, muted: Bool) async {
         await setMuted(room, muted)
+    }
+
+    public func setGroupMute(_ room: String, group: String, muted: Bool) async {
+        guard let store = muteStore else { return }
+        if muted {
+            guard !isRoomMuted(room) else { return }
+        } else {
+            guard store.origins[room] == group else { return }
+        }
+        await setMuted(room, muted, group: group)
+    }
+
+    public func setMuted(_ room: String, _ muted: Bool) async {
+        await setMuted(room, muted, group: nil)
+    }
+
+    private func setMuted(_ room: String, _ muted: Bool, group: String?) async {
+        guard let store = muteStore else { return }
+        store.set(room, muted: muted, group: group)
+        mutedChats = store.all
+        await sendMute(room)
+    }
+
+    // Serialize writes per room. A toggle during a request gets the final word.
+    private func sendMute(_ room: String) async {
+        guard let service, let store = muteStore, sendingMutes.insert(room).inserted else { return }
+        let mine = generation
+        defer { if mine == generation { sendingMutes.remove(room) } }
+        let oneToOne = chats.first { $0.id == room }.map { !$0.isGroup && !$0.isChannel } ?? false
+        while mine == generation {
+            let muted = isRoomMuted(room)
+            do {
+                try await service.setMuted(room, muted: muted, isOneToOne: oneToOne)
+                guard mine == generation else { return }
+                if !muted { store.pending.remove(room) }
+            } catch {
+                store.sent = false
+            }
+            if muted == isRoomMuted(room) { return }
+        }
+    }
+
+    func sendEarlierMutes() async {
+        guard let store = muteStore else { return }
+        let mine = generation
+        var rooms = store.pending
+        if !store.sent {
+            rooms.formUnion(mutedChats)
+            store.sent = true
+        }
+        for room in rooms {
+            guard mine == generation else { return }
+            await sendMute(room)
+        }
     }
 }

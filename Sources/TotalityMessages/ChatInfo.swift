@@ -86,21 +86,57 @@ public enum ChatInfoLabels {
 /// Chats whose alerts are silenced on this phone. Totality's alerts are written on the phone, where the
 /// messages are opened. The room is muted on the homeserver too (`MessagesService.setMuted`), so a busy
 /// muted chat stops waking the phone and spending the push budget (N17).
-public enum MutedChats {
-    static let key = "messages.mutedChats"
+@MainActor
+struct MutedChats {
+    let defaults: UserDefaults
+    let account: String
+    private var key: String { "messages.mutedChats." + account }
+    private var sentKey: String { "messages.mutesSentToServer." + account }
+    private var pendingKey: String { "messages.pendingUnmutes." + account }
+    private var originKey: String { "messages.groupMuteOrigins." + account }
 
-    public static func all(_ defaults: UserDefaults = .standard) -> Set<String> {
-        Set(defaults.stringArray(forKey: key) ?? [])
+    init(account: String, defaults: UserDefaults, migrate: Bool = true) {
+        self.account = account
+        self.defaults = defaults
+        guard migrate else { return }
+        // Only the first connected account can claim this install's old preferences.
+        if let legacy = defaults.stringArray(forKey: "messages.mutedChats") {
+            all = all.union(legacy)
+            sent = false
+            defaults.removeObject(forKey: "messages.mutedChats")
+        }
+        defaults.removeObject(forKey: "messages.mutesSentToServer")
     }
 
-    public static func isMuted(_ chat: String, _ defaults: UserDefaults = .standard) -> Bool {
-        all(defaults).contains(chat)
+    var all: Set<String> {
+        get { Set(defaults.stringArray(forKey: key) ?? []) }
+        nonmutating set { defaults.set(newValue.sorted(), forKey: key) }
     }
 
-    public static func set(_ chat: String, muted: Bool, _ defaults: UserDefaults = .standard) {
-        var chats = all(defaults)
-        if muted { chats.insert(chat) } else { chats.remove(chat) }
-        defaults.set(chats.sorted(), forKey: key)
+    var sent: Bool {
+        get { defaults.bool(forKey: sentKey) }
+        nonmutating set { defaults.set(newValue, forKey: sentKey) }
+    }
+
+    var pending: Set<String> {
+        get { Set(defaults.stringArray(forKey: pendingKey) ?? []) }
+        nonmutating set { defaults.set(newValue.sorted(), forKey: pendingKey) }
+    }
+
+    var origins: [String: String] {
+        get { defaults.dictionary(forKey: originKey) as? [String: String] ?? [:] }
+        nonmutating set { defaults.set(newValue, forKey: originKey) }
+    }
+
+    func set(_ room: String, muted: Bool, group: String? = nil) {
+        origins[room] = muted ? group : nil
+        if muted {
+            pending.remove(room)
+            all.insert(room)
+        } else {
+            pending.insert(room)
+            all.remove(room)
+        }
     }
 }
 

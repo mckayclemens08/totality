@@ -1967,6 +1967,12 @@ struct RootView: View {
         account?.willSignOut = { await PushSetup.shared.unregister() }
         #endif
         account?.onAccountLeft = { _ in
+            if case .signedOut = account?.phase, let previous = followedAccount,
+               let id = UUID(uuidString: previous) {
+                groups?.signedOut(account: id)
+                GroupsModel.discardMutes(for: id, defaults: ContentSetup.defaults())
+                messages.discardGroupMutes(for: previous)
+            }
             #if os(iOS)
             NotificationsSetup.disconnect()
             #endif

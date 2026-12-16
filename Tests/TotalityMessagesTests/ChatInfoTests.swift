@@ -109,11 +109,12 @@ import TotalityCore
 
 @MainActor @Test func aMutedChatMakesNoAlert() {
     let suite = UserDefaults(suiteName: "chat-info-mute-\(UUID().uuidString)")!
-    #expect(!MutedChats.isMuted("!a:usetotality.com", suite))
-    MutedChats.set("!a:usetotality.com", muted: true, suite)
-    #expect(MutedChats.isMuted("!a:usetotality.com", suite))
-    MutedChats.set("!a:usetotality.com", muted: false, suite)
-    #expect(MutedChats.all(suite).isEmpty)
+    let store = MutedChats(account: "ana", defaults: suite)
+    #expect(!store.all.contains("!a:usetotality.com"))
+    store.set("!a:usetotality.com", muted: true)
+    #expect(store.all.contains("!a:usetotality.com"))
+    store.set("!a:usetotality.com", muted: false)
+    #expect(store.all.isEmpty)
 
     let now = Date()
     let chat = ChatSummary(

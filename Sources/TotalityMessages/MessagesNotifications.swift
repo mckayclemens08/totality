@@ -55,7 +55,7 @@ public final class MessagesNotifications: NotificationSource {
         }
         guard expectedAccount == nil || model.connectedService?.account == expectedAccount else { return [] }
         let own = model.connectedService.flatMap { MessagesPeople.handle(of: $0.userID) }
-        let notes = Self.notes(chats: model.chats, requests: model.requests, since: since, muted: MutedChats.all(defaults), ownHandle: own,
+        let notes = Self.notes(chats: model.chats, requests: model.requests, since: since, muted: model.mutedChats, ownHandle: own,
                                mentionsOn: NotificationHub.shared.preferences.isOn(Self.mention)
                                    && NotificationHub.shared.preferences.isOn(Self.message))
         cursor.date = max(since, Self.newest(model.chats + model.requests))
@@ -98,7 +98,7 @@ public final class MessagesNotifications: NotificationSource {
     /// Unread chats, not counting muted ones. Alerts for chats that have since been read, here or on
     /// another device, leave the lock screen as the badge is worked out.
     public func badgeCount() -> Int {
-        let muted = MutedChats.all(defaults)
+        let muted = model.mutedChats
         let read = Set(model.chats.filter { $0.unread == 0 }.map(\.id))
         if !read.isEmpty { Task { await Self.clearDelivered(readChats: read) } }
         return model.chats.filter { !muted.contains($0.id) }.reduce(0) { $0 + $1.unread }
