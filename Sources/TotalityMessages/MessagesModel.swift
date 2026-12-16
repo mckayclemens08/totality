@@ -855,6 +855,7 @@ public final class ChatModel {
         self.ownUserID = ownUserID
         self.title = channel.title
         self.groupPhotoLocation = channel.photo
+        self.isManaged = channel.isManaged
         self.defaults = defaults
     }
 

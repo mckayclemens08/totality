@@ -269,11 +269,17 @@ public final class GroupsModel {
         let order = (group.channels.map(\.order).max() ?? -1) + 1
         guard let channel = await makeChannel(name, order: order, in: group.room, members: people) else { return false }
         // Anyone removed from the group on another phone while this was being made is taken back out.
+        var leftover: [String] = []
         if let now = try? await rooms.members(of: group.room) {
             let still = Set(now.map { $0.username.lowercased() })
             for person in people.keys where !still.contains(person.lowercased()) {
-                try? await rooms.remove(person, from: channel)
+                if !(await removeAndCheck(person.lowercased(), from: channel)) { leftover.append("@\(person)") }
             }
+        } else {
+            leftover.append("anyone removed just now")
+        }
+        if !leftover.isEmpty {
+            notice = "#\(name) is made, but check \(leftover.formatted(.list(type: .and))) in Members: they may have been removed from the group while it was being made."
         }
         await load()
         return true
@@ -338,6 +344,11 @@ public final class GroupsModel {
                 }
             }
             if !unchecked(in: group).isEmpty { failure = failure ?? SharedRoomError.failed("Some channels haven't loaded on this phone.") }
+            // If they were removed or left on another phone meanwhile, the channel invites are taken back.
+            if let now = try? await rooms.members(of: group.room), !now.contains(where: { $0.username.lowercased() == handle }) {
+                for channel in channels(of: group) { _ = await removeAndCheck(handle, from: channel.room) }
+                failure = failure ?? SharedRoomError.failed("@\(handle) isn't in the group any more.")
+            }
             try await repostDetails(of: group)
         } catch {
             failure = failure ?? error
