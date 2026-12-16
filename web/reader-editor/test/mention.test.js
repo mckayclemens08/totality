@@ -11,6 +11,17 @@ test("an @ after a space opens the picker with what follows", () => {
   assert.deepEqual(at("@"), { query: "", from: 0, to: 1 });
 });
 
+test("quotes and braces start one too, as everywhere else", () => {
+  assert.deepEqual(at("“@pri"), { query: "pri", from: 1, to: 5 });
+  assert.deepEqual(at("{@pri"), { query: "pri", from: 1, to: 5 });
+});
+
+test("the @ of a mention already written doesn't reopen the picker", () => {
+  const text = "See @[Plan](totality:item/reader/note/x)";
+  const state = EditorState.create({ doc: text, selection: EditorSelection.cursor(5), extensions: [markdown()] });
+  assert.equal(mentionAt(state), null);
+});
+
 test("a date being typed keeps the picker open past one space", () => {
   assert.deepEqual(at("Due @dec 18"), { query: "dec 18", from: 4, to: 11 });
 });

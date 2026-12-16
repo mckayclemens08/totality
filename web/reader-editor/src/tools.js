@@ -293,6 +293,8 @@ export function mentionAt(state) {
   const line = state.doc.lineAt(selection.head);
   const before = state.sliceDoc(line.from, selection.head);
   // One space is allowed for a date being typed ("@dec 18"); Swift decides whether it really is one.
-  const match = /(?:^|[\s(\[])(@([\p{L}\p{N}._-]{0,40}|\p{L}{3,20} \p{N}{0,2}))$/u.exec(before);
+  // Not the "@" of a mention already written, which starts "@[".
+  if (state.sliceDoc(selection.head, selection.head + 1) === "[") return null;
+  const match = /(?:^|[\s(\[{"'“‘])(@([\p{L}\p{N}._-]{0,40}|\p{L}{3,20} \p{N}{0,2}))$/u.exec(before);
   return match ? { query: match[2], from: selection.head - match[1].length, to: selection.head } : null;
 }

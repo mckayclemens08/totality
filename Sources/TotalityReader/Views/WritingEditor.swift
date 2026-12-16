@@ -172,7 +172,11 @@ final class WritingEditorController: NSObject {
     /// a citation key.
     nonisolated static func docText(_ mention: Mention) -> String {
         if case .person(let handle) = mention { return "@[\(handle)](totality:person/\(handle))" }
-        return mention.token
+        // A backslash in the words would escape the closing bracket in Markdown, so it goes.
+        let token = mention.token
+        guard let end = token.range(of: "](totality:") else { return token }
+        let words = token[token.index(token.startIndex, offsetBy: 2)..<end.lowerBound].replacingOccurrences(of: "\\", with: "")
+        return "@[" + (words.isEmpty ? "…" : words) + token[end.lowerBound...]
     }
 
     /// Puts a picked mention where the "@" was typed.
