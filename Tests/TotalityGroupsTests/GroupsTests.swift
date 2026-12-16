@@ -103,7 +103,7 @@ final class FakeRooms: GroupRooms {
 
     func inviter(of room: String) async -> String? { inviters[room] ?? rooms[room]?.creator }
 
-    func isChannelRoom(_ room: String) async -> Bool { rooms[room]?.kind == .channel }
+    func isChannelRoom(_ room: String) async -> Bool? { rooms[room].map { $0.kind == .channel } }
 
     func members(of room: String) async throws -> [SharedRoomMember] {
         guard let r = rooms[room], r.joined.contains(me) else { throw SharedRoomError.notAllowed }

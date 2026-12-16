@@ -116,7 +116,7 @@ public final class GroupsModel {
                     case .invited:
                         // Taken up only when the invite came from one of this group's admins, and left again
                         // if its history, fully read, never names the group.
-                        guard group.channels.contains(channel), await rooms.isChannelRoom(channel.room),
+                        guard group.channels.contains(channel), await rooms.isChannelRoom(channel.room) == true,
                               let inviter = await rooms.inviter(of: channel.room),
                               group.role(of: inviter)?.manages == true else { continue }
                         do {
@@ -164,7 +164,11 @@ public final class GroupsModel {
     private func binding(_ channel: String, in group: Group) async -> Group.Binding {
         let key = Self.pair(group.room, channel)
         if bound.contains(key) { return .bound }
-        guard await rooms.isChannelRoom(channel) else { return .notBound }
+        switch await rooms.isChannelRoom(channel) {
+        case false?: return .notBound
+        case nil: return .unknown
+        case true?: break
+        }
         guard let history = try? await rooms.history(of: channel) else { return .unknown }
         let result = Group.binding(history, to: group.room, owner: group.owner)
         if result == .bound { bound.insert(key) }
@@ -328,8 +332,7 @@ public final class GroupsModel {
     private func repostDetails(of cached: Group) async throws {
         // The group as it is now, so a rename made on another phone a moment ago isn't undone. A snapshot
         // replaces everything before it, so it's posted only from a history this phone read in full.
-        let group = Group.reading(try await rooms.history(of: cached.room), room: cached.room) ?? cached
-        guard !group.hasUnreadable else {
+        guard let group = Group.reading(try await rooms.history(of: cached.room), room: cached.room), !group.hasUnreadable else {
             throw SharedRoomError.failed("This phone can't read all of the group yet, so it can't bring them up to date.")
         }
         try await rooms.post(GroupPost.snapshot(of: group).encoded(), to: group.room)
@@ -499,7 +502,9 @@ public final class GroupsModel {
         // Only when no other group from the same person is waiting, since then the channels could be either's.
         let others = invites.filter { $0.room != invite.room && $0.inviter?.lowercased() == invite.inviter?.lowercased() }
         if others.isEmpty, let inviter = invite.inviter?.lowercased(), let channels = try? await rooms.channelInvites() {
-            for channel in channels where channel.inviter?.lowercased() == inviter {
+            // Never a channel one of your groups lists, even if the same person invited you to both.
+            let listed = Set(groups.flatMap { $0.channels + $0.retired }.map(\.room))
+            for channel in channels where channel.inviter?.lowercased() == inviter && !listed.contains(channel.room) {
                 try? await rooms.leave(channel.room)
             }
         }

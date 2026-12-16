@@ -31,8 +31,8 @@ public protocol GroupRooms: AnyObject {
     func channelInvites() async throws -> [SharedRoomInvite]
     /// Who invited you to a room, by handle, when the server says.
     func inviter(of room: String) async -> String?
-    /// Whether a room is a group channel room, from its fixed marker.
-    func isChannelRoom(_ room: String) async -> Bool
+    /// Whether a room is a group channel room, from its fixed marker. Nil when the room couldn't be looked at.
+    func isChannelRoom(_ room: String) async -> Bool?
     /// Everyone in a room by handle, joined or invited.
     func members(of room: String) async throws -> [SharedRoomMember]
     /// A room's history, oldest first, opened on this device.
