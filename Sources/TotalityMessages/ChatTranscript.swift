@@ -55,8 +55,9 @@ public enum MatrixTextEdit {
                   let edit = raw["content"] as? [String: Any], edit["msgtype"] as? String == "m.text",
                   let relation = edit["m.relates_to"] as? [String: Any],
                   relation["rel_type"] as? String == "m.replace", relation["event_id"] as? String == event,
+                  // A relation nested in the new content is ignored, as the Matrix spec says.
                   let new = edit["m.new_content"] as? [String: Any], new["msgtype"] as? String == "m.text",
-                  new["m.relates_to"] == nil, let text = new["body"] as? String else { continue }
+                  let text = new["body"] as? String else { continue }
             if let best, (time, id) <= (best.time, best.id) { continue }
             best = (time, id, text)
         }

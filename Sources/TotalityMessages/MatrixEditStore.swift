@@ -81,10 +81,10 @@ public final class MatrixEditStore: @unchecked Sendable {
         lock.withLock {
             guard state.removed.insert(target).inserted else { return }
             let revisions = state.revisions.removeValue(forKey: target) ?? [:]
-            if own {
-                state.pending[target] = Set(revisions.filter { $0.value.own }.keys)
-                if expired { state.pending[target]?.insert(target.event) }
-            }
+            // Your own revisions are cleaned up whoever deleted the message, a moderator included.
+            var mine = Set(revisions.filter { $0.value.own }.keys)
+            if own && expired { mine.insert(target.event) }
+            if !mine.isEmpty { state.pending[target] = mine }
             for key in state.revisions.keys where key.room == target.room {
                 state.revisions[key]?.removeValue(forKey: target.event)
             }

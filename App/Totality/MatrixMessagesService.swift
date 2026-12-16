@@ -1298,9 +1298,8 @@ final class MatrixChat: ChatChannel, @unchecked Sendable {
         guard case .eventId(let eventID) = event.eventOrTransactionId else { return nil }
         let raw = event.lazyProvider.debugInfo()
         guard let original = raw.originalJson else { return nil }
-        if let latest = raw.latestEditJson, MatrixTextEdit.target(latest) == eventID {
-            edits.record(latest, room: room, own: event.isOwn && MatrixTextEdit.sender(latest) == event.sender)
-        }
+        // Edits enter the store only from the live listener, which checks they arrived encrypted.
+        // The SDK's latest-edit JSON carries no such proof, so it is never trusted here.
         return edits.resolve(.init(room, eventID), original: original, sender: event.sender)
     }
 

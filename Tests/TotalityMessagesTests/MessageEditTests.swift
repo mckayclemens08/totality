@@ -33,7 +33,7 @@ import Testing
         let resumed = try MatrixEditStore(file: file, storeKey: key)
         #expect(resumed.pending[expired] == ["$expired"])
         store.finish(expired, attempted: ["$expired"], failed: [], fetched: true)
-        let invalid = revision("D", 30).replacingOccurrences(of: #""body":"Meet"#, with: #""m.relates_to":{},"body":"Meet"#)
+        let invalid = revision("D", 30).replacingOccurrences(of: #""m.new_content":{"msgtype":"m.text""#, with: #""m.new_content":{"msgtype":"m.notice""#)
         for raw in [invalid, revision("B", 20), revision("A", 20), revision("C", 10)] {
             store.record(raw, room: target.room, own: true)
         }
@@ -57,6 +57,17 @@ import Testing
         retry.record(revision("late", 40), room: "!room", own: true)
         #expect(retry.pending[target] == ["$late"])
         #expect(retry.resolve(target, original: original, sender: "@ana") == nil)
+
+        // A relation nested in the new content is ignored, per the Matrix spec.
+        let other = MatrixEditStore.Target("!room", "$two")
+        let second = original.replacingOccurrences(of: "$one", with: "$two")
+        let nestedEdit = revision("N", 50).replacingOccurrences(of: "$one", with: "$two")
+            .replacingOccurrences(of: #""m.new_content":{"msgtype":"m.text""#, with: #""m.new_content":{"m.relates_to":{"rel_type":"m.thread"},"msgtype":"m.text""#)
+        retry.record(nestedEdit, room: "!room", own: true)
+        #expect(retry.resolve(other, original: second, sender: "@ana")?.text == "Meet at N")
+        // A moderator deleting your message still clears your own revisions.
+        retry.remove(other, own: false)
+        #expect(retry.pending[other] == ["$N"])
     }
 
     @Test func encryptedNotificationEnvelope() {
