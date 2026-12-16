@@ -174,7 +174,8 @@ final class FakeRooms: GroupRooms {
     var redactions: [String] = []
     func redact(_ event: String, in room: String) async throws { redactions.append(event) }
 
-    func unreadCounts(_ rooms: [String]) async -> [String: Int] { [:] }
+    var counts: [String: Int] = [:]
+    func unreadCounts(_ rooms: [String]) async -> [String: Int] { counts.filter { rooms.contains($0.key) } }
 
     /// Someone else posting, as the server would let them.
     func post(_ body: String, to room: String, as sender: String) {

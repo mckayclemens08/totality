@@ -7,7 +7,6 @@ import TotalityUI
 public struct GroupPillRow: View {
     let model: GroupsModel
     @Binding var selected: String?
-    @State private var making = false
     @State private var answering = false
     @State private var explaining: String?
 
@@ -17,6 +16,7 @@ public struct GroupPillRow: View {
     }
 
     public var body: some View {
+        @Bindable var model = model
         VStack(spacing: Space.s3) {
             pills
             if selected == nil {
@@ -45,7 +45,7 @@ public struct GroupPillRow: View {
                 case .ready where !model.isIncomplete:
                     if model.invites.isEmpty {
                         EmptyCard("No groups yet", systemImage: "person.3") {
-                            HeaderPill("Create a group", isProminent: true) { making = true }
+                            HeaderPill("Create a group", isProminent: true) { model.makingGroup = true }
                         }
                     }
                 case .ready, .unavailable:
@@ -56,9 +56,14 @@ public struct GroupPillRow: View {
             }
         }
         .foregroundStyle(Theme.current.textPrimary.color)
-        .sheet(isPresented: $making) {
+        .confirmationDialog("Show on Home", isPresented: $model.showingHidden, titleVisibility: .visible) {
+            ForEach(model.groups.filter { model.hiddenRooms.contains($0.room) }) { group in
+                Button(group.name) { model.setHidden(false, room: group.room) }
+            }
+        }
+        .sheet(isPresented: $model.makingGroup) {
             NewGroupView(model: model) { room in
-                making = false
+                model.makingGroup = false
                 if let room { choose(room) }
             }
         }
@@ -68,9 +73,23 @@ public struct GroupPillRow: View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: Space.s2) {
                 FilterPill("Home", isSelected: selected == nil) { choose(nil) }
-                ForEach(model.groups) { group in
+                let visible = model.visibleGroups
+                ForEach(visible) { group in
                     FilterPill(pillTitle(group), isSelected: selected == group.room) { choose(group.room) }
                         .accessibilityLabel(accessibilityTitle(group))
+                        .contextMenu {
+                            Button("Move left", systemImage: "arrow.left") { model.movePill(group.room, by: -1) }
+                                .disabled(group.room == visible.first?.room)
+                            Button("Move right", systemImage: "arrow.right") { model.movePill(group.room, by: 1) }
+                                .disabled(group.room == visible.last?.room)
+                            Button("Hide", systemImage: "eye.slash") {
+                                if selected == group.room { choose(nil) }
+                                model.setHidden(true, room: group.room)
+                            }
+                        }
+                }
+                if visible.count < model.groups.count {
+                    FilterPill("Hidden", isSelected: false) { model.showingHidden = true }
                 }
                 if !model.invites.isEmpty {
                     FilterPill(model.invites.count == 1 ? "1 invite" : "\(model.invites.count) invites", isSelected: false) {
@@ -89,7 +108,7 @@ public struct GroupPillRow: View {
                     EmptyView()
                 }
                 // The same pill as the rest of the row, so they line up (mockup screen 1).
-                FilterPill("+", isSelected: false) { making = true }
+                FilterPill("+", isSelected: false) { model.makingGroup = true }
                     .accessibilityLabel("New group")
             }
             .padding(Space.s2)
@@ -123,17 +142,13 @@ public struct GroupPillRow: View {
         withMotion(Motion.smooth) { selected = room }
     }
 
-    private func unread(_ group: Group) -> Int {
-        model.channels(of: group).reduce(0) { $0 + (model.unread[$1.room] ?? 0) }
-    }
-
     private func pillTitle(_ group: Group) -> String {
-        let count = unread(group)
+        let count = model.unreadCount(group)
         return count > 0 ? "\(group.name)  \(min(count, 99))" : group.name
     }
 
     private func accessibilityTitle(_ group: Group) -> String {
-        let count = unread(group)
+        let count = model.unreadCount(group)
         return count > 0 ? "\(group.name), \(count) unread" : group.name
     }
 }

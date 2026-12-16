@@ -42,6 +42,13 @@ public final class GroupsModel {
     private var mismatched: Set<String> = []
     /// True when some group or channel didn't load, so Home can offer to try again.
     public private(set) var isIncomplete = false
+    var makingGroup = false
+    var showingHidden = false
+    var homeOrder: [String]
+    var hiddenRooms: Set<String>
+    let homeKey: String?
+    // A refresh can observe several increases at once. Keep ties instead of guessing their order.
+    private(set) var lastIncrease: [String: Int] = [:]
     public private(set) var unread: [String: Int] = [:]
     public private(set) var ownUsername: String?
     /// People whose removal didn't finish, by group, with the channels they're still in.
@@ -122,6 +129,10 @@ public final class GroupsModel {
 
     public init(rooms: any GroupRooms, defaults: UserDefaults? = nil, scheduler: (any ReminderScheduler)? = nil,
                 accountID: UUID? = nil, cacheRoot: URL = .cachesDirectory) {
+        let key = accountID.map { "groups.home.\($0.uuidString)" }
+        homeKey = key
+        homeOrder = key.flatMap { defaults?.stringArray(forKey: $0 + ".order") } ?? []
+        hiddenRooms = Set(key.flatMap { defaults?.stringArray(forKey: $0 + ".hidden") } ?? [])
         dismissalKey = accountID.map { "groups.dismissedRemovals.\($0.uuidString)" }
         if let accountID { Self.discardLegacyNames(for: accountID, in: cacheRoot) }
         let file = accountID.map { Self.namesURL(for: $0, in: cacheRoot) }
@@ -383,6 +394,10 @@ public final class GroupsModel {
             for partial in partialJoins.values { roles[partial.invite] = partial.role }
             inviteRoles = roles
             invites = outstanding + pendingChannels.sorted { $0.room < $1.room }
+            lastIncrease = lastIncrease.filter { joined.contains($0.key) }
+            for (room, count) in counts where count > (unread[room] ?? 0) {
+                lastIncrease[room] = forumRevision
+            }
             unread = counts
             phase = .ready
             isIncomplete = trouble
