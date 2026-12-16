@@ -17,6 +17,26 @@ public struct GroupPillRow: View {
     }
 
     public var body: some View {
+        VStack(spacing: Space.s2) {
+            pills
+            if selected == nil {
+                ForEach(model.removals) { removal in
+                    HStack(spacing: Space.s3) {
+                        Text("You're no longer in \(removal.name)")
+                            .font(Typeface.body)
+                            .foregroundStyle(Theme.current.textPrimary.color)
+                        Spacer(minLength: 0)
+                        HeaderPill("Dismiss", systemImage: "xmark", iconOnly: true) {
+                            model.dismiss(removal)
+                        }
+                    }
+                    .itemCard()
+                }
+            }
+        }
+    }
+
+    private var pills: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: Space.s2) {
                 FilterPill("Home", isSelected: selected == nil) { choose(nil) }

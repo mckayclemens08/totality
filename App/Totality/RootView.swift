@@ -1919,13 +1919,16 @@ struct RootView: View {
     private func followAccount(loadPhotos: Bool = true, loadContent: Bool = true) async {
         let now = await AccountSetup.accountID?()
         guard now != followedAccount || (now != nil && SignedInAccount.shared.id == nil) else { return }
-        if reader != nil || registry != nil {
+        if reader != nil || registry != nil || groups != nil {
             await closeContent(clearDeliveredAlerts: now != followedAccount)
             account?.sync?.resume()
         } else {
             #if os(iOS)
             if followedAccount != nil, now != followedAccount { NotificationsSetup.disconnect() }
             #endif
+        }
+        if let previous = followedAccount, previous != now, let id = UUID(uuidString: previous) {
+            GroupsModel.discardNames(for: id)
         }
         ContentSetup.follow(account: now)
         followedAccount = now
@@ -1999,7 +2002,8 @@ struct RootView: View {
     private func makeGroups() -> GroupsModel? {
         #if canImport(MatrixRustSDK)
         let model = GroupsModel(rooms: MatrixGroupRooms(messages: messages), defaults: ContentSetup.defaults(),
-                                scheduler: SystemReminders(owner: SignedInAccount.shared.id, groups: true))
+                                scheduler: SystemReminders(owner: SignedInAccount.shared.id, groups: true),
+                                accountID: SignedInAccount.shared.id.flatMap { UUID(uuidString: $0) })
         model.quoteInChannel = { [messages] room, name, text in
             guard messages.stageChannelDraft(text, in: room, title: name) else { return false }
             bringUp(.messages)

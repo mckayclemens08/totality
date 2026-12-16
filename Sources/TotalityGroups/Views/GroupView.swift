@@ -14,7 +14,7 @@ public struct GroupView: View {
     @State private var confirmingLeave = false
 
     enum Sheet: String, Identifiable {
-        case members, settings
+        case members, settings, ownerLeave
         var id: String { rawValue }
     }
 
@@ -44,10 +44,9 @@ public struct GroupView: View {
                     if ownRole?.manages == true {
                         Button("Settings", systemImage: "gearshape") { sheet = .settings }
                     }
-                    if ownRole != .owner {
-                        Button("Leave \(group.name)", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) {
-                            confirmingLeave = true
-                        }
+                    Button("Leave \(group.name)", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) {
+                        if ownRole == .owner { sheet = .ownerLeave }
+                        else { confirmingLeave = true }
                     }
                 }
             }
@@ -86,6 +85,30 @@ public struct GroupView: View {
         }
         .sheet(item: $sheet) { sheet in
             switch sheet {
+            case .ownerLeave:
+                ScrollView {
+                    VStack(alignment: .leading, spacing: Space.s4) {
+                        Text("You own \(group.name)")
+                            .font(Typeface.screenTitle)
+                            .foregroundStyle(theme.textPrimary.color)
+                            .accessibilityAddTraits(.isHeader)
+                        EmptyCard("Owners can't leave yet.", systemImage: "person.badge.key")
+                        Button {} label: {
+                            VStack(alignment: .leading, spacing: Space.s1) {
+                                Text("Choose a new owner").font(Typeface.callout)
+                                Text("Coming with Delete group").font(Typeface.caption)
+                            }
+                            .foregroundStyle(theme.textTertiary.color)
+                            .itemCard()
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(true)
+                        HeaderPill("Close", expands: true) { self.sheet = nil }
+                    }
+                    .padding(Space.s4)
+                }
+                .background(Backdrop().ignoresSafeArea())
+                .presentationDetents([.medium, .large])
             case .members: GroupMembersView(model: model, group: group) { self.sheet = nil }
             case .settings: GroupSettingsView(model: model, group: group) { self.sheet = nil }
             }

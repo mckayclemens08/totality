@@ -125,6 +125,32 @@ final class MatrixGroupRooms: GroupRooms {
         }
     }
 
+    func membershipChange(in id: String) async -> GroupMembershipChange? {
+        guard let service = messages.connectedService as? MatrixMessagesService,
+              let room = try? service.client.getRoom(roomId: id),
+              room.membership() == .left || room.membership() == .banned,
+              let event = try? await room.stateEvents(eventType: .roomMember)
+                .first(where: { $0.stateKey == service.userID }),
+              let eventID = event.eventId, !event.sender.isEmpty else { return nil }
+        if event.sender == service.userID { return .ownLeave }
+        // State summaries omit unsigned.prev_content. Verify the full event before showing a card.
+        guard let url = MatrixMessagesService.clientURL(path: "/rooms/\(id)/event/\(eventID)"),
+              let request = try? MatrixMessagesService.freshRead(url, client: service.client),
+              let (data, response) = try? await URLSession.shared.data(for: request),
+              (response as? HTTPURLResponse)?.statusCode == 200,
+              let current = try? await room.stateEvents(eventType: .roomMember)
+                .first(where: { $0.stateKey == service.userID }),
+              current.eventId == eventID else { return nil }
+        let membership: String
+        switch room.membership() {
+        case .left: membership = "leave"
+        case .banned: membership = "ban"
+        default: return nil
+        }
+        return .departure(from: data, room: id, user: service.userID, eventID: eventID,
+                          sender: event.sender, membership: membership)
+    }
+
     func channelInvites() async throws -> [SharedRoomInvite] { try await channelRooms.invites() }
 
     func inviter(of id: String) async -> String? {

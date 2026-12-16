@@ -19,6 +19,13 @@ final class FakeRooms: GroupRooms {
     var me: String
     var rooms: [String: Room] = [:]
     var unavailableReason: String?
+    var changes: [String: [String: GroupMembershipChange]] = [:]
+    var historyReads: [String] = []
+
+    func membershipChange(in room: String) async -> GroupMembershipChange? {
+        changes[me]?[room]
+    }
+
     var failKick: Set<String> = []
     var failLeave: Set<String> = []
     var failInvite: Set<String> = []
@@ -69,6 +76,7 @@ final class FakeRooms: GroupRooms {
     func remove(_ username: String, from room: String) async throws {
         guard !failKick.contains(room) else { throw SharedRoomError.failed("Kick failed.") }
         guard var r = rooms[room], r.joined.contains(me), power(me, in: r) >= 75, power(username, in: r) < power(me, in: r) else { throw SharedRoomError.notAllowed }
+        changes[username, default: [:]][room] = .kicked(by: me, eventID: UUID().uuidString)
         r.joined.remove(username)
         r.invited.remove(username)
         rooms[room] = r
@@ -77,12 +85,14 @@ final class FakeRooms: GroupRooms {
     func accept(_ room: String) async throws {
         guard var r = rooms[room], r.invited.contains(me) else { throw SharedRoomError.failed("No invite.") }
         r.invited.remove(me)
+        changes[me]?[room] = nil
         r.joined.insert(me)
         rooms[room] = r
     }
 
     func leave(_ room: String) async throws {
         guard !failLeave.contains(room) else { throw SharedRoomError.failed("Leave failed.") }
+        changes[me, default: [:]][room] = .ownLeave
         rooms[room]?.joined.remove(me)
         rooms[room]?.invited.remove(me)
     }
@@ -113,6 +123,7 @@ final class FakeRooms: GroupRooms {
     }
 
     func history(of room: String) async throws -> SharedRoomHistory {
+        historyReads.append(room)
         guard let r = rooms[room] else { throw SharedRoomError.failed("No room.") }
         return SharedRoomHistory(events: r.timeline, members: try await members(of: room), isEncrypted: true)
     }
