@@ -123,6 +123,8 @@ struct ChatView: View {
     @State private var openedAppointmentMessage = false
     @State private var appointmentLookup: AppointmentMessageLookup?
     @State private var appointmentAttempt = 0
+    @State private var showingPins = false
+    @State private var pinJump: String?
     /// Whose profile is open, by Matrix ID.
     @State private var showingPerson: ShownPerson?
 
@@ -218,6 +220,15 @@ struct ChatView: View {
                     withMotion(Motion.snappy) { proxy.scrollTo(ChatScroll.bottom, anchor: .bottom) }
                 }
             }
+            .onChange(of: pinJump) {
+                guard let target = pinJump else { return }
+                pinJump = nil
+                guard let live = model.messages.first(where: { $0.matrixEventID == target && $0.canPin }) else {
+                    model.notice = "This message was deleted"
+                    return
+                }
+                withMotion(Motion.snappy) { proxy.scrollTo(live.id, anchor: .center) }
+            }
             .onChange(of: model.typing.isEmpty) {
                 if atBottom { withMotion(Motion.snappy) { proxy.scrollTo(ChatScroll.bottom, anchor: .bottom) } }
             }
@@ -248,6 +259,19 @@ struct ChatView: View {
             chatHeader
                 .padding(.horizontal, Space.s4)
                 .padding(.top, Space.s2)
+            if model.pinUpdateFailed {
+                Banner(text: "Couldn’t update pins.").padding(.horizontal, Space.s4)
+            }
+            if model.isManaged, let latest = model.pins.first {
+                GlassGroup {
+                    HStack(spacing: Space.s2) {
+                        Image(systemName: "pin.fill")
+                        pinButton(latest, compact: true)
+                        HeaderPill("All pins") { showingPins = true }
+                    }
+                }
+                .padding(.horizontal, Space.s4)
+            }
             if appointmentMessageID != nil {
                 appointmentSourceCard
                     .padding(.horizontal, Space.s4)
@@ -321,6 +345,7 @@ struct ChatView: View {
             guard model.isGroup else { return }
             await messages.people.want(matrixIDs: Array(otherSenders))
         }
+        .sheet(isPresented: $showingPins) { pinsSheet }
         .sheet(item: $showingPerson) { personSheet($0) }
         .photoChooser(isPresented: $showingPhotos, kinds: .photosAndVideos) { media in
             switch media.first {
@@ -417,6 +442,68 @@ struct ChatView: View {
         .sheet(isPresented: $editingGroup) {
             GroupDetailsView(chat: model, messages: messages) { editingGroup = false }
         }
+    }
+
+    private func pinButton(_ message: ChatMessage, compact: Bool) -> some View {
+        Button {
+            showingPins = false
+            pinJump = message.matrixEventID
+        } label: {
+            VStack(alignment: .leading, spacing: Space.s1) {
+                HStack(spacing: Space.s2) {
+                    Text(messages.people.name(ofMatrixID: message.sender)).lineLimit(1)
+                    if !compact { Text(message.time, style: .date) }
+                }
+                .font(Typeface.caption)
+                .foregroundStyle(Theme.current.textSecondary.color)
+                Text(message.body).font(Typeface.tileRow).lineLimit(compact ? 1 : nil)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var pinsSheet: some View {
+        VStack(spacing: Space.s4) {
+            HStack {
+                Text("Pins").font(Typeface.tileRow.weight(.semibold))
+                Spacer()
+                HeaderButton("Close", systemImage: "xmark") { showingPins = false }
+            }
+            if model.pinsLoading || !model.loaded {
+                ProgressView("Loading pins…")
+            } else if model.pinsFailed {
+                Banner(text: "Couldn’t load pins.")
+                HeaderPill("Retry") { model.reloadPins() }
+            } else if model.pins.isEmpty {
+                Label("No pins yet", systemImage: "pin").font(Typeface.body)
+            } else {
+                if model.pinUpdateFailed { Banner(text: "Couldn’t update pins.") }
+                if model.updatingPin { ProgressView() }
+                ScrollView {
+                    LazyVStack(spacing: Space.s3) {
+                        ForEach(model.pins) { message in
+                            GlassGroup {
+                                HStack(spacing: Space.s2) {
+                                    pinButton(message, compact: false)
+                                    if model.canManagePins {
+                                        HeaderButton("Unpin", systemImage: "pin.slash") {
+                                            Task { await model.setPin(message, pinned: false) }
+                                        }
+                                        .disabled(model.updatingPin)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Spacer()
+        }
+        .padding(Space.s4)
+        .foregroundStyle(Theme.current.textPrimary.color)
+        .background(Backdrop())
     }
 
     @ViewBuilder private var appointmentSourceCard: some View {
@@ -656,7 +743,11 @@ struct ChatView: View {
             if let access = model.channelAccess, access.canInvite, !model.isManaged {
                 HeaderButton("Invite followers", systemImage: "person.badge.plus") { invitingToChannel = true }
             }
-            if !model.isManaged { chatMenu }
+            if model.isManaged {
+                if model.pins.isEmpty {
+                    HeaderButton("Pins", systemImage: "pin") { showingPins = true }
+                }
+            } else { chatMenu }
         }
     }
 
@@ -1351,6 +1442,13 @@ struct Bubble: View {
                 }
             }
             .controlGroupStyle(.compactMenu)
+        }
+        if model.canManagePins, message.canPin {
+            let pinned = model.isPinned(message)
+            Button(pinned ? "Unpin" : "Pin message", systemImage: pinned ? "pin.slash" : "pin") {
+                Task { await model.setPin(message, pinned: !pinned) }
+            }
+            .disabled(model.updatingPin || model.pinsLoading)
         }
         if let onAskTotality {
             Button("Ask Totality", systemImage: "sparkles", action: onAskTotality)

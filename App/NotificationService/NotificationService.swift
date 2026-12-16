@@ -155,7 +155,12 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
             case .timeline(let timeline):
                 guard (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
                 let date = Date(timeIntervalSince1970: TimeInterval(timeline.timestamp()) / 1000)
-                return Found(message: message(try? timeline.content()), sender: timeline.senderId(),
+                let content = try? timeline.content()
+                if case .messageLike(.roomMessage(.other(let type, _), _)) = content, ChannelPins.isControl(type) {
+                    return Found(message: .unknown, sender: "", senderName: nil, roomName: "", isDirect: false,
+                                 ownUserID: nil, date: date, replacement: true)
+                }
+                return Found(message: message(content), sender: timeline.senderId(),
                              senderName: item.senderInfo.displayName, roomName: roomName, isDirect: isDirect,
                              ownUserID: own, date: date)
             }

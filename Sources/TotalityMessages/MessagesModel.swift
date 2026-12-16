@@ -811,6 +811,53 @@ public final class ChatModel {
             }
     }
 
+    private var pinState: ChannelPins?
+    private(set) var pinsLoading = false
+    private(set) var pinsFailed = false
+    private(set) var updatingPin = false
+    private(set) var pinUpdateFailed = false
+    @ObservationIgnored private var pinTask: Task<Void, Never>?
+    var pins: [ChatMessage] { pinState?.visible(in: messages) ?? [] }
+    var canManagePins: Bool { isManaged && pinState?.canManage == true && !pinsFailed }
+
+    func isPinned(_ message: ChatMessage) -> Bool {
+        guard let id = message.matrixEventID else { return false }
+        return pinState?.targets.contains(id) == true
+    }
+
+    func reloadPins() {
+        guard channel.isManaged, !chatClosed else { return }
+        pinUpdateFailed = false
+        pinTask?.cancel()
+        pinsLoading = true
+        pinsFailed = false
+        pinTask = Task { [weak self, channel = self.channel] in
+            do {
+                let result = try await channel.loadPins()
+                guard !Task.isCancelled else { return }
+                self?.pinState = result
+            } catch {
+                guard !Task.isCancelled else { return }
+                self?.pinState = nil
+                self?.pinsFailed = true
+            }
+            self?.pinsLoading = false
+        }
+    }
+
+    func setPin(_ message: ChatMessage, pinned: Bool) async {
+        guard canManagePins, !updatingPin, message.canPin, let id = message.matrixEventID else { return }
+        pinUpdateFailed = false
+        updatingPin = true
+        defer { updatingPin = false }
+        do {
+            try await channel.setPin(id, pinned: pinned)
+            reloadPins()
+        } catch {
+            pinUpdateFailed = true
+        }
+    }
+
     private var all: [ChatMessage] = []
     /// Open-once open/replay counts recorded locally on this device before sync echoes back.
     private var openedCountsHere: [String: Int] = [:]
@@ -880,7 +927,7 @@ public final class ChatModel {
     public private(set) var sendingPhoto = false
     private let photos = PhotoMemory()
     private(set) var photoCopyStates: [String: PhotoCopyState] = [:]
-    private var photoCopiesClosed = false
+    private var chatClosed = false
 
     public private(set) var title: String
     /// Run by another part of the app, such as a group's channel: no rename, people, settings or leaving here.
@@ -982,6 +1029,12 @@ public final class ChatModel {
             }
         )
         await channel.loadEarlier()
+        if channel.isManaged, !chatClosed {
+            channel.observePins { [weak self] in
+                Task { @MainActor in self?.reloadPins() }
+            }
+            reloadPins()
+        }
         loaded = true
         if marksRead { await channel.markRead(share: share) }
     }
@@ -1292,7 +1345,7 @@ public final class ChatModel {
     }
 
     func canSavePhotoCopy(_ message: ChatMessage) -> Bool {
-        guard !photoCopiesClosed, let event = message.eventID, message.allowsPhotoCopy(in: disappearingState),
+        guard !chatClosed, let event = message.eventID, message.allowsPhotoCopy(in: disappearingState),
               let current = all.first(where: { $0.id == message.id }), current.eventID == event else { return false }
         return current.allowsPhotoCopy(in: disappearingState) && channel.photoCopyIsCurrent(message.id, event: event)
     }
@@ -1478,7 +1531,8 @@ public final class ChatModel {
     }
 
     public func close() {
-        photoCopiesClosed = true
+        pinTask?.cancel()
+        chatClosed = true
         clock?.cancel()
         clock = nil
         // After viewing: what you've seen now won't show next time you open the chat. A look on the
