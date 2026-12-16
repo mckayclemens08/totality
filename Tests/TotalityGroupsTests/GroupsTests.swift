@@ -331,8 +331,6 @@ struct GroupsTests {
         #expect(model.channels(of: group).map(\.name) == ["general"])
         // Rooms that fully read and never name the group are simply not channels; nothing is waiting.
         #expect(!model.isIncomplete)
-        // Leaving touches only the bound channel, never the rooms it merely listed.
-        #expect(rooms.membership(in: other) == .joined)
     }
 
     @Test func inviteRepostsDetailsForLateJoiners() async throws {
@@ -411,6 +409,48 @@ struct GroupsTests {
         let priya = try #require(model.group(room)?.members.first { $0.username == "priya" })
         #expect(await model.remove(priya, from: try #require(model.group(room))) == false)
         #expect(model.unfinishedRemovals[room]?["priya"] == ["general"])
+    }
+
+    @Test func leavingLeavesOnlyBoundChannels() async throws {
+        let rooms = FakeRooms()
+        let owner = GroupsModel(rooms: rooms)
+        let room = try #require(await owner.create(name: "Club", template: .empty, showStatus: false))
+        #expect(await owner.invite("priya", as: .member, to: try #require(owner.group(room))))
+        // Another owner's channel room Priya is in, which an admin lists in this group.
+        rooms.me = "eve"
+        let unrelated = try await rooms.create(.channel, inviting: [:])
+        rooms.rooms[unrelated]!.joined.insert("priya")
+        rooms.me = "mckay"
+        try await rooms.post(GroupPost.channel(unrelated, name: "unrelated", order: 9).encoded(), to: room)
+        rooms.me = "priya"
+        try await rooms.accept(room)
+        let priya = GroupsModel(rooms: rooms)
+        await priya.load()
+        let group = try #require(priya.group(room))
+        let bound = try #require(priya.channels(of: group).first)
+        #expect(await priya.leave(group))
+        #expect(rooms.membership(in: bound.room) == .left)
+        #expect(rooms.membership(in: unrelated) == .joined)
+        #expect(rooms.membership(in: room) == .left)
+    }
+
+    @Test func aChannelMadeBySomeoneElseCantBindToTheGroup() async throws {
+        let history = SharedRoomHistory(events: [
+            .roles(["eve": 100, "mckay": 75]),
+            .post(id: "1", sender: "eve", date: .now, body: try GroupPost.binding(to: "!g:totality").encoded()),
+        ], members: [], isEncrypted: true)
+        #expect(Group.binding(history, to: "!g:totality", owner: "mckay") == .notBound)
+        #expect(Group.binding(history, to: "!g:totality", owner: "eve") == .bound)
+    }
+
+    @Test func aChannelsFirstBindingSettlesItsGroup() throws {
+        let history = SharedRoomHistory(events: [
+            .roles(["mckay": 100, "sam": 75]),
+            .post(id: "1", sender: "mckay", date: .now, body: try GroupPost.binding(to: "!a:totality").encoded()),
+            .post(id: "2", sender: "sam", date: .now, body: try GroupPost.binding(to: "!b:totality").encoded()),
+        ], members: [], isEncrypted: true)
+        #expect(Group.binding(history, to: "!a:totality", owner: "mckay") == .bound)
+        #expect(Group.binding(history, to: "!b:totality", owner: "mckay") == .notBound)
     }
 
     @Test func theOwnerCantLeave() async throws {

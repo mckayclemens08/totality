@@ -41,10 +41,15 @@ public struct Group: Hashable, Sendable, Identifiable {
 
     public enum Binding: Equatable { case bound, notBound, unknown }
 
-    /// Whether a channel room's history binds it to `group`: a binding post naming it, from someone who was
-    /// an admin or the owner of the channel when they sent it. Unknown when some posts couldn't be opened.
-    public static func binding(_ channel: SharedRoomHistory, to group: String) -> Binding {
-        guard channel.isEncrypted else { return .notBound }
+    /// Whether a channel room's history binds it to `group`. The channel must have been made by the group's
+    /// owner (only the owner makes rooms, and nobody else is ever given the creator's level), and its first
+    /// binding post from an admin or the owner must name this group: a channel belongs to one group for good.
+    /// Unknown when posts before the first readable binding couldn't be opened.
+    public static func binding(_ channel: SharedRoomHistory, to group: String, owner: String?) -> Binding {
+        guard channel.isEncrypted, let owner else { return .notBound }
+        guard case .roles(let opening)? = channel.events.first else { return .notBound }
+        let creators = Set(opening.filter { $0.value >= GroupRole.owner.rawValue }.map { $0.key.lowercased() })
+        guard creators == [owner.lowercased()] else { return .notBound }
         var levels: [String: Int] = [:]
         var unreadable = false
         for event in channel.events {
@@ -54,12 +59,17 @@ public struct Group: Hashable, Sendable, Identifiable {
             case .post(_, let sender, _, let body):
                 guard (levels[sender] ?? 0) >= GroupRole.manageLevel, let post = GroupPost.decode(body), post.kind == .binding else { continue }
                 if post.room == group { return .bound }
+                // A first binding naming some other group settles it, unless an earlier one couldn't be read.
+                return unreadable ? .unknown : .notBound
             case .unreadable:
                 unreadable = true
             }
         }
         return unreadable ? .unknown : .notBound
     }
+
+    /// The group's owner: the one member at the creator's level.
+    public var owner: String? { members.first { $0.role == .owner && !$0.isInvited }?.username }
 
     public func role(of username: String?) -> GroupRole? {
         guard let username else { return nil }

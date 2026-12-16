@@ -85,7 +85,7 @@ public final class GroupsModel {
                 for channel in group.channels {
                     switch rooms.membership(in: channel.room) {
                     case .joined:
-                        switch await binding(channel.room, to: group.room) {
+                        switch await binding(channel.room, in: group) {
                         case .bound: checked.insert(Self.pair(group.room, channel.room))
                         case .unknown: trouble = true
                         case .notBound: break
@@ -102,7 +102,7 @@ public final class GroupsModel {
                             trouble = true
                             continue
                         }
-                        switch await binding(channel.room, to: group.room) {
+                        switch await binding(channel.room, in: group) {
                         case .bound: checked.insert(Self.pair(group.room, channel.room))
                         case .unknown: trouble = true
                         case .notBound: try? await rooms.leave(channel.room)
@@ -131,12 +131,12 @@ public final class GroupsModel {
     /// Bindings already checked on this device, by group and channel. A binding never goes away.
     private var bound: Set<String> = []
 
-    private func binding(_ channel: String, to group: String) async -> Group.Binding {
-        let key = Self.pair(group, channel)
+    private func binding(_ channel: String, in group: Group) async -> Group.Binding {
+        let key = Self.pair(group.room, channel)
         if bound.contains(key) { return .bound }
         guard await rooms.isChannelRoom(channel) else { return .notBound }
         guard let history = try? await rooms.history(of: channel) else { return .unknown }
-        let result = Group.binding(history, to: group)
+        let result = Group.binding(history, to: group.room, owner: group.owner)
         if result == .bound { bound.insert(key) }
         return result
     }
@@ -145,7 +145,7 @@ public final class GroupsModel {
     private func unknownChannels(in group: Group) async -> [GroupChannel] {
         var unknown: [GroupChannel] = []
         for channel in unchecked(in: group) where rooms.membership(in: channel.room) == .joined {
-            if await binding(channel.room, to: group.room) == .unknown { unknown.append(channel) }
+            if await binding(channel.room, in: group) == .unknown { unknown.append(channel) }
         }
         return unknown
     }
@@ -321,6 +321,7 @@ public final class GroupsModel {
                     if role > member.role { raised.append(channel.room) }
                 } else {
                     try await rooms.invite(member.username, level: role.rawValue, to: channel.room)
+                    if role > member.role { raised.append(channel.room) }
                     try await rooms.post(GroupPost.binding(to: group.room).encoded(), to: channel.room)
                 }
             } catch {
@@ -354,7 +355,10 @@ public final class GroupsModel {
     /// Only channels bound to this group are touched; any the group lists that this device couldn't check
     /// count as not done, so a removal never says it finished while they might still be reading.
     @discardableResult
-    public func remove(_ member: GroupMember, from group: Group) async -> Bool {
+    public func remove(_ member: GroupMember, from shown: Group) async -> Bool {
+        // The group as it is now, so a channel added on another phone a moment ago is included.
+        await load()
+        let group = self.group(shown.room) ?? shown
         guard let own = ownRole(in: group), own.canChange(member.role, to: .guest) || (own.manages && member.isInvited && member.role < own) else {
             notice = "You can remove only people below you."
             return false
@@ -394,7 +398,9 @@ public final class GroupsModel {
 
     /// Leaves every channel and the group. The owner can't leave while they own it.
     @discardableResult
-    public func leave(_ group: Group) async -> Bool {
+    public func leave(_ shown: Group) async -> Bool {
+        await load()
+        let group = self.group(shown.room) ?? shown
         guard ownRole(in: group) != .owner else {
             notice = "You own \(group.name), so you can't leave it yet."
             return false
@@ -404,6 +410,7 @@ public final class GroupsModel {
         defer { isWorking = false }
         // Every channel first, checked, so nobody leaves the group while a channel still sends to them.
         var stuck = await unknownChannels(in: group).map { "#\($0.name)" }
+        if group.hasUnreadable { stuck.append("channels this phone can't read yet") }
         // Only channels bound to this group: a room some admin merely listed is never left on its say-so.
         for channel in channels(of: group) {
             try? await rooms.leave(channel.room)
