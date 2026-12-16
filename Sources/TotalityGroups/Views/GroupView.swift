@@ -97,7 +97,7 @@ public struct GroupView: View {
     @ViewBuilder
     private var channelList: some View {
         let theme = Theme.current
-        let channels = model.channels(of: group)
+        let channels = model.channels(of: group).filter { $0.kind == .text }
         VStack(alignment: .leading, spacing: Space.s2) {
             Text("TEXT")
                 .font(Typeface.tileLabel)
@@ -106,9 +106,9 @@ public struct GroupView: View {
                 .padding(.horizontal, Space.s1)
             if channels.isEmpty {
                 EmptyCard(
-                    group.channels.isEmpty ? "No channels yet" : "No channels for you yet",
+                    !group.channels.contains { $0.kind == .text } ? "No channels yet" : "No channels for you yet",
                     systemImage: "number",
-                    detail: group.channels.isEmpty
+                    detail: !group.channels.contains { $0.kind == .text }
                         ? (ownRole == .owner ? "Add one to start talking." : "The owner hasn't added any yet.")
                         : "Guests see the channels they're added to."
                 )

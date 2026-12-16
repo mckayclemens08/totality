@@ -226,8 +226,11 @@ public final class GroupsModel {
         for (index, channel) in template.channels.enumerated() {
             if await makeChannel(channel, order: index, in: room, members: [:]) == nil { missing.append("#\(channel)") }
         }
+        if await makeChannel("forum", order: template.channels.count, in: room, members: [:], kind: .forum) == nil {
+            missing.append("Forum")
+        }
         if !missing.isEmpty {
-            notice = "\(name) is made, but not \(missing.formatted(.list(type: .and))). Add \(missing.count == 1 ? "it" : "them") with + Channel."
+            notice = "\(name) is made, but not \(missing.formatted(.list(type: .and)))."
         }
         await load()
         return room
@@ -236,6 +239,16 @@ public final class GroupsModel {
     /// Adds a channel. Only the owner makes rooms, so nobody else ever becomes a channel's permanent creator.
     @discardableResult
     public func addChannel(_ typed: String, to group: Group) async -> Bool {
+        await addChannel(typed, kind: .text, to: group)
+    }
+
+    public func setUpForum(in shown: Group) async {
+        guard !isWorking, let group = await current(shown), !group.hasUnreadable,
+              !group.channels.contains(where: { $0.kind == .forum }) else { return }
+        _ = await addChannel("forum", kind: .forum, to: group)
+    }
+
+    private func addChannel(_ typed: String, kind: ChannelKind, to group: Group) async -> Bool {
         guard ownRole(in: group) == .owner else {
             notice = "Only the group's owner can add channels."
             return false
@@ -244,7 +257,7 @@ public final class GroupsModel {
             notice = "Use letters, numbers and dashes, up to \(GroupNames.channelLimit)."
             return false
         }
-        guard !group.channels.contains(where: { $0.name == name }) else {
+        guard !group.channels.contains(where: { $0.kind == kind && $0.name == name }) else {
             notice = "There's already a #\(name)."
             return false
         }
@@ -267,7 +280,7 @@ public final class GroupsModel {
             uniquingKeysWith: { first, _ in first }
         )
         let order = (group.channels.map(\.order).max() ?? -1) + 1
-        guard let channel = await makeChannel(name, order: order, in: group.room, members: people) else { return false }
+        guard let channel = await makeChannel(name, order: order, in: group.room, members: people, kind: kind) else { return false }
         // Anyone removed from the group on another phone while this was being made is taken back out.
         var leftover: [String] = []
         if let now = try? await rooms.members(of: group.room) {
@@ -285,11 +298,11 @@ public final class GroupsModel {
         return true
     }
 
-    private func makeChannel(_ name: String, order: Int, in group: String, members: [String: Int]) async -> String? {
+    private func makeChannel(_ name: String, order: Int, in group: String, members: [String: Int], kind: ChannelKind = .text) async -> String? {
         do {
             let channel = try await rooms.create(.channel, inviting: members)
             try await rooms.post(GroupPost.binding(to: group).encoded(), to: channel)
-            try await rooms.post(GroupPost.channel(channel, name: name, order: order).encoded(), to: group)
+            try await rooms.post(GroupPost.channel(channel, name: name, order: order, channelKind: kind).encoded(), to: group)
             return channel
         } catch {
             notice = Self.describe(error)
@@ -558,7 +571,7 @@ public final class GroupsModel {
 
     /// Renames the group or changes its settings. Admins and the owner only.
     @discardableResult
-    public func update(_ group: Group, name typed: String, showStatus: Bool) async -> Bool {
+    public func update(_ group: Group, name typed: String, showStatus: Bool, adminTags: Bool? = nil) async -> Bool {
         guard ownRole(in: group)?.manages == true else {
             notice = "Only admins and the owner can change the group."
             return false
@@ -568,7 +581,7 @@ public final class GroupsModel {
             return false
         }
         do {
-            try await rooms.post(GroupPost.group(name: name, template: group.template, showStatus: showStatus).encoded(), to: group.room)
+            try await rooms.post(GroupPost.group(name: name, template: group.template, showStatus: showStatus, adminTags: adminTags ?? group.adminTags).encoded(), to: group.room)
         } catch {
             notice = Self.describe(error)
             return false

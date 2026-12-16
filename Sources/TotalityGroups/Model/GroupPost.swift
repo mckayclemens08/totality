@@ -1,5 +1,16 @@
 import Foundation
 
+public enum ChannelKind: String, Codable, Sendable {
+    case text, forum, calendar, wiki, voice
+}
+
+private extension KeyedDecodingContainer {
+    /// Channels made before tabs were all text channels.
+    func decode(_ type: ChannelKind.Type, forKey key: Key) throws -> ChannelKind {
+        try decodeIfPresent(type, forKey: key) ?? .text
+    }
+}
+
 /// One encrypted post in a group's room. Only posts from an admin or the owner, at the time they were sent,
 /// count; anything else is ignored by every device.
 public struct GroupPost: Codable, Equatable, Sendable {
@@ -25,6 +36,7 @@ public struct GroupPost: Codable, Equatable, Sendable {
         public var name: String
         public var order: Int
         public var retired: Bool
+        public var channelKind: ChannelKind = .text
     }
 
     public var v = 1
@@ -35,13 +47,15 @@ public struct GroupPost: Codable, Equatable, Sendable {
     public var room: String?
     public var order: Int?
     public var entries: [Entry]?
+    public var channelKind: ChannelKind = .text
+    public var adminTags: Bool?
 
-    public static func group(name: String, template: GroupTemplate, showStatus: Bool) -> GroupPost {
-        GroupPost(kind: .group, name: name, template: template, showStatus: showStatus)
+    public static func group(name: String, template: GroupTemplate, showStatus: Bool, adminTags: Bool? = nil) -> GroupPost {
+        GroupPost(kind: .group, name: name, template: template, showStatus: showStatus, adminTags: adminTags)
     }
 
-    public static func channel(_ room: String, name: String, order: Int) -> GroupPost {
-        GroupPost(kind: .channel, name: name, room: room, order: order)
+    public static func channel(_ room: String, name: String, order: Int, channelKind: ChannelKind = .text) -> GroupPost {
+        GroupPost(kind: .channel, name: name, room: room, order: order, channelKind: channelKind)
     }
 
     public static func channelRemoved(_ room: String) -> GroupPost {
@@ -49,9 +63,9 @@ public struct GroupPost: Codable, Equatable, Sendable {
     }
 
     public static func snapshot(of group: Group) -> GroupPost {
-        let entries = group.channels.map { Entry(room: $0.room, name: $0.name, order: $0.order, retired: false) }
-            + group.retired.map { Entry(room: $0.room, name: $0.name, order: $0.order, retired: true) }
-        return GroupPost(kind: .snapshot, name: group.name, template: group.template, showStatus: group.showStatus, entries: entries)
+        let entries = group.channels.map { Entry(room: $0.room, name: $0.name, order: $0.order, retired: false, channelKind: $0.kind) }
+            + group.retired.map { Entry(room: $0.room, name: $0.name, order: $0.order, retired: true, channelKind: $0.kind) }
+        return GroupPost(kind: .snapshot, name: group.name, template: group.template, showStatus: group.showStatus, entries: entries, adminTags: group.adminTags)
     }
 
     public static func binding(to group: String) -> GroupPost {

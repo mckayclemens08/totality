@@ -213,7 +213,7 @@ struct GroupsTests {
         let room = try #require(await model.create(name: "Studio North", template: .workplace, showStatus: false))
         let group = try #require(model.group(room))
         #expect(group.name == "Studio North")
-        #expect(model.channels(of: group).map(\.name) == ["general", "random"])
+        #expect(model.channels(of: group).map(\.name) == ["general", "random", "forum"])
         #expect(model.ownRole(in: group) == .owner)
         #expect(model.phase == .ready)
     }
@@ -317,7 +317,7 @@ struct GroupsTests {
         let priya = GroupsModel(rooms: rooms)
         await priya.load()
         #expect(rooms.membership(in: extra) == .invited)
-        #expect(priya.channels(of: try #require(priya.group(room))).map(\.name) == ["general"])
+        #expect(priya.channels(of: try #require(priya.group(room))).map(\.name) == ["general", "forum"])
     }
 
     @Test func aRoomThatDoesntNameTheGroupIsNoChannel() async throws {
@@ -333,7 +333,7 @@ struct GroupsTests {
         try await rooms.post(GroupPost.channel(elsewhere, name: "elsewhere", order: 6).encoded(), to: room)
         await model.load()
         let group = try #require(model.group(room))
-        #expect(model.channels(of: group).map(\.name) == ["general"])
+        #expect(model.channels(of: group).map(\.name) == ["general", "forum"])
         // Rooms that fully read and never name the group are simply not channels; nothing is waiting.
         #expect(!model.isIncomplete)
     }
@@ -348,7 +348,7 @@ struct GroupsTests {
             if case .post(_, _, _, let body) = event { return GroupPost.decode(body) } else { return nil }
         }
         #expect(posts.map(\.kind) == [.snapshot])
-        #expect(posts.first?.entries?.map(\.name) == ["chat"])
+        #expect(posts.first?.entries?.map(\.name) == ["chat", "forum"])
     }
 
     @Test func membersCantInviteOrAddChannels() async throws {
@@ -362,10 +362,10 @@ struct GroupsTests {
         await priya.load()
         let group = try #require(priya.group(room))
         #expect(priya.ownRole(in: group) == .member)
-        #expect(priya.channels(of: group).map(\.name) == ["general"])
+        #expect(priya.channels(of: group).map(\.name) == ["general", "forum"])
         #expect(await priya.invite("sam", as: .guest, to: group) == false)
         #expect(await priya.addChannel("random", to: group) == false)
-        #expect(rooms.rooms.count == 2)
+        #expect(rooms.rooms.count == 3)
     }
 
     @Test func removalChecksEveryRoomAndSaysWhatsLeft() async throws {
@@ -468,7 +468,7 @@ struct GroupsTests {
         try await rooms.post(GroupPost.channelRemoved(random.room).encoded(), to: room)
         await model.load()
         let group = try #require(model.group(room))
-        #expect(group.channels.map(\.name) == ["general"])
+        #expect(group.channels.map(\.name) == ["general", "forum"])
         #expect(group.retired.map(\.name) == ["random"])
         let priya = try #require(group.members.first { $0.username == "priya" })
         #expect(await model.remove(priya, from: group))
