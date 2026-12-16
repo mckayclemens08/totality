@@ -136,7 +136,7 @@ struct ChatInfoView: View {
             Text(subtitle)
                 .font(Typeface.caption)
                 .foregroundStyle(theme.textSecondary.color)
-            if !isChannel {
+            if !isChannel, !chat.isManaged {
                 Label(GroupLabels.notEncrypted, systemImage: "lock.open")
                     .font(Typeface.caption)
                     .foregroundStyle(theme.textSecondary.color)

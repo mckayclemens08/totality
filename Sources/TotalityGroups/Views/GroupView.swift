@@ -150,14 +150,20 @@ public struct GroupView: View {
                 .tracking(Typeface.tileLabelTracking)
                 .foregroundStyle(theme.textSecondary.color)
                 .padding(.horizontal, Space.s1)
-            if channels.isEmpty {
-                EmptyCard(
-                    !group.channels.contains { $0.kind == .text } ? "No channels yet" : "No channels for you yet",
-                    systemImage: "number",
-                    detail: !group.channels.contains { $0.kind == .text }
-                        ? (ownRole == .owner ? "Add one to start talking." : "The owner hasn't added any yet.")
-                        : "Guests see the channels they're added to."
-                )
+            switch model.channelState(in: group) {
+            case .loading:
+                ProgressView("Opening channels…")
+                    .font(Typeface.body)
+                    .itemCard()
+            case .failed:
+                EmptyCard("Couldn’t load channels.", systemImage: "exclamationmark.circle") {
+                    HeaderPill("Try again", isProminent: true) { Task { await model.load() } }
+                }
+            case .ready:
+                if channels.isEmpty {
+                    EmptyCard(group.channels.contains { $0.kind == .text } ? "No channels for you yet" : "No channels yet",
+                              systemImage: "number")
+                }
             }
             ForEach(channels) { channel in
                 Button { model.openChannel?(channel.room, "#\(channel.name)") } label: {

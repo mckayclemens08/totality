@@ -26,6 +26,11 @@ final class FakeRooms: GroupRooms {
         changes[me]?[room]
     }
 
+    var unknownMembership: Set<String> = []
+    var throwAfterAccept: Set<String> = []
+    var beforeGroups: (() async -> Void)?
+    var failAccept: Set<String> = []
+    var onAccept: ((String) -> Void)?
     var failKick: Set<String> = []
     var failLeave: Set<String> = []
     var failInvite: Set<String> = []
@@ -36,7 +41,6 @@ final class FakeRooms: GroupRooms {
     var delayed: Set<String> = []
     var failListing: Set<String> = []
     var loseReceipt: Set<GroupPost.Kind> = []
-    var beforeGroups: (() async -> Void)?
     private var made = 0
 
     init(me: String = "mckay") { self.me = me }
@@ -48,6 +52,12 @@ final class FakeRooms: GroupRooms {
     func groups() async throws -> [String] {
         await beforeGroups?()
         return rooms.filter { $0.value.kind == .group && $0.value.joined.contains(me) }.map(\.key).sorted()
+    }
+
+    func invitedRole(for invite: SharedRoomInvite) async -> GroupRole? {
+        guard membership(in: invite.room) == .invited, await inviter(of: invite.room) == invite.inviter,
+              let level = rooms[invite.room]?.levels[me] else { return nil }
+        return GroupRole(rawValue: level)
     }
 
     func invites() async throws -> [SharedRoomInvite] {
@@ -91,11 +101,14 @@ final class FakeRooms: GroupRooms {
     }
 
     func accept(_ room: String) async throws {
+        onAccept?(room)
+        if failAccept.contains(room) { throw SharedRoomError.notAllowed }
         guard var r = rooms[room], r.invited.contains(me) else { throw SharedRoomError.failed("No invite.") }
         r.invited.remove(me)
         changes[me]?[room] = nil
         r.joined.insert(me)
         rooms[room] = r
+        if throwAfterAccept.contains(room) { throw SharedRoomError.failed("Response lost.") }
     }
 
     func leave(_ room: String) async throws {
@@ -106,7 +119,7 @@ final class FakeRooms: GroupRooms {
     }
 
     func membership(in room: String) -> GroupMembership? {
-        guard let r = rooms[room] else { return nil }
+        guard !unknownMembership.contains(room), let r = rooms[room] else { return nil }
         if r.joined.contains(me) { return .joined }
         if r.invited.contains(me) { return .invited }
         return .left

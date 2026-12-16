@@ -12,6 +12,7 @@ struct ChatScreen: View {
     @State private var chat: ChatModel?
     @State private var appointmentMessageID: String?
     @State private var problem: String?
+    @State private var attempt = 0
 
     var body: some View {
         Group {
@@ -24,7 +25,17 @@ struct ChatScreen: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, Space.s4)
                         .padding(.top, Space.s2)
-                    if let problem {
+                    if messages.managedChats[chatID] != nil {
+                        if problem != nil {
+                            MessagesStateView(systemImage: "exclamationmark.bubble", title: "Couldn’t open channel.",
+                                              detail: "", action: MessagesStateAction(label: "Try again") {
+                                problem = nil
+                                attempt += 1
+                            })
+                        } else {
+                            MessagesStateView(systemImage: "number", title: "Opening channel…", detail: "", busy: true)
+                        }
+                    } else if let problem {
                         MessagesStateView(systemImage: "exclamationmark.bubble", title: "This chat couldn't open", detail: problem)
                     } else {
                         MessagesStateView(systemImage: "bubble.left", title: "Opening chat…", detail: "", busy: true)
@@ -38,7 +49,7 @@ struct ChatScreen: View {
         #if os(iOS)
         .toolbar(.hidden, for: .navigationBar)
         #endif
-        .task(id: chatID) {
+        .task(id: "\(chatID):\(attempt)") {
             appointmentMessageID = messages.takeAppointmentMessage(in: chatID)
             do {
                 let opened = try await messages.open(chatID)
@@ -125,7 +136,7 @@ struct ChatView: View {
                     if let access = model.channelAccess {
                         ChannelNote(access: access, followers: model.channelFollowers, invited: model.channelInvited)
                     } else {
-                        EncryptionNote(isGroup: model.isGroup)
+                        EncryptionNote(isGroup: model.isGroup && !model.isManaged)
                     }
                     if !model.extraPeople.isEmpty {
                         ExtraPeopleNote(people: model.extraPeople, with: model.otherPerson)
@@ -134,7 +145,15 @@ struct ChatView: View {
                         DisappearingNote(setting: model.disappearing, changedBy: model.disappearingChangedBy)
                     }
                     if history.isEmpty {
-                        if model.loaded {
+                        if model.isManaged {
+                            if model.loaded {
+                                EmptyCard("Start the conversation", systemImage: "bubble.left.and.bubble.right")
+                            } else {
+                                ProgressView("Opening channel…")
+                                    .font(Typeface.caption)
+                                    .foregroundStyle(theme.textSecondary.color)
+                            }
+                        } else if model.loaded {
                             Text(model.channelAccess == nil ? "No messages yet. Say hello." : "No posts yet.")
                                 .font(Typeface.tileRow)
                                 .foregroundStyle(theme.textSecondary.color)
