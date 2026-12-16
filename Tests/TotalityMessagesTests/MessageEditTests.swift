@@ -5,9 +5,9 @@ import Testing
 @Suite struct MessageEditTests {
     @Test func onlyOriginalSenderRoomTypeAndTargetApply() {
         let original = #"{"event_id":"$one","sender":"@ana:home","type":"m.room.message","content":{"msgtype":"m.text","body":"At 11"}}"#
-        let edit = #"{"room_id":"!print","sender":"@ana:home","type":"m.room.message","content":{"msgtype":"m.text","body":"* At noon","m.relates_to":{"rel_type":"m.replace","event_id":"$one"},"m.new_content":{"msgtype":"m.text","body":"At noon"}}}"#
+        let edit = #"{"event_id":"$rev","origin_server_ts":10,"room_id":"!print","sender":"@ana:home","type":"m.room.message","content":{"msgtype":"m.text","body":"* At noon","m.relates_to":{"rel_type":"m.replace","event_id":"$one"},"m.new_content":{"msgtype":"m.text","body":"At noon"}}}"#
         func resolve(_ json: String) -> (text: String, edited: Bool)? {
-            MatrixTextEdit.body(original: original, replacement: json, room: "!print", event: "$one", sender: "@ana:home")
+            MatrixTextEdit.body(original: original, replacements: [json], room: "!print", event: "$one", sender: "@ana:home")
         }
         #expect(resolve(edit)?.text == "At noon")
         #expect(resolve(edit)?.edited == true)
@@ -16,6 +16,53 @@ import Testing
             let result = resolve(edit.replacingOccurrences(of: from, with: to))
             #expect(result?.text == "At 11" && result?.edited == false)
         }
+    }
+
+    @Test func orderedHistoryAndCleanupSurviveRestart() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let key = Data(repeating: 7, count: 32)
+        let target = MatrixEditStore.Target("!room", "$one")
+        let original = #"{"event_id":"$one","sender":"@ana","type":"m.room.message","content":{"msgtype":"m.text","body":"At 11"}}"#
+        func revision(_ id: String, _ time: Int) -> String {
+            #"{"event_id":"$\#(id)","origin_server_ts":\#(time),"sender":"@ana","type":"m.room.message","content":{"msgtype":"m.text","m.relates_to":{"rel_type":"m.replace","event_id":"$one"},"m.new_content":{"msgtype":"m.text","body":"Meet at \#(id)"}}}"#
+        }
+        let store = try MatrixEditStore(file: file, storeKey: key)
+        let expired = MatrixEditStore.Target("!room", "$expired")
+        store.remove(expired, own: true, expired: true)
+        let resumed = try MatrixEditStore(file: file, storeKey: key)
+        #expect(resumed.pending[expired] == ["$expired"])
+        store.finish(expired, attempted: ["$expired"], failed: [], fetched: true)
+        let invalid = revision("D", 30).replacingOccurrences(of: #""body":"Meet"#, with: #""m.relates_to":{},"body":"Meet"#)
+        for raw in [invalid, revision("B", 20), revision("A", 20), revision("C", 10)] {
+            store.record(raw, room: target.room, own: true)
+        }
+        #expect(store.resolve(target, original: original, sender: "@ana")?.text == "Meet at B")
+        let nested = revision("one", 1).replacingOccurrences(of: #""m.new_content":"#, with: #""body":"nested","m.new_content":"#)
+        #expect(store.resolve(target, original: nested, sender: "@ana") == nil)
+        let sealed = try Data(contentsOf: file)
+        #expect(sealed.range(of: Data("Meet at B".utf8)) == nil)
+        let reopened = try MatrixEditStore(file: file, storeKey: key)
+        #expect(reopened.resolve(target, original: original, sender: "@ana")?.text == "Meet at B")
+        reopened.remove(.init("!room", "$B"), own: false)
+        #expect(reopened.resolve(target, original: original, sender: "@ana")?.text == "Meet at A")
+        reopened.remove(target, own: true)
+        reopened.finish(target, attempted: ["$A", "$C", "$D"], failed: ["$A"], fetched: false)
+        let retry = try MatrixEditStore(file: file, storeKey: key)
+        #expect(retry.pending[target] == ["$A"])
+        retry.finish(target, attempted: ["$A"], failed: [], fetched: false)
+        #expect(retry.pending[target] != nil)
+        retry.finish(target, attempted: [], failed: [], fetched: true)
+        #expect(retry.pending.isEmpty)
+        retry.record(revision("late", 40), room: "!room", own: true)
+        #expect(retry.pending[target] == ["$late"])
+        #expect(retry.resolve(target, original: original, sender: "@ana") == nil)
+    }
+
+    @Test func encryptedNotificationEnvelope() {
+        let raw = #"{"type":"m.room.encrypted","content":{"ciphertext":"opaque","m.relates_to":{"rel_type":"m.replace","event_id":"$one"}}}"#
+        #expect(MatrixTextEdit.isReplacement(Data(raw.utf8)))
+        #expect(!MatrixTextEdit.isReplacement(Data(raw.replacingOccurrences(of: "m.replace", with: "m.thread").utf8)))
     }
 
     @Test func menuRequiresSentDecryptedOwnText() {
@@ -41,6 +88,12 @@ import Testing
         let reply = ChatMessage(id: "two", sender: "@lee:home", body: "See you there", isOwn: false,
                                 time: time.addingTimeInterval(60),
                                 replyTo: ReplyPreview(sender: source.sender, text: "At 11", eventID: "$one"))
+        let raw = #"{"event_id":"$two","sender":"@lee:home","type":"m.room.message","content":{"msgtype":"m.text","body":"> <@ana:home> At 11\n\nSee you there","m.relates_to":{"m.in_reply_to":{"event_id":"$one"}}}}"#
+        let resolved = MatrixTextEdit.body(original: raw, replacements: [], room: "!room", event: "$two", sender: reply.sender)
+        #expect(resolved?.text == "See you there")
+        let missing = ChatTranscript.refreshQuotes([reply], all: [reply])
+        #expect(missing.first?.replyTo?.text == "Original message unavailable")
+        #expect(missing.first?.replyTo?.sender == "")
         let all = [source, reply]
         #expect(ChatTranscript.refreshQuotes(all, all: all).last?.replyTo?.text == "At noon")
         let state = DisappearingState(setting: .hour, since: time)

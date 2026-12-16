@@ -441,6 +441,7 @@ public protocol ChatChannel: AnyObject, Sendable {
     /// Adds your reaction, or takes it away if it's already there.
     func toggleReaction(_ key: String, on message: String) async throws
     /// Removes your message for everyone in the chat.
+    func discardExpiredText(_ event: String, own: Bool) -> Bool
     func delete(_ message: String) async throws
     /// A photo's bytes, opened on this device. `thumbnail` asks for the small version.
     func photo(_ message: String, thumbnail: Bool) async throws -> Data
@@ -492,6 +493,7 @@ public protocol ChatChannel: AnyObject, Sendable {
 }
 
 public extension ChatChannel {
+    func discardExpiredText(_ event: String, own: Bool) -> Bool { false }
     var isManaged: Bool { false }
 
     func edit(eventID: String, text: String) async throws { throw MessagesError.failed("Couldn’t edit message.") }
@@ -910,6 +912,7 @@ public enum DisappearingRule {
         return messages.filter { message in
             guard message.kind != .deleted, !message.viewOnce, !message.isOnceNotice, state.covers(message) else { return true }
             if let lifetime = setting.lifetime { return message.time.addingTimeInterval(lifetime) > now }
+            if setting == .afterViewing, message.isOwn, message.seen, message.kind == .text { return false }
             if setting == .afterViewing, !message.isOwn, let viewedUpTo { return message.time > viewedUpTo }
             return true
         }

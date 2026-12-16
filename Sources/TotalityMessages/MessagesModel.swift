@@ -1017,7 +1017,18 @@ public final class ChatModel {
         let due = DisappearingRule.due(
             all, state: disappearingState, now: now, isGroup: channel.isGroup, ownUserID: ownUserID
         )
-        for message in due where !removing.contains(message.id) {
+        let visible = Set(DisappearingRule.visible(all, state: disappearingState, now: now,
+                                                  viewedUpTo: viewedUpTo).map(\.id))
+        var queued = Set<String>()
+        all.removeAll { message in
+            guard message.kind == .text, !visible.contains(message.id) else { return false }
+            if let event = message.matrixEventID, channel.discardExpiredText(event, own: message.isOwn) {
+                queued.insert(message.id)
+                return true
+            }
+            return !message.isOwn
+        }
+        for message in due where !queued.contains(message.id) && !removing.contains(message.id) {
             if message.viewOnce {
                 guard marksRead, let latest = all.first(where: { $0.id == message.id }),
                       latest.savedBy == nil, !latest.onceGone, latest.kind != .deleted else { continue }
@@ -1033,8 +1044,9 @@ public final class ChatModel {
             removing.insert(message.id)
             do {
                 try await channel.delete(message.id)
+                if message.kind == .text { all.removeAll { $0.id == message.id } }
             } catch {
-                if message.viewOnce { removing.remove(message.id) }
+                removing.remove(message.id)
             }
         }
     }
@@ -1257,6 +1269,7 @@ public final class ChatModel {
             notice = nil
             if replyingTo?.id == message.id { replyingTo = nil }
             try await channel.delete(message.id)
+            if message.kind == .text { all.removeAll { $0.id == message.id && $0.kind == .text } }
         } catch {
             notice = MessagesModel.describe(error)
         }
@@ -1472,6 +1485,11 @@ public final class ChatModel {
         // home tile isn't a viewing.
         if marksRead, disappearing == .afterViewing, let newest = all.filter({ !$0.isOwn && disappearingState.covers($0) }).map(\.time).max() {
             defaults.set(newest, forKey: viewedKey)
+            viewedUpTo = newest
+            for message in all where !message.isOwn && message.kind == .text && disappearingState.covers(message) {
+                if let event = message.matrixEventID { _ = channel.discardExpiredText(event, own: false) }
+            }
+            all.removeAll { !$0.isOwn && $0.kind == .text && disappearingState.covers($0) }
         }
         photos.removeAll()
         let wasTyping = typingSent

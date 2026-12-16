@@ -1,0 +1,115 @@
+import CryptoKit
+import Foundation
+
+/// Account-local decrypted relations. Only authenticated ciphertext reaches disk.
+/// Tombstones prevent delayed sync or a stale SDK snapshot from restoring purged text.
+public final class MatrixEditStore: @unchecked Sendable {
+    public struct Target: Codable, Hashable, Sendable {
+        public let room: String
+        public let event: String
+        public init(_ room: String, _ event: String) { self.room = room; self.event = event }
+    }
+
+    private struct Revision: Codable { let json: String; let own: Bool }
+
+    private struct State: Codable {
+        var revisions: [Target: [String: Revision]] = [:]
+        var removed: Set<Target> = []
+        var pending: [Target: Set<String>] = [:]
+    }
+
+    private let lock = NSLock()
+    private let file: URL
+    private let key: SymmetricKey
+    private var state: State
+    private var needsSave = false
+
+    public init(file: URL, storeKey: Data) throws {
+        self.file = file
+        key = HKDF<SHA256>.deriveKey(inputKeyMaterial: SymmetricKey(data: storeKey),
+                                     info: Data("totality.matrix.edits.v1".utf8), outputByteCount: 32)
+        if FileManager.default.fileExists(atPath: file.path) {
+            let box = try AES.GCM.SealedBox(combined: Data(contentsOf: file))
+            state = try JSONDecoder().decode(State.self, from: AES.GCM.open(box, using: key))
+        } else {
+            state = State()
+        }
+    }
+
+    private func save() {
+        do {
+            let box = try AES.GCM.seal(JSONEncoder().encode(state), using: key)
+            guard let data = box.combined else { throw CocoaError(.fileWriteUnknown) }
+            try data.write(to: file, options: .atomic)
+            needsSave = false
+        } catch {
+            needsSave = true
+            // A failed purge must never leave a readable older snapshot on restart.
+            try? FileManager.default.removeItem(at: file)
+        }
+    }
+
+    @discardableResult
+    public func record(_ json: String, room: String, own: Bool) -> Bool {
+        guard let event = MatrixTextEdit.target(json),
+              let raw = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
+              let id = raw["event_id"] as? String, id != event,
+              raw["room_id"] == nil || raw["room_id"] as? String == room else { return false }
+        let target = Target(room, event)
+        return lock.withLock {
+            guard !state.removed.contains(Target(room, id)) else { return false }
+            if state.removed.contains(target) {
+                if own, state.pending[target, default: []].insert(id).inserted { save() }
+                return false
+            }
+            guard state.revisions[target]?[id]?.json != json else { return false }
+            state.revisions[target, default: [:]][id] = Revision(json: json, own: own)
+            save()
+            return true
+        }
+    }
+
+    public func resolve(_ target: Target, original: String, sender: String) -> (text: String, edited: Bool)? {
+        lock.withLock {
+            guard !state.removed.contains(target) else { return nil }
+            return MatrixTextEdit.body(original: original, replacements: state.revisions[target].map { $0.values.map(\.json) } ?? [],
+                                       room: target.room, event: target.event, sender: sender)
+        }
+    }
+
+    public func remove(_ target: Target, own: Bool, expired: Bool = false) {
+        lock.withLock {
+            guard state.removed.insert(target).inserted else { return }
+            let revisions = state.revisions.removeValue(forKey: target) ?? [:]
+            if own {
+                state.pending[target] = Set(revisions.filter { $0.value.own }.keys)
+                if expired { state.pending[target]?.insert(target.event) }
+            }
+            for key in state.revisions.keys where key.room == target.room {
+                state.revisions[key]?.removeValue(forKey: target.event)
+            }
+            save()
+        }
+    }
+
+    public var pending: [Target: Set<String>] {
+        lock.withLock {
+            if needsSave { save() }
+            return state.pending
+        }
+    }
+
+    /// Keep failed IDs even when a later history fetch no longer returns them.
+    public func finish(_ target: Target, attempted: Set<String>, failed: Set<String>, fetched: Bool) {
+        lock.withLock {
+            var remaining = state.pending[target] ?? []
+            remaining.subtract(attempted)
+            remaining.formUnion(failed)
+            for id in attempted.subtracting(failed) {
+                state.removed.insert(Target(target.room, id))
+            }
+            state.pending[target] = fetched && remaining.isEmpty ? nil : remaining
+            save()
+        }
+    }
+}
