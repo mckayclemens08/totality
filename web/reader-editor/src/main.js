@@ -23,7 +23,7 @@ import locale from "../csl/locales-en-US.xml";
 const cslSources = { styles: { apa: apaStyle, mla: mlaStyle, chicago: chicagoStyle }, locale };
 import { toggleWrap, setHeading, toggleList, toggleQuote, setLink, formatState } from "./commands.js";
 import {
-  outline, countWords, sectionAt, inCode, folding, toggleSection, revealing, focusMode, typewriter, smartPunctuation,
+  outline, countWords, sectionAt, inCode, mentionAt, folding, toggleSection, revealing, focusMode, typewriter, smartPunctuation,
   findSupport, setFind, matches, find,
 } from "./tools.js";
 
@@ -77,6 +77,7 @@ let lastStats = "";
 let sentRevision = null;
 /// The last slash-menu message, so Swift only hears when it changes.
 let lastSlash = "";
+let lastMention = "";
 let photoRange = null;
 
 function sendText() {
@@ -224,6 +225,18 @@ function slashAt(state) {
 
 function checkSlash(state) {
   sendSlash(slashAt(state));
+  sendMention(mentionAt(state));
+}
+
+/// Tells Swift when an "@" at the cursor opens, narrows or closes the mention picker.
+function sendMention(info) {
+  const message = info
+    ? { type: "mention", active: true, query: info.query, from: info.from, to: info.to }
+    : { type: "mention", active: false, query: "", from: 0, to: 0 };
+  const key = JSON.stringify(message);
+  if (key === lastMention) return;
+  lastMention = key;
+  post(message);
 }
 
 function slashOpen() {
@@ -456,6 +469,21 @@ const tools = {
     view.focus();
     return true;
   },
+  /// Puts a picked mention in place of the typed "@query": `@name`, or `@[Title](totality:…)`, then a space.
+  mention: (choice) => {
+    if (!choice || typeof choice !== "object") return false;
+    const from = Number(choice.from);
+    const to = Number(choice.to);
+    const text = String(choice.text || "");
+    if (!Number.isInteger(from) || !Number.isInteger(to) || from < 0 || to <= from || to > view.state.doc.length) return false;
+    if (!/^@(?:[\p{L}\p{N}._-]{1,40}|\[[^\[\]\n]{1,120}\]\(totality:(?:item|date)\/[A-Za-z0-9\/-]{1,80}\))$/u.test(text)) return false;
+    if (view.state.sliceDoc(from, from + 1) !== "@") return false;
+    const insert = text + " ";
+    view.dispatch({ changes: { from, to, insert }, selection: { anchor: from + insert.length }, userEvent: "input.mention" });
+    sendMention(null);
+    view.focus();
+    return true;
+  },
   /// Runs a slash-menu choice: removes the typed "/query", then applies the block it names.
   slashCommand: (choice) => {
     if (!choice || typeof choice !== "object") return false;
@@ -612,6 +640,7 @@ window.totality = Object.freeze({
     lastStats = "";
     sentRevision = null;
     lastSlash = "";
+    lastMention = "";
     photoRange = null;
     setNotePhotos(options && options.photos);
     create(typeof text === "string" ? text : "", options || {});

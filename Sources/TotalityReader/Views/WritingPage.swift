@@ -131,6 +131,8 @@ enum WritingMessage: Equatable {
     case place(cursor: Int, scroll: Double)
     /// Active `/` slash-command trigger at the cursor.
     case slash(WritingSlashState)
+    /// An "@" being typed: the picker shows while it's active.
+    case mention(WritingSlashState)
 
     /// A doc can be as large as an imported file, and no larger.
     static let maxText = ReaderVault.maxTextBytes
@@ -195,6 +197,15 @@ enum WritingMessage: Equatable {
                   from >= 0, to >= from, to <= maxText
             else { return nil }
             return .slash(WritingSlashState(active: true, query: query, from: from, to: to))
+        case "mention":
+            let active = message["active"] as? Bool ?? false
+            guard active else { return .mention(WritingSlashState()) }
+            let query = message["query"] as? String ?? ""
+            guard query.count <= 40,
+                  let from = message["from"] as? Int, let to = message["to"] as? Int,
+                  from >= 0, to > from, to <= maxText
+            else { return nil }
+            return .mention(WritingSlashState(active: true, query: query, from: from, to: to))
         default:
             return nil
         }

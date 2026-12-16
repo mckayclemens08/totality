@@ -284,3 +284,14 @@ export function setFind(view, options) {
 }
 
 export const find = { findNext, findPrevious, replaceNext, replaceAll, closeSearchPanel };
+
+/// An "@" at the start of a line or after a space or bracket, outside code, followed by up to 40 letters,
+/// digits or "._-" (not an email address, which has letters before its @).
+export function mentionAt(state) {
+  const selection = state.selection.main;
+  if (!selection.empty || inCode(state, selection.head)) return null;
+  const line = state.doc.lineAt(selection.head);
+  const before = state.sliceDoc(line.from, selection.head);
+  const match = /(?:^|[\s(\[])(@([\p{L}\p{N}._-]{0,40}))$/u.exec(before);
+  return match ? { query: match[2], from: selection.head - match[1].length, to: selection.head } : null;
+}

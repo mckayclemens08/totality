@@ -145,6 +145,10 @@ struct NoteEditor<ReaderActions: View>: View {
             if let link = URL(string: editor.format.link), DocText.isOpenable(link) {
                 Button("Open") { openURL(link) }
                 Button("Remove", role: .destructive) { editor.run("link", "") }
+            } else if let mention = DocMentionLink.mention(at: editor.format.link) {
+                // A mention's link: opens where it lives, as a tapped mention does anywhere else.
+                Button("Open") { openURL(mention.url) }
+                Button("Remove", role: .destructive) { editor.run("link", "") }
             }
             Button("Cancel", role: .cancel) {}
         }
@@ -446,6 +450,10 @@ struct NoteEditor<ReaderActions: View>: View {
         }
         .safeAreaInset(edge: .bottom) {
             VStack(spacing: Space.s2) {
+                if editor.mention.active, !editor.slash.active {
+                    MentionPicker(query: editor.mention.query) { picked in editor.insertMention(picked) }
+                        .padding(.horizontal, Space.s4)
+                }
                 if editor.slash.active {
                     WritingSlashBar(
                         query: editor.slash.query,
@@ -748,5 +756,14 @@ struct WritingFormatBar: View {
 
     private func checklist(isOn: Bool) -> some View {
         iconButton("checklist", label: "Checklist", isOn: isOn) { controller.run("task") }
+    }
+}
+
+/// The mention a `totality:` link in a doc stands for, or nil.
+enum DocMentionLink {
+    static func mention(at link: String) -> Mention? {
+        guard link.hasPrefix("totality:"), case let segments = MentionText.parse("@[x](\(link))"), segments.count == 1,
+              case .mention(let mention) = segments[0] else { return nil }
+        return mention
     }
 }

@@ -1,4 +1,5 @@
 import SwiftUI
+import TotalityCore
 import TotalityUI
 import WebKit
 #if canImport(UIKit)
@@ -34,6 +35,8 @@ final class WritingEditorController: NSObject {
     private(set) var findRequests = 0
     private(set) var settings = WritingSettings()
     private(set) var slash = WritingSlashState()
+    /// The "@" being typed, if any.
+    private(set) var mention = WritingSlashState()
 
     /// Words added since the doc opened, as they're typed. Deleting doesn't take any back.
     @ObservationIgnored var onWordsWritten: ((Int) -> Void)?
@@ -163,6 +166,14 @@ final class WritingEditorController: NSObject {
     func focus() {
         guard let webView, pageReady else { return }
         Task { _ = try? await webView.callAsyncJavaScript("window.totality.focus()", arguments: [:], in: nil, contentWorld: .page) }
+    }
+
+    /// Puts a picked mention where the "@" was typed.
+    func insertMention(_ picked: Mention) {
+        let place = mention
+        guard place.active else { return }
+        mention = WritingSlashState()
+        run("mention", ["from": place.from, "to": place.to, "text": picked.token])
     }
 
     func run(_ command: String, _ argument: Any? = nil) {
@@ -325,6 +336,8 @@ final class WritingEditorController: NSObject {
             onPlace?(cursor, scroll)
         case .slash(let state):
             if state != slash { slash = state }
+        case .mention(let state):
+            if state != mention { mention = state }
         }
     }
 
