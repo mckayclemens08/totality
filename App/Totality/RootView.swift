@@ -1919,13 +1919,16 @@ struct RootView: View {
     private func followAccount(loadPhotos: Bool = true, loadContent: Bool = true) async {
         let now = await AccountSetup.accountID?()
         guard now != followedAccount || (now != nil && SignedInAccount.shared.id == nil) else { return }
-        if reader != nil || registry != nil {
+        if reader != nil || registry != nil || groups != nil {
             await closeContent(clearDeliveredAlerts: now != followedAccount)
             account?.sync?.resume()
         } else {
             #if os(iOS)
             if followedAccount != nil, now != followedAccount { NotificationsSetup.disconnect() }
             #endif
+        }
+        if let previous = followedAccount, previous != now, let id = UUID(uuidString: previous) {
+            GroupsModel.discardNames(for: id)
         }
         ContentSetup.follow(account: now)
         followedAccount = now

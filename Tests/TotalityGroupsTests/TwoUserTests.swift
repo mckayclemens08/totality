@@ -60,16 +60,15 @@ import TotalityCore
         rooms.me = "ana"
         try await rooms.accept(room)
         let account = UUID(), other = UUID()
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
         let suite = UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer {
             defaults.removePersistentDomain(forName: suite)
-            for id in [account, other] {
-                try? FileManager.default.removeItem(at: URL.cachesDirectory.appending(path: "group-names-\(id.uuidString).json"))
-            }
+            try? FileManager.default.removeItem(at: root)
         }
         func open(_ id: UUID) async -> GroupsModel {
-            let model = GroupsModel(rooms: rooms, defaults: defaults, accountID: id)
+            let model = GroupsModel(rooms: rooms, defaults: defaults, accountID: id, cacheRoot: root)
             await model.load()
             return model
         }
@@ -97,7 +96,7 @@ import TotalityCore
         #expect(await open(account).removals.isEmpty)
     }
 
-    @Test func missingStateWaitsForEvidenceAndOwnLeaveIsSilent() async throws {
+    @Test func missingStateForgetsNameAndOwnLeaveIsSilent() async throws {
         let rooms = FakeRooms()
         let model = GroupsModel(rooms: rooms)
         let room = try #require(await model.create(name: "Book club", template: .empty, showStatus: false))
@@ -107,12 +106,101 @@ import TotalityCore
         #expect(model.removals.isEmpty)
         rooms.changes[rooms.me] = [room: .banned(by: "sam", eventID: "ban")]
         await model.load()
-        #expect(model.removals.map(\.name) == ["Book club"])
+        #expect(model.removals.isEmpty)
+        #expect(model.cachedNames.isEmpty)
         rooms.rooms[room]?.joined.insert(rooms.me)
         await model.load()
         #expect(model.removals.isEmpty)
         try await rooms.leave(room)
         await model.load()
         #expect(model.removals.isEmpty)
+    }
+
+    @Test func closeClearsNamesAndCardsBeforeSwitchingAccounts() async throws {
+        let rooms = FakeRooms()
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        let account = UUID()
+        let file = root.appending(path: "Totality/Accounts/\(account.uuidString.lowercased())/group-names.json")
+        let legacy = root.appending(path: "group-names-\(account.uuidString).json")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try Data("{}".utf8).write(to: legacy)
+        let model = GroupsModel(rooms: rooms, accountID: account, cacheRoot: root)
+        #expect(!FileManager.default.fileExists(atPath: legacy.path))
+        let room = try #require(await model.create(name: "Book club", template: .empty, showStatus: false))
+        try await rooms.leave(room)
+        rooms.changes[rooms.me] = [room: .banned(by: "sam", eventID: "ban")]
+        await model.load()
+        let card = try #require(model.removals.first)
+        #expect(FileManager.default.fileExists(atPath: file.path))
+        #expect(GroupsModel(rooms: rooms, accountID: UUID(), cacheRoot: root).cachedNames.isEmpty)
+        await model.closeCalendar()
+        model.dismiss(card)
+        await model.load()
+        #expect(model.cachedNames.isEmpty)
+        #expect(model.removals.isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: file.path))
+        #expect(GroupsModel(rooms: rooms, accountID: account, cacheRoot: root).cachedNames.isEmpty)
+    }
+
+    @Test func accountSwitchWithoutAnOpenModelOnlyClearsPreviousAccount() throws {
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let previous = UUID(), next = UUID()
+        for account in [previous, next] {
+            let file = GroupsModel.namesURL(for: account, in: root)
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data("{}".utf8).write(to: file)
+        }
+        GroupsModel.discardNames(for: previous, in: root)
+        #expect(!FileManager.default.fileExists(atPath: GroupsModel.namesURL(for: previous, in: root).path))
+        #expect(FileManager.default.fileExists(atPath: GroupsModel.namesURL(for: next, in: root).path))
+    }
+
+    @Test func failedDismissalRetriesTheSameSave() async throws {
+        let rooms = FakeRooms()
+        let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let account = UUID()
+        let file = GroupsModel.namesURL(for: account, in: root)
+        let model = GroupsModel(rooms: rooms, accountID: account, cacheRoot: root)
+        let room = try #require(await model.create(name: "Book club", template: .empty, showStatus: false))
+        try await rooms.leave(room)
+        rooms.changes[rooms.me] = [room: .kicked(by: "sam", eventID: "kick")]
+        await model.load()
+        let card = try #require(model.removals.first)
+        let directory = file.deletingLastPathComponent()
+        let backup = root.appending(path: "backup")
+        try FileManager.default.moveItem(at: directory, to: backup)
+        try Data().write(to: directory)
+        model.dismiss(card)
+        #expect(model.cachedNames[room] == "Book club")
+        try FileManager.default.removeItem(at: directory)
+        try FileManager.default.moveItem(at: backup, to: directory)
+        await model.load()
+        #expect(model.removals.isEmpty)
+        #expect(model.cachedNames.isEmpty)
+        #expect(try JSONDecoder().decode([String: String].self, from: Data(contentsOf: file)).isEmpty)
+    }
+
+    @Test func onlyJoinedAccountCanBeRemoved() {
+        func change(_ previous: String, _ membership: String = "leave",
+                    room: String = "!club", user: String = "@ana") -> GroupMembershipChange? {
+            let json = """
+            {"type":"m.room.member","room_id":"!club","state_key":"@ana","sender":"@sam","event_id":"$1",
+             "content":{"membership":"\(membership)"},"unsigned":{"prev_content":{"membership":"\(previous)"}}}
+            """
+            return .departure(from: Data(json.utf8), room: room, user: user, eventID: "$1",
+                              sender: "@sam", membership: membership)
+        }
+        #expect(change("invite") == nil)
+        #expect(change("ban") == nil)
+        #expect(change("leave", "ban") == nil)
+        #expect(change("join", room: "!other") == nil)
+        #expect(change("join", user: "@other") == nil)
+        guard case .kicked? = change("join"), case .banned? = change("join", "ban") else {
+            Issue.record("Expected a kick and a ban after joining")
+            return
+        }
     }
 }

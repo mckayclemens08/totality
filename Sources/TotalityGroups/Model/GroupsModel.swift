@@ -75,15 +75,34 @@ public final class GroupsModel {
     private(set) var removals: [Removal] = []
     private let dismissalKey: String?
     private let namesFile: URL?
-    private var cachedNames: [String: String]
+    private(set) var cachedNames: [String: String]
+    private var pendingNames: [String: String]?
+    private var currentNames: [String: String] { pendingNames ?? cachedNames }
+
+    static func namesURL(for account: UUID, in root: URL) -> URL {
+        AccountDataMigration.folder(for: account.uuidString.lowercased(), in: root.appending(path: "Totality"))
+            .appending(path: "group-names.json")
+    }
+
+    private static func discardLegacyNames(for account: UUID, in root: URL) {
+        let legacy = root.appending(path: "group-names-\(account.uuidString).json")
+        try? FileManager.default.removeItem(at: legacy)
+    }
+
+    /// Account changes can occur before the Groups model has been opened.
+    public static func discardNames(for account: UUID, in root: URL = .cachesDirectory) {
+        discardLegacyNames(for: account, in: root)
+        try? FileManager.default.removeItem(at: namesURL(for: account, in: root))
+    }
 
     private var loadNumber = 0
     private(set) var forumRevision = 0
 
     public init(rooms: any GroupRooms, defaults: UserDefaults? = nil, scheduler: (any ReminderScheduler)? = nil,
-                accountID: UUID? = nil) {
+                accountID: UUID? = nil, cacheRoot: URL = .cachesDirectory) {
         dismissalKey = accountID.map { "groups.dismissedRemovals.\($0.uuidString)" }
-        let file = accountID.map { URL.cachesDirectory.appending(path: "group-names-\($0.uuidString).json") }
+        if let accountID { Self.discardLegacyNames(for: accountID, in: cacheRoot) }
+        let file = accountID.map { Self.namesURL(for: $0, in: cacheRoot) }
         namesFile = file
         cachedNames = file.flatMap { try? Data(contentsOf: $0) }
             .flatMap { try? JSONDecoder().decode([String: String].self, from: $0) } ?? [:]
@@ -128,24 +147,45 @@ public final class GroupsModel {
     }
 
     func dismiss(_ removal: Removal) {
+        guard !closed, removals.contains(where: { $0.id == removal.id }) else { return }
         removals.removeAll { $0.id == removal.id }
         if let dismissalKey, let defaults {
             var dismissed = Set(defaults.stringArray(forKey: dismissalKey) ?? [])
             dismissed.insert(removal.id)
             defaults.set(dismissed.sorted(), forKey: dismissalKey)
         }
-        var names = cachedNames
+        var names = currentNames
         names[removal.room] = nil
         saveNames(names)
     }
 
     // Only names read from encrypted group history enter this device-only cache.
     private func saveNames(_ names: [String: String]) {
-        guard names != cachedNames else { return }
-        cachedNames = names
+        guard pendingNames != nil || names != cachedNames else { return }
         if let namesFile {
-            try? JSONEncoder().encode(names).write(to: namesFile, options: [.atomic, .completeFileProtection])
+            do {
+                try FileManager.default.createDirectory(at: namesFile.deletingLastPathComponent(),
+                                                        withIntermediateDirectories: true)
+                try JSONEncoder().encode(names).write(to: namesFile, options: [.atomic, .completeFileProtection])
+            } catch {
+                // Never use forgotten names as evidence while a replacement is pending.
+                pendingNames = names
+                if cachedNames.keys.contains(where: { names[$0] == nil }) {
+                    try? FileManager.default.removeItem(at: namesFile)
+                }
+                return
+            }
         }
+        cachedNames = names
+        pendingNames = nil
+    }
+
+    func clearGroupNames() {
+        cachedNames = [:]
+        pendingNames = nil
+        removals = []
+        groups = []
+        if let namesFile { try? FileManager.default.removeItem(at: namesFile) }
     }
 
     // MARK: Loading
@@ -230,14 +270,16 @@ public final class GroupsModel {
             guard !closed, number == loadNumber else { return }
             let joinedRooms = Set(joinedGroups)
             var changes: [String: GroupMembershipChange] = [:]
-            for room in cachedNames.keys where !joinedRooms.contains(room) {
+            let departedRooms = Set(currentNames.keys).subtracting(joinedRooms)
+            for room in departedRooms {
                 changes[room] = await rooms.membershipChange(in: room)
                 guard !closed, number == loadNumber else { return }
             }
-            var names = cachedNames
+            var names = currentNames
             for group in read { names[group.room] = group.name }
             let dismissed = Set(dismissalKey.flatMap { defaults?.stringArray(forKey: $0) } ?? [])
-            removals.removeAll { joinedRooms.contains($0.room) || changes[$0.room] != nil }
+            removals = []
+            for room in departedRooms where changes[room] == nil { names[room] = nil }
             for (room, change) in changes {
                 guard let name = names[room] else { continue }
                 switch change {

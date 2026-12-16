@@ -58,3 +58,27 @@ public enum GroupMembershipChange: Sendable {
     case banned(by: String, eventID: String)
     case ownLeave
 }
+
+extension GroupMembershipChange {
+    /// A withdrawn invitation and an unban can also be leaves sent by someone else.
+    public static func departure(from data: Data, room: String, user: String, eventID: String,
+                                 sender: String, membership: String) -> Self? {
+        struct Content: Decodable { let membership: String }
+        struct Unsigned: Decodable { let prev_content: Content }
+        struct Event: Decodable {
+            let type, room_id, state_key, event_id, sender: String
+            let content: Content
+            let unsigned: Unsigned
+        }
+        guard !eventID.isEmpty, !sender.isEmpty, sender != user,
+              let event = try? JSONDecoder().decode(Event.self, from: data),
+              event.type == "m.room.member", event.room_id == room, event.state_key == user,
+              event.event_id == eventID, event.sender == sender, event.content.membership == membership,
+              event.unsigned.prev_content.membership == "join" else { return nil }
+        switch membership {
+        case "leave": return .kicked(by: sender, eventID: eventID)
+        case "ban": return .banned(by: sender, eventID: eventID)
+        default: return nil
+        }
+    }
+}

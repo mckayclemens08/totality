@@ -132,17 +132,23 @@ final class MatrixGroupRooms: GroupRooms {
               let event = try? await room.stateEvents(eventType: .roomMember)
                 .first(where: { $0.stateKey == service.userID }),
               let eventID = event.eventId, !event.sender.isEmpty else { return nil }
-        // A kick and a voluntary leave both have membership "leave". Only the sender
-        // distinguishes them. Never infer removal from a missing room or free-form reason.
-        struct Content: Decodable { let membership: String }
-        let content = try? JSONDecoder().decode(Content.self, from: Data(event.contentJson.utf8))
-        switch (room.membership(), content?.membership) {
-        case (.left, "leave"):
-            return event.sender == service.userID ? .ownLeave : .kicked(by: event.sender, eventID: eventID)
-        case (.banned, "ban") where event.sender != service.userID:
-            return .banned(by: event.sender, eventID: eventID)
+        if event.sender == service.userID { return .ownLeave }
+        // State summaries omit unsigned.prev_content. Verify the full event before showing a card.
+        guard let url = MatrixMessagesService.clientURL(path: "/rooms/\(id)/event/\(eventID)"),
+              let request = try? MatrixMessagesService.freshRead(url, client: service.client),
+              let (data, response) = try? await URLSession.shared.data(for: request),
+              (response as? HTTPURLResponse)?.statusCode == 200,
+              let current = try? await room.stateEvents(eventType: .roomMember)
+                .first(where: { $0.stateKey == service.userID }),
+              current.eventId == eventID else { return nil }
+        let membership: String
+        switch room.membership() {
+        case .left: membership = "leave"
+        case .banned: membership = "ban"
         default: return nil
         }
+        return .departure(from: data, room: id, user: service.userID, eventID: eventID,
+                          sender: event.sender, membership: membership)
     }
 
     func channelInvites() async throws -> [SharedRoomInvite] { try await channelRooms.invites() }

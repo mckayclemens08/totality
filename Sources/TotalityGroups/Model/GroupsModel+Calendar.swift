@@ -83,6 +83,7 @@ extension GroupsModel: GroupEventSource {
     public func closeCalendar() async {
         guard !closed else { return }
         closed = true
+        clearGroupNames()
         calendars = [:]
         wikis = [:]
         wikiFailures = []
