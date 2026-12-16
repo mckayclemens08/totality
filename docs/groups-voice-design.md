@@ -4,26 +4,23 @@ Companion to [Groups step 5](groups-step5-design.md#voice-rooms-screen-10) and
 [Groups core](groups-core-design.md). Eight people make 28 direct audio pairs, at most
 seven per phone. Use WebRTC, Opus and DTLS-SRTP. No TURN, media server or added cost.
 
-## Owner questions
+## Decisions (owner delegated, 2026-12-16)
 
-These choices are open. The design below assumes the recommended defaults.
+The owner asked Claude to settle these by what is most intuitive and premium, keeping
+every security fix from the reviews, and approved building.
 
-1. **What happens when two people race for the last seat?**
-   - **Recommended — keep eight as a hard global cap.** One authority orders all joins.
-     If it can't confirm a seat, nobody new gets in.
-   - Allow temporary extras until phones agree. This would change Step 5.
-2. **May phones use an outside service to find their public address?**
-   - **Recommended — use Google's free public STUN.** Google sees the phone's public
-     network address, port and request time. It receives no audio or group name.
-   - Use only addresses found on the phone. More calls across networks will fail.
-3. **What should iOS show?**
-   - **Recommended — turn off CallKit Recents and show “Group call” on the lock screen.**
-   - Keep Recents off but show the group name to anyone who can see the lock screen.
-   - Show “Group call” in both Recents and on the lock screen, leaving a call record.
-4. **How long can audio continue without a fresh membership check?**
-   - **Recommended — disconnect after 60 seconds.** A short outage can pass, but a
-     missed removal can't leave audio open indefinitely.
-   - Disconnect on the first failed check. Brief network drops will end more calls.
+1. **Eight is a hard cap.** One authority orders all joins. If it can't confirm a seat,
+   nobody new gets in, and the ninth person sees "Room full".
+2. **Cloudflare's free public STUN** (`stun.cloudflare.com:3478`), not Google's.
+   Totality already runs on Cloudflare, so this adds no new company. Cloudflare sees the
+   phone's public address, port and request time, never audio or the group name.
+   Host addresses are still tried if STUN fails.
+3. **CallKit Recents off. The lock screen says "Group call".** Once the phone is
+   unlocked, the in-call screen and the Home bar show the group and channel name.
+4. **Audio stops after 60 seconds without a fresh membership check.** After 15 seconds
+   without one, the call shows a quiet "Reconnecting…" so the cutoff never comes as a surprise.
+
+The disclosure wording below follows decision 2.
 
 ## Before building
 
@@ -46,9 +43,9 @@ If any proof fails, stop and revise the design before building the mesh.
 Opening the channel reads the roster only. No microphone prompt, signalling, STUN,
 address gathering or peer setup before Join. Show both disclosures before first use.
 
-> People in the room can see your network address, because audio goes straight between phones.
+> Audio goes straight between phones, so people in the room can see your network address.
 >
-> Google helps find your public network address and sees that address, port and request time.
+> Cloudflare helps find your public network address. It sees that address, never your audio.
 
 Channel members can see who's in voice. Matrix sees membership, traffic timing and
 encrypted event sizes. The admission service also learns which account and device
