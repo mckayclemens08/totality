@@ -58,6 +58,14 @@ public final class GroupsModel {
         }
     }
 
+    /// Retired channels this device couldn't check, so a removal can't be said to have reached them.
+    private func uncheckedRetired(in group: Group) -> [GroupChannel] {
+        group.retired.filter {
+            !verified.contains(Self.pair(group.room, $0.room)) && !mismatched.contains(Self.pair(group.room, $0.room))
+                && rooms.membership(in: $0.room) == .joined
+        }
+    }
+
     /// Channels the group took away whose rooms this device checked; people are still taken out of them.
     private func retiredChannels(of group: Group) -> [GroupChannel] {
         group.retired.filter { verified.contains(Self.pair(group.room, $0.room)) }
@@ -163,13 +171,20 @@ public final class GroupsModel {
         return result
     }
 
-    /// Joined channels the group lists whose binding can't be read yet. A change can't be said to be done there.
-    private func unknownChannels(in group: Group) async -> [GroupChannel] {
+    /// Joined channels the group lists that weren't checked at the last load, checked now: those whose
+    /// binding still can't be read, and those that turn out to be bound after all.
+    private func recheck(_ group: Group) async -> (unknown: [GroupChannel], bound: [GroupChannel]) {
         var unknown: [GroupChannel] = []
-        for channel in unchecked(in: group) where rooms.membership(in: channel.room) == .joined {
-            if await binding(channel.room, in: group) == .unknown { unknown.append(channel) }
+        var nowBound: [GroupChannel] = []
+        for channel in group.channels + group.retired where rooms.membership(in: channel.room) == .joined
+            && !verified.contains(Self.pair(group.room, channel.room)) {
+            switch await binding(channel.room, in: group) {
+            case .bound: nowBound.append(channel)
+            case .unknown: unknown.append(channel)
+            case .notBound: break
+            }
         }
-        return unknown
+        return (unknown, nowBound)
     }
 
     // MARK: Making
@@ -309,14 +324,15 @@ public final class GroupsModel {
         return failure == nil
     }
 
-    /// The group's name, settings and channels, posted again for anyone who joined after them.
+    /// The whole group in one snapshot, posted again for anyone who joined after what came before.
     private func repostDetails(of cached: Group) async throws {
-        // The group as it is now, so a rename made on another phone a moment ago isn't undone.
+        // The group as it is now, so a rename made on another phone a moment ago isn't undone. A snapshot
+        // replaces everything before it, so it's posted only from a history this phone read in full.
         let group = Group.reading(try await rooms.history(of: cached.room), room: cached.room) ?? cached
-        try await rooms.post(GroupPost.group(name: group.name, template: group.template, showStatus: group.showStatus).encoded(), to: group.room)
-        for channel in group.channels {
-            try await rooms.post(GroupPost.channel(channel.room, name: channel.name, order: channel.order).encoded(), to: group.room)
+        guard !group.hasUnreadable else {
+            throw SharedRoomError.failed("This phone can't read all of the group yet, so it can't bring them up to date.")
         }
+        try await rooms.post(GroupPost.snapshot(of: group).encoded(), to: group.room)
     }
 
     /// Changes someone's role in every channel, then the group room. Channels go first, so someone stepping
@@ -327,7 +343,10 @@ public final class GroupsModel {
         // The group as it is now, so a channel added on another phone a moment ago is included.
         await load()
         let group = self.group(shownGroup.room) ?? shownGroup
-        let member = group.members.first { $0.username.lowercased() == shown.username.lowercased() } ?? shown
+        guard let member = group.members.first(where: { $0.username.lowercased() == shown.username.lowercased() }) else {
+            notice = "@\(shown.username) isn't in \(group.name) any more."
+            return false
+        }
         guard let own = ownRole(in: group), own.canChange(member.role, to: role), own.grantable.contains(role) else {
             notice = "You can change roles only for people below you."
             return false
@@ -394,7 +413,7 @@ public final class GroupsModel {
         isWorking = true
         defer { isWorking = false }
         let handle = member.username.lowercased()
-        var stillIn = unchecked(in: group).map(\.name)
+        var stillIn = (unchecked(in: group) + uncheckedRetired(in: group)).map(\.name)
         if group.hasUnreadable { stillIn.append("channels this phone can't read yet") }
         if stale.contains(group.room) { stillIn.append("channels added on another phone") }
         for channel in channels(of: group) + retiredChannels(of: group) {
@@ -437,11 +456,12 @@ public final class GroupsModel {
         isWorking = true
         defer { isWorking = false }
         // Every channel first, checked, so nobody leaves the group while a channel still sends to them.
-        var stuck = await unknownChannels(in: group).map { "#\($0.name)" }
+        let rechecked = await recheck(group)
+        var stuck = rechecked.unknown.map { "#\($0.name)" }
         if group.hasUnreadable { stuck.append("channels this phone can't read yet") }
         // Only channels bound to this group: a room some admin merely listed is never left on its say-so.
         if stale.contains(group.room) { stuck.append("channels added on another phone") }
-        for channel in channels(of: group) + retiredChannels(of: group) {
+        for channel in channels(of: group) + retiredChannels(of: group) + rechecked.bound {
             try? await rooms.leave(channel.room)
             if rooms.membership(in: channel.room) != .left { stuck.append("#\(channel.name)") }
         }
@@ -476,7 +496,9 @@ public final class GroupsModel {
     /// so the inviter is what ties them together.
     public func decline(_ invite: SharedRoomInvite) async {
         do { try await rooms.leave(invite.room) } catch { notice = Self.describe(error) }
-        if let inviter = invite.inviter?.lowercased(), let channels = try? await rooms.channelInvites() {
+        // Only when no other group from the same person is waiting, since then the channels could be either's.
+        let others = invites.filter { $0.room != invite.room && $0.inviter?.lowercased() == invite.inviter?.lowercased() }
+        if others.isEmpty, let inviter = invite.inviter?.lowercased(), let channels = try? await rooms.channelInvites() {
             for channel in channels where channel.inviter?.lowercased() == inviter {
                 try? await rooms.leave(channel.room)
             }

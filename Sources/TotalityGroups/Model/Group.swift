@@ -105,6 +105,16 @@ public struct Group: Hashable, Sendable, Identifiable {
                     if let channelRoom = post.room, let gone = channels.removeValue(forKey: channelRoom) { retired[channelRoom] = gone }
                 case .binding:
                     continue
+                case .snapshot:
+                    // A whole group from an admin: what came before, readable or not, is settled by it.
+                    header = post
+                    channels = [:]
+                    retired = [:]
+                    for entry in post.entries ?? [] {
+                        let channel = GroupChannel(room: entry.room, name: entry.name, order: entry.order)
+                        if entry.retired { retired[entry.room] = channel } else { channels[entry.room] = channel }
+                    }
+                    unreadable = false
                 }
             case .unreadable:
                 unreadable = true

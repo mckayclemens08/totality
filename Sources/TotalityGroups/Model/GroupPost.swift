@@ -13,6 +13,18 @@ public struct GroupPost: Codable, Equatable, Sendable {
         /// Posted in a channel's own room: which group it belongs to. A channel is shown only when the
         /// group lists it and the channel names that group, so nobody can list some other room as a channel.
         case binding
+        /// Everything at once: name, settings, every channel and every retired one. Posted after each
+        /// invite, so someone who joined later, and can't open what came before, still has the whole group.
+        /// Whatever came before it no longer matters.
+        case snapshot
+    }
+
+    /// One channel in a snapshot.
+    public struct Entry: Codable, Equatable, Sendable {
+        public var room: String
+        public var name: String
+        public var order: Int
+        public var retired: Bool
     }
 
     public var v = 1
@@ -22,6 +34,7 @@ public struct GroupPost: Codable, Equatable, Sendable {
     public var showStatus: Bool?
     public var room: String?
     public var order: Int?
+    public var entries: [Entry]?
 
     public static func group(name: String, template: GroupTemplate, showStatus: Bool) -> GroupPost {
         GroupPost(kind: .group, name: name, template: template, showStatus: showStatus)
@@ -35,6 +48,12 @@ public struct GroupPost: Codable, Equatable, Sendable {
         GroupPost(kind: .channelRemoved, room: room)
     }
 
+    public static func snapshot(of group: Group) -> GroupPost {
+        let entries = group.channels.map { Entry(room: $0.room, name: $0.name, order: $0.order, retired: false) }
+            + group.retired.map { Entry(room: $0.room, name: $0.name, order: $0.order, retired: true) }
+        return GroupPost(kind: .snapshot, name: group.name, template: group.template, showStatus: group.showStatus, entries: entries)
+    }
+
     public static func binding(to group: String) -> GroupPost {
         GroupPost(kind: .binding, room: group)
     }
@@ -45,7 +64,7 @@ public struct GroupPost: Codable, Equatable, Sendable {
 
     /// A post as read from a room, or nil if it isn't one this version understands.
     public static func decode(_ body: String) -> GroupPost? {
-        guard body.utf8.count <= 4096, let post = try? JSONDecoder().decode(GroupPost.self, from: Data(body.utf8)),
+        guard body.utf8.count <= 65_536, let post = try? JSONDecoder().decode(GroupPost.self, from: Data(body.utf8)),
               post.v == 1 else { return nil }
         switch post.kind {
         case .group:
@@ -55,6 +74,11 @@ public struct GroupPost: Codable, Equatable, Sendable {
                   GroupNames.channel(name) == name, let order = post.order, (0...10_000).contains(order) else { return nil }
         case .channelRemoved, .binding:
             guard let room = post.room, GroupNames.isRoomID(room) else { return nil }
+        case .snapshot:
+            guard let name = post.name, GroupNames.group(name) == name, post.template != nil,
+                  let entries = post.entries, entries.count <= 500,
+                  entries.allSatisfy({ GroupNames.isRoomID($0.room) && GroupNames.channel($0.name) == $0.name && (0...10_000).contains($0.order) })
+            else { return nil }
         }
         return post
     }

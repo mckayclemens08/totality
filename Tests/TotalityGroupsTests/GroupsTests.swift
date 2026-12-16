@@ -347,7 +347,8 @@ struct GroupsTests {
         let posts = rooms.rooms[room]!.timeline.dropFirst(before).compactMap { event -> GroupPost? in
             if case .post(_, _, _, let body) = event { return GroupPost.decode(body) } else { return nil }
         }
-        #expect(posts.map(\.kind) == [.group, .channel])
+        #expect(posts.map(\.kind) == [.snapshot])
+        #expect(posts.first?.entries?.map(\.name) == ["chat"])
     }
 
     @Test func membersCantInviteOrAddChannels() async throws {
@@ -487,6 +488,35 @@ struct GroupsTests {
         await priya.decline(invite)
         #expect(rooms.membership(in: room) == .left)
         for channel in channels { #expect(rooms.membership(in: channel.room) == .left) }
+    }
+
+    @Test func aSnapshotSettlesWhatALateJoinerCantRead() throws {
+        let snapshot = GroupPost(kind: .snapshot, name: "Club", template: .club, showStatus: false, entries: [
+            .init(room: "!a:totality", name: "chat", order: 0, retired: false),
+            .init(room: "!b:totality", name: "old", order: 1, retired: true),
+        ])
+        let history = SharedRoomHistory(events: [
+            .roles(["mckay": 100, "sam": 75, "priya": 50]),
+            .unreadable(id: "0", sender: "mckay", date: .now),
+            .post(id: "1", sender: "sam", date: .now, body: try snapshot.encoded()),
+            .post(id: "2", sender: "priya", date: .now, body: try GroupPost.channelRemoved("!a:totality").encoded()),
+        ], members: [], isEncrypted: true)
+        let group = try #require(Group.reading(history, room: "!g:totality"))
+        #expect(!group.hasUnreadable)
+        #expect(group.channels.map(\.name) == ["chat"])
+        #expect(group.retired.map(\.name) == ["old"])
+    }
+
+    @Test func aRoleChangeForSomeoneWhoLeftStops() async throws {
+        let rooms = FakeRooms()
+        let model = GroupsModel(rooms: rooms)
+        let room = try #require(await model.create(name: "Club", template: .club, showStatus: false))
+        #expect(await model.invite("priya", as: .member, to: try #require(model.group(room))))
+        let group = try #require(model.group(room))
+        let priya = try #require(group.members.first { $0.username == "priya" })
+        rooms.rooms[room]!.invited.remove("priya")
+        #expect(await model.setRole(.admin, for: priya, in: group) == false)
+        for channel in group.channels { #expect(rooms.rooms[channel.room]?.levels["priya"] == GroupRole.member.rawValue) }
     }
 
     @Test func theOwnerCantLeave() async throws {
