@@ -1,22 +1,5 @@
 import Foundation
 import TotalityCore
-import UserNotifications
-
-/// An alert the device will show. It holds the title and time and nothing else, because the
-/// operating system keeps it outside Totality's encryption, including after delivery.
-public struct PlannedReminder: Identifiable, Sendable, Equatable {
-    public let id: String
-    public let fireDate: Date
-    public let title: String
-    public let body: String
-    /// What a tap opens: the occurrence's ID for Totality's events, nil for a Google event. Only an ID.
-    public let openItem: String?
-}
-
-public protocol ReminderScheduler: Sendable {
-    func requestPermission() async -> Bool
-    func replace(with reminders: [PlannedReminder]) async
-}
 
 /// What was planned, and how many alerts didn't fit under the limit.
 struct ReminderPlan: Equatable {
@@ -87,52 +70,5 @@ enum ReminderPlanner {
         }
         let sorted = planned.sorted { ($0.fireDate, $0.id) < ($1.fireDate, $1.id) }
         return ReminderPlan(planned: Array(sorted.prefix(limit)), skipped: max(0, sorted.count - limit))
-    }
-}
-
-public struct SystemReminders: ReminderScheduler {
-    private static let prefix = "calendar."
-
-    private let owner: String?
-
-    public init(owner: String? = nil) { self.owner = owner }
-
-    public func requestPermission() async -> Bool {
-        (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])) ?? false
-    }
-
-    /// Alerts are replaced as a set, so an edited or deleted event can't fire an old one.
-    public func replace(with reminders: [PlannedReminder]) async {
-        let center = UNUserNotificationCenter.current()
-        let pending = await center.pendingNotificationRequests()
-        center.removePendingNotificationRequests(
-            withIdentifiers: pending.map(\.identifier).filter { $0.hasPrefix(Self.prefix) }
-        )
-        // The Notifications page's switch for event alerts (issue 232).
-        let (allowed, preferences) = await MainActor.run {
-            (NotificationHub.shared.allows(NotificationHub.reminderKinds[1]), NotificationHub.shared.preferences)
-        }
-        guard allowed else { return }
-        for reminder in reminders {
-            let content = UNMutableNotificationContent()
-            content.title = reminder.title
-            content.subtitle = NotificationWording.subtitle(for: .calendar)
-            content.body = reminder.body
-            // The same buttons as every Totality alert: Snooze 10 min and Open, which the hub handles.
-            content.categoryIdentifier = PlannedAlert.category(for: [.snoozeTen, .open])
-            content.userInfo = NotificationTarget(module: .calendar, kind: reminder.openItem == nil ? "day" : "event", item: reminder.openItem ?? "", owner: owner).userInfo
-            content.threadIdentifier = "calendar"
-            // Quiet hours still apply: it arrives in Notification Centre with no sound.
-            if preferences.isQuiet(at: reminder.fireDate) {
-                content.interruptionLevel = .passive
-            } else {
-                content.sound = .default
-                // An event's alert comes through Focus; quiet hours above still keep it silent.
-                content.interruptionLevel = .timeSensitive
-            }
-            let parts = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute, .second], from: reminder.fireDate)
-            let trigger = UNCalendarNotificationTrigger(dateMatching: parts, repeats: false)
-            try? await center.add(UNNotificationRequest(identifier: reminder.id, content: content, trigger: trigger))
-        }
     }
 }

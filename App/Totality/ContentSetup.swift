@@ -192,6 +192,7 @@ enum ContentSetup {
     /// `mailRefresh` brings the signed-in account's mailbox up to date, for Mail's registry entry, and
     /// `refresh` brings any other module up to date through its own `Refresher`.
     static func makeModels(
+        groupEvents: (any GroupEventSource)? = nil,
         audioFocus: AudioTransportCoordinator,
         photoLibrary: @escaping @MainActor @Sendable () -> PhotoLibrary?,
         mailRefresh: @escaping @Sendable () async -> Void, refresh: @escaping @Sendable (ModuleID) async -> Void
@@ -329,7 +330,7 @@ enum ContentSetup {
             MusicModule(vault: musicVault),
             news,
             HealthModule(vault: healthVault),
-        ], profiles: AccountSetup.profiles)
+        ], profiles: AccountSetup.profiles, groupEvents: groupEvents)
         #if canImport(HealthKit)
         let healthSource: (any HealthReading)? = HealthKitSource()
         #else

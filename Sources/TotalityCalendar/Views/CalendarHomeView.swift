@@ -134,6 +134,19 @@ public struct CalendarHomeView: View {
     @ViewBuilder private var content: some View {
         VStack(spacing: Space.s3) {
             buttons
+            if let source = model.groupSource, !source.groupLayers.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: Space.s2) {
+                        ForEach(source.groupLayers) { layer in
+                            FilterPill(layer.name, isSelected: layer.visible) {
+                                source.setVisible(!layer.visible, group: layer.id)
+                            }
+                        }
+                    }
+                    .padding(.horizontal, Space.s4)
+                }
+                .scrollClipDisabled()
+            }
             phaseContent
         }
     }

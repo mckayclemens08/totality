@@ -1489,7 +1489,9 @@ struct RootView: View {
             return
         }
         do {
+            let groupModel = makeGroups()
             let content = try ContentSetup.makeModels(
+                groupEvents: groupModel,
                 audioFocus: audioFocus, photoLibrary: { [photosWiring] in photosWiring.library },
                 mailRefresh: { @MainActor [mail] in await mail.current.refresh() },
                 refresh: { [refreshers] module in await refreshers.refresh(module) }
@@ -1557,7 +1559,18 @@ struct RootView: View {
                 if !shareToSocial(draft) { model.notice = "Sign in to share to Social." }
             }
             sharedLists = makeSharedLists(directory: content.registry.profiles)
-            groups = makeGroups()
+            groups = groupModel
+            groupModel?.documents = content.registry.providers(for: .messages).first { $0.module == .reader }
+            groupModel?.openReference = { [weak groupModel] ref, room in
+                guard let groupModel, groups === groupModel, let registry else { return false }
+                if ref.module == .messages { return registry.groupEvents?.openGroupChannel(ref, in: room) == true }
+                guard ref.module == .reader, registry.handler(for: ref) != nil else { return false }
+                show(ref)
+                return true
+            }
+            NotificationHub.shared.preferencesChanged["groupCalendar"] = { [weak groupModel] in
+                Task { await groupModel?.updateReminders() }
+            }
             content.reader.shared = makeSharedDocs(directory: content.registry.profiles)
             // Shared docs answer asks for a copy on the refresh beat, at launch, on coming back and in
             // the background, so someone who joined later isn't left waiting for the Reader to be opened.
@@ -1853,6 +1866,10 @@ struct RootView: View {
         // Photos first, before any wait, so the home tile can't show the old key's photos meanwhile.
         photosTurn += 1
         photos = PhotosModel(library: nil)
+        let previousGroups = groups
+        groups = nil
+        homeGroup = nil
+        await previousGroups?.closeCalendar()
         await account?.sync?.pause()
         await reader?.stopForKeyChange()
         await calendar?.stopForKeyChange()
@@ -1880,8 +1897,6 @@ struct RootView: View {
         web = nil
         tasks = nil
         sharedLists = nil
-        groups = nil
-        homeGroup = nil
         await mailWiring.disconnect()
         installedMailVault = nil
         mail.keyChanged()
@@ -1950,13 +1965,13 @@ struct RootView: View {
             clearContentPresentations()
             social = nil
             if sharedLists != nil, let registry { sharedLists = makeSharedLists(directory: registry.profiles) }
-            if groups != nil {
-                groups = makeGroups()
-                homeGroup = nil
-            }
+            let previousGroups = groups
+            groups = nil
+            homeGroup = nil
             if reader?.shared != nil, let registry { reader?.shared = makeSharedDocs(directory: registry.profiles) }
             if open == .social { open = nil }
             Task {
+                await previousGroups?.closeCalendar()
                 #if os(iOS) && canImport(MatrixRustSDK) && canImport(WebRTC)
                 await voiceCalls.watch(nil, chats: [])
                 #endif
@@ -1982,7 +1997,8 @@ struct RootView: View {
     /// screen under its own name, with the group's settings kept out of it.
     private func makeGroups() -> GroupsModel? {
         #if canImport(MatrixRustSDK)
-        let model = GroupsModel(rooms: MatrixGroupRooms(messages: messages))
+        let model = GroupsModel(rooms: MatrixGroupRooms(messages: messages), defaults: ContentSetup.defaults(),
+                                scheduler: SystemReminders(owner: SignedInAccount.shared.id, groups: true))
         model.quoteInChannel = { [messages] room, name, text in
             guard messages.stageChannelDraft(text, in: room, title: name) else { return false }
             bringUp(.messages)

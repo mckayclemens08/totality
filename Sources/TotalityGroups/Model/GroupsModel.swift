@@ -51,11 +51,26 @@ public final class GroupsModel {
         return room
     }
 
-    private let rooms: any GroupRooms
+    var calendars: [String: GroupCalendar] = [:]
+    var calendarFailures = Set<String>()
+    var visibleLayers: Set<String>
+    var mutedLayers: Set<String>
+    let defaults: UserDefaults?
+    let scheduler: (any ReminderScheduler)?
+    var closed = false
+    @ObservationIgnored var reminderTask: Task<Void, Never>?
+    @ObservationIgnored public var documents: (any ContentProvider)?
+    @ObservationIgnored public var openReference: ((ContentRef, String) -> Bool)?
+
+    let rooms: any GroupRooms
     private var loadNumber = 0
     private(set) var forumRevision = 0
 
-    public init(rooms: any GroupRooms) {
+    public init(rooms: any GroupRooms, defaults: UserDefaults? = nil, scheduler: (any ReminderScheduler)? = nil) {
+        self.defaults = defaults
+        self.scheduler = scheduler
+        visibleLayers = Set(defaults?.stringArray(forKey: "groups.visible") ?? [])
+        mutedLayers = Set(defaults?.stringArray(forKey: "groups.muted") ?? [])
         self.rooms = rooms
     }
 
@@ -92,6 +107,7 @@ public final class GroupsModel {
     // MARK: Loading
 
     public func load() async {
+        guard !closed else { return }
         loadNumber += 1
         let number = loadNumber
         if let reason = rooms.unavailableReason {
@@ -105,7 +121,14 @@ public final class GroupsModel {
             var trouble = false
             var behind: Set<String> = []
             var elsewhere: Set<String> = []
-            for room in try await rooms.groups() {
+            let joinedGroups = try await rooms.groups()
+            guard !closed, number == loadNumber else { return }
+            let departed = Set(calendars.keys).union(visibleLayers).union(mutedLayers).subtracting(joinedGroups)
+            if !departed.isEmpty {
+                forgetCalendars(departed)
+                await updateReminders()
+            }
+            for room in joinedGroups {
                 if let history = try? await rooms.history(of: room), let group = Group.reading(history, room: room) {
                     read.append(group)
                 } else {
@@ -157,7 +180,7 @@ public final class GroupsModel {
             }
             let joined = Set(checked.compactMap { $0.split(separator: " ").last.map(String.init) })
             let counts = await rooms.unreadCounts(Array(joined))
-            guard number == loadNumber else { return }
+            guard !closed, number == loadNumber else { return }
             ownUsername = own
             forumRevision += 1
             groups = read.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
@@ -168,8 +191,18 @@ public final class GroupsModel {
             unread = counts
             phase = .ready
             isIncomplete = trouble
+            var fresh: [String: GroupCalendar] = [:]
+            var failures = Set<String>()
+            for group in groups where group.channels.contains(where: { $0.kind == .calendar }) {
+                do { fresh[group.room] = try await calendar(in: group) }
+                catch { failures.insert(group.room) }
+                guard !closed, number == loadNumber else { return }
+            }
+            calendars = fresh
+            calendarFailures = failures
+            await updateReminders()
         } catch {
-            guard number == loadNumber else { return }
+            guard !closed, number == loadNumber else { return }
             // Nothing shown can be trusted as current, so no change counts as done until a load succeeds.
             stale = Set(groups.map(\.room))
             isIncomplete = true
@@ -249,6 +282,9 @@ public final class GroupsModel {
         if await makeChannel("forum", order: template.channels.count, in: room, members: [:], kind: .forum) == nil {
             missing.append("Forum")
         }
+        if await makeChannel("calendar", order: template.channels.count + 1, in: room, members: [:], kind: .calendar) == nil {
+            missing.append("Calendar")
+        }
         if !missing.isEmpty {
             notice = "\(name) is made, but not \(missing.formatted(.list(type: .and)))."
         }
@@ -266,6 +302,12 @@ public final class GroupsModel {
         guard !isWorking, let group = await current(shown), !group.hasUnreadable,
               !group.channels.contains(where: { $0.kind == .forum }) else { return }
         _ = await addChannel("forum", kind: .forum, to: group)
+    }
+
+    public func setUpCalendar(in shown: Group) async {
+        guard !isWorking, let group = await current(shown), !group.hasUnreadable,
+              !group.channels.contains(where: { $0.kind == .calendar }) else { return }
+        _ = await addChannel("calendar", kind: .calendar, to: group)
     }
 
     private func addChannel(_ typed: String, kind: ChannelKind, to group: Group) async -> Bool {
@@ -408,6 +450,13 @@ public final class GroupsModel {
                 throw SharedRoomError.failed("This phone can't read all of the forum yet.")
             }
             for chunk in try forum.snapshots() { try await rooms.post(chunk, to: channel.room) }
+        }
+        if let channel = channels(of: group).first(where: { $0.kind == .calendar }) {
+            let calendar = try await calendar(in: group)
+            guard !calendar.hasUnreadable else {
+                throw SharedRoomError.failed("This phone can't read all of the calendar yet.")
+            }
+            for chunk in try calendar.snapshots() { try await rooms.post(chunk, to: channel.room) }
         }
     }
 
@@ -583,6 +632,8 @@ public final class GroupsModel {
         }
         do {
             try await rooms.leave(group.room)
+            forgetCalendars([group.room])
+            await updateReminders()
         } catch {
             notice = Self.describe(error)
             await load()
