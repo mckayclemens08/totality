@@ -453,6 +453,22 @@ struct GroupsTests {
         #expect(Group.binding(history, to: "!b:totality", owner: "mckay") == .notBound)
     }
 
+    @Test func removalStillCleansARetiredChannel() async throws {
+        let rooms = FakeRooms()
+        let model = GroupsModel(rooms: rooms)
+        let room = try #require(await model.create(name: "Studio", template: .workplace, showStatus: false))
+        #expect(await model.invite("priya", as: .member, to: try #require(model.group(room))))
+        let random = try #require(model.group(room)?.channels.first { $0.name == "random" })
+        try await rooms.post(GroupPost.channelRemoved(random.room).encoded(), to: room)
+        await model.load()
+        let group = try #require(model.group(room))
+        #expect(group.channels.map(\.name) == ["general"])
+        #expect(group.retired.map(\.name) == ["random"])
+        let priya = try #require(group.members.first { $0.username == "priya" })
+        #expect(await model.remove(priya, from: group))
+        #expect(rooms.rooms[random.room]?.invited.contains("priya") == false)
+    }
+
     @Test func theOwnerCantLeave() async throws {
         let rooms = FakeRooms()
         let model = GroupsModel(rooms: rooms)

@@ -44,7 +44,7 @@ Power levels, set in the group room and in every channel. The server enforces me
 - **A group** shows its name, ⋯ (Members, Settings) and its Chat tab: the channel list with unread counts, and + Channel for the owner. Forum, Docs, Calendar and Wiki are step 5. Their tabs appear only when they're built, so nothing on screen goes nowhere. Voice rooms are step 5 too.
 - **Opening a channel** opens the Messages chat screen for that room, with the channel's own name. The app passes it in, so Groups never imports Messages.
 - **Members** lists everyone with their role and status, plus Invite @username. Admins can change roles and remove people. Anyone can leave, except the owner.
-- **New group:** name, a template (Workplace: #general and #random; Family: #chat; Club: #chat and #events; Empty: #general) and "Show status to the group". It says "The group's name, its channels' names and every message are end-to-end encrypted. The server sees who's in it and when things are sent." That is literally true; the mockup's "everything inside" wasn't, since membership and timing aren't hidden.
+- **New group:** name, a template (Workplace: #general and #random; Family: #chat; Club: #chat and #events; Empty: #general) and nothing else for now: "Show status" waits for presence, since a toggle for something not built would promise what isn't true. It says "The group's name, its channels' names and every message are end-to-end encrypted. The server sees who's in it and when things are sent." That is literally true; the mockup's "everything inside" wasn't, since membership and timing aren't hidden.
 - Empty, loading and error states follow the app's existing ones. They're listed in the PR for the owner to look at.
 
 ## Checks

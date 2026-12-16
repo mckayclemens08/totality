@@ -34,6 +34,8 @@ public struct Group: Hashable, Sendable, Identifiable {
     /// Every channel the group lists, in order. Whether you're in each is separate.
     public let channels: [GroupChannel]
     public let members: [GroupMember]
+    /// Channels the group took away. Their rooms still exist, so removing someone still cleans them up.
+    public var retired: [GroupChannel] = []
     /// Some of the group room's posts couldn't be opened on this device, so its channel list may be short.
     public var hasUnreadable = false
 
@@ -83,6 +85,7 @@ public struct Group: Hashable, Sendable, Identifiable {
         var levels: [String: Int] = [:]
         var header: GroupPost?
         var channels: [String: GroupChannel] = [:]
+        var retired: [String: GroupChannel] = [:]
         var unreadable = false
         for event in history.events {
             switch event {
@@ -95,10 +98,11 @@ public struct Group: Hashable, Sendable, Identifiable {
                     header = post
                 case .channel:
                     if let channelRoom = post.room, let name = post.name, let order = post.order {
+                        retired[channelRoom] = nil
                         channels[channelRoom] = GroupChannel(room: channelRoom, name: name, order: order)
                     }
                 case .channelRemoved:
-                    if let channelRoom = post.room { channels[channelRoom] = nil }
+                    if let channelRoom = post.room, let gone = channels.removeValue(forKey: channelRoom) { retired[channelRoom] = gone }
                 case .binding:
                     continue
                 }
@@ -117,6 +121,7 @@ public struct Group: Hashable, Sendable, Identifiable {
             channels: channels.values.sorted { ($0.order, $0.name) < ($1.order, $1.name) }, members: members
         )
         group.hasUnreadable = unreadable
+        group.retired = retired.values.sorted { $0.name < $1.name }
         return group
     }
 }

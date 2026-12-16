@@ -14,6 +14,8 @@ public final class GroupsModel {
     /// Channels you're in whose own history names their group, as "group channel" pairs. A room listed by
     /// one group never counts for another, and nothing here changes a room that isn't in this set.
     private var verified: Set<String> = []
+    /// Groups whose latest history didn't load, so what's shown may be out of date.
+    private var stale: Set<String> = []
     /// True when some group or channel didn't load, so Home can offer to try again.
     public private(set) var isIncomplete = false
     public private(set) var unread: [String: Int] = [:]
@@ -52,6 +54,11 @@ public final class GroupsModel {
         group.channels.filter { !verified.contains(Self.pair(group.room, $0.room)) }
     }
 
+    /// Channels the group took away whose rooms this device checked; people are still taken out of them.
+    private func retiredChannels(of group: Group) -> [GroupChannel] {
+        group.retired.filter { verified.contains(Self.pair(group.room, $0.room)) }
+    }
+
     // MARK: Loading
 
     public func load() async {
@@ -65,6 +72,7 @@ public final class GroupsModel {
             let own = await rooms.ownUsername
             var read: [Group] = []
             var trouble = false
+            var behind: Set<String> = []
             for room in try await rooms.groups() {
                 if let history = try? await rooms.history(of: room), let group = Group.reading(history, room: room) {
                     read.append(group)
@@ -72,6 +80,7 @@ public final class GroupsModel {
                     // A group that didn't load this time keeps what it showed, rather than vanish, and Home
                     // says so either way.
                     if let earlier = group(room) { read.append(earlier) }
+                    behind.insert(room)
                     trouble = true
                 }
             }
@@ -82,7 +91,7 @@ public final class GroupsModel {
             // joining while keys arrive, is kept and checked again next time, never left.
             var checked: Set<String> = []
             for group in read {
-                for channel in group.channels {
+                for channel in group.channels + group.retired {
                     switch rooms.membership(in: channel.room) {
                     case .joined:
                         switch await binding(channel.room, in: group) {
@@ -93,7 +102,7 @@ public final class GroupsModel {
                     case .invited:
                         // Taken up only when the invite came from one of this group's admins, and left again
                         // if its history, fully read, never names the group.
-                        guard await rooms.isChannelRoom(channel.room),
+                        guard group.channels.contains(channel), await rooms.isChannelRoom(channel.room),
                               let inviter = await rooms.inviter(of: channel.room),
                               group.role(of: inviter)?.manages == true else { continue }
                         do {
@@ -119,6 +128,7 @@ public final class GroupsModel {
             groups = read.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
             invites = waiting
             verified = checked
+            stale = behind
             unread = counts
             phase = .ready
             isIncomplete = trouble
@@ -369,7 +379,8 @@ public final class GroupsModel {
         let handle = member.username.lowercased()
         var stillIn = unchecked(in: group).map(\.name)
         if group.hasUnreadable { stillIn.append("channels this phone can't read yet") }
-        for channel in channels(of: group) {
+        if stale.contains(group.room) { stillIn.append("channels added on another phone") }
+        for channel in channels(of: group) + retiredChannels(of: group) {
             if !(await removeAndCheck(handle, from: channel.room)) { stillIn.append(channel.name) }
         }
         if stillIn.isEmpty, !(await removeAndCheck(handle, from: group.room)) { stillIn.append(group.name) }
@@ -412,9 +423,10 @@ public final class GroupsModel {
         var stuck = await unknownChannels(in: group).map { "#\($0.name)" }
         if group.hasUnreadable { stuck.append("channels this phone can't read yet") }
         // Only channels bound to this group: a room some admin merely listed is never left on its say-so.
-        for channel in channels(of: group) {
+        if stale.contains(group.room) { stuck.append("channels added on another phone") }
+        for channel in channels(of: group) + retiredChannels(of: group) {
             try? await rooms.leave(channel.room)
-            if let left = rooms.membership(in: channel.room), left != .left { stuck.append("#\(channel.name)") }
+            if rooms.membership(in: channel.room) != .left { stuck.append("#\(channel.name)") }
         }
         guard stuck.isEmpty else {
             notice = "You're still in \(stuck.formatted(.list(type: .and))). Check your connection and try leaving again."
