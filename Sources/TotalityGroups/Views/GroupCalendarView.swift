@@ -64,9 +64,9 @@ struct GroupCalendarView: View {
             let days = calendar.range(of: .day, in: .month, for: month) ?? 1..<1
             let range = day.flatMap { calendar.dateInterval(of: .day, for: $0) } ?? interval
             let items = events.items.values.filter {
-                guard let start = $0.post.start, let end = $0.post.end else { return false }
+                guard let start = $0.post.begins, let end = $0.post.ends else { return false }
                 return start < range.end && end > range.start
-            }.sorted { ($0.post.start ?? .distantFuture) < ($1.post.start ?? .distantFuture) }
+            }.sorted { ($0.post.begins ?? .distantFuture) < ($1.post.begins ?? .distantFuture) }
             HStack(spacing: Space.s2) {
                 HeaderButton("Previous month", systemImage: "chevron.left") { move(-1) }
                 Text(month.formatted(.dateTime.month(.wide).year())).font(Typeface.title)
@@ -122,7 +122,7 @@ struct GroupCalendarView: View {
 
 private extension GroupCalendar.Item {
     var when: String {
-        guard let start = post.start, let end = post.end else { return "" }
+        guard let start = post.begins, let end = post.ends else { return "" }
         if post.allDay == true {
             let last = end.addingTimeInterval(-1)
             let dates = last <= start || Calendar.current.isDate(start, inSameDayAs: last)

@@ -28,9 +28,9 @@ struct GroupEventEditor: View {
         let post = item?.post
         let now = Date.now
         let clock = Calendar.current.dateComponents([.hour, .minute], from: now)
-        let begin = post?.start ?? Calendar.current.date(bySettingHour: clock.hour ?? 9, minute: clock.minute ?? 0,
+        let begin = post?.begins ?? Calendar.current.date(bySettingHour: clock.hour ?? 9, minute: clock.minute ?? 0,
                                                          second: 0, of: date) ?? date
-        let finish = post?.end ?? begin.addingTimeInterval(3600)
+        let finish = post?.ends ?? begin.addingTimeInterval(3600)
         _title = State(initialValue: post?.title ?? "")
         _start = State(initialValue: begin)
         _end = State(initialValue: post?.allDay == true ? finish.addingTimeInterval(-1) : finish)
@@ -44,10 +44,11 @@ struct GroupEventEditor: View {
     private var post: CalendarPost {
         let location = place.trimmingCharacters(in: .whitespacesAndNewlines)
         let calendar = Calendar.current
-        let finish = allDay ? calendar.dateInterval(of: .day, for: end)?.end : end
+        let lastDay = calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: end)) ?? end
+        let finish = allDay ? AllDayDate.wire(lastDay, in: calendar) : end
         let link = reference.flatMap { try? JSONEncoder().encode($0) }.map { String(decoding: $0, as: UTF8.self) }
         return CalendarPost(kind: .event, id: id, title: title.trimmingCharacters(in: .whitespacesAndNewlines),
-                            start: allDay ? calendar.startOfDay(for: start) : start, end: finish, allDay: allDay,
+                            start: allDay ? AllDayDate.wire(start, in: calendar) : start, end: finish, allDay: allDay,
                             place: location.isEmpty ? nil : location, link: link, remindMinutes: minutes, askAnswers: ask)
     }
 

@@ -24,6 +24,11 @@ struct CalendarPost: Codable, Equatable, Sendable {
     var parts: Int?
     var chunk: Data?
 
+    /// When the event starts and ends on this phone. An all-day event is sent as midnight GMT on its dates,
+    /// as Calendar does, so it falls on the same dates in every time zone.
+    var begins: Date? { start.map { allDay == true ? AllDayDate.local($0) : $0 } }
+    var ends: Date? { end.map { allDay == true ? AllDayDate.local($0) : $0 } }
+
     var reference: ContentRef? {
         guard let link else { return nil }
         return try? JSONDecoder().decode(ContentRef.self, from: Data(link.utf8))
@@ -73,15 +78,40 @@ struct CalendarPost: Codable, Equatable, Sendable {
     }
 }
 
+/// An all-day date travels as midnight GMT and shows as local midnight on the same calendar date.
+enum AllDayDate {
+    private static var gmt: Calendar {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "GMT") ?? .gmt
+        return calendar
+    }
+
+    static func wire(_ local: Date, in calendar: Calendar = .current) -> Date {
+        gmt.date(from: calendar.dateComponents([.year, .month, .day], from: local)) ?? local
+    }
+
+    static func local(_ wire: Date, in calendar: Calendar = .current) -> Date {
+        calendar.date(from: gmt.dateComponents([.year, .month, .day], from: wire)) ?? wire
+    }
+}
+
 struct GroupCalendar: Sendable {
     struct Item: Codable, Equatable, Identifiable, Sendable {
         let id: UUID
         let author: String
         let created: Date
         var post: CalendarPost
+        /// Answers each person posted themselves. Only these decide whether an event is on your own calendar.
         var answers: [String: RSVP] = [:]
+        /// Answers carried in an admin's catch-up copy, for people who joined later. Shown in the counts
+        /// until that person answers again, never taken as anyone's own answer.
+        var reported: [String: RSVP] = [:]
 
-        func count(_ answer: RSVP) -> Int { answers.values.filter { $0 == answer }.count }
+        enum CodingKeys: String, CodingKey { case id, author, created, post, answers }
+
+        func count(_ answer: RSVP) -> Int {
+            reported.merging(answers) { _, own in own }.values.filter { $0 == answer }.count
+        }
 
         var valid: Bool {
             post.kind == .event && post.id == id && (try? post.encoded()) != nil
@@ -132,8 +162,18 @@ struct GroupCalendar: Sendable {
                         snapshots.rejected()
                         continue
                     }
-                    for item in entries where result.items[item.id] == nil && !result.cancelled.contains(item.id) {
-                        result.items[item.id] = item
+                    for entry in entries where !result.cancelled.contains(entry.id) {
+                        var item = entry
+                        // Answers in the copy are the admin's report of them, not each person's own post.
+                        item.reported = entry.answers
+                        item.answers = [:]
+                        if let earlier = result.items[entry.id] {
+                            // A copy of an event created before anything seen here says who made it, so an
+                            // edit read first never takes over the event. Otherwise what was read stands.
+                            guard entry.created < earlier.created else { continue }
+                            item.answers = earlier.answers
+                        }
+                        result.items[entry.id] = item
                     }
                 }
             }
@@ -142,5 +182,12 @@ struct GroupCalendar: Sendable {
         return result
     }
 
-    func snapshots() throws -> [String] { try ContentSnapshot.parts(Array(items.values)) }
+    /// The catch-up copy carries everyone's latest answer, own or reported.
+    func snapshots() throws -> [String] {
+        try ContentSnapshot.parts(items.values.map { item in
+            var copy = item
+            copy.answers = item.reported.merging(item.answers) { _, own in own }
+            return copy
+        })
+    }
 }

@@ -54,7 +54,7 @@ extension GroupsModel: GroupEventSource {
             for item in calendar.items.values {
                 let post = item.post
                 guard layer.visible || item.answers[ownUsername ?? ""] == .going,
-                      let begin = post.start, let finish = post.end, begin < end, finish > start,
+                      let begin = post.begins, let finish = post.ends, begin < end, finish > start,
                       let title = post.title else { continue }
                 events.append(AgendaItem(id: "group.\(layer.id).\(item.id)", title: "\(title) · \(layer.name)",
                                          start: begin, end: finish, isAllDay: post.allDay == true))
@@ -110,7 +110,7 @@ extension GroupsModel: GroupEventSource {
             guard let calendar = calendars[layer.id] else { continue }
             for item in calendar.items.values {
                 let post = item.post
-                guard let offset = post.remindMinutes, let start = post.start, let title = post.title else { continue }
+                guard let offset = post.remindMinutes, let start = post.begins, let title = post.title else { continue }
                 let base = post.allDay == true
                     ? Calendar.current.date(byAdding: .minute, value: minute, to: Calendar.current.startOfDay(for: start)) ?? start
                     : start

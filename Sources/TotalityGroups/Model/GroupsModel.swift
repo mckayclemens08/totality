@@ -195,7 +195,14 @@ public final class GroupsModel {
             var failures = Set<String>()
             for group in groups where group.channels.contains(where: { $0.kind == .calendar }) {
                 do { fresh[group.room] = try await calendar(in: group) }
-                catch { failures.insert(group.room) }
+                catch SharedRoomError.notAllowed {
+                    // Out of the calendar: its events and reminders go now, not at the next good load.
+                    failures.insert(group.room)
+                } catch {
+                    // A passing failure keeps the last good copy, so reminders aren't lost.
+                    failures.insert(group.room)
+                    if let earlier = calendars[group.room] { fresh[group.room] = earlier }
+                }
                 guard !closed, number == loadNumber else { return }
             }
             calendars = fresh

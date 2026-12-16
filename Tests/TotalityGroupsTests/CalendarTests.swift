@@ -86,12 +86,40 @@ struct CalendarTests {
             parts.map { .post(id: UUID().uuidString, sender: sender, date: .now, body: $0) }
         }
         let restored = snapshot("ana")
-        #expect(read(restored).items == original.items)
+        let copy = read(restored).items
+        #expect(copy.mapValues(\.post) == original.items.mapValues(\.post))
+        #expect(copy.mapValues(\.author) == original.items.mapValues(\.author))
+        #expect(copy[id]?.count(.going) == 1)
+        // An admin's copy reports answers; it never stands as anyone's own.
+        #expect(copy[id]?.answers.isEmpty == true)
+        #expect(copy[id]?.reported["ana"] == .going)
+        #expect(try read(restored + [post(CalendarPost(kind: .rsvp, event: id, answer: .no), "ana")]).items[id]?.count(.going) == 0)
         #expect(read(snapshot("sam")).items.isEmpty)
         #expect(read(Array(restored.dropLast())).hasUnreadable)
-        #expect(try read([post(meeting(id), "priya")] + restored).items[id]?.author == "priya")
+        // An edit read before the copy of an earlier-made event doesn't take the event over.
+        let taken = try #require(try read([post(meeting(id, "Taken"), "priya")] + restored).items[id])
+        #expect(taken.author == "sam")
+        #expect(taken.post.title == "Studio review")
+        // A copy never replaces an event first made after it.
+        let later = UUID()
+        let fresh = try read([post(meeting(later, "New"), "priya")] + restored).items[later]
+        #expect(fresh?.author == "priya")
         #expect(try read([post(meeting(id)), post(CalendarPost(kind: .cancel, id: id))] + restored).items[id] == nil)
         #expect(try read(restored + [post(meeting(id, "Later"))]).items[id]?.post.title == "Later")
+    }
+}
+
+@Test func allDayDatesAreTheSameEverywhere() throws {
+    var denver = Calendar(identifier: .gregorian)
+    denver.timeZone = try #require(TimeZone(identifier: "America/Denver"))
+    var tokyo = Calendar(identifier: .gregorian)
+    tokyo.timeZone = try #require(TimeZone(identifier: "Asia/Tokyo"))
+    let picked = try #require(denver.date(from: DateComponents(year: 2026, month: 12, day: 19, hour: 22)))
+    let wire = AllDayDate.wire(picked, in: denver)
+    for calendar in [denver, tokyo] {
+        let shown = AllDayDate.local(wire, in: calendar)
+        #expect(calendar.dateComponents([.year, .month, .day, .hour], from: shown)
+                == DateComponents(year: 2026, month: 12, day: 19, hour: 0))
     }
 }
 
