@@ -2,8 +2,7 @@ import SwiftUI
 import TotalityCore
 import TotalityUI
 
-/// A group opened from its pill, in place of Home's tiles (mockup screen 2). Only the Chat tab is built so
-/// far; the others appear as they are, so nothing on screen goes nowhere.
+/// A group opened from its pill, in place of Home's tiles.
 public struct GroupView: View {
     let model: GroupsModel
     let group: Group
@@ -52,14 +51,28 @@ public struct GroupView: View {
             }
             .padding(.horizontal, Space.s1)
 
-            FilterPills(["Chat"], selection: .constant("Chat")) { $0 }
+            HStack(spacing: Space.s5) {
+                ForEach(["Chat", "Forum"], id: \.self) { tab in
+                    let selected = (tab == "Forum") == (model.showingForum == group.room)
+                    Button(tab) { model.showingForum = tab == "Forum" ? group.room : nil }
+                        .buttonStyle(SoftPress())
+                        .font(Typeface.callout)
+                        .foregroundStyle(selected ? theme.textPrimary.color : theme.textTertiary.color)
+                        .accessibilityAddTraits(selected ? .isSelected : [])
+                }
+            }
+            .padding(.horizontal, Space.s1)
 
             if let notice = model.notice {
                 StateBanner(notice, systemImage: "exclamationmark.circle")
                     .onTapGesture { model.notice = nil }
             }
 
-            channelList
+            if model.showingForum == group.room {
+                ForumView(model: model, group: group).id(group.room)
+            } else {
+                channelList
+            }
         }
         .sheet(item: $sheet) { sheet in
             switch sheet {

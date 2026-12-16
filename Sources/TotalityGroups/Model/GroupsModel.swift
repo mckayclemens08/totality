@@ -33,6 +33,24 @@ public final class GroupsModel {
     /// Opens a channel's chat, with its name. The app sets it, so Groups never imports Messages.
     @ObservationIgnored public var openChannel: ((String, String) -> Void)?
 
+    @ObservationIgnored public var quoteInChannel: ((String, String, String) -> Bool)?
+    public var showingForum: String?
+    public var makingTopic = false
+    var linkedTopic: UUID?
+    var linkedReply: UUID?
+
+    /// A link opens only a forum this account already belongs to.
+    public func openForum(_ url: URL) -> String? {
+        guard url.scheme == "totality", url.host == "forum", url.pathComponents.count == 3,
+              let topic = UUID(uuidString: url.pathComponents[1]), let reply = UUID(uuidString: url.pathComponents[2]),
+              let room = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "room" })?.value,
+              let group = group(room), channels(of: group).contains(where: { $0.kind == .forum }) else { return nil }
+        showingForum = room
+        linkedTopic = topic
+        linkedReply = reply
+        return room
+    }
+
     private let rooms: any GroupRooms
     private var loadNumber = 0
     private(set) var forumRevision = 0

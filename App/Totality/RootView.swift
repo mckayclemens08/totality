@@ -555,6 +555,15 @@ struct RootView: View {
 
     /// Routes incoming files and links to the module that opens them.
     private func openURL(_ url: URL) {
+        if url.scheme == "totality", url.host == "forum" {
+            if let room = groups?.openForum(url) {
+                open = nil
+                homeGroup = room
+            } else {
+                homeChatNotice = "That forum isn't available yet. Open Groups and try again."
+            }
+            return
+        }
         if SharePolicy.publicPostID(in: url) != nil {
             if launching {
                 launchPostURL = url
@@ -880,6 +889,15 @@ struct RootView: View {
             showingAccount = true
         } onActivity: {
             showingActivity = true
+        }
+        .overlay(alignment: .bottomTrailing) {
+            if let groups, let homeGroup, groups.showingForum == homeGroup,
+               let group = groups.group(homeGroup), groups.channels(of: group).contains(where: { $0.kind == .forum }),
+               let role = groups.ownRole(in: group), role >= .member {
+                AddButton("New topic") { groups.makingTopic = true }
+                    .padding(.trailing, Space.s4)
+                    .padding(.bottom, Metric.tabBar + Space.s4)
+            }
         }
         // Groups load once Messages is connected; Home never signs in to it. They load again when rooms
         // change, as when an invite arrives or someone joins.
@@ -1965,6 +1983,11 @@ struct RootView: View {
     private func makeGroups() -> GroupsModel? {
         #if canImport(MatrixRustSDK)
         let model = GroupsModel(rooms: MatrixGroupRooms(messages: messages))
+        model.quoteInChannel = { [messages] room, name, text in
+            guard messages.stageChannelDraft(text, in: room, title: name) else { return false }
+            bringUp(.messages)
+            return true
+        }
         model.openChannel = { [messages] room, name in
             messages.managedChats[room] = name
             messages.requestedChat = room

@@ -62,6 +62,10 @@ struct Forum: Sendable {
         }
     }
 
+    private var counts: [UUID: Int] = [:]
+
+    func replyCount(_ id: UUID) -> Int { counts[id, default: 0] }
+
     func replies(to topic: Item) -> [Item] {
         let replies = order.compactMap { items[$0] }.filter { $0.topic == topic.id }.sorted { $0.date < $1.date }
         let children = Dictionary(grouping: replies, by: \.parent)
@@ -87,6 +91,7 @@ struct Forum: Sendable {
         }
         // A snapshot may name an answer that arrives in a later chunk.
         for id in order {
+            if let topic = forum.items[id]?.topic { forum.counts[topic, default: 0] += 1 }
             if let answer = forum.items[id]?.answer, forum.items[answer]?.topic != id {
                 forum.items[id]?.answer = nil
                 forum.items[id]?.markedBy = nil

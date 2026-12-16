@@ -1,0 +1,241 @@
+import SwiftUI
+import TotalityCore
+import TotalityUI
+#if os(iOS)
+import UIKit
+#elseif os(macOS)
+import AppKit
+#endif
+
+/// One question, its marked answer and the conversation below it.
+struct ForumTopicView: View {
+    let model: GroupsModel
+    let group: Group
+    @Binding var forum: Forum?
+    let id: UUID
+    @Environment(\.dismiss) private var dismiss
+    @State private var parent: Forum.Item?
+    @State private var quote: Forum.Item?
+    @State private var deleting = false
+    @State private var draft = ""
+    @State private var sending = false
+    @State private var problem: String?
+    @FocusState private var writing: Bool
+
+    private var theme: Theme { .current }
+    private var channels: [GroupChannel] { model.channels(of: group).filter { $0.kind == .text } }
+
+    private func manages(_ item: Forum.Item) -> Bool {
+        item.author == model.ownUsername || model.ownRole(in: group)?.manages == true
+    }
+
+    var body: some View {
+        VStack(spacing: Space.s3) {
+            if let forum, let topic = forum.items[id] {
+                let replies = forum.replies(to: topic)
+                header(topic)
+                discussion(topic, replies: replies)
+                if let problem { StateBanner(problem, systemImage: "exclamationmark.circle") }
+                composer(topic)
+                    .sheet(isPresented: $deleting) { deleteSheet(topic, count: replies.count) }
+            } else {
+                EmptyCard("This topic was removed", systemImage: "text.bubble") {
+                    HeaderPill("Back") { dismiss() }
+                }
+            }
+        }
+        .padding(Space.s4)
+        .foregroundStyle(theme.textPrimary.color)
+        .background(Backdrop().ignoresSafeArea())
+        .confirmationDialog("Quote in chat", isPresented: Binding(
+            get: { quote != nil }, set: { if !$0 { quote = nil } }
+        ), titleVisibility: .visible, presenting: quote) { reply in
+            ForEach(channels) { channel in
+                Button("#\(channel.name)") {
+                    let text = "“\(MentionText.collapse(reply.body).shown)” — @\(reply.author)\n\(link(reply))"
+                    if model.quoteInChannel?(channel.room, "#\(channel.name)", text) == true { dismiss() }
+                    else { problem = "Chat isn't available yet. Try again." }
+                }
+            }
+        }
+    }
+
+    private func header(_ topic: Forum.Item) -> some View {
+        HStack(spacing: Space.s3) {
+            HeaderButton("Back", systemImage: "chevron.left") { dismiss() }
+            VStack(alignment: .leading, spacing: Space.s1) {
+                Text(topic.title ?? "").font(Typeface.headline)
+                Text(([group.name, "Forum"] + topic.tags).joined(separator: " · "))
+                    .font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
+            }
+            Spacer(minLength: Space.s1)
+            if manages(topic) {
+                HeaderMenu("More for this topic", systemImage: "ellipsis") {
+                    Button(topic.lockedBy == nil ? "Lock" : "Unlock") {
+                        send(ForumPost(kind: .lock, topic: id, locked: topic.lockedBy == nil))
+                    }
+                    Button("Delete", role: .destructive) { deleting = true }
+                }
+                .disabled(sending)
+            }
+        }
+    }
+
+    private func discussion(_ topic: Forum.Item, replies: [Forum.Item]) -> some View {
+        ScrollViewReader { scroller in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: Space.s3) {
+                    VStack(alignment: .leading, spacing: Space.s2) {
+                        if !topic.body.isEmpty { Text(MentionText.collapse(topic.body).shown).font(Typeface.body) }
+                        HStack(spacing: Space.s1) {
+                            Text(byline(topic))
+                            if !topic.tags.isEmpty {
+                                Image(systemName: "tag")
+                                Text(topic.tags.joined(separator: " · "))
+                            }
+                        }
+                        .font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
+                    }
+                    .itemCard()
+                    HStack(spacing: Space.s2) {
+                        Text(replies.count == 1 ? "1 REPLY" : "\(replies.count) REPLIES").font(Typeface.tileLabel)
+                        Spacer()
+                        Text("Oldest first").font(Typeface.caption)
+                    }
+                    .foregroundStyle(theme.textSecondary.color)
+                    ForEach(replies) { reply in
+                        row(reply, topic: topic)
+                            .padding(.leading, reply.parent == nil ? 0 : Space.s5 + Space.s1)
+                            .id(reply.id)
+                    }
+                }
+                .padding(.vertical, Space.s2)
+            }
+            .onAppear {
+                if let reply = model.linkedReply { scroller.scrollTo(reply, anchor: .center) }
+            }
+        }
+    }
+
+    private func byline(_ item: Forum.Item) -> String {
+        let age = item.date.formatted(.relative(presentation: .numeric, unitsStyle: .abbreviated))
+        return "\(item.author) · \(age)" + (item.edited ? " · Edited" : "")
+    }
+
+    private func row(_ reply: Forum.Item, topic: Forum.Item) -> some View {
+        HStack(alignment: .top, spacing: Space.s2) {
+            Text(String(reply.author.prefix(1)).uppercased()).font(Typeface.callout)
+                .frame(width: Space.s6, height: Space.s6)
+                .background(theme.highlight.color, in: Circle())
+            VStack(alignment: .leading, spacing: Space.s2) {
+                HStack(spacing: Space.s2) {
+                    Text(byline(reply)).font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
+                    Spacer()
+                    HeaderMenu("More for this reply", systemImage: "ellipsis") {
+                        if topic.lockedBy == nil && manages(topic) {
+                            let marked = topic.answer == reply.id
+                            Button(marked ? "Clear answer" : "Mark as answer") {
+                                send(ForumPost(kind: .answer, topic: id, reply: marked ? nil : reply.id))
+                            }
+                        }
+                        Button("Quote in chat") { quote = reply }.disabled(channels.isEmpty)
+                        Button("Copy link") { copy(reply) }
+                        if manages(reply) {
+                            Button("Delete", role: .destructive) { send(ForumPost(kind: .remove, id: reply.id)) }
+                        }
+                    }
+                    .disabled(sending)
+                }
+                if topic.answer == reply.id {
+                    Label("Marked answer by \(topic.markedBy ?? topic.author)", systemImage: "checkmark")
+                        .font(Typeface.callout)
+                }
+                Text(MentionText.collapse(reply.body).shown).font(Typeface.body)
+                if topic.lockedBy == nil {
+                    Button("Reply") { parent = reply; writing = true }
+                        .buttonStyle(SoftPress()).font(Typeface.caption)
+                }
+            }
+        }
+        .itemCard()
+    }
+
+    @ViewBuilder private func composer(_ topic: Forum.Item) -> some View {
+        if let name = topic.lockedBy {
+            Label("Locked by \(name)", systemImage: "lock").font(Typeface.callout).itemCard()
+        } else {
+            if let parent {
+                HStack(spacing: Space.s2) {
+                    Text("Replying to \(parent.author)").font(Typeface.caption)
+                    Spacer()
+                    Button("Cancel") { self.parent = nil }
+                }
+            }
+            HStack(spacing: Space.s2) {
+                TextField("", text: $draft, prompt: placeholder("Reply to the topic"), axis: .vertical)
+                    .font(Typeface.body).focused($writing).lineLimit(1...5)
+                HeaderPill("Send", systemImage: "arrow.up", isProminent: true, iconOnly: true) {
+                    send(ForumPost(kind: .reply, id: UUID(), topic: id, parent: parent?.id, body: draft))
+                }
+                .disabled(sending || draft.count > 20_000 || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+            .raisedField()
+            .disabled(sending)
+        }
+    }
+
+    private func deleteSheet(_ topic: Forum.Item, count: Int) -> some View {
+        VStack(spacing: Space.s4) {
+            Text("Delete “\(topic.title ?? "")”?").font(Typeface.title)
+            let replies = count == 1 ? "1 reply" : "\(count) replies"
+            Text("The topic and its \(replies) are removed for everyone in \(group.name). This can't be undone.")
+                .font(Typeface.body)
+            HeaderPill("Lock instead", isProminent: true, expands: true) {
+                deleting = false
+                if topic.lockedBy == nil { send(ForumPost(kind: .lock, topic: id, locked: true)) }
+            }
+            Button("Delete topic", role: .destructive) {
+                deleting = false
+                send(ForumPost(kind: .remove, id: id))
+            }
+            .font(Typeface.callout).foregroundStyle(theme.danger.color)
+            Button("Cancel", role: .cancel) { deleting = false }.font(Typeface.callout)
+        }
+        .foregroundStyle(theme.textPrimary.color)
+        .padding(Space.s5)
+        .presentationDetents([.medium, .large])
+        .presentationBackground { Backdrop() }
+    }
+
+    private func send(_ post: ForumPost) {
+        guard !sending else { return }
+        sending = true
+        problem = nil
+        Task {
+            defer { sending = false }
+            do {
+                try await model.send(post, in: group)
+                if post.kind == .reply { draft = ""; parent = nil }
+                if post.kind == .remove && post.id == id { dismiss() }
+            } catch { problem = GroupsModel.describe(error) }
+        }
+    }
+
+    private func link(_ reply: Forum.Item) -> String {
+        var parts = URLComponents()
+        parts.scheme = "totality"
+        parts.host = "forum"
+        parts.path = "/\(id)/\(reply.id)"
+        parts.queryItems = [URLQueryItem(name: "room", value: group.room)]
+        return parts.string ?? ""
+    }
+
+    private func copy(_ reply: Forum.Item) {
+        #if os(iOS)
+        UIPasteboard.general.string = link(reply)
+        #elseif os(macOS)
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(link(reply), forType: .string)
+        #endif
+    }
+}
