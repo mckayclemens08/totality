@@ -18,7 +18,9 @@ struct Forum: Sendable {
         var markedBy: String?
 
         var valid: Bool {
-            guard ForumPost.label(author, limit: 255) else { return false }
+            guard ForumPost.label(author, limit: 255), date.timeIntervalSince1970.isFinite else { return false }
+            if let lockedBy, !ForumPost.label(lockedBy, limit: 255) { return false }
+            if let markedBy, !ForumPost.label(markedBy, limit: 255) { return false }
             if let topic {
                 return title == nil && tags.isEmpty && answer == nil && lockedBy == nil && markedBy == nil
                     && ForumPost(kind: .reply, id: id, topic: topic, body: body).valid
@@ -32,6 +34,7 @@ struct Forum: Sendable {
     }
 
     private(set) var items: [UUID: Item] = [:]
+    private var counts: [UUID: Int] = [:]
     private var order: [UUID] = []
     private var known = Set<UUID>()
     private var approved = Set<String>()
@@ -61,8 +64,6 @@ struct Forum: Sendable {
             return a.date > b.date
         }
     }
-
-    private var counts: [UUID: Int] = [:]
 
     func replyCount(_ id: UUID) -> Int { counts[id, default: 0] }
 
@@ -97,6 +98,8 @@ struct Forum: Sendable {
                 forum.items[id]?.markedBy = nil
             }
         }
+        if !forum.pending.isEmpty { forum.hasUnreadable = true }
+        forum.pending.removeAll()
         return forum
     }
 

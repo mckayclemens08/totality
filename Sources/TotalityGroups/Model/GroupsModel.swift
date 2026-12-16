@@ -397,8 +397,7 @@ public final class GroupsModel {
 
     /// The whole group in one snapshot, posted again for anyone who joined after what came before.
     private func repostDetails(of cached: Group) async throws {
-        // The group as it is now, so a rename made on another phone a moment ago isn't undone. A snapshot
-        // replaces everything before it, so it's posted only from a history this phone read in full.
+        // Read fresh so a late joiner also sees a rename made on another phone.
         guard let group = Group.reading(try await rooms.history(of: cached.room), room: cached.room), !group.hasUnreadable else {
             throw SharedRoomError.failed("This phone can't read all of the group yet, so it can't bring them up to date.")
         }

@@ -22,7 +22,10 @@ struct ForumPost: Codable, Equatable, Sendable {
     var last: Bool?
 
     func encoded() throws -> String {
-        let data = try JSONEncoder().encode(self)
+        let encoder = JSONEncoder()
+        // Base64 parts keep their size even when they contain many slashes.
+        encoder.outputFormatting = .withoutEscapingSlashes
+        let data = try encoder.encode(self)
         guard data.count <= 65_536, valid else {
             throw SharedRoomError.failed("Check the title, tags and length of your post.")
         }
