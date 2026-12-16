@@ -259,7 +259,7 @@ final class MatrixTaskRooms: SharedRooms {
 
             if isSocial {
                 do {
-                    let (events, reachedStart) = try await socialHistory(of: room, service: matrixService)
+                    let (events, reachedStart) = try await encryptedHistory(of: room, service: matrixService)
                     guard room.membership() == .joined else { throw SharedRoomError.notAllowed }
                     if requireFresh { try await requireCurrentMembership(in: id, service: matrixService) }
                     return SharedRoomHistory.reading(timeline: events, creators: creators, members: members, reachedStart: reachedStart)
@@ -283,6 +283,7 @@ final class MatrixTaskRooms: SharedRooms {
                 try? await Task.sleep(for: .milliseconds(100))
             }
             var events: [SharedRoomEvent] = []
+            var needsEnvelope = false
             for item in items.snapshot() {
                 guard let event = item.asEvent(), let sender = Self.handle(event.sender) else { continue }
                 let eventID: String = switch event.eventOrTransactionId {
@@ -294,11 +295,14 @@ final class MatrixTaskRooms: SharedRooms {
                 case .msgLike(let like):
                     switch like.kind {
                     case .message(let content):
-                        // Only a decrypted encrypted event counts. Matrix edits cannot replace a signed post.
-                        guard event.isRemote, event.eventTypeRaw == "m.room.encrypted", !content.isEdited else { continue }
-                        if case .other(let type, let body) = content.msgType, type == marker.messageType {
-                            events.append(.post(id: eventID, sender: sender, date: date, body: body))
+                        guard event.isRemote, !content.isEdited,
+                              case .other(let type, let body) = content.msgType, type == marker.messageType else { continue }
+                        // If the timeline shows only the inner type, check the wire events before counting any post.
+                        guard event.eventTypeRaw == "m.room.encrypted" else {
+                            needsEnvelope = true
+                            continue
                         }
+                        events.append(.post(id: eventID, sender: sender, date: date, body: body))
                     case .unableToDecrypt:
                         events.append(.unreadable(id: eventID, sender: sender, date: date))
                     default:
@@ -311,6 +315,10 @@ final class MatrixTaskRooms: SharedRooms {
                 default:
                     break
                 }
+            }
+            if needsEnvelope && !isSocial {
+                (events, reachedStart) = try await encryptedHistory(of: room, service: matrixService)
+                guard room.membership() == .joined else { throw SharedRoomError.notAllowed }
             }
             // The creators are added to every set of roles, and the oldest part, if it didn't load, counts
             // under today's roles rather than being dropped.
@@ -347,6 +355,7 @@ final class MatrixTaskRooms: SharedRooms {
 
             struct Content: Decodable {
                 var users: [String: Int]?
+                var ciphertext: String?
             }
         }
     }
@@ -359,7 +368,7 @@ final class MatrixTaskRooms: SharedRooms {
 
     /// The live timeline can omit encrypted Social events that are already in room history.
     /// Read the server's history order, then let the SDK decrypt each message on this device.
-    private func socialHistory(of room: Room, service: MatrixMessagesService) async throws -> ([SharedRoomEvent], Bool) {
+    private func encryptedHistory(of room: Room, service: MatrixMessagesService) async throws -> ([SharedRoomEvent], Bool) {
         var url = URLComponents(string: MatrixMessagesService.homeserver)
         url?.path = "/_matrix/client/v3/rooms/\(room.id())/messages"
         var cursor: String?
@@ -377,11 +386,11 @@ final class MatrixTaskRooms: SharedRooms {
             ]
             if let cursor { query.append(URLQueryItem(name: "from", value: cursor)) }
             url?.queryItems = query
-            guard let pageURL = url?.url else { throw SharedRoomError.failed("Friends posts couldn't load. Try again.") }
+            guard let pageURL = url?.url else { throw SharedRoomError.failed("Shared posts couldn't load. Try again.") }
             let (data, response) = try await URLSession.shared.data(for: MatrixMessagesService.freshRead(pageURL, client: service.client))
             guard let response = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
             if [401, 403, 404].contains(response.statusCode) { throw SharedRoomError.notAllowed }
-            guard response.statusCode == 200 else { throw SharedRoomError.failed("Friends posts couldn't load. Try again.") }
+            guard response.statusCode == 200 else { throw SharedRoomError.failed("Shared posts couldn't load. Try again.") }
             let page = try JSONDecoder().decode(HistoryPage.self, from: data)
             for item in page.chunk where seenEvents.insert(item.event_id).inserted {
                 guard item.unsigned?.redacted_because == nil, let sender = Self.handle(item.sender) else { continue }
@@ -390,7 +399,7 @@ final class MatrixTaskRooms: SharedRooms {
                         if let handle = Self.handle(entry.key) { roles[handle] = entry.value }
                     }
                     events.append(.roles(levels))
-                } else if item.type == "m.room.encrypted" {
+                } else if item.type == "m.room.encrypted", item.content.ciphertext?.isEmpty == false {
                     try Task.checkCancellation()
                     let date = Date(timeIntervalSince1970: Double(item.origin_server_ts) / 1000)
                     guard let event = try? await room.loadOrFetchEvent(eventId: item.event_id),
