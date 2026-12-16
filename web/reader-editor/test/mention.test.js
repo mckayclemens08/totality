@@ -46,6 +46,7 @@ test("combining marks keep it open: decomposed accents and Hindi", () => {
 
 test("a citation being typed doesn't open it", () => {
   assert.equal(at("As shown [@smi"), null);
+  assert.equal(at("As shown [@smith; @do"), null);
 });
 
 test("a period just typed closes it, so a pick never swallows it", () => {

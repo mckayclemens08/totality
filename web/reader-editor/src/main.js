@@ -225,7 +225,8 @@ function slashAt(state) {
 
 function checkSlash(state) {
   sendSlash(slashAt(state));
-  sendMention(mentionAt(state));
+  // Only while the page has the cursor: a note reopening with its saved place doesn't open the picker.
+  sendMention(view && view.hasFocus ? mentionAt(state) : null);
 }
 
 /// Tells Swift when an "@" at the cursor opens, narrows or closes the mention picker.
