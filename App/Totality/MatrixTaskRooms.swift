@@ -294,6 +294,8 @@ final class MatrixTaskRooms: SharedRooms {
                 case .msgLike(let like):
                     switch like.kind {
                     case .message(let content):
+                        // Only a decrypted encrypted event counts. Matrix edits cannot replace a signed post.
+                        guard event.isRemote, event.eventTypeRaw == "m.room.encrypted", !content.isEdited else { continue }
                         if case .other(let type, let body) = content.msgType, type == marker.messageType {
                             events.append(.post(id: eventID, sender: sender, date: date, body: body))
                         }
