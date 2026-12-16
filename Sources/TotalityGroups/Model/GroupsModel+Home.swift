@@ -60,14 +60,18 @@ extension GroupsModel {
 
     public var homeGlance: ModuleGlance {
         let rows = homeRows
-        return ModuleGlance(lines: rows.isEmpty ? [homeStatus] : rows.map(\.label), isQuiet: rows.isEmpty)
+        return ModuleGlance(lines: rows.isEmpty ? [homeStatus] : rows.prefix(3).map(\.label), isQuiet: rows.isEmpty)
     }
 
     public func openHomeTile() -> String? {
         if let first = homeRows.first { return first.id }
-        if !groups.isEmpty { showingHidden = true }
-        else if phase == .ready && !isIncomplete { makingGroup = true }
-        else if phase != .loading { Task { await load() } }
+        if phase != .ready || isIncomplete {
+            if phase != .loading { Task { await load() } }
+        } else if !groups.isEmpty {
+            showingHidden = true
+        } else {
+            makingGroup = true
+        }
         return nil
     }
 }

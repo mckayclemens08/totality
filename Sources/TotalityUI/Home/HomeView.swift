@@ -121,6 +121,8 @@ public struct HomeView: View {
                         // Room for the last tile to scroll clear of the pill bar.
                         .padding(.bottom, isEditing ? Space.s6 : HomePillBar.height + Space.s6)
                     }
+                    // Opening or closing a group starts at its pills, not partway down.
+                    .onChange(of: groupScreen == nil) { scroller.scrollTo(Self.topID, anchor: .top) }
                     .modifier(ScrollOffsetWatcher { offset in
                         let frosted = HomePillBar.isFrosted(offset: offset, previous: lastScroll, wasFrosted: pillFrosted)
                         lastScroll = offset
