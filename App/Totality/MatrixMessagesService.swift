@@ -145,6 +145,15 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
 
     /// Ensures encrypted DMs, groups, channels, and invites notify so Tuwunel calls the push gateway.
     private func ensureEncryptedPushRules() async {
+        // The gateway receives event IDs only and iOS cannot retract an alert.
+        // Suppress replacements at the homeserver using the unencrypted relation.
+        if let url = Self.clientURL(path: "/pushrules/global/override/app.totality.suppress_edits"),
+           var request = try? Self.freshRead(url, client: client) {
+            request.httpMethod = "PUT"
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = Data(#"{"conditions":[{"kind":"event_match","key":"content.m\\.relates_to.rel_type","pattern":"m.replace"}],"actions":[]}"#.utf8)
+            _ = try? await URLSession.shared.data(for: request)
+        }
         let notifications = await client.getNotificationSettings()
         if await notifications.getDefaultRoomNotificationMode(isEncrypted: true, isOneToOne: true) != .allMessages {
             try? await notifications.setDefaultRoomNotificationMode(isEncrypted: true, isOneToOne: true, mode: .allMessages)
@@ -729,6 +738,8 @@ final class MatrixChat: ChatChannel, @unchecked Sendable {
     private let lock = NSLock()
     private var items: [TimelineItem] = []
     /// What each shown message is to the SDK, so actions on it reach the right event.
+    private var editableEvents: Set<String> = []
+    private var editedEvents: Set<String> = []
     private var sendIDs: [String: EventOrTransactionId] = [:]
     private var photoSources: [String: (full: MediaSource, thumbnail: MediaSource?)] = [:]
     private var copyablePhotoEvents: [String: String] = [:]
@@ -895,7 +906,7 @@ final class MatrixChat: ChatChannel, @unchecked Sendable {
                 guard let event = item.asEvent(),
                       case .msgLike(let like) = event.content,
                       case .message(let content) = like.kind,
-                      case .other(let msgtype, let body) = content.msgType,
+                      !content.isEdited, case .other(let msgtype, let body) = content.msgType,
                       msgtype == OnceEvent.messageType,
                       let once = try? JSONDecoder().decode(OnceEvent.self, from: Data(body.utf8))
                 else { continue }
@@ -928,6 +939,8 @@ final class MatrixChat: ChatChannel, @unchecked Sendable {
             }
 
             var result: [ChatMessage] = []
+            editableEvents.removeAll(keepingCapacity: true)
+            editedEvents.removeAll(keepingCapacity: true)
             copyablePhotoEvents.removeAll(keepingCapacity: true)
             var readUpTo: Int?
             for item in items {
@@ -958,6 +971,10 @@ final class MatrixChat: ChatChannel, @unchecked Sendable {
                     onceRemovedFromChat: onceRemovedFromChat
                 ) else { continue }
                 result.append(message)
+                if message.isEdited, event.sender == ownUserID, let serverEventID { editedEvents.insert(serverEventID) }
+                if message.canEdit, event.sender == ownUserID, let serverEventID {
+                    editableEvents.insert(serverEventID)
+                }
                 if message.sentWithoutPhotoRestriction && !message.viewOnce && !message.onceGone
                     && !message.onceRemovedFromChat && message.savedBy == nil {
                     copyablePhotoEvents[message.id] = serverEventID
@@ -982,6 +999,8 @@ final class MatrixChat: ChatChannel, @unchecked Sendable {
     ) -> ChatMessage? {
         guard case .msgLike(let like) = event.content else { return nil }
         let id = item.uniqueId().id
+        var edited = false
+        var plainText = false
         var decrypted = true
         var kind = ChatMessage.Kind.text
         var viewOnce = false
@@ -1007,7 +1026,15 @@ final class MatrixChat: ChatChannel, @unchecked Sendable {
                 body = "Message deleted"
             }
         case .message(let content):
-            if case .image(let image) = content.msgType {
+            if content.isEdited {
+                guard let validated = validatedEdit(event) else { return nil }
+                body = validated.text
+                edited = validated.edited
+                plainText = true
+            } else if case .text = content.msgType {
+                plainText = true
+                body = content.body
+            } else if case .image(let image) = content.msgType {
                 kind = .photo(width: image.info?.width.map { Int(clamping: $0) }, height: image.info?.height.map { Int(clamping: $0) })
                 body = "Photo"
                 if let parsed = ViewOnce.parse(filename: image.filename) {
@@ -1083,8 +1110,16 @@ final class MatrixChat: ChatChannel, @unchecked Sendable {
                 if case .eventId(let eventID) = event.eventOrTransactionId { return eventID }
                 return nil
             }(),
-            sentWithoutPhotoRestriction: sentWithoutPhotoRestriction
+            sentWithoutPhotoRestriction: sentWithoutPhotoRestriction, isEdited: edited, isPlainText: plainText
         )
+    }
+
+    private func validatedEdit(_ event: EventTimelineItem) -> (text: String, edited: Bool)? {
+        guard case .eventId(let eventID) = event.eventOrTransactionId else { return nil }
+        let raw = event.lazyProvider.debugInfo()
+        guard let original = raw.originalJson else { return nil }
+        return MatrixTextEdit.body(original: original, replacement: raw.latestEditJson,
+                                   room: id, event: eventID, sender: event.sender)
     }
 
     private func isNotice(_ kind: ChatMessage.Kind) -> Bool {
@@ -1094,11 +1129,11 @@ final class MatrixChat: ChatChannel, @unchecked Sendable {
     private static func reply(_ details: InReplyToDetails) -> ReplyPreview? {
         switch details.event() {
         case .ready(let content, let sender, _, _, _):
-            ReplyPreview(sender: sender, text: MatrixMessagesService.preview(content) ?? "Message")
+            ReplyPreview(sender: sender, text: MatrixMessagesService.preview(content) ?? "Message", eventID: details.eventId())
         case .pending, .unavailable:
-            ReplyPreview(sender: "", text: "Loading the message this replies to")
+            ReplyPreview(sender: "", text: "Loading the message this replies to", eventID: details.eventId())
         case .error:
-            ReplyPreview(sender: "", text: "The message this replies to isn't available")
+            ReplyPreview(sender: "", text: "The message this replies to isn't available", eventID: details.eventId())
         }
     }
 
@@ -1131,8 +1166,10 @@ final class MatrixChat: ChatChannel, @unchecked Sendable {
             guard case .message(let content) = like.kind, !event.isOwn else { return .unavailable }
             // Use the same text conversion as the live timeline without exposing media or their actions.
             guard case .text = content.msgType else { return .unavailable }
+            let validated = content.isEdited ? validatedEdit(event) : (text: content.body, edited: false)
+            guard let validated else { return .unavailable }
             return .available(ChatMessage(
-                id: eventID, sender: event.sender, body: content.body, isOwn: false,
+                id: eventID, sender: event.sender, body: validated.text, isOwn: false,
                 time: MatrixMessagesService.date(event.timestamp), matrixEventID: eventID
             ))
         } catch {
@@ -1140,13 +1177,32 @@ final class MatrixChat: ChatChannel, @unchecked Sendable {
         }
     }
 
+    private func textContent(_ text: String) throws -> RoomMessageEventContentWithoutRelation {
+        // Who's @mentioned goes inside the encrypted event, so only their phones learn it.
+        let mentioned = MentionText.handles(in: text).sorted().map { "@\($0):\(MatrixMessagesService.serverName)" }
+        let plain = try messageEventContentNew(msgtype: .text(content: TextMessageContent(body: text, formatted: nil)))
+        return mentioned.isEmpty ? plain : plain.withMentions(mentions: MatrixRustSDK.Mentions(userIds: mentioned, room: false))
+    }
+
+    func edit(eventID: String, text: String) async throws {
+        guard await room.isEncrypted() else { throw MessagesError.notEncrypted }
+        guard room.membership() == .joined, channelAccess?.canPost != false,
+              lock.withLock({ editableEvents.contains(eventID) }) else {
+            throw MessagesError.failed("That message can’t be edited.")
+        }
+        do {
+            // Room.edit sends the encrypted m.replace directly, so a failed request
+            // reaches the composer instead of being treated as a successful enqueue.
+            try await room.edit(eventId: eventID, newContent: textContent(text))
+        } catch {
+            throw MatrixMessagesService.translate(error)
+        }
+    }
+
     func send(_ text: String, replyingTo: String?) async throws {
         do {
             if !room.isSendQueueEnabled() { room.enableSendQueue(enable: true) }
-            // Who's @mentioned goes inside the encrypted event, so only their phones learn it.
-            let mentioned = MentionText.handles(in: text).sorted().map { "@\($0):\(MatrixMessagesService.serverName)" }
-            let plain = try messageEventContentNew(msgtype: .text(content: TextMessageContent(body: text, formatted: nil)))
-            let content = mentioned.isEmpty ? plain : plain.withMentions(mentions: MatrixRustSDK.Mentions(userIds: mentioned, room: false))
+            let content = try textContent(text)
             if let replyingTo, let event = eventID(replyingTo) {
                 _ = try await timeline.sendReply(msg: content, eventId: event)
             } else {
@@ -1283,7 +1339,19 @@ final class MatrixChat: ChatChannel, @unchecked Sendable {
             if copyablePhotoEvents[message] != nil { redacting.insert(message) }
         }
         do {
-            try await timeline.redactEvent(eventOrTransactionId: try itemID(message), reason: nil)
+            let target = try itemID(message)
+            // Replacements have their own ciphertext. Collect them before the original
+            // disappears, for both manual deletion and the disappearing-message timer.
+            var revisions: [String] = []
+            if case .eventId(let original) = target, lock.withLock({ editedEvents.contains(original) }),
+               let history = try? await room.loadOrFetchEventWithRelations(eventId: original, relationFilter: [.replacement]),
+               history.event.senderId() == ownUserID {
+                revisions = history.relatedEvents.filter { $0.senderId() == ownUserID }.map { $0.eventId() }
+            }
+            try await timeline.redactEvent(eventOrTransactionId: target, reason: nil)
+            for revision in revisions {
+                try? await room.redact(eventId: revision, reason: nil)
+            }
             _ = lock.withLock { copyablePhotoEvents.removeValue(forKey: message) }
         } catch {
             _ = lock.withLock { redacting.remove(message) }
