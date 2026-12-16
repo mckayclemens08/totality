@@ -302,7 +302,7 @@ export function mentionAt(state) {
   // Nor the middle of a word: picking there would leave the rest of the word behind.
   const next = state.sliceDoc(selection.head, selection.head + 2);
   // A "." or "-" ending a sentence or phrase is fine; one with more of the word after it isn't.
-  if (next[0] === "[" || /^(?:[\p{L}\p{M}\p{N}_]|[.-][\p{L}\p{M}\p{N}_]| \p{N})/u.test(next)) return null;
+  if (next[0] === "[" || /^(?:[\p{L}\p{M}\p{N}_]|[.:-][\p{L}\p{M}\p{N}_]| \p{N})/u.test(next)) return null;
   // A query ends in a letter or digit, so a sentence's period after it isn't swallowed by the pick.
   // Not after "[": in a doc, "[@" starts a citation.
   const match = /(?:^|[\s({"'“‘])(@((?:[\p{L}\p{M}\p{N}._-]{0,39}[\p{L}\p{M}\p{N}_])?|\p{L}{3,20} \p{N}{0,2}))$/u.exec(before);

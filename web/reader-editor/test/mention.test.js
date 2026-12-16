@@ -58,6 +58,8 @@ test("the cursor before the day of a date, or in front matter, doesn't open it",
   assert.equal(mentionAt(date), null);
   const front = EditorState.create({ doc: "---\nauthor: @pri\n---\nText", selection: EditorSelection.cursor(16), extensions: [parser()] });
   assert.equal(mentionAt(front), null);
+  const crossRef = EditorState.create({ doc: "See @sec:method", selection: EditorSelection.cursor(8), extensions: [parser()] });
+  assert.equal(mentionAt(crossRef), null);
 });
 
 test("the cursor inside a word doesn't open the picker", () => {
