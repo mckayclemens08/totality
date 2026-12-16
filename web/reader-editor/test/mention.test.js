@@ -33,6 +33,11 @@ test("a sentence-ending period after the cursor still lets it open", () => {
   assert.deepEqual(mentionAt(state), { query: "pri", from: 4, to: 8 });
 });
 
+test("combining marks keep it open: decomposed accents and Hindi", () => {
+  assert.deepEqual(at("Ask @Jose\u0301"), { query: "Jose\u0301", from: 4, to: 10 });
+  assert.deepEqual(at("Ask @प्रिया"), { query: "प्रिया", from: 4, to: 11 });
+});
+
 test("a period just typed closes it, so a pick never swallows it", () => {
   assert.equal(at("Ask @pri."), null);
 });

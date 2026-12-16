@@ -180,6 +180,8 @@ final class WritingEditorController: NSObject {
         // A leading "^" would make it a footnote, and a "|" would split a table cell.
         while words.hasPrefix("^") { words.removeFirst() }
         words = words.replacingOccurrences(of: "|", with: "/")
+        // An "@" in the words would read as a citation key and reach the bibliography; "＠" reads the same.
+        words = words.replacingOccurrences(of: "@", with: "＠")
         return "@[" + (words.isEmpty ? "…" : words) + token[end.lowerBound...]
     }
 

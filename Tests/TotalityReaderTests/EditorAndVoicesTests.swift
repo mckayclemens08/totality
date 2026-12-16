@@ -76,6 +76,8 @@ import WebKit
         #expect(caret == "@[draft](totality:item/reader/note/\(id.uuidString.lowercased()))")
         let piped = WritingEditorController.docText(.item(module: .reader, kind: .note, id: id, title: "Research | Planning"))
         #expect(piped == "@[Research / Planning](totality:item/reader/note/\(id.uuidString.lowercased()))")
+        let cited = WritingEditorController.docText(.item(module: .reader, kind: .note, id: id, title: "Notes from @smith2020"))
+        #expect(!cited.dropFirst().contains("@"))
         #expect(DocMentionLink.mention(at: "totality:person/priya") == .person(handle: "priya"))
         #expect(DocMentionLink.mention(at: "totality:item/nowhere") == nil)
     }
