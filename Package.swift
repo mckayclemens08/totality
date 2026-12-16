@@ -66,7 +66,9 @@ let package = Package(
         .target(name: "TotalityHiking", dependencies: ["TotalityCore", "TotalityUI"]),
         // exercises.json: free-exercise-db (yuhonas, Unlicense), names, muscles, equipment and steps only.
         .target(name: "TotalityHealth", dependencies: ["TotalityCore", "TotalityUI"], resources: [.process("Resources")]),
-        .target(name: "TotalityAI", dependencies: ["TotalityCore", "TotalityUI", "llama"]),
+        // ask-plan-1.5b-lora.gguf: Ask's plan adapter for the pinned Qwen 2.5 1.5B, trained on our own synthetic plans.
+        .target(name: "TotalityAI", dependencies: ["TotalityCore", "TotalityUI", "llama"],
+                resources: [.copy("Resources/ask-plan-1.5b-lora.gguf")]),
         .target(name: "TotalityMusic", dependencies: ["TotalityCore", "TotalityUI"]),
         .target(name: "TotalityNews", dependencies: ["TotalityCore", "TotalityUI"]),
         .testTarget(name: "TotalityCoreTests", dependencies: ["TotalityCore"]),

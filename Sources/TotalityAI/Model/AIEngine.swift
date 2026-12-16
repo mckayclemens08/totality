@@ -193,7 +193,7 @@ public struct LocalOpenModelEngine: AIInferenceEngine {
         }
         self.plan = { file, system, user in
             try await runner.generate(file: file, systemPrompt: system, userPrompt: user, maxTokens: 256,
-                                      preservePlayback: true, grammar: PlanGrammar.gbnf)
+                                      preservePlayback: true, grammar: PlanGrammar.gbnf, usePlanAdapter: true)
         }
     }
 
