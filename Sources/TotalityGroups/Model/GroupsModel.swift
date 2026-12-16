@@ -66,10 +66,27 @@ public final class GroupsModel {
     @ObservationIgnored public var openReference: ((ContentRef, String) -> Bool)?
 
     let rooms: any GroupRooms
+    struct Removal: Identifiable {
+        let id: String
+        let room: String
+        let name: String
+    }
+
+    private(set) var removals: [Removal] = []
+    private let dismissalKey: String?
+    private let namesFile: URL?
+    private var cachedNames: [String: String]
+
     private var loadNumber = 0
     private(set) var forumRevision = 0
 
-    public init(rooms: any GroupRooms, defaults: UserDefaults? = nil, scheduler: (any ReminderScheduler)? = nil) {
+    public init(rooms: any GroupRooms, defaults: UserDefaults? = nil, scheduler: (any ReminderScheduler)? = nil,
+                accountID: UUID? = nil) {
+        dismissalKey = accountID.map { "groups.dismissedRemovals.\($0.uuidString)" }
+        let file = accountID.map { URL.cachesDirectory.appending(path: "group-names-\($0.uuidString).json") }
+        namesFile = file
+        cachedNames = file.flatMap { try? Data(contentsOf: $0) }
+            .flatMap { try? JSONDecoder().decode([String: String].self, from: $0) } ?? [:]
         self.defaults = defaults
         self.scheduler = scheduler
         visibleLayers = Set(defaults?.stringArray(forKey: "groups.visible") ?? [])
@@ -108,6 +125,27 @@ public final class GroupsModel {
     /// Channels the group took away whose rooms this device checked; people are still taken out of them.
     private func retiredChannels(of group: Group) -> [GroupChannel] {
         group.retired.filter { verified.contains(Self.pair(group.room, $0)) }
+    }
+
+    func dismiss(_ removal: Removal) {
+        removals.removeAll { $0.id == removal.id }
+        if let dismissalKey, let defaults {
+            var dismissed = Set(defaults.stringArray(forKey: dismissalKey) ?? [])
+            dismissed.insert(removal.id)
+            defaults.set(dismissed.sorted(), forKey: dismissalKey)
+        }
+        var names = cachedNames
+        names[removal.room] = nil
+        saveNames(names)
+    }
+
+    // Only names read from encrypted group history enter this device-only cache.
+    private func saveNames(_ names: [String: String]) {
+        guard names != cachedNames else { return }
+        cachedNames = names
+        if let namesFile {
+            try? JSONEncoder().encode(names).write(to: namesFile, options: [.atomic, .completeFileProtection])
+        }
     }
 
     // MARK: Loading
@@ -190,6 +228,27 @@ public final class GroupsModel {
             let joined = Set(checked.compactMap { $0.split(separator: " ").last.map(String.init) })
             let counts = await rooms.unreadCounts(Array(joined))
             guard !closed, number == loadNumber else { return }
+            let joinedRooms = Set(joinedGroups)
+            var changes: [String: GroupMembershipChange] = [:]
+            for room in cachedNames.keys where !joinedRooms.contains(room) {
+                changes[room] = await rooms.membershipChange(in: room)
+                guard !closed, number == loadNumber else { return }
+            }
+            var names = cachedNames
+            for group in read { names[group.room] = group.name }
+            let dismissed = Set(dismissalKey.flatMap { defaults?.stringArray(forKey: $0) } ?? [])
+            removals.removeAll { joinedRooms.contains($0.room) || changes[$0.room] != nil }
+            for (room, change) in changes {
+                guard let name = names[room] else { continue }
+                switch change {
+                case .ownLeave:
+                    names[room] = nil
+                case .kicked(_, let id), .banned(_, let id):
+                    if dismissed.contains(id) { names[room] = nil }
+                    else { removals.append(Removal(id: id, room: room, name: name)) }
+                }
+            }
+            saveNames(names)
             ownUsername = own
             forumRevision += 1
             groups = read.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }

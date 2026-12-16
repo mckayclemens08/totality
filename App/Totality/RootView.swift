@@ -1999,7 +1999,8 @@ struct RootView: View {
     private func makeGroups() -> GroupsModel? {
         #if canImport(MatrixRustSDK)
         let model = GroupsModel(rooms: MatrixGroupRooms(messages: messages), defaults: ContentSetup.defaults(),
-                                scheduler: SystemReminders(owner: SignedInAccount.shared.id, groups: true))
+                                scheduler: SystemReminders(owner: SignedInAccount.shared.id, groups: true),
+                                accountID: SignedInAccount.shared.id.flatMap { UUID(uuidString: $0) })
         model.quoteInChannel = { [messages] room, name, text in
             guard messages.stageChannelDraft(text, in: room, title: name) else { return false }
             bringUp(.messages)

@@ -125,6 +125,26 @@ final class MatrixGroupRooms: GroupRooms {
         }
     }
 
+    func membershipChange(in id: String) async -> GroupMembershipChange? {
+        guard let service = messages.connectedService as? MatrixMessagesService,
+              let room = try? service.client.getRoom(roomId: id),
+              room.membership() == .left || room.membership() == .banned,
+              let event = try? await room.stateEvents(eventType: .roomMember)
+                .first(where: { $0.stateKey == service.userID }),
+              let eventID = event.eventId, !event.sender.isEmpty else { return nil }
+        // A kick and a voluntary leave both have membership "leave". Only the sender
+        // distinguishes them. Never infer removal from a missing room or free-form reason.
+        struct Content: Decodable { let membership: String }
+        let content = try? JSONDecoder().decode(Content.self, from: Data(event.contentJson.utf8))
+        switch (room.membership(), content?.membership) {
+        case (.left, "leave"):
+            return event.sender == service.userID ? .ownLeave : .kicked(by: event.sender, eventID: eventID)
+        case (.banned, "ban") where event.sender != service.userID:
+            return .banned(by: event.sender, eventID: eventID)
+        default: return nil
+        }
+    }
+
     func channelInvites() async throws -> [SharedRoomInvite] { try await channelRooms.invites() }
 
     func inviter(of id: String) async -> String? {

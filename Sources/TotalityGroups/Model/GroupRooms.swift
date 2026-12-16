@@ -27,6 +27,8 @@ public protocol GroupRooms: AnyObject {
     func leave(_ room: String) async throws
     /// Your membership of a room, from this device's state. Nil when the device doesn't know the room.
     func membership(in room: String) -> GroupMembership?
+    /// The local account's departure event, if the device knows who sent it.
+    func membershipChange(in room: String) async -> GroupMembershipChange?
     /// Channel rooms this person is invited to, with who invited them.
     func channelInvites() async throws -> [SharedRoomInvite]
     /// Who invited you to a room, by handle, when the server says.
@@ -49,4 +51,10 @@ public enum GroupRoomKind: Sendable {
 
 public enum GroupMembership: Sendable {
     case joined, invited, left
+}
+
+public enum GroupMembershipChange: Sendable {
+    case kicked(by: String, eventID: String)
+    case banned(by: String, eventID: String)
+    case ownLeave
 }
