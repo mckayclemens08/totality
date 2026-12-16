@@ -26,6 +26,8 @@ final class FakeRooms: GroupRooms {
         changes[me]?[room]
     }
 
+    var failAccept: Set<String> = []
+    var onAccept: ((String) -> Void)?
     var failKick: Set<String> = []
     var failLeave: Set<String> = []
     var failInvite: Set<String> = []
@@ -48,6 +50,12 @@ final class FakeRooms: GroupRooms {
     func groups() async throws -> [String] {
         await beforeGroups?()
         return rooms.filter { $0.value.kind == .group && $0.value.joined.contains(me) }.map(\.key).sorted()
+    }
+
+    func invitedRole(for invite: SharedRoomInvite) async -> GroupRole? {
+        guard membership(in: invite.room) == .invited, await inviter(of: invite.room) == invite.inviter,
+              let level = rooms[invite.room]?.levels[me] else { return nil }
+        return GroupRole(rawValue: level)
     }
 
     func invites() async throws -> [SharedRoomInvite] {
@@ -91,6 +99,8 @@ final class FakeRooms: GroupRooms {
     }
 
     func accept(_ room: String) async throws {
+        onAccept?(room)
+        if failAccept.contains(room) { throw SharedRoomError.notAllowed }
         guard var r = rooms[room], r.invited.contains(me) else { throw SharedRoomError.failed("No invite.") }
         r.invited.remove(me)
         changes[me]?[room] = nil

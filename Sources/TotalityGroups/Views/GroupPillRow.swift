@@ -148,32 +148,48 @@ struct GroupInvitesView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.s3) {
-                    Text("A group's name is encrypted, so you'll see it once you join.")
-                        .font(Typeface.caption)
-                        .foregroundStyle(theme.textSecondary.color)
-                    if let notice = model.notice {
-                        StateBanner(notice, systemImage: "exclamationmark.circle")
-                            .onTapGesture { model.notice = nil }
-                    }
-                    if model.invites.isEmpty {
+                    if model.joining != nil {
+                        ProgressView("Joining the group and its channels…")
+                            .font(Typeface.body)
+                            .itemCard()
+                    } else if model.invites.isEmpty {
                         EmptyCard("No invites", systemImage: "person.3")
-                    }
-                    ForEach(model.invites) { invite in
-                        HStack(spacing: Space.s3) {
-                            Image(systemName: "person.3")
-                                .foregroundStyle(theme.textSecondary.color)
-                                .accessibilityHidden(true)
-                            Text(invite.inviter.map { "@\($0) invited you to a group" } ?? "You're invited to a group")
-                                .font(Typeface.body)
-                                .foregroundStyle(theme.textPrimary.color)
-                            Spacer(minLength: Space.s2)
-                            Button("Decline") { Task { await model.decline(invite) } }
-                                .buttonStyle(SoftPress())
-                                .foregroundStyle(theme.textSecondary.color)
-                            HeaderPill("Join", isProminent: true) { Task { await model.accept(invite) } }
+                    } else {
+                        ForEach(model.invites) { invite in
+                            VStack(spacing: Space.s3) {
+                                if let handle = invite.inviter, let role = model.inviteRoles[invite] {
+                                    Text("@\(handle) invited you · \(role.name)")
+                                        .font(Typeface.headline)
+                                        .foregroundStyle(theme.textPrimary.color)
+                                    Text("The group name stays encrypted until you join. Accepting also joins your channels.")
+                                        .font(Typeface.caption)
+                                        .foregroundStyle(theme.textSecondary.color)
+                                }
+                                let failed = model.failedJoins.contains(invite) || model.inviteRoles[invite] == nil
+                                if model.failedDecline == invite {
+                                    StateBanner("Couldn’t decline this invitation.", systemImage: "exclamationmark.circle")
+                                } else if failed {
+                                    StateBanner("Couldn’t verify this invitation.", systemImage: "exclamationmark.circle")
+                                }
+                                HStack(spacing: Space.s3) {
+                                    if !model.pendingChannels.contains(invite) {
+                                        HeaderPill("Decline") { Task { await model.decline(invite) } }
+                                    }
+                                    HeaderPill(failed ? "Try again" : "Accept", isProminent: true) {
+                                        Task {
+                                            if model.inviteRoles[invite] == nil && !model.pendingChannels.contains(invite) {
+                                                await model.load()
+                                            } else {
+                                                await model.accept(invite)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            .multilineTextAlignment(.center)
+                            .disabled(model.isWorking || model.refreshing)
+                            .itemCard()
                         }
-                        .disabled(model.isWorking)
-                        .itemCard()
                     }
                 }
                 .padding(Space.s4)

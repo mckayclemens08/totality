@@ -15,6 +15,8 @@ public protocol GroupRooms: AnyObject {
     func groups() async throws -> [String]
     /// Group rooms this person is invited to.
     func invites() async throws -> [SharedRoomInvite]
+    /// Only the signed-in invitee's explicit power level, without opening room history.
+    func invitedRole(for invite: SharedRoomInvite) async -> GroupRole?
     /// Makes a new encrypted room of the kind given, with you as its creator and everyone listed at their
     /// level in its first power levels.
     /// Once allocated, always return the ID, even if local sync times out or is cancelled.

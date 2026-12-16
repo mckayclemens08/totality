@@ -39,6 +39,17 @@ final class MatrixGroupRooms: GroupRooms {
 
     func invites() async throws -> [SharedRoomInvite] { try await groupRooms.invites() }
 
+    func invitedRole(for invite: SharedRoomInvite) async -> GroupRole? {
+        guard let service = try? await groupRooms.service(),
+              let room = try? service.client.getRoom(roomId: invite.room), room.membership() == .invited,
+              let info = try? await room.roomInfo(),
+              SharedRoomMarker.group.matches(name: info.rawName, topic: info.topic),
+              let sender = info.inviter.flatMap({ MatrixTaskRooms.handle($0.userId) }),
+              !sender.isEmpty, sender == invite.inviter,
+              let level = info.powerLevels?.userPowerLevels()[service.userID] else { return nil }
+        return GroupRole(rawValue: Int(level))
+    }
+
     func allocate(_ kind: GroupRoomKind, inviting people: [String: Int]) async throws -> GroupRoomAllocation {
         let service = try await groupRooms.service()
         let marker = kind == .group ? SharedRoomMarker.group : SharedRoomMarker.groupChannel

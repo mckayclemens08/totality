@@ -11,6 +11,26 @@ public final class GroupsModel {
     public private(set) var phase: Phase = .loading
     public private(set) var groups: [Group] = []
     public private(set) var invites: [SharedRoomInvite] = []
+    private(set) var inviteRoles: [SharedRoomInvite: GroupRole] = [:]
+    private(set) var joining: SharedRoomInvite?
+    private(set) var failedDecline: SharedRoomInvite?
+    private(set) var failedJoins: Set<SharedRoomInvite> = []
+    // A successful Matrix join can precede the keys for the group or its channels.
+    // Retrying that step only refreshes history. Never join or decline the room twice.
+    private(set) var pendingChannels: Set<SharedRoomInvite> = []
+    private(set) var refreshing = false
+
+    enum ChannelState { case loading, failed, ready }
+
+    func channelState(in group: Group) -> ChannelState {
+        let missing = ownRole(in: group) != .guest && group.channels.contains {
+            $0.kind == .text && !verified.contains(Self.pair(group.room, $0))
+        }
+        if phase == .loading { return .loading }
+        if stale.contains(group.room) || missing || group.hasUnreadable { return refreshing ? .loading : .failed }
+        return .ready
+    }
+
     /// Channels you're in whose own history names their group, as "group channel" pairs. A room listed by
     /// one group never counts for another, and nothing here changes a room that isn't in this set.
     private var verified: Set<String> = []
@@ -201,6 +221,8 @@ public final class GroupsModel {
         if groups.isEmpty && (phase != .ready || isIncomplete) { phase = .loading }
         loadNumber += 1
         let number = loadNumber
+        refreshing = true
+        defer { if number == loadNumber { refreshing = false } }
         if let reason = rooms.unavailableReason {
             stale = Set(groups.map(\.room))
             if groups.isEmpty { phase = .unavailable(reason) } else { notice = reason }
@@ -246,6 +268,12 @@ public final class GroupsModel {
                 }
             }
             let waiting = try await rooms.invites()
+            var roles: [SharedRoomInvite: GroupRole] = [:]
+            for invite in waiting where invite.inviter?.isEmpty == false {
+                if let role = await rooms.invitedRole(for: invite), role != .owner {
+                    roles[invite] = role
+                }
+            }
             // A channel shows only when its group lists it, it's a channel room, and its own history names
             // that group. Channel invites that came with a group are taken up here, so a channel added while
             // you were away turns up without asking twice. One whose binding can't be read yet, as just after
@@ -317,10 +345,22 @@ public final class GroupsModel {
             ownUsername = own
             forumRevision += 1
             groups = read.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
-            invites = waiting
+            inviteRoles = roles
+            failedJoins.formIntersection(waiting)
             verified = checked
             stale = behind
             mismatched = elsewhere
+            pendingChannels = pendingChannels.filter { invite in
+                guard rooms.membership(in: invite.room) == .joined else { return false }
+                guard let group = group(invite.room), !behind.contains(group.room),
+                      let role = ownRole(in: group) else { return true }
+                return group.channels.contains { channel in
+                    if channel.kind == .adminWiki && !role.manages { return false }
+                    if role == .guest && rooms.membership(in: channel.room) != .invited { return false }
+                    return !checked.contains(Self.pair(group.room, channel))
+                }
+            }
+            invites = waiting + pendingChannels.filter { !waiting.contains($0) }
             unread = counts
             phase = .ready
             isIncomplete = trouble
@@ -667,6 +707,10 @@ public final class GroupsModel {
             notice = "#\(name) is made, but check \(leftover.formatted(.list(type: .and))) in Members: they may have been removed from the group while it was being made."
         }
         await load()
+        if kind == .text, let updated = self.group(group.room), !stale.contains(group.room),
+           let created = channels(of: updated).first(where: { $0.room == channel && $0.kind == .text }) {
+            openChannel?(created.room, "#\(created.name)")
+        }
         return true
     }
 
@@ -1009,21 +1053,44 @@ public final class GroupsModel {
     // MARK: Invites to you
 
     public func accept(_ invite: SharedRoomInvite) async {
-        guard !isWorking else { return }
+        guard !isWorking, invites.contains(invite) else { return }
+        failedDecline = nil
         isWorking = true
-        defer { isWorking = false }
-        do { try await rooms.accept(invite.room) } catch { notice = Self.describe(error) }
+        joining = invite
+        defer { joining = nil; isWorking = false }
+        if pendingChannels.contains(invite) {
+            await load()
+            return
+        }
+        guard let role = inviteRoles[invite], await rooms.invitedRole(for: invite) == role else {
+            await load()
+            if inviteRoles[invite] == nil, invites.contains(invite) { failedJoins.insert(invite) }
+            return
+        }
+        do {
+            try await rooms.accept(invite.room)
+            pendingChannels.insert(invite)
+        } catch {
+            failedJoins.insert(invite)
+            return
+        }
         await load()
+        if invites.contains(invite) { failedJoins.insert(invite) }
     }
 
-    /// Declines a group, and the channel invites that came from the same person with it, so no channel
-    /// stays open to someone the group no longer lists. A group's channels can't be read before joining,
-    /// so the inviter is what ties them together.
     public func decline(_ invite: SharedRoomInvite) async {
+        guard !isWorking, invites.contains(invite), !pendingChannels.contains(invite) else { return }
+        isWorking = true
+        defer { isWorking = false }
+        failedDecline = nil
+        guard rooms.membership(in: invite.room) == .invited else {
+            await load()
+            return
+        }
         do {
             try await rooms.leave(invite.room)
         } catch {
-            notice = Self.describe(error)
+            failedDecline = invite
             return
         }
         // Only when no other group from the same person is waiting, since then the channels could be either's.
