@@ -481,7 +481,9 @@ const tools = {
     // Only where the "@" is still being typed: if the text moved meanwhile, nothing is replaced.
     const now = mentionAt(view.state);
     if (!now || now.from !== from || now.to !== to) return false;
-    const insert = text + " ";
+    // A space after it, unless punctuation or a space already follows.
+    const after = view.state.sliceDoc(to, to + 1);
+    const insert = /[\s.,;:!?)\]}"'”’]/u.test(after) ? text : text + " ";
     view.dispatch({ changes: { from, to, insert }, selection: { anchor: from + insert.length }, userEvent: "input.mention" });
     sendMention(null);
     view.focus();

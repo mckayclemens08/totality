@@ -157,9 +157,10 @@ enum WritingMessage: Equatable {
             let url = message["url"] as? String ?? ""
             return .link(String(url.prefix(DocText.maxLinkLength)))
         case "open":
-            guard let raw = message["url"] as? String, raw.count <= DocText.maxLinkLength,
-                  let url = URL(string: raw), DocText.isOpenable(url)
-            else { return nil }
+            guard let raw = message["url"] as? String, raw.count <= DocText.maxLinkLength else { return nil }
+            // A mention's link opens as a mention; the app's link router takes it from there.
+            if let mention = DocMentionLink.mention(at: raw) { return .open(mention.url) }
+            guard let url = URL(string: raw), DocText.isOpenable(url) else { return nil }
             return .open(url)
         case "stats":
             guard let stats = message["stats"] as? [String: Any] else { return nil }

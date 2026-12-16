@@ -139,17 +139,19 @@ struct NoteEditor<ReaderActions: View>: View {
     /// The link alert, the toolbar and the outline.
     private func chrome(_ view: some View) -> some View {
         view
-        .alert("Link", isPresented: editingLink) {
-            TextField("Web address", text: $linkAddress)
-                .autocorrectionDisabled()
-            Button("Save") { editor.run("link", linkAddress) }
-            if let link = URL(string: editor.format.link), DocText.isOpenable(link) {
-                Button("Open") { openURL(link) }
-                Button("Remove", role: .destructive) { editor.run("link", "") }
-            } else if let mention = DocMentionLink.mention(at: editor.format.link) {
-                // A mention's link: opens where it lives, as a tapped mention does anywhere else. It's taken
-                // out like any other words, so no stray "@Title" is left behind.
+        .alert(DocMentionLink.mention(at: editor.format.link) == nil ? "Link" : "Mention", isPresented: editingLink) {
+            if let mention = DocMentionLink.mention(at: editor.format.link) {
+                // A mention can only be opened here. Its address isn't edited, and it's taken out like any other
+                // words, so no stray "@name" (a citation key in a doc) is ever left behind.
                 if let openMention { Button("Open") { openMention(mention) } }
+            } else {
+                TextField("Web address", text: $linkAddress)
+                    .autocorrectionDisabled()
+                Button("Save") { editor.run("link", linkAddress) }
+                if let link = URL(string: editor.format.link), DocText.isOpenable(link) {
+                    Button("Open") { openURL(link) }
+                    Button("Remove", role: .destructive) { editor.run("link", "") }
+                }
             }
             Button("Cancel", role: .cancel) {}
         }
