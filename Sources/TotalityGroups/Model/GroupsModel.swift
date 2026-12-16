@@ -139,9 +139,9 @@ public final class GroupsModel {
         homeOrder = key.flatMap { defaults?.stringArray(forKey: $0 + ".order") } ?? []
         hiddenRooms = Set(key.flatMap { defaults?.stringArray(forKey: $0 + ".hidden") } ?? [])
         self.muting = muting
-        let key = "groups.inheritedMutes." + (accountID?.uuidString ?? "local")
-        muteKey = key
-        inheritedMutes = defaults?.dictionary(forKey: key) as? [String: [String]] ?? [:]
+        let mutes = "groups.inheritedMutes." + (accountID?.uuidString ?? "local")
+        muteKey = mutes
+        inheritedMutes = defaults?.dictionary(forKey: mutes) as? [String: [String]] ?? [:]
         dismissalKey = accountID.map { "groups.dismissedRemovals.\($0.uuidString)" }
         if let accountID { Self.discardLegacyNames(for: accountID, in: cacheRoot) }
         let file = accountID.map { Self.namesURL(for: $0, in: cacheRoot) }
