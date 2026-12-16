@@ -22,6 +22,7 @@ final class FakeRooms: GroupRooms {
     var failKick: Set<String> = []
     var failLeave: Set<String> = []
     var failInvite: Set<String> = []
+    var failLevel: Set<String> = []
     var failCreateAfter: Int?
     private var made = 0
 
@@ -58,6 +59,7 @@ final class FakeRooms: GroupRooms {
     }
 
     func setLevel(_ newLevel: Int, for username: String, in room: String) async throws {
+        guard !failLevel.contains(room) else { throw SharedRoomError.failed("Level failed.") }
         guard var r = rooms[room], power(me, in: r) >= 75, power(username, in: r) < power(me, in: r) else { throw SharedRoomError.notAllowed }
         r.levels[username] = newLevel
         r.timeline.append(.roles(r.levels.merging([r.creator: 100]) { a, _ in a }))
@@ -243,6 +245,42 @@ struct GroupsTests {
         for channel in group.channels { #expect(rooms.rooms[channel.room]?.invited == ["priya"]) }
     }
 
+    @Test func anInviteFinishesAfterTheyJoinedTheGroup() async throws {
+        let rooms = FakeRooms()
+        let model = GroupsModel(rooms: rooms)
+        let room = try #require(await model.create(name: "Club", template: .club, showStatus: false))
+        let group = try #require(model.group(room))
+        rooms.failInvite = [group.channels[1].room]
+        #expect(await model.invite("priya", as: .member, to: group) == false)
+        rooms.me = "priya"
+        try await rooms.accept(room)
+        rooms.me = "mckay"
+        rooms.failInvite = []
+        await model.load()
+        #expect(await model.invite("priya", as: .member, to: try #require(model.group(room))))
+        #expect(rooms.rooms[group.channels[1].room]?.invited == ["priya"])
+    }
+
+    @Test func aDemotionThatMissesAChannelLeavesTheGroupRoleForRetry() async throws {
+        let rooms = FakeRooms()
+        let model = GroupsModel(rooms: rooms)
+        let room = try #require(await model.create(name: "Studio", template: .workplace, showStatus: false))
+        #expect(await model.invite("sam", as: .admin, to: try #require(model.group(room))))
+        let group = try #require(model.group(room))
+        let sam = try #require(group.members.first { $0.username == "sam" })
+        let stuck = group.channels[1].room
+        rooms.failLevel = [stuck]
+        #expect(await model.setRole(.member, for: sam, in: group) == false)
+        #expect(rooms.rooms[room]?.levels["sam"] == GroupRole.admin.rawValue)
+        #expect(model.unfinishedRoles[room]?["sam"] == ["random"])
+        rooms.failLevel = []
+        let again = try #require(model.group(room)?.members.first { $0.username == "sam" })
+        #expect(await model.setRole(.member, for: again, in: try #require(model.group(room))))
+        #expect(rooms.rooms[room]?.levels["sam"] == GroupRole.member.rawValue)
+        #expect(rooms.rooms[stuck]?.levels["sam"] == GroupRole.member.rawValue)
+        #expect(model.unfinishedRoles[room] == nil)
+    }
+
     @Test func aRoomThatDoesntNameTheGroupIsNoChannel() async throws {
         let rooms = FakeRooms()
         let model = GroupsModel(rooms: rooms)
@@ -257,6 +295,9 @@ struct GroupsTests {
         await model.load()
         let group = try #require(model.group(room))
         #expect(model.channels(of: group).map(\.name) == ["general"])
+        #expect(model.isIncomplete)
+        // Leaving touches only the bound channel, never the rooms it merely listed.
+        #expect(rooms.membership(in: other) == .joined)
     }
 
     @Test func inviteRepostsDetailsForLateJoiners() async throws {

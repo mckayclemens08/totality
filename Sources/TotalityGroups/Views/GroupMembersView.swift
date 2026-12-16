@@ -135,6 +135,9 @@ struct GroupMembersView: View {
         if member.isInvited { parts.append("Invited") }
         if member.username.lowercased() == model.ownUsername?.lowercased() { parts.append("You") }
         if let stillIn { parts.append("Still in " + stillIn.map { "#\($0)" }.joined(separator: ", ")) }
+        if let missed = model.unfinishedRoles[current.room]?[member.username.lowercased()] {
+            parts.append("Role not changed in " + missed.map { "#\($0)" }.joined(separator: ", "))
+        }
         return parts.joined(separator: " · ")
     }
 }

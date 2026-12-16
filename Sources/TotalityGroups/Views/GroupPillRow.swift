@@ -32,6 +32,10 @@ public struct GroupPillRow: View {
                 switch model.phase {
                 case .unavailable(let reason):
                     FilterPill("Groups unavailable", isSelected: false) { explaining = reason }
+                case .ready where model.isIncomplete:
+                    FilterPill("Didn't fully load", isSelected: false) {
+                        explaining = "Some of your groups or channels didn't load on this phone. They may need a moment to arrive."
+                    }
                 case .loading, .ready:
                     // Groups appear once Messages has connected; until then the row is Home and +.
                     EmptyView()
