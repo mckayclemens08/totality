@@ -94,6 +94,10 @@ final class FakeRooms: GroupRooms {
         return .left
     }
 
+    var inviters: [String: String] = [:]
+
+    func inviter(of room: String) async -> String? { inviters[room] ?? rooms[room]?.creator }
+
     func isChannelRoom(_ room: String) async -> Bool { rooms[room]?.kind == .channel }
 
     func members(of room: String) async throws -> [SharedRoomMember] {
@@ -281,6 +285,36 @@ struct GroupsTests {
         #expect(model.unfinishedRoles[room] == nil)
     }
 
+    @Test func aPromotionThatMissesAChannelIsUndone() async throws {
+        let rooms = FakeRooms()
+        let model = GroupsModel(rooms: rooms)
+        let room = try #require(await model.create(name: "Studio", template: .workplace, showStatus: false))
+        #expect(await model.invite("sam", as: .member, to: try #require(model.group(room))))
+        let group = try #require(model.group(room))
+        let sam = try #require(group.members.first { $0.username == "sam" })
+        rooms.failLevel = [group.channels[1].room]
+        #expect(await model.setRole(.admin, for: sam, in: group) == false)
+        #expect(rooms.rooms[group.channels[0].room]?.levels["sam"] == GroupRole.member.rawValue)
+        #expect(rooms.rooms[room]?.levels["sam"] == GroupRole.member.rawValue)
+    }
+
+    @Test func aChannelInviteFromSomeoneNotAnAdminIsntTakenUp() async throws {
+        let rooms = FakeRooms()
+        let owner = GroupsModel(rooms: rooms)
+        let room = try #require(await owner.create(name: "Club", template: .empty, showStatus: false))
+        #expect(await owner.invite("priya", as: .member, to: try #require(owner.group(room))))
+        let extra = try await rooms.create(.channel, inviting: ["priya": 50])
+        try await rooms.post(GroupPost.binding(to: room).encoded(), to: extra)
+        try await rooms.post(GroupPost.channel(extra, name: "extra", order: 3).encoded(), to: room)
+        rooms.inviters[extra] = "eve"
+        rooms.me = "priya"
+        try await rooms.accept(room)
+        let priya = GroupsModel(rooms: rooms)
+        await priya.load()
+        #expect(rooms.membership(in: extra) == .invited)
+        #expect(priya.channels(of: try #require(priya.group(room))).map(\.name) == ["general"])
+    }
+
     @Test func aRoomThatDoesntNameTheGroupIsNoChannel() async throws {
         let rooms = FakeRooms()
         let model = GroupsModel(rooms: rooms)
@@ -295,7 +329,8 @@ struct GroupsTests {
         await model.load()
         let group = try #require(model.group(room))
         #expect(model.channels(of: group).map(\.name) == ["general"])
-        #expect(model.isIncomplete)
+        // Rooms that fully read and never name the group are simply not channels; nothing is waiting.
+        #expect(!model.isIncomplete)
         // Leaving touches only the bound channel, never the rooms it merely listed.
         #expect(rooms.membership(in: other) == .joined)
     }

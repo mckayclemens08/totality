@@ -125,6 +125,11 @@ final class MatrixGroupRooms: GroupRooms {
         }
     }
 
+    func inviter(of id: String) async -> String? {
+        guard let room = try? await room(id), let info = try? await room.roomInfo() else { return nil }
+        return info.inviter.flatMap { MatrixTaskRooms.handle($0.userId) }
+    }
+
     func isChannelRoom(_ id: String) async -> Bool {
         guard let room = try? await room(id), let info = try? await room.roomInfo() else { return false }
         return SharedRoomMarker.groupChannel.matches(name: info.rawName, topic: info.topic)

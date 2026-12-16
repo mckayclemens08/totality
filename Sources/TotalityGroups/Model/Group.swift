@@ -34,26 +34,31 @@ public struct Group: Hashable, Sendable, Identifiable {
     /// Every channel the group lists, in order. Whether you're in each is separate.
     public let channels: [GroupChannel]
     public let members: [GroupMember]
+    /// Some of the group room's posts couldn't be opened on this device, so its channel list may be short.
+    public var hasUnreadable = false
 
     public var id: String { room }
 
+    public enum Binding: Equatable { case bound, notBound, unknown }
+
     /// Whether a channel room's history binds it to `group`: a binding post naming it, from someone who was
-    /// an admin or the owner of the channel when they sent it.
-    public static func isBound(_ channel: SharedRoomHistory, to group: String) -> Bool {
-        guard channel.isEncrypted else { return false }
+    /// an admin or the owner of the channel when they sent it. Unknown when some posts couldn't be opened.
+    public static func binding(_ channel: SharedRoomHistory, to group: String) -> Binding {
+        guard channel.isEncrypted else { return .notBound }
         var levels: [String: Int] = [:]
+        var unreadable = false
         for event in channel.events {
             switch event {
             case .roles(let now):
                 levels = now
             case .post(_, let sender, _, let body):
                 guard (levels[sender] ?? 0) >= GroupRole.manageLevel, let post = GroupPost.decode(body), post.kind == .binding else { continue }
-                if post.room == group { return true }
+                if post.room == group { return .bound }
             case .unreadable:
-                continue
+                unreadable = true
             }
         }
-        return false
+        return unreadable ? .unknown : .notBound
     }
 
     public func role(of username: String?) -> GroupRole? {
@@ -68,6 +73,7 @@ public struct Group: Hashable, Sendable, Identifiable {
         var levels: [String: Int] = [:]
         var header: GroupPost?
         var channels: [String: GroupChannel] = [:]
+        var unreadable = false
         for event in history.events {
             switch event {
             case .roles(let now):
@@ -87,7 +93,7 @@ public struct Group: Hashable, Sendable, Identifiable {
                     continue
                 }
             case .unreadable:
-                continue
+                unreadable = true
             }
         }
         guard let header, let name = header.name, let template = header.template else { return nil }
@@ -96,9 +102,11 @@ public struct Group: Hashable, Sendable, Identifiable {
             return GroupMember(username: member.username, role: GroupRole(level: level) ?? .guest, isInvited: member.isInvited)
         }
         .sorted { ($0.role, $1.username) > ($1.role, $0.username) }
-        return Group(
+        var group = Group(
             room: room, name: name, template: template, showStatus: header.showStatus ?? false,
             channels: channels.values.sorted { ($0.order, $0.name) < ($1.order, $1.name) }, members: members
         )
+        group.hasUnreadable = unreadable
+        return group
     }
 }

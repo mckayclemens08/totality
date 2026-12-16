@@ -85,23 +85,27 @@ public final class GroupsModel {
                 for channel in group.channels {
                     switch rooms.membership(in: channel.room) {
                     case .joined:
-                        if await isBound(channel.room, to: group.room) {
-                            checked.insert(Self.pair(group.room, channel.room))
-                        } else {
-                            trouble = true
+                        switch await binding(channel.room, to: group.room) {
+                        case .bound: checked.insert(Self.pair(group.room, channel.room))
+                        case .unknown: trouble = true
+                        case .notBound: break
                         }
                     case .invited:
-                        guard await rooms.isChannelRoom(channel.room) else { continue }
+                        // Taken up only when the invite came from one of this group's admins, and left again
+                        // if its history, fully read, never names the group.
+                        guard await rooms.isChannelRoom(channel.room),
+                              let inviter = await rooms.inviter(of: channel.room),
+                              group.role(of: inviter)?.manages == true else { continue }
                         do {
                             try await rooms.accept(channel.room)
                         } catch {
                             trouble = true
                             continue
                         }
-                        if await isBound(channel.room, to: group.room) {
-                            checked.insert(Self.pair(group.room, channel.room))
-                        } else {
-                            trouble = true
+                        switch await binding(channel.room, to: group.room) {
+                        case .bound: checked.insert(Self.pair(group.room, channel.room))
+                        case .unknown: trouble = true
+                        case .notBound: try? await rooms.leave(channel.room)
                         }
                     case .left, nil:
                         break
@@ -127,13 +131,23 @@ public final class GroupsModel {
     /// Bindings already checked on this device, by group and channel. A binding never goes away.
     private var bound: Set<String> = []
 
-    private func isBound(_ channel: String, to group: String) async -> Bool {
-        let key = group + " " + channel
-        if bound.contains(key) { return true }
-        guard await rooms.isChannelRoom(channel), let history = try? await rooms.history(of: channel),
-              Group.isBound(history, to: group) else { return false }
-        bound.insert(key)
-        return true
+    private func binding(_ channel: String, to group: String) async -> Group.Binding {
+        let key = Self.pair(group, channel)
+        if bound.contains(key) { return .bound }
+        guard await rooms.isChannelRoom(channel) else { return .notBound }
+        guard let history = try? await rooms.history(of: channel) else { return .unknown }
+        let result = Group.binding(history, to: group)
+        if result == .bound { bound.insert(key) }
+        return result
+    }
+
+    /// Joined channels the group lists whose binding can't be read yet. A change can't be said to be done there.
+    private func unknownChannels(in group: Group) async -> [GroupChannel] {
+        var unknown: [GroupChannel] = []
+        for channel in unchecked(in: group) where rooms.membership(in: channel.room) == .joined {
+            if await binding(channel.room, to: group.room) == .unknown { unknown.append(channel) }
+        }
+        return unknown
     }
 
     // MARK: Making
@@ -186,9 +200,19 @@ public final class GroupsModel {
         guard !isWorking else { return false }
         isWorking = true
         defer { isWorking = false }
-        // Everyone but guests is in every channel, at their level.
+        // Everyone but guests is in every channel, at their level, read fresh from the server so someone
+        // just removed on another phone isn't asked back in.
+        let current: [SharedRoomMember]
+        do {
+            current = try await rooms.members(of: group.room)
+        } catch {
+            notice = Self.describe(error)
+            return false
+        }
+        let own = ownUsername?.lowercased()
         let people = Dictionary(
-            group.members.filter { $0.role > .guest && $0.role != .owner }.map { ($0.username, $0.role.rawValue) },
+            current.filter { $0.level >= GroupRole.member.rawValue && $0.username.lowercased() != own }
+                .map { ($0.username, min($0.level, GroupRole.admin.rawValue)) },
             uniquingKeysWith: { first, _ in first }
         )
         let order = (group.channels.map(\.order).max() ?? -1) + 1
@@ -264,7 +288,9 @@ public final class GroupsModel {
     }
 
     /// The group's name, settings and channels, posted again for anyone who joined after them.
-    private func repostDetails(of group: Group) async throws {
+    private func repostDetails(of cached: Group) async throws {
+        // The group as it is now, so a rename made on another phone a moment ago isn't undone.
+        let group = Group.reading(try await rooms.history(of: cached.room), room: cached.room) ?? cached
         try await rooms.post(GroupPost.group(name: group.name, template: group.template, showStatus: group.showStatus).encoded(), to: group.room)
         for channel in group.channels {
             try await rooms.post(GroupPost.channel(channel.room, name: channel.name, order: channel.order).encoded(), to: group.room)
@@ -285,11 +311,14 @@ public final class GroupsModel {
         defer { isWorking = false }
         let handle = member.username.lowercased()
         var missed = unchecked(in: group).map(\.name)
+        if group.hasUnreadable { missed.append("channels this phone can't read yet") }
+        var raised: [String] = []
         for channel in channels(of: group) {
             do {
                 let inIt = try await rooms.members(of: channel.room).contains { $0.username.lowercased() == handle }
                 if inIt {
                     try await rooms.setLevel(role.rawValue, for: member.username, in: channel.room)
+                    if role > member.role { raised.append(channel.room) }
                 } else {
                     try await rooms.invite(member.username, level: role.rawValue, to: channel.room)
                     try await rooms.post(GroupPost.binding(to: group.room).encoded(), to: channel.room)
@@ -303,6 +332,12 @@ public final class GroupsModel {
                 try await rooms.setLevel(role.rawValue, for: member.username, in: group.room)
             } catch {
                 missed.append(group.name)
+            }
+        }
+        // A promotion that didn't finish is undone where it took, so nobody holds powers the group doesn't show.
+        if !missed.isEmpty, role > member.role {
+            for room in raised where (try? await rooms.setLevel(member.role.rawValue, for: member.username, in: room)) == nil {
+                if let name = group.channels.first(where: { $0.room == room })?.name { missed.append("\(name) (still raised)") }
             }
         }
         var unfinished = unfinishedRoles[group.room] ?? [:]
@@ -329,6 +364,7 @@ public final class GroupsModel {
         defer { isWorking = false }
         let handle = member.username.lowercased()
         var stillIn = unchecked(in: group).map(\.name)
+        if group.hasUnreadable { stillIn.append("channels this phone can't read yet") }
         for channel in channels(of: group) {
             if !(await removeAndCheck(handle, from: channel.room)) { stillIn.append(channel.name) }
         }
@@ -344,7 +380,7 @@ public final class GroupsModel {
     }
 
     private static func places(_ names: [String], group: Group) -> String {
-        names.map { $0 == group.name ? $0 : "#\($0)" }.formatted(.list(type: .and))
+        names.map { $0 == group.name || $0.contains(" ") ? $0 : "#\($0)" }.formatted(.list(type: .and))
     }
 
     private func removeAndCheck(_ handle: String, from room: String) async -> Bool {
@@ -367,7 +403,7 @@ public final class GroupsModel {
         isWorking = true
         defer { isWorking = false }
         // Every channel first, checked, so nobody leaves the group while a channel still sends to them.
-        var stuck: [String] = []
+        var stuck = await unknownChannels(in: group).map { "#\($0.name)" }
         // Only channels bound to this group: a room some admin merely listed is never left on its say-so.
         for channel in channels(of: group) {
             try? await rooms.leave(channel.room)
