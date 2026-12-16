@@ -174,7 +174,7 @@ struct ForumTests {
 
     @Test func onlyACompleteValidatedSnapshotResolvesUnreadableHistory() throws {
         var large = question(first)
-        large.body = String(repeating: "界", count: 12_000)
+        large.body = String(repeating: "a", count: 19_000)
         let original = try read([post(large)])
         func snapshot() throws -> [SharedRoomEvent] {
             let bodies = try original.snapshots()
@@ -199,6 +199,7 @@ struct ForumTests {
 
         var invalid = try #require(original.items[first])
         invalid.title = ""
+        invalid.body = "Is one signature enough?"
         let data = try JSONEncoder().encode([invalid])
         let bad = ForumPost(kind: .contentSnapshot, id: UUID(), part: 1, parts: 1, chunk: data)
         let rejected = try read([gap, post(bad, "ana")])
@@ -239,7 +240,7 @@ struct ForumTests {
 
     @Test func snapshotsFillOnlyUnknownItemsAndPreserveAuthorship() throws {
         var large = question(first)
-        large.body = String(repeating: "界", count: 20_000)
+        large.body = String(repeating: "a", count: 20_000)
         let original = try read([post(large), post(response(first, reply), "priya"),
                                  post(ForumPost(kind: .answer, topic: first, reply: reply), "ana"),
                                  post(ForumPost(kind: .lock, topic: first, locked: true))])

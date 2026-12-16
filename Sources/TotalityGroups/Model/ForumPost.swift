@@ -21,7 +21,7 @@ struct ForumPost: Codable, Equatable, Sendable {
     var parts: Int?
     var chunk: Data?
 
-    private var byteLimit: Int { kind == .contentSnapshot ? 24_000 : 65_536 }
+    private var byteLimit: Int { kind == .contentSnapshot ? 24_000 : 40_000 }
 
     func encoded() throws -> String {
         let encoder = JSONEncoder()
