@@ -297,7 +297,7 @@ export function mentionAt(state) {
   // Nor inside a link or image, where a mention would nest one link in another.
   for (let node = syntaxTree(state).resolveInner(selection.head, -1); node; node = node.parent) {
     if (node.name === "Link" || node.name === "Image" || node.name === "WikiLink" || node.name === "InlineNote"
-        || node.name === "Citation" || node.name === "NarrativeCitation" || node.name === "FootnoteRef") return null;
+        || node.name === "Citation" || node.name === "FootnoteRef") return null;
   }
   // Nor the middle of a word: picking there would leave the rest of the word behind.
   const next = state.sliceDoc(selection.head, selection.head + 2);
