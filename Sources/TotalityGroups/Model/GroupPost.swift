@@ -49,6 +49,7 @@ public struct GroupPost: Codable, Equatable, Sendable {
     public var entries: [Entry]?
     public var channelKind: ChannelKind = .text
     public var adminTags: Bool?
+    var renameID: UUID?
 
     public static func group(name: String, template: GroupTemplate, showStatus: Bool, adminTags: Bool? = nil) -> GroupPost {
         GroupPost(kind: .group, name: name, template: template, showStatus: showStatus, adminTags: adminTags)

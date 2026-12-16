@@ -1967,6 +1967,12 @@ struct RootView: View {
         account?.willSignOut = { await PushSetup.shared.unregister() }
         #endif
         account?.onAccountLeft = { _ in
+            if case .signedOut = account?.phase, let previous = followedAccount,
+               let id = UUID(uuidString: previous) {
+                groups?.signedOut(account: id)
+                GroupsModel.discardMutes(for: id, defaults: ContentSetup.defaults())
+                messages.discardGroupMutes(for: previous)
+            }
             #if os(iOS)
             NotificationsSetup.disconnect()
             #endif
@@ -2011,7 +2017,7 @@ struct RootView: View {
         #if canImport(MatrixRustSDK)
         let model = GroupsModel(rooms: MatrixGroupRooms(messages: messages), defaults: ContentSetup.defaults(),
                                 scheduler: SystemReminders(owner: SignedInAccount.shared.id, groups: true),
-                                accountID: SignedInAccount.shared.id.flatMap { UUID(uuidString: $0) })
+                                accountID: SignedInAccount.shared.id.flatMap { UUID(uuidString: $0) }, muting: messages)
         model.quoteInChannel = { [messages] room, name, text in
             guard messages.stageChannelDraft(text, in: room, title: name) else { return false }
             bringUp(.messages)

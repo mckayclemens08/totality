@@ -81,6 +81,9 @@ public struct Group: Hashable, Sendable, Identifiable {
         return members.first { $0.username.lowercased() == username.lowercased() && !$0.isInvited }?.role
     }
 
+    // Identify the accepted edit even when two editors sent identical names.
+    var renameIDs: [String: UUID] = [:]
+
     /// Replays a group room's history. Posts count only from someone who was an admin or the owner when they
     /// sent them; anything else is ignored. Nil until a group post has come from one.
     public static func reading(_ history: SharedRoomHistory, room: String) -> Group? {
@@ -89,6 +92,7 @@ public struct Group: Hashable, Sendable, Identifiable {
         var header: GroupPost?
         var channels: [String: GroupChannel] = [:]
         var retired: [String: GroupChannel] = [:]
+        var renameIDs: [String: UUID] = [:]
         var unreadable = false
         for event in history.events {
             switch event {
@@ -101,6 +105,11 @@ public struct Group: Hashable, Sendable, Identifiable {
                     header = post
                 case .channel:
                     if let channelRoom = post.room, let name = post.name, let order = post.order {
+                        // Decoding requires canonical names. Resolve collisions in timeline order.
+                        guard !channels.values.contains(where: {
+                            $0.room != channelRoom && $0.kind == post.channelKind && $0.name == name
+                        }) else { continue }
+                        renameIDs[channelRoom] = post.renameID
                         retired[channelRoom] = nil
                         channels[channelRoom] = GroupChannel(room: channelRoom, name: name, order: order, kind: post.channelKind)
                     }
@@ -133,6 +142,7 @@ public struct Group: Hashable, Sendable, Identifiable {
             room: room, name: name, template: template, showStatus: header.showStatus ?? false,
             channels: channels.values.sorted { ($0.order, $0.name) < ($1.order, $1.name) }, members: members
         )
+        group.renameIDs = renameIDs
         group.adminTags = header.adminTags ?? false
         group.hasUnreadable = unreadable
         group.retired = retired.values.sorted { $0.name < $1.name }

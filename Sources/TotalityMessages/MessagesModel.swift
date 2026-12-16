@@ -56,7 +56,10 @@ public final class MessagesModel {
     private let connector: MessagesConnector?
     private let unavailableReason: String?
     private(set) var service: (any MessagesService)?
-    private let defaults: UserDefaults
+    let defaults: UserDefaults
+    private(set) var muteStore: MutedChats?
+    var mutedChats = Set<String>()
+    @ObservationIgnored var sendingMutes = Set<String>()
     /// Bumped on every connect, so a slow old connection can't write into a newer one's lists.
     private(set) var generation = 0
     @ObservationIgnored private var connectingTask: Task<Void, Never>?
@@ -118,7 +121,7 @@ public final class MessagesModel {
             return
         }
         let current = await account()
-        if let service, service.account == current, phase == .ready { return }
+        if let service, service.account == current, phase == .ready { return await sendEarlierMutes() }
         if let connectingTask, connectingAccount == current {
             await connectingTask.value
             return
@@ -152,6 +155,8 @@ public final class MessagesModel {
             let service = try await connector(current)
             guard !Task.isCancelled, mine == generation else { return await service.stop() }
             self.service = service
+            muteStore = MutedChats(account: service.account, defaults: defaults)
+            mutedChats = muteStore?.all ?? []
             people.open(file: peopleFile(current))
             service.observeConnection { [weak self] state in
                 Task { @MainActor in
@@ -217,6 +222,7 @@ public final class MessagesModel {
     /// Ensures the sync service is running when woken in the background by a push notification.
     public func wakeSync() async {
         await service?.wakeSync()
+        await sendEarlierMutes()
     }
 
     /// Stops this account's connection once someone else, or no one, is signed in, so a signed-out
@@ -232,6 +238,9 @@ public final class MessagesModel {
         connectingTask = nil
         connectingAccount = nil
         generation += 1
+        muteStore = nil
+        mutedChats = []
+        sendingMutes = []
         keys = .checking
         chats = []
         loadedChatList = false

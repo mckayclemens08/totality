@@ -37,6 +37,7 @@ final class FakeRooms: GroupRooms {
     var failLevel: Set<String> = []
     var failCreateAfter: Int?
     var onCreate: (() -> Void)?
+    var beforePost: (() -> Void)?
     var failPostTo: Set<String> = []
     var delayed: Set<String> = []
     var failListing: Set<String> = []
@@ -161,6 +162,7 @@ final class FakeRooms: GroupRooms {
     }
 
     func post(_ body: String, to room: String) async throws {
+        beforePost?()
         let post = GroupPost.decode(body)
         if post?.kind == .channel, let id = post?.room, failListing.contains(id) {
             throw SharedRoomError.failed("Listing failed.")
