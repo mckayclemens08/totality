@@ -58,21 +58,8 @@ struct Forum: Sendable {
     private var known = Set<UUID>()
     private var approved = Set<String>()
     private(set) var events: [UUID: [String]] = [:]
-    private struct Snapshot {
-        let sender: String
-        let parts: Int
-        let start: Int
-        var chunks: [Int: Data] = [:]
-    }
-
-    private var pending: [UUID: Snapshot] = [:]
-    private var finished = Set<UUID>()
+    private var snapshotsInProgress = ContentSnapshot()
     private(set) var hasUnreadable = false
-    // Replay position, the last undecryptable event, and how far complete snapshots cover.
-    private var position = 0
-    private var lastUnreadable: Int?
-    private var covered = -1
-    private var badSnapshot = false
     // Removals of items this device hasn't seen yet, by sender. They count only once the item's author is known.
     private var pendingRemovals: [UUID: Set<String>] = [:]
 
@@ -116,10 +103,10 @@ struct Forum: Sendable {
         guard history.isEncrypted else { return forum }
         var levels: [String: Int] = [:]
         for event in history.events {
-            forum.position += 1
+            forum.snapshotsInProgress.step()
             switch event {
             case .roles(let now): levels = now
-            case .unreadable: forum.lastUnreadable = forum.position
+            case .unreadable: forum.snapshotsInProgress.unreadable()
             case .post(let eventID, let sender, let date, let body):
                 guard let role = GroupRole(level: levels[sender] ?? 0), role >= .member,
                       let post = ForumPost.decode(body) else { continue }
@@ -134,10 +121,8 @@ struct Forum: Sendable {
                 forum.items[id]?.markedBy = nil
             }
         }
-        forum.hasUnreadable = forum.badSnapshot || !forum.pending.isEmpty
-            || (forum.lastUnreadable.map { $0 > forum.covered } ?? false)
-        forum.pending.removeAll()
-        forum.finished.removeAll()
+        forum.hasUnreadable = forum.snapshotsInProgress.hasGap
+        forum.snapshotsInProgress = ContentSnapshot()
         forum.pendingRemovals.removeAll()
         return forum
     }
@@ -237,31 +222,16 @@ struct Forum: Sendable {
             guard admin || sender == item.author else { return }
             remove(id)
         case .contentSnapshot:
-            guard admin, let id = post.id, !finished.contains(id),
-                  let part = post.part, let parts = post.parts, let chunk = post.chunk else { return }
-            if pending[id] == nil {
-                pending[id] = Snapshot(sender: sender, parts: parts, start: position)
-            }
-            guard pending[id]?.sender == sender, pending[id]?.parts == parts,
-                  pending[id]?.chunks[part] == nil else { return }
-            pending[id]?.chunks[part] = chunk
-            guard pending[id]?.chunks.count == parts, let snapshot = pending.removeValue(forKey: id) else { return }
-            finished.insert(id)
-            var data = Data()
-            for index in 1...parts {
-                guard let bytes = snapshot.chunks[index] else { return }
-                data.append(bytes)
-            }
+            guard admin, let data = snapshotsInProgress.add(id: post.id, part: post.part, parts: post.parts,
+                                                              chunk: post.chunk, sender: sender) else { return }
             guard let entries = try? JSONDecoder().decode([Item].self, from: data),
-                  Self.validSnapshot(entries) else { badSnapshot = true; return }
+                  Self.validSnapshot(entries) else { snapshotsInProgress.rejected(); return }
 
             var restored = Set<UUID>()
             for item in entries where !known.contains(item.id) {
                 insert(item, admin: true, restricted: restricted, restoredTopics: restored)
                 if item.topic == nil { restored.insert(item.id) }
             }
-            // A snapshot covers what came before its first part, not gaps after it.
-            covered = max(covered, snapshot.start)
         }
     }
 
@@ -281,16 +251,7 @@ struct Forum: Sendable {
         return true
     }
 
-    /// 17,700 bytes become 23,600 base64 characters, leaving room for the JSON envelope.
     func snapshots() throws -> [String] {
-        let data = try JSONEncoder().encode(order.compactMap { items[$0] })
-        let id = UUID()
-        let size = 17_700
-        let parts = (data.count + size - 1) / size
-        return try (0..<parts).map { index in
-            let start = index * size
-            let bytes = data[start..<min(start + size, data.count)]
-            return try ForumPost(kind: .contentSnapshot, id: id, part: index + 1, parts: parts, chunk: bytes).encoded()
-        }
+        try ContentSnapshot.parts(order.compactMap { items[$0] })
     }
 }

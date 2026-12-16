@@ -103,7 +103,7 @@ struct DayTimelineView: View {
                     VStack(alignment: .leading, spacing: Space.s1) {
                         ForEach(entries) { entry in
                             GlassChip(entry.title).tappable {
-                                if case .linked(let item) = entry.source { model.onOpenLinked?(item) } else { onOpen(entry) }
+                                if case .linked(let item) = entry.source, item.module != nil { model.onOpenLinked?(item) } else { onOpen(entry) }
                             }
                         }
                     }
@@ -183,7 +183,7 @@ private struct DayColumn: View {
                     let width = geometry.size.width / CGFloat(block.columns)
                     TimelineTile(entry: block.entry, isNext: block.entry.id == next)
                     .tappable {
-                        if case .linked(let item) = block.entry.source { model.onOpenLinked?(item) } else { onOpen(block.entry) }
+                        if case .linked(let item) = block.entry.source, item.module != nil { model.onOpenLinked?(item) } else { onOpen(block.entry) }
                     }
                     .padding(Space.s1 / 2)
                     .frame(width: width, height: position(block.endMinute - block.startMinute))

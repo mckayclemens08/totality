@@ -357,7 +357,22 @@ public final class CalendarModel {
     }
 
     public func entries(on day: CalendarDay) -> [CalendarEntry] {
-        entriesByDay[day] ?? []
+        let own = entriesByDay[day] ?? []
+        let overlay = groupEntries(from: day, through: day)
+        return overlay.isEmpty ? own : (own + overlay).sorted(by: Self.entryOrder)
+    }
+
+    var groupSource: (any GroupEventSource)? { registry?.groupEvents }
+
+    private func groupEntries(from first: CalendarDay, through last: CalendarDay) -> [CalendarEntry] {
+        let end = last.adding(days: 1, in: display).start(in: display)
+        return groupSource?.groupEvents(from: first.start(in: display), to: end).map {
+            CalendarEntry(source: .linked($0))
+        } ?? []
+    }
+
+    private nonisolated static func entryOrder(_ a: CalendarEntry, _ b: CalendarEntry) -> Bool {
+        (a.isAllDay ? 0 : 1, a.start, a.title) < (b.isAllDay ? 0 : 1, b.start, b.title)
     }
 
     /// Today's week, starting where the device says weeks start.
@@ -378,7 +393,11 @@ public final class CalendarModel {
     public var schedule: [(day: CalendarDay, entries: [CalendarEntry])] {
         let start = today
         let end = start.adding(days: Self.scheduleDays, in: display)
-        return entriesByDay.keys.filter { $0 >= start && $0 <= end }.sorted().map { ($0, entriesByDay[$0] ?? []) }
+        var days = entriesByDay
+        for entry in groupEntries(from: start, through: end) {
+            for day in entry.days(in: display) { days[day, default: []].append(entry) }
+        }
+        return days.keys.filter { $0 >= start && $0 <= end }.sorted().map { ($0, (days[$0] ?? []).sorted(by: Self.entryOrder)) }
     }
 
     /// The timed event on now, or the soonest one after it.
@@ -1350,7 +1369,7 @@ public final class CalendarModel {
             for day in entry.days(in: display) { days[day, default: []].append(entry) }
         }
         entriesByDay = days.mapValues { entries in
-            entries.sorted { ($0.isAllDay ? 0 : 1, $0.start, $0.title) < ($1.isAllDay ? 0 : 1, $1.start, $1.title) }
+            entries.sorted(by: Self.entryOrder)
         }
     }
 
