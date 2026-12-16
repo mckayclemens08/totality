@@ -766,8 +766,9 @@ struct WritingFormatBar: View {
 /// The mention a `totality:` link in a doc stands for, or nil.
 enum DocMentionLink {
     static func mention(at link: String) -> Mention? {
-        guard link.hasPrefix("totality:"), case let segments = MentionText.parse("@[x](\(link))"), segments.count == 1,
-              case .mention(let mention) = segments[0] else { return nil }
-        return mention
+        // Read as a tapped mention is: by where it points, with no words of its own.
+        guard link.hasPrefix("totality:"), !link.contains(where: { $0.isWhitespace || $0 == ")" }),
+              let url = URL(string: "totality-mention:" + link.dropFirst("totality:".count)) else { return nil }
+        return Mention(url: url)
     }
 }

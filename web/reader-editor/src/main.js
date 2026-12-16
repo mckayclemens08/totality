@@ -484,7 +484,9 @@ const tools = {
     // A space after it, unless punctuation or a space already follows.
     const after = view.state.sliceDoc(to, to + 1);
     const insert = /[\s.,;:!?)\]}"'”’]/u.test(after) ? text : text + " ";
-    view.dispatch({ changes: { from, to, insert }, selection: { anchor: from + insert.length }, userEvent: "input.mention" });
+    // Past a space that was already there, so the next word doesn't join the mention.
+    const anchor = from + insert.length + (after === " " ? 1 : 0);
+    view.dispatch({ changes: { from, to, insert }, selection: { anchor }, userEvent: "input.mention" });
     sendMention(null);
     view.focus();
     return true;

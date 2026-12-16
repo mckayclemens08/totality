@@ -22,6 +22,12 @@ test("the @ of a mention already written doesn't reopen the picker", () => {
   assert.equal(mentionAt(state), null);
 });
 
+test("inside a link it doesn't", () => {
+  const text = "[Ask @pri](https://example.com)";
+  const state = EditorState.create({ doc: text, selection: EditorSelection.cursor(9), extensions: [markdown()] });
+  assert.equal(mentionAt(state), null);
+});
+
 test("the cursor inside a word doesn't open the picker", () => {
   const state = EditorState.create({ doc: "Ask @priya", selection: EditorSelection.cursor(8), extensions: [markdown()] });
   assert.equal(mentionAt(state), null);

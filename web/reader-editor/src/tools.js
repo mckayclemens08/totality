@@ -294,6 +294,10 @@ export function mentionAt(state) {
   const before = state.sliceDoc(line.from, selection.head);
   // One space is allowed for a date being typed ("@dec 18"); Swift decides whether it really is one.
   // Not the "@" of a mention already written, which starts "@[".
+  // Nor inside a link or image, where a mention would nest one link in another.
+  for (let node = syntaxTree(state).resolveInner(selection.head, -1); node; node = node.parent) {
+    if (node.name === "Link" || node.name === "Image") return null;
+  }
   // Nor the middle of a word: picking there would leave the rest of the word behind.
   const next = state.sliceDoc(selection.head, selection.head + 1);
   if (next === "[" || /[\p{L}\p{N}._-]/u.test(next)) return null;
