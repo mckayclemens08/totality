@@ -27,6 +27,8 @@ public protocol GroupRooms: AnyObject {
     func leave(_ room: String) async throws
     /// Your membership of a room, from this device's state. Nil when the device doesn't know the room.
     func membership(in room: String) -> GroupMembership?
+    /// Channel rooms this person is invited to, with who invited them.
+    func channelInvites() async throws -> [SharedRoomInvite]
     /// Who invited you to a room, by handle, when the server says.
     func inviter(of room: String) async -> String?
     /// Whether a room is a group channel room, from its fixed marker.

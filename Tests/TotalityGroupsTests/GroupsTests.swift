@@ -96,6 +96,11 @@ final class FakeRooms: GroupRooms {
 
     var inviters: [String: String] = [:]
 
+    func channelInvites() async throws -> [SharedRoomInvite] {
+        rooms.filter { $0.value.kind == .channel && $0.value.invited.contains(me) }
+            .map { SharedRoomInvite(room: $0.key, inviter: inviters[$0.key] ?? $0.value.creator, date: nil) }
+    }
+
     func inviter(of room: String) async -> String? { inviters[room] ?? rooms[room]?.creator }
 
     func isChannelRoom(_ room: String) async -> Bool { rooms[room]?.kind == .channel }
@@ -467,6 +472,21 @@ struct GroupsTests {
         let priya = try #require(group.members.first { $0.username == "priya" })
         #expect(await model.remove(priya, from: group))
         #expect(rooms.rooms[random.room]?.invited.contains("priya") == false)
+    }
+
+    @Test func decliningAGroupDeclinesItsChannels() async throws {
+        let rooms = FakeRooms()
+        let owner = GroupsModel(rooms: rooms)
+        let room = try #require(await owner.create(name: "Club", template: .club, showStatus: false))
+        #expect(await owner.invite("priya", as: .member, to: try #require(owner.group(room))))
+        let channels = try #require(owner.group(room)).channels
+        rooms.me = "priya"
+        let priya = GroupsModel(rooms: rooms)
+        await priya.load()
+        let invite = try #require(priya.invites.first)
+        await priya.decline(invite)
+        #expect(rooms.membership(in: room) == .left)
+        for channel in channels { #expect(rooms.membership(in: channel.room) == .left) }
     }
 
     @Test func theOwnerCantLeave() async throws {

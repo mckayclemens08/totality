@@ -125,6 +125,8 @@ final class MatrixGroupRooms: GroupRooms {
         }
     }
 
+    func channelInvites() async throws -> [SharedRoomInvite] { try await channelRooms.invites() }
+
     func inviter(of id: String) async -> String? {
         guard let room = try? await room(id), let info = try? await room.roomInfo() else { return nil }
         return info.inviter.flatMap { MatrixTaskRooms.handle($0.userId) }

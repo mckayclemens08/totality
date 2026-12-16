@@ -16,6 +16,8 @@ public final class GroupsModel {
     private var verified: Set<String> = []
     /// Groups whose latest history didn't load, so what's shown may be out of date.
     private var stale: Set<String> = []
+    /// Listed rooms whose history, fully read, binds them to some other group or none. Not this group's.
+    private var mismatched: Set<String> = []
     /// True when some group or channel didn't load, so Home can offer to try again.
     public private(set) var isIncomplete = false
     public private(set) var unread: [String: Int] = [:]
@@ -51,7 +53,9 @@ public final class GroupsModel {
 
     /// Listed channels this device couldn't check, so a change can't be said to have reached them.
     private func unchecked(in group: Group) -> [GroupChannel] {
-        group.channels.filter { !verified.contains(Self.pair(group.room, $0.room)) }
+        group.channels.filter {
+            !verified.contains(Self.pair(group.room, $0.room)) && !mismatched.contains(Self.pair(group.room, $0.room))
+        }
     }
 
     /// Channels the group took away whose rooms this device checked; people are still taken out of them.
@@ -65,6 +69,7 @@ public final class GroupsModel {
         loadNumber += 1
         let number = loadNumber
         if let reason = rooms.unavailableReason {
+            stale = Set(groups.map(\.room))
             if groups.isEmpty { phase = .unavailable(reason) } else { notice = reason }
             return
         }
@@ -73,6 +78,7 @@ public final class GroupsModel {
             var read: [Group] = []
             var trouble = false
             var behind: Set<String> = []
+            var elsewhere: Set<String> = []
             for room in try await rooms.groups() {
                 if let history = try? await rooms.history(of: room), let group = Group.reading(history, room: room) {
                     read.append(group)
@@ -97,7 +103,7 @@ public final class GroupsModel {
                         switch await binding(channel.room, in: group) {
                         case .bound: checked.insert(Self.pair(group.room, channel.room))
                         case .unknown: trouble = true
-                        case .notBound: break
+                        case .notBound: elsewhere.insert(Self.pair(group.room, channel.room))
                         }
                     case .invited:
                         // Taken up only when the invite came from one of this group's admins, and left again
@@ -114,7 +120,9 @@ public final class GroupsModel {
                         switch await binding(channel.room, in: group) {
                         case .bound: checked.insert(Self.pair(group.room, channel.room))
                         case .unknown: trouble = true
-                        case .notBound: try? await rooms.leave(channel.room)
+                        case .notBound:
+                            elsewhere.insert(Self.pair(group.room, channel.room))
+                            try? await rooms.leave(channel.room)
                         }
                     case .left, nil:
                         break
@@ -129,11 +137,15 @@ public final class GroupsModel {
             invites = waiting
             verified = checked
             stale = behind
+            mismatched = elsewhere
             unread = counts
             phase = .ready
             isIncomplete = trouble
         } catch {
             guard number == loadNumber else { return }
+            // Nothing shown can be trusted as current, so no change counts as done until a load succeeds.
+            stale = Set(groups.map(\.room))
+            isIncomplete = true
             if groups.isEmpty { phase = .unavailable(Self.describe(error)) } else { notice = Self.describe(error) }
         }
     }
@@ -311,7 +323,11 @@ public final class GroupsModel {
     /// down never keeps an admin's powers in a channel while the group shows them lower. A channel that
     /// didn't take is listed in `unfinishedRoles`, and the group's own role waits, so trying again finishes it.
     @discardableResult
-    public func setRole(_ role: GroupRole, for member: GroupMember, in group: Group) async -> Bool {
+    public func setRole(_ role: GroupRole, for shown: GroupMember, in shownGroup: Group) async -> Bool {
+        // The group as it is now, so a channel added on another phone a moment ago is included.
+        await load()
+        let group = self.group(shownGroup.room) ?? shownGroup
+        let member = group.members.first { $0.username.lowercased() == shown.username.lowercased() } ?? shown
         guard let own = ownRole(in: group), own.canChange(member.role, to: role), own.grantable.contains(role) else {
             notice = "You can change roles only for people below you."
             return false
@@ -322,6 +338,7 @@ public final class GroupsModel {
         let handle = member.username.lowercased()
         var missed = unchecked(in: group).map(\.name)
         if group.hasUnreadable { missed.append("channels this phone can't read yet") }
+        if stale.contains(group.room) { missed.append("channels added on another phone") }
         var raised: [String] = []
         for channel in channels(of: group) {
             do {
@@ -454,8 +471,16 @@ public final class GroupsModel {
         await load()
     }
 
+    /// Declines a group, and the channel invites that came from the same person with it, so no channel
+    /// stays open to someone the group no longer lists. A group's channels can't be read before joining,
+    /// so the inviter is what ties them together.
     public func decline(_ invite: SharedRoomInvite) async {
         do { try await rooms.leave(invite.room) } catch { notice = Self.describe(error) }
+        if let inviter = invite.inviter?.lowercased(), let channels = try? await rooms.channelInvites() {
+            for channel in channels where channel.inviter?.lowercased() == inviter {
+                try? await rooms.leave(channel.room)
+            }
+        }
         await load()
     }
 
