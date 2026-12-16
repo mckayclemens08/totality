@@ -28,6 +28,11 @@ public protocol GroupRooms: AnyObject {
     /// Joins a room you're invited to. Fails, leaving it, if the room isn't end-to-end encrypted.
     func accept(_ room: String) async throws
     func leave(_ room: String) async throws
+    /// Restrict joins, invites and ordinary events before revoking membership.
+    func lockChannel(_ room: String) async throws
+    func forget(_ room: String) async throws
+    /// Fresh joined and invited users, including anyone outside the group roster.
+    func channelOccupants(_ room: String) async throws -> Set<String>
     /// Your membership of a room, from this device's state. Nil when the device doesn't know the room.
     func membership(in room: String) -> GroupMembership?
     /// The local account's departure event, if the device knows who sent it.
@@ -107,5 +112,22 @@ extension GroupRooms {
         let allocation = try await allocate(kind, inviting: people)
         try allocation.requireArrival()
         return allocation.id
+    }
+}
+
+public enum ChannelLock {
+    public static func powerLevels(_ data: Data) throws -> Data {
+        guard var levels = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw SharedRoomError.notAllowed
+        }
+        let owner = GroupRole.owner.rawValue
+        levels["invite"] = owner
+        levels["events_default"] = owner
+        // Admins must not be able to reopen joins or rewrite the lock.
+        var events = levels["events"] as? [String: Any] ?? [:]
+        events["m.room.join_rules"] = owner
+        events["m.room.power_levels"] = owner
+        levels["events"] = events
+        return try JSONSerialization.data(withJSONObject: levels)
     }
 }

@@ -449,6 +449,21 @@ private final class RecordingPhotoSaver: PhotoCopySaver {
 // MARK: The model
 
 @MainActor
+@Test func forgettingManagedChatDropsTitleAndDraftOnlyForThatRoom() async {
+    let service = FakeService(account: mckay, user: "mckay_clemens", chats: [])
+    let model = MessagesModel(account: { mckay }, connector: { _ in service })
+    await model.connect()
+    await settle()
+    model.managedChats["!other"] = "#other"
+    #expect(model.stageChannelDraft("Sketches", in: "!studio", title: "#studio"))
+    model.forgetManagedChat("!studio")
+    #expect(model.managedChats == ["!other": "#other"])
+    #expect(model.requestedChat == nil)
+    #expect(await model.takeContactDraft(in: "!studio") == nil)
+}
+
+
+@MainActor
 @Test func requestsAndChatsAreKeptApart() async {
     let service = FakeService(account: mckay, user: "mckay_clemens", chats: [
         ChatSummary(id: "!chat", title: "ana_ruiz", lastMessage: "See you there", lastActivity: jan1, unread: 2),

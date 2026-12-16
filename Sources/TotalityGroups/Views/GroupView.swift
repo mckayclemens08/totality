@@ -143,6 +143,20 @@ public struct GroupView: View {
                 .tracking(Typeface.tileLabelTracking)
                 .foregroundStyle(theme.textSecondary.color)
                 .padding(.horizontal, Space.s1)
+            ForEach(model.pendingDeletions(in: group)) { channel in
+                HStack {
+                    let remaining = model.unfinishedDeletions[channel.room] ?? []
+                    Text(remaining.isEmpty ? "Finish deleting #\(channel.name)" :
+                        "Still in #\(channel.name): " + remaining.map { "@\($0)" }.joined(separator: ", "))
+                        .font(Typeface.callout)
+                    Spacer()
+                    Button("Retry") {
+                        Task { _ = await model.deleteChannel(channel, in: group) }
+                    }
+                    .disabled(model.isWorking)
+                }
+                .itemCard()
+            }
             switch model.channelState(in: group) {
             case .loading:
                 ProgressView("Opening channels…")

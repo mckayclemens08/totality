@@ -21,6 +21,8 @@ public struct GroupPost: Codable, Equatable, Sendable {
         case channel
         /// A channel taken away.
         case channelRemoved
+        /// Owner verified the retired room had no other joined or invited users.
+        case channelEmptied
         /// Posted in a channel's own room: which group it belongs to. A channel is shown only when the
         /// group lists it and the channel names that group, so nobody can list some other room as a channel.
         case binding
@@ -87,7 +89,7 @@ public struct GroupPost: Codable, Equatable, Sendable {
         case .channel:
             guard let room = post.room, GroupNames.isRoomID(room), let name = post.name,
                   GroupNames.channel(name) == name, let order = post.order, (0...10_000).contains(order) else { return nil }
-        case .channelRemoved, .binding:
+        case .channelRemoved, .channelEmptied, .binding:
             guard let room = post.room, GroupNames.isRoomID(room) else { return nil }
         case .snapshot:
             guard let name = post.name, GroupNames.group(name) == name, post.template != nil,

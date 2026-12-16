@@ -32,6 +32,7 @@ final class FakeRooms: GroupRooms {
     var failAccept: Set<String> = []
     var onAccept: ((String) -> Void)?
     var failKick: Set<String> = []
+    var ignoreKick = Set<String>()
     var failLeave: Set<String> = []
     var failInvite: Set<String> = []
     var failLevel: Set<String> = []
@@ -76,7 +77,7 @@ final class FakeRooms: GroupRooms {
     }
 
     func invite(_ username: String, level: Int, to room: String) async throws {
-        guard !failInvite.contains(room) else { throw SharedRoomError.failed("Invite failed.") }
+        guard !locked.contains(room), !failInvite.contains(room) else { throw SharedRoomError.failed("Invite failed.") }
         guard var r = rooms[room], power(me, in: r) >= 75 else { throw SharedRoomError.notAllowed }
         r.levels[username] = level
         r.invited.insert(username)
@@ -93,6 +94,7 @@ final class FakeRooms: GroupRooms {
     }
 
     func remove(_ username: String, from room: String) async throws {
+        if ignoreKick.contains(username) { return }
         guard !failKick.contains(room) else { throw SharedRoomError.failed("Kick failed.") }
         guard var r = rooms[room], r.joined.contains(me), power(me, in: r) >= 75, power(username, in: r) < power(me, in: r) else { throw SharedRoomError.notAllowed }
         changes[username, default: [:]][room] = .kicked(by: me, eventID: UUID().uuidString)
@@ -117,6 +119,31 @@ final class FakeRooms: GroupRooms {
         changes[me, default: [:]][room] = .ownLeave
         rooms[room]?.joined.remove(me)
         rooms[room]?.invited.remove(me)
+    }
+
+    var locked = Set<String>()
+    var failLock = false
+    var rosterReads = 0
+    var afterRoster: (() async -> Void)?
+
+    func lockChannel(_ room: String) async throws {
+        guard !failLock, rooms[room]?.creator == me else { throw SharedRoomError.notAllowed }
+        locked.insert(room)
+    }
+
+    var forgotten = Set<String>()
+    var failForget = Set<String>()
+    func forget(_ room: String) async throws {
+        guard membership(in: room) == .left, !failForget.contains(room) else { throw SharedRoomError.notAllowed }
+        forgotten.insert(room)
+    }
+
+    func channelOccupants(_ room: String) async throws -> Set<String> {
+        guard locked.contains(room) else { throw SharedRoomError.notAllowed }
+        let result = Set(try await members(of: room).map(\.username))
+        rosterReads += 1
+        if rosterReads == 2 { await afterRoster?() }
+        return result
     }
 
     func membership(in room: String) -> GroupMembership? {
@@ -712,7 +739,7 @@ struct GroupsTests {
         for channel in channels { #expect(rooms.membership(in: channel.room) == .left) }
     }
 
-    @Test func aSnapshotSettlesWhatALateJoinerCantRead() throws {
+    @Test func aSnapshotRelistsChannelsAfterAGap() throws {
         let snapshot = GroupPost(kind: .snapshot, name: "Club", template: .club, showStatus: false, entries: [
             .init(room: "!a:totality", name: "chat", order: 0, retired: false),
             .init(room: "!b:totality", name: "old", order: 1, retired: true),
@@ -723,10 +750,13 @@ struct GroupsTests {
             .post(id: "1", sender: "sam", date: .now, body: try snapshot.encoded()),
             .post(id: "2", sender: "priya", date: .now, body: try GroupPost.channelRemoved("!a:totality").encoded()),
         ], members: [], isEncrypted: true)
+        // A late joiner can't read early posts. The admin's snapshot lists what they can open;
+        // Matrix membership, not this listing, decides access. Only the owner can retire, and a
+        // gap still blocks anything destructive.
         let group = try #require(Group.reading(history, room: "!g:totality"))
-        #expect(!group.hasUnreadable)
+        #expect(group.hasUnreadable)
         #expect(group.channels.map(\.name) == ["chat"])
-        #expect(group.retired.map(\.name) == ["old"])
+        #expect(group.retired.isEmpty)
     }
 
     @Test func aSnapshotNeverUndoesWhatThisPhoneAlreadyRead() throws {

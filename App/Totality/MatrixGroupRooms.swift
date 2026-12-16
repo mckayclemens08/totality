@@ -123,6 +123,70 @@ final class MatrixGroupRooms: GroupRooms {
         try await groupRooms.leave(id)
     }
 
+    func lockChannel(_ id: String) async throws {
+        let service = try await groupRooms.service()
+        let info = try await room(id).roomInfo()
+        guard info.creators == [service.userID] else { throw SharedRoomError.notAllowed }
+
+        // Preserve the server's full power-level content, including custom event overrides.
+        func state(_ type: String, writing body: Data? = nil) async throws -> Data {
+            guard let url = MatrixMessagesService.clientURL(path: "/rooms/\(id)/state/\(type)/") else {
+                throw SharedRoomError.notAllowed
+            }
+            var request = try MatrixMessagesService.freshRead(url, client: service.client)
+            if let body {
+                request.httpMethod = "PUT"
+                request.httpBody = body
+                request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            }
+            let (data, response) = try await URLSession.shared.data(for: request)
+            guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw SharedRoomError.notAllowed }
+            return data
+        }
+
+        let inviteOnly = Data(#"{"join_rule":"invite"}"#.utf8)
+        _ = try await state("m.room.join_rules", writing: inviteOnly)
+        let current = try await state("m.room.power_levels")
+        _ = try await state("m.room.power_levels", writing: ChannelLock.powerLevels(current))
+        // Close any join-rule change made while the power update was in flight.
+        _ = try await state("m.room.join_rules", writing: inviteOnly)
+    }
+
+    func forget(_ id: String) async throws {
+        try await room(id).forget()
+        messages.forgetManagedChat(id)
+    }
+
+    // The SDK member cache may lag a kick or omit a recent invite.
+    func channelOccupants(_ id: String) async throws -> Set<String> {
+        struct Response: Decodable {
+            struct Event: Decodable {
+                struct Content: Decodable { let membership: String }
+                let state_key: String
+                let content: Content
+            }
+            let chunk: [Event]
+        }
+        let service = try await groupRooms.service()
+        guard let url = MatrixMessagesService.clientURL(path: "/rooms/\(id)/members") else {
+            throw SharedRoomError.notAllowed
+        }
+        let request = try MatrixMessagesService.freshRead(url, client: service.client)
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw SharedRoomError.notAllowed }
+        var names = Set<String>()
+        for event in try JSONDecoder().decode(Response.self, from: data).chunk {
+            switch event.content.membership {
+            case "leave", "ban", "knock": continue
+            case "join", "invite":
+                guard let name = MatrixTaskRooms.handle(event.state_key) else { throw SharedRoomError.notAllowed }
+                names.insert(name)
+            default: throw SharedRoomError.notAllowed
+            }
+        }
+        return names
+    }
+
     func membership(in id: String) -> GroupMembership? {
         _ = messages.sharedContentRevision
         guard let service = messages.connectedService as? MatrixMessagesService,
