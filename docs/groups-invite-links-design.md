@@ -7,25 +7,25 @@ every security fix from the reviews, and approved building.
 
 1. **Yes, the directory may see who asks to join which group**, limited to the metadata
    below. The preview (group and inviter names) stays encrypted on the phone.
-2. **The trust model is approved.** Every in-flow protection below ships: fragment-only
-   secrets, creator-signed links, holder proof, manual acceptance, fenced revocation,
-   authority checked across history, channels only after membership. The wider gap,
-   Supabase holding the Matrix login signing key, predates invite links and is not made
-   worse by them. It moves to the security sweep. Until it is fixed, no screen claims
-   that a server operator can't admit someone.
+2. **The trust model is approved, with its prerequisite.** Every in-flow protection below
+   ships: fragment-only secrets, creator-signed links, holder proof, manual acceptance,
+   fenced revocation, authority checked across history, channels only after membership.
+   The Matrix login hardening in "Who can authorize a join" stays a launch requirement:
+   invite links are built now but stay switched off until that hardening lands, and it is
+   part of this track rather than waiting for the security sweep.
 3. **Wording.** Short, warm and literally true, replacing both the mockup and the
    first-draft recommendations:
 
 | Where | Wording |
 | --- | --- |
-| Link settings disclosure | Totality's server sees who made this link, who asks to join and the link's limits. The group name in the preview is encrypted. |
-| Revoke confirmation | **Revoke link?** No one new can ask to join with it. People already in the group stay. |
-| Preview, inviter line | Invited by @handle (the verified handle, shown apart from the creator-supplied names) |
+| Link settings disclosure | Totality's server sees which group this link is for, who made it, who asks to join, how it's used and its limits. The group name and inviter in the preview are encrypted. |
+| Revoke confirmation | **Revoke link?** No one new can ask to join with it. Invites already sent can still be accepted, and people already in the group stay. |
+| Preview, inviter line | Link from @handle (the verified handle, shown apart from the creator-supplied names) |
 | Primary button | Ask to join |
-| After asking | **Request sent.** An admin's phone will send your invite. It shows up here and in Messages. |
+| After asking | **Request sent.** Once an admin's phone sends your invite, it appears here and in Messages. |
 | Invite arrives | **You're invited to Book Club.** Join |
 | Copy when this phone lacks the original | Copy is greyed out, with "Only on the phone that made this link". |
-| Any unusable code | **This invite link doesn't work anymore.** Ask whoever sent it for a new one. |
+| Any unusable code | **This invite link isn't working.** Ask whoever sent it for a new one. |
 
 4. **Closed requests are deleted after 7 days.** Matrix keeps membership history.
 5. **One failure for every unusable code** (wording above). Separate Expired and Used
