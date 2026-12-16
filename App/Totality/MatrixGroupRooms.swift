@@ -149,6 +149,10 @@ final class MatrixGroupRooms: GroupRooms {
         try await groupRooms.post(body, to: id)
     }
 
+    func redact(_ event: String, in id: String) async throws {
+        try await room(id).redact(eventId: event, reason: nil)
+    }
+
     func unreadCounts(_ ids: [String]) async -> [String: Int] {
         var counts: [String: Int] = [:]
         for id in ids {

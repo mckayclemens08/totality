@@ -95,12 +95,14 @@ struct GroupSettingsView: View {
     let group: Group
     let onDone: () -> Void
     @State private var name: String
+    @State private var adminTags: Bool
 
     init(model: GroupsModel, group: Group, onDone: @escaping () -> Void) {
         self.model = model
         self.group = group
         self.onDone = onDone
         _name = State(initialValue: group.name)
+        _adminTags = State(initialValue: group.adminTags)
     }
 
     var body: some View {
@@ -111,6 +113,7 @@ struct GroupSettingsView: View {
                     TextField("", text: $name, prompt: placeholder("Group name"))
                         .font(Typeface.headline)
                         .raisedField()
+                    Toggle("Only admins make tags", isOn: $adminTags).font(Typeface.body).itemCard()
                     Text("Started as \(group.template.name).")
                         .font(Typeface.caption)
                         .foregroundStyle(theme.textSecondary.color)
@@ -129,7 +132,7 @@ struct GroupSettingsView: View {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel", action: onDone) }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") {
-                        Task { if await model.update(group, name: name, showStatus: group.showStatus) { onDone() } }
+                        Task { if await model.update(group, name: name, showStatus: group.showStatus, adminTags: adminTags) { onDone() } }
                     }
                     .disabled(model.isWorking || GroupNames.group(name) == nil)
                 }

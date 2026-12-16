@@ -670,6 +670,15 @@ public final class MessagesModel {
         return true
     }
 
+    /// A quote opens in the chosen group channel. Sending still takes a tap.
+    public func stageChannelDraft(_ text: String, in chat: String, title: String) -> Bool {
+        guard let owner = service?.account, phase == .ready else { return false }
+        managedChats[chat] = title
+        pendingContactDraft = ContactDraft(text: text, chat: chat, owner: owner)
+        requestedChat = chat
+        return true
+    }
+
     public func clearContactDraft() { pendingContactDraft = nil }
 
     func takeContactDraft(in chat: String) async -> String? {

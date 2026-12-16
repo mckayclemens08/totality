@@ -33,8 +33,27 @@ public final class GroupsModel {
     /// Opens a channel's chat, with its name. The app sets it, so Groups never imports Messages.
     @ObservationIgnored public var openChannel: ((String, String) -> Void)?
 
+    @ObservationIgnored public var quoteInChannel: ((String, String, String) -> Bool)?
+    public var showingForum: String?
+    public var makingTopic = false
+    var linkedTopic: UUID?
+    var linkedReply: UUID?
+
+    /// A link opens only a forum this account already belongs to.
+    public func openForum(_ url: URL) -> String? {
+        guard url.scheme == "totality", url.host == "forum", url.pathComponents.count == 3,
+              let topic = UUID(uuidString: url.pathComponents[1]), let reply = UUID(uuidString: url.pathComponents[2]),
+              let room = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "room" })?.value,
+              let group = group(room), channels(of: group).contains(where: { $0.kind == .forum }) else { return nil }
+        showingForum = room
+        linkedTopic = topic
+        linkedReply = reply
+        return room
+    }
+
     private let rooms: any GroupRooms
     private var loadNumber = 0
+    private(set) var forumRevision = 0
 
     public init(rooms: any GroupRooms) {
         self.rooms = rooms
@@ -140,6 +159,7 @@ public final class GroupsModel {
             let counts = await rooms.unreadCounts(Array(joined))
             guard number == loadNumber else { return }
             ownUsername = own
+            forumRevision += 1
             groups = read.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
             invites = waiting
             verified = checked
@@ -226,8 +246,11 @@ public final class GroupsModel {
         for (index, channel) in template.channels.enumerated() {
             if await makeChannel(channel, order: index, in: room, members: [:]) == nil { missing.append("#\(channel)") }
         }
+        if await makeChannel("forum", order: template.channels.count, in: room, members: [:], kind: .forum) == nil {
+            missing.append("Forum")
+        }
         if !missing.isEmpty {
-            notice = "\(name) is made, but not \(missing.formatted(.list(type: .and))). Add \(missing.count == 1 ? "it" : "them") with + Channel."
+            notice = "\(name) is made, but not \(missing.formatted(.list(type: .and)))."
         }
         await load()
         return room
@@ -236,6 +259,16 @@ public final class GroupsModel {
     /// Adds a channel. Only the owner makes rooms, so nobody else ever becomes a channel's permanent creator.
     @discardableResult
     public func addChannel(_ typed: String, to group: Group) async -> Bool {
+        await addChannel(typed, kind: .text, to: group)
+    }
+
+    public func setUpForum(in shown: Group) async {
+        guard !isWorking, let group = await current(shown), !group.hasUnreadable,
+              !group.channels.contains(where: { $0.kind == .forum }) else { return }
+        _ = await addChannel("forum", kind: .forum, to: group)
+    }
+
+    private func addChannel(_ typed: String, kind: ChannelKind, to group: Group) async -> Bool {
         guard ownRole(in: group) == .owner else {
             notice = "Only the group's owner can add channels."
             return false
@@ -244,7 +277,7 @@ public final class GroupsModel {
             notice = "Use letters, numbers and dashes, up to \(GroupNames.channelLimit)."
             return false
         }
-        guard !group.channels.contains(where: { $0.name == name }) else {
+        guard !group.channels.contains(where: { $0.kind == kind && $0.name == name }) else {
             notice = "There's already a #\(name)."
             return false
         }
@@ -267,7 +300,7 @@ public final class GroupsModel {
             uniquingKeysWith: { first, _ in first }
         )
         let order = (group.channels.map(\.order).max() ?? -1) + 1
-        guard let channel = await makeChannel(name, order: order, in: group.room, members: people) else { return false }
+        guard let channel = await makeChannel(name, order: order, in: group.room, members: people, kind: kind) else { return false }
         // Anyone removed from the group on another phone while this was being made is taken back out.
         var leftover: [String] = []
         if let now = try? await rooms.members(of: group.room) {
@@ -285,11 +318,11 @@ public final class GroupsModel {
         return true
     }
 
-    private func makeChannel(_ name: String, order: Int, in group: String, members: [String: Int]) async -> String? {
+    private func makeChannel(_ name: String, order: Int, in group: String, members: [String: Int], kind: ChannelKind = .text) async -> String? {
         do {
             let channel = try await rooms.create(.channel, inviting: members)
             try await rooms.post(GroupPost.binding(to: group).encoded(), to: channel)
-            try await rooms.post(GroupPost.channel(channel, name: name, order: order).encoded(), to: group)
+            try await rooms.post(GroupPost.channel(channel, name: name, order: order, channelKind: kind).encoded(), to: group)
             return channel
         } catch {
             notice = Self.describe(error)
@@ -364,12 +397,49 @@ public final class GroupsModel {
 
     /// The whole group in one snapshot, posted again for anyone who joined after what came before.
     private func repostDetails(of cached: Group) async throws {
-        // The group as it is now, so a rename made on another phone a moment ago isn't undone. A snapshot
-        // replaces everything before it, so it's posted only from a history this phone read in full.
+        // Read fresh so a late joiner also sees a rename made on another phone.
         guard let group = Group.reading(try await rooms.history(of: cached.room), room: cached.room), !group.hasUnreadable else {
             throw SharedRoomError.failed("This phone can't read all of the group yet, so it can't bring them up to date.")
         }
         try await rooms.post(GroupPost.snapshot(of: group).encoded(), to: group.room)
+        if let channel = channels(of: group).first(where: { $0.kind == .forum }) {
+            let forum = try await forum(in: group)
+            guard !forum.hasUnreadable else {
+                throw SharedRoomError.failed("This phone can't read all of the forum yet.")
+            }
+            for chunk in try forum.snapshots() { try await rooms.post(chunk, to: channel.room) }
+        }
+    }
+
+    // MARK: Forum
+
+    func forum(in group: Group) async throws -> Forum {
+        guard let channel = channels(of: group).first(where: { $0.kind == .forum }),
+              let role = ownRole(in: group), role >= .member else { throw SharedRoomError.notAllowed }
+        let history = try await rooms.history(of: channel.room)
+        guard history.isEncrypted else { throw SharedRoomError.notEncrypted }
+        return Forum.reading(history: history, group: group)
+    }
+
+    /// Redact only events this device saw the author send. A snapshot can hold other people's posts too.
+    func send(_ post: ForumPost, in shown: Group) async throws {
+        guard let group = group(shown.room), let role = ownRole(in: group), role >= .member,
+              let channel = channels(of: group).first(where: { $0.kind == .forum }) else { throw SharedRoomError.notAllowed }
+        var redact: [String] = []
+        if post.kind == .remove, let id = post.id {
+            let forum = try await forum(in: group)
+            guard let item = forum.items[id], role.manages || item.author == ownUsername else { throw SharedRoomError.notAllowed }
+            redact = forum.events[id] ?? []
+            if role.manages {
+                for reply in forum.replies(to: item) { redact += forum.events[reply.id] ?? [] }
+            }
+        }
+        try await rooms.post(post.encoded(), to: channel.room)
+        for event in redact {
+            do { try await rooms.redact(event, in: channel.room) }
+            catch { notice = "Removed from the forum, but some earlier messages couldn't be redacted." }
+        }
+        forumRevision += 1
     }
 
     /// Changes someone's role in every channel, then the group room. Channels go first, so someone stepping
@@ -558,7 +628,7 @@ public final class GroupsModel {
 
     /// Renames the group or changes its settings. Admins and the owner only.
     @discardableResult
-    public func update(_ group: Group, name typed: String, showStatus: Bool) async -> Bool {
+    public func update(_ group: Group, name typed: String, showStatus: Bool, adminTags: Bool? = nil) async -> Bool {
         guard ownRole(in: group)?.manages == true else {
             notice = "Only admins and the owner can change the group."
             return false
@@ -568,7 +638,7 @@ public final class GroupsModel {
             return false
         }
         do {
-            try await rooms.post(GroupPost.group(name: name, template: group.template, showStatus: showStatus).encoded(), to: group.room)
+            try await rooms.post(GroupPost.group(name: name, template: group.template, showStatus: showStatus, adminTags: adminTags ?? group.adminTags).encoded(), to: group.room)
         } catch {
             notice = Self.describe(error)
             return false

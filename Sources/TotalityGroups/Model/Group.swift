@@ -21,6 +21,7 @@ public struct GroupChannel: Hashable, Sendable, Identifiable {
     public let room: String
     public let name: String
     public let order: Int
+    public var kind: ChannelKind = .text
 
     public var id: String { room }
 }
@@ -38,6 +39,7 @@ public struct Group: Hashable, Sendable, Identifiable {
     public var retired: [GroupChannel] = []
     /// Some of the group room's posts couldn't be opened on this device, so its channel list may be short.
     public var hasUnreadable = false
+    public var adminTags = false
 
     public var id: String { room }
 
@@ -100,7 +102,7 @@ public struct Group: Hashable, Sendable, Identifiable {
                 case .channel:
                     if let channelRoom = post.room, let name = post.name, let order = post.order {
                         retired[channelRoom] = nil
-                        channels[channelRoom] = GroupChannel(room: channelRoom, name: name, order: order)
+                        channels[channelRoom] = GroupChannel(room: channelRoom, name: name, order: order, kind: post.channelKind)
                     }
                 case .channelRemoved:
                     if let channelRoom = post.room, let gone = channels.removeValue(forKey: channelRoom) { retired[channelRoom] = gone }
@@ -112,7 +114,7 @@ public struct Group: Hashable, Sendable, Identifiable {
                     // moment on another phone; what came before it, readable or not, is then accounted for.
                     if header == nil { header = post }
                     for entry in post.entries ?? [] where channels[entry.room] == nil && retired[entry.room] == nil {
-                        let channel = GroupChannel(room: entry.room, name: entry.name, order: entry.order)
+                        let channel = GroupChannel(room: entry.room, name: entry.name, order: entry.order, kind: entry.channelKind)
                         if entry.retired { retired[entry.room] = channel } else { channels[entry.room] = channel }
                     }
                     unreadable = false
@@ -131,6 +133,7 @@ public struct Group: Hashable, Sendable, Identifiable {
             room: room, name: name, template: template, showStatus: header.showStatus ?? false,
             channels: channels.values.sorted { ($0.order, $0.name) < ($1.order, $1.name) }, members: members
         )
+        group.adminTags = header.adminTags ?? false
         group.hasUnreadable = unreadable
         group.retired = retired.values.sorted { $0.name < $1.name }
         return group
