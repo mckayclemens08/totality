@@ -52,14 +52,14 @@ public struct Group: Hashable, Sendable, Identifiable {
     public static func binding(_ channel: SharedRoomHistory, to group: String, owner: String?, adminsOnly: Bool = false) -> Binding {
         guard channel.isEncrypted, let owner else { return .notBound }
         guard case .roles(let opening)? = channel.events.first else { return .notBound }
-        let creators = Set(opening.filter { $0.value >= GroupRole.owner.rawValue }.map { $0.key.lowercased() })
+        let creators = Set(channel.groupOpening(opening).filter { $0.value >= GroupRole.owner.rawValue }.map { $0.key.lowercased() })
         guard creators == [owner.lowercased()] else { return .notBound }
         var levels: [String: Int] = [:]
         var unreadable = false
-        for event in channel.events {
+        for (index, event) in channel.events.enumerated() {
             switch event {
             case .roles(let now):
-                levels = now
+                levels = index == 0 ? channel.groupOpening(now) : now
             case .post(_, let sender, _, let body):
                 guard (levels[sender] ?? 0) >= GroupRole.manageLevel, let post = GroupPost.decode(body), post.kind == .binding else { continue }
                 if post.room == group && (post.channelKind == .adminWiki) == adminsOnly { return .bound }
@@ -82,31 +82,28 @@ public struct Group: Hashable, Sendable, Identifiable {
     }
 
     // Identify the accepted edit even when two editors sent identical names.
+    var removedRooms: Set<String> = []
     var emptiedRooms: Set<String> = []
     var renameIDs: [String: UUID] = [:]
 
     /// Replays a group room's history. Posts count only from someone who was an admin or the owner when they
     /// sent them; anything else is ignored. Nil until a group post has come from one.
-    public static func reading(_ history: SharedRoomHistory, room: String) -> Group? {
+    public static func reading(_ history: SharedRoomHistory, room: String, knownRemoved: Set<String> = []) -> Group? {
         guard history.isEncrypted else { return nil }
         var levels: [String: Int] = [:]
         var header: GroupPost?
         var channels: [String: GroupChannel] = [:]
         var retired: [String: GroupChannel] = [:]
         var renameIDs: [String: UUID] = [:]
-        // Truncated histories open with current powers. Only a subsequent power event
-        // establishes historical authority for a destructive post.
-        var sawOpening = false
-        var historicalPower = history.reachedStart
         var removed = Set<String>()
         var emptied = Set<String>()
         var unreadable = false
-        for event in history.events {
+        // Sticky: a group with any gap is never trusted for deleting or removing.
+        var sawGap = false
+        for (index, event) in history.events.enumerated() {
             switch event {
             case .roles(let now):
-                if sawOpening { historicalPower = true }
-                sawOpening = true
-                levels = now
+                levels = index == 0 ? history.groupOpening(now) : now
             case .post(_, let sender, _, let body):
                 guard (levels[sender] ?? 0) >= GroupRole.manageLevel, let post = GroupPost.decode(body) else { continue }
                 switch post.kind {
@@ -122,39 +119,61 @@ public struct Group: Hashable, Sendable, Identifiable {
                         channels[channelRoom] = GroupChannel(room: channelRoom, name: name, order: order, kind: post.channelKind)
                     }
                 case .channelRemoved:
-                    guard historicalPower, let id = post.room else { continue }
+                    // Deleting a channel is the owner's alone; an admin's removal post is ignored.
+                    guard let id = post.room, (levels[sender] ?? 0) >= GroupRole.owner.rawValue else { continue }
                     removed.insert(id)
                     renameIDs[id] = nil
                     if let gone = channels.removeValue(forKey: id) { retired[id] = gone }
                 case .channelEmptied:
-                    if historicalPower, let id = post.room, removed.contains(id), (levels[sender] ?? 0) >= GroupRole.owner.rawValue {
+                    if let id = post.room, removed.contains(id), (levels[sender] ?? 0) >= GroupRole.owner.rawValue {
                         emptied.insert(id)
                     }
                 case .binding:
                     continue
                 case .snapshot:
-                    // A whole group from an admin, for whoever couldn't read what came before. It only fills
-                    // in what this device doesn't already know, so it never undoes a change made at the same
-                    // moment on another phone; what came before it, readable or not, is then accounted for.
                     if header == nil { header = post }
-                    for entry in post.entries ?? [] where channels[entry.room] == nil && retired[entry.room] == nil {
-                        let channel = GroupChannel(room: entry.room, name: entry.name, order: entry.order, kind: entry.channelKind)
-                        if entry.retired || removed.contains(entry.room) {
-                            removed.insert(entry.room)
-                            retired[entry.room] = channel
-                        } else {
-                            channels[entry.room] = channel
+                    // Snapshots come from an admin who could read the whole history, so after a gap
+                    // this device couldn't read, the latest one stands in for everything before it.
+                    let fromOwner = (levels[sender] ?? 0) >= GroupRole.owner.rawValue
+                    if unreadable {
+                        channels.removeAll()
+                        renameIDs.removeAll()
+                        unreadable = false
+                    }
+                    for entry in post.entries ?? [] {
+                        let id = entry.room
+                        let channel = GroupChannel(room: id, name: entry.name, order: entry.order, kind: entry.channelKind)
+                        if removed.contains(id) || (entry.retired && fromOwner) {
+                            removed.insert(id)
+                            renameIDs[id] = nil
+                            retired[id] = retired[id] ?? channels.removeValue(forKey: id) ?? channel
+                        } else if entry.retired {
+                            // Only the owner can retire a channel. An admin's listing just leaves it out.
+                            continue
+                        } else if channels[id] == nil {
+                            channels[id] = channel
                         }
                     }
-                    unreadable = false
                 }
-            case .unreadable:
-                unreadable = true
+            case .unreadable(_, let sender, _):
+                // A missing management post could have removed any listed room.
+                // A snapshot carries no proof that it includes that change.
+                if levels[sender] == nil || (levels[sender] ?? 0) >= GroupRole.manageLevel {
+                    unreadable = true
+                    sawGap = true
+                    channels.removeAll()
+                    renameIDs.removeAll()
+                }
             }
+        }
+        removed.formUnion(knownRemoved)
+        for id in knownRemoved {
+            if let old = channels.removeValue(forKey: id) { retired[id] = old }
+            renameIDs[id] = nil
         }
         guard let header, let name = header.name, let template = header.template else { return nil }
         let members = history.members.compactMap { member -> GroupMember? in
-            let level = levels[member.username] ?? member.role.rawValue
+            let level = levels[member.username] ?? member.level
             return GroupMember(username: member.username, role: GroupRole(level: level) ?? .guest, isInvited: member.isInvited)
         }
         .sorted { ($0.role, $1.username) > ($1.role, $0.username) }
@@ -162,11 +181,19 @@ public struct Group: Hashable, Sendable, Identifiable {
             room: room, name: name, template: template, showStatus: header.showStatus ?? false,
             channels: channels.values.sorted { ($0.order, $0.name) < ($1.order, $1.name) }, members: members
         )
+        group.removedRooms = removed
         group.emptiedRooms = emptied
         group.renameIDs = renameIDs
         group.adminTags = header.adminTags ?? false
-        group.hasUnreadable = unreadable
+        group.hasUnreadable = sawGap
         group.retired = retired.values.sorted { $0.name < $1.name }
         return group
+    }
+}
+
+private extension SharedRoomHistory {
+    func groupOpening(_ levels: [String: Int]) -> [String: Int] {
+        if let openingCreators { return openingCreators }
+        return reachedStart ? levels : levels.filter { $0.value >= GroupRole.owner.rawValue }
     }
 }

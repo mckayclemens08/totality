@@ -21,6 +21,15 @@ struct ChannelEditor: View {
 
     private var canEdit: Bool { model.ownRole(in: group)?.manages == true }
 
+    static func deleteTitle(owner: Bool, retired: Bool) -> String {
+        guard owner else { return "Only the owner can delete this channel." }
+        return retired ? "Retry" : "Delete channel"
+    }
+
+    static func confirmation(_ name: String) -> String {
+        "Delete #\(name)? Everyone loses access to this channel. This can't be undone."
+    }
+
     private var retired: Bool {
         guard let channel else { return false }
         return model.group(group.room)?.retired.contains(channel) == true
@@ -62,15 +71,14 @@ struct ChannelEditor: View {
                         HeaderPill("Create channel", isProminent: true, expands: true, action: save)
                             .disabled(model.isWorking)
                     } else if let channel, canEdit, channel.kind == .text {
-                        Button(retired ? "Retry" : "Delete channel", role: .destructive) {
+                        let owner = model.ownRole(in: model.group(group.room) ?? group) == .owner
+                        Button(Self.deleteTitle(owner: owner, retired: retired), role: .destructive) {
                             if retired { delete(channel) } else { confirmingDelete = true }
                         }
-                        .disabled(model.isWorking)
-                        .confirmationDialog("Delete #\(channel.name)?", isPresented: $confirmingDelete, titleVisibility: .visible) {
+                        .disabled(!owner || model.isWorking)
+                        .confirmationDialog(Self.confirmation(channel.name), isPresented: $confirmingDelete, titleVisibility: .visible) {
                             Button("Delete channel", role: .destructive) { delete(channel) }
                             Button("Cancel", role: .cancel) {}
-                        } message: {
-                            Text("Messages in this channel will no longer be shown to anyone in the group. This can’t be undone.")
                         }
                     }
                 }

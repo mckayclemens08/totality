@@ -688,6 +688,17 @@ public final class MessagesModel {
         return true
     }
 
+    public func forgetManagedChat(_ id: String) {
+        managedChats[id] = nil
+        if pendingContactDraft?.chat == id { pendingContactDraft = nil }
+        if requestedChat == id { requestedChat = nil }
+        if requestedWriting == id { requestedWriting = nil }
+        if homeChat?.chatID == id {
+            homeChat?.close()
+            homeChat = nil
+        }
+    }
+
     public func clearContactDraft() { pendingContactDraft = nil }
 
     func takeContactDraft(in chat: String) async -> String? {

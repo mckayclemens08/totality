@@ -98,6 +98,9 @@ public struct SharedRoomHistory: Equatable, Sendable {
     public let isEncrypted: Bool
     /// Whether the history reached the room's first event. A long room's oldest part may not load.
     public var reachedStart = true
+    /// When present, the first roles event is synthetic. Only creators have known
+    /// authority before the first actual power-level event.
+    public private(set) var openingCreators: [String: Int]?
 
     public init(events: [SharedRoomEvent], members: [SharedRoomMember], isEncrypted: Bool) {
         self.events = events
@@ -131,6 +134,7 @@ extension SharedRoomHistory {
             return $0
         }
         var history = SharedRoomHistory(events: events, members: members, isEncrypted: isEncrypted)
+        history.openingCreators = creatorLevels
         history.reachedStart = reachedStart
         return history
     }

@@ -43,7 +43,10 @@ struct ForumView: View {
                     problem = nil
                     openLink()
                 } catch {
-                    if !Task.isCancelled { problem = GroupsModel.describe(error) }
+                    guard !Task.isCancelled else { return }
+                    forum = nil
+                    opened = nil
+                    problem = GroupsModel.describe(error)
                 }
             }
             .onChange(of: model.linkedReply) { openLink() }

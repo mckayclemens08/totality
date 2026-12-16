@@ -138,6 +138,11 @@ public final class GroupsModel {
                 accountID: UUID? = nil, cacheRoot: URL = .cachesDirectory, muting: (any RoomMuting)? = nil) {
         let key = accountID.map { "groups.home.\($0.uuidString)" }
         homeKey = key
+        if let key {
+            let store = defaults ?? .standard
+            awaitingForget = Set(store.stringArray(forKey: key + ".forget") ?? [])
+            tombstones = store.dictionary(forKey: key + ".removed") as? [String: [String]] ?? [:]
+        }
         homeOrder = key.flatMap { defaults?.stringArray(forKey: $0 + ".order") } ?? []
         hiddenRooms = Set(key.flatMap { defaults?.stringArray(forKey: $0 + ".hidden") } ?? [])
         self.muting = muting
@@ -169,7 +174,8 @@ public final class GroupsModel {
 
     /// The channels of a group you can open: joined, and bound to this group.
     public func channels(of group: Group) -> [GroupChannel] {
-        group.channels.filter { verified.contains(Self.pair(group.room, $0)) }
+        let removed = Set(tombstones[group.room] ?? [])
+        return group.channels.filter { !removed.contains($0.room) && verified.contains(Self.pair(group.room, $0)) }
     }
 
     /// Listed channels this device couldn't check, so a change can't be said to have reached them.
@@ -266,7 +272,7 @@ public final class GroupsModel {
                 // Superseded before reading any histories. Check just the new group without
                 // applying an old membership list or accepting invites.
                 guard let target, joinedGroups.contains(target),
-                      let group = Group.reading(try await rooms.history(of: target), room: target) else { return nil }
+                      let group = readGroup(try await rooms.history(of: target), room: target) else { return nil }
                 var channels: [GroupChannel] = []
                 for channel in group.channels {
                     if channel.kind == .adminWiki && group.role(of: own)?.manages != true { continue }
@@ -283,7 +289,7 @@ public final class GroupsModel {
                 await updateReminders()
             }
             for room in joinedGroups {
-                if let history = try? await rooms.history(of: room), let group = Group.reading(history, room: room) {
+                if let history = try? await rooms.history(of: room), let group = readGroup(history, room: room) {
                     read.append(group)
                 } else {
                     // A group that didn't load this time keeps what it showed, rather than vanish, and Home
@@ -473,7 +479,7 @@ public final class GroupsModel {
     /// another load overtook never stands in for it. Nil, with `notice` saying so, when it can't be read.
     private func current(_ shown: Group) async -> Group? {
         await load()
-        guard let history = try? await rooms.history(of: shown.room), let group = Group.reading(history, room: shown.room) else {
+        guard let history = try? await rooms.history(of: shown.room), let group = readGroup(history, room: shown.room) else {
             notice = "\(shown.name) didn't load just now. Try again in a moment."
             return nil
         }
@@ -633,7 +639,7 @@ public final class GroupsModel {
                 room = existing
                 if setup.posted && !setup.missing.isEmpty {
                     let history = try await rooms.history(of: room)
-                    guard let group = Group.reading(history, room: room), !group.hasUnreadable,
+                    guard let group = readGroup(history, room: room), !group.hasUnreadable,
                           group.role(of: await rooms.ownUsername) == .owner else {
                         notice = "Couldn’t verify group ownership."
                         return nil
@@ -696,12 +702,45 @@ public final class GroupsModel {
         await addChannel(typed, kind: .text, to: group)
     }
 
-    // The retired listing survives relaunch. Only local progress needs to live in the model.
+    // Keep only room IDs. A stale offline replay must never undo a known removal.
+    private var tombstones: [String: [String]] = [:]
+
+    private func readGroup(_ history: SharedRoomHistory, room: String) -> Group? {
+        let known = Set(tombstones[room] ?? [])
+        guard let group = Group.reading(history, room: room, knownRemoved: known) else { return nil }
+        if group.removedRooms != known {
+            tombstones[room] = group.removedRooms.sorted()
+            if let homeKey { (defaults ?? .standard).set(tombstones, forKey: homeKey + ".removed") }
+        }
+        return group
+    }
+
     private(set) var unfinishedDeletions: [String: [String]] = [:]
-    private var awaitingForget = Set<String>()
+    private var awaitingForget = Set<String>() {
+        didSet {
+            if let homeKey { (defaults ?? .standard).set(awaitingForget.sorted(), forKey: homeKey + ".forget") }
+        }
+    }
+
+    func clearChannelCopies(_ id: String) {
+        loadNumber += 1
+        refreshing = false
+        wikis[id] = nil
+        wikiFailures.remove(id)
+        calendars[id] = nil
+        calendarFailures.remove(id)
+        unread[id] = nil
+        lastIncrease[id] = nil
+        if pendingOpen?.channel == id { pendingOpen = nil }
+        var names = currentNames
+        names[id] = nil
+        saveNames(names)
+        // Forum snapshots live in ForumView, which reloads on this revision.
+        forumRevision += 1
+    }
 
     func pendingDeletions(in group: Group) -> [GroupChannel] {
-        guard ownRole(in: group)?.manages == true else { return [] }
+        guard ownRole(in: group) == .owner else { return [] }
         return group.retired.filter {
             $0.kind == .text && (verified.contains(Self.pair(group.room, $0)) ||
                 awaitingForget.contains(Self.pair(group.room, $0)))
@@ -719,8 +758,8 @@ public final class GroupsModel {
             await load()
             let history = try await rooms.publicationHistory(of: shown.room)
             guard !closed, let me = ownUsername, history.reachedStart,
-                  let group = Group.reading(history, room: shown.room), !group.hasUnreadable,
-                  ownRole(in: group)?.manages == true else { throw SharedRoomError.notAllowed }
+                  let group = readGroup(history, room: shown.room), !group.hasUnreadable,
+                  ownRole(in: group) == .owner else { throw SharedRoomError.notAllowed }
 
             if !awaitingForget.contains(key) {
                 guard verified.contains(key), rooms.membership(in: id) == .joined else {
@@ -735,10 +774,12 @@ public final class GroupsModel {
                     await load()
                 }
                 let replay = try await rooms.publicationHistory(of: group.room)
-                guard !closed, replay.reachedStart, let latest = Group.reading(replay, room: group.room),
+                guard !closed, replay.reachedStart, let latest = readGroup(replay, room: group.room),
                       !latest.hasUnreadable, latest.retired.contains(channel),
-                      latest.role(of: me)?.manages == true else { throw SharedRoomError.deliveryUnknown }
+                      latest.role(of: me) == .owner else { throw SharedRoomError.deliveryUnknown }
 
+                try await rooms.lockChannel(id)
+                guard !closed else { return false }
                 let before = try await rooms.channelOccupants(id)
                 guard before.contains(me) else { throw SharedRoomError.notAllowed }
                 unfinishedDeletions[id] = before.subtracting([me]).sorted()
@@ -757,18 +798,21 @@ public final class GroupsModel {
                 }
                 // Once forgotten, the owner can no longer inspect this room during future
                 // member removals. Record the verified result separately from retirement.
-                if latest.role(of: me) == .owner && !latest.emptiedRooms.contains(id) {
+                if !latest.emptiedRooms.contains(id) {
                     try await rooms.post(GroupPost(kind: .channelEmptied, room: id).encoded(), to: group.room)
                 }
-                guard !closed else { return false }
-                try await rooms.leave(id)
+                // Saved before leaving, so a lost reply or a closed app still finds this on Retry.
                 awaitingForget.insert(key)
             }
             guard !closed else { return false }
+            if rooms.membership(in: id) == .joined { try await rooms.leave(id) }
+            guard !closed else { return false }
             try await rooms.forget(id)
+            clearChannelCopies(id)
             awaitingForget.remove(key)
             unfinishedDeletions[id] = nil
             verified.remove(key)
+            bound.remove(key)
             await load()
             return true
         } catch {
@@ -851,7 +895,7 @@ public final class GroupsModel {
         if kind == .text {
             // Check the latest listing without consuming the post-create refresh that opens the chat.
             guard let history = try? await rooms.history(of: shown.room), !closed,
-                  let latest = Group.reading(history, room: shown.room), !latest.hasUnreadable else {
+                  let latest = readGroup(history, room: shown.room), !latest.hasUnreadable else {
                 notice = "Couldn’t check channel names. Try again."
                 return false
             }
@@ -993,7 +1037,7 @@ public final class GroupsModel {
     /// The whole group in one snapshot, posted again for anyone who joined after what came before.
     private func repostDetails(of cached: Group, includeAdmins: Bool) async throws {
         // Read fresh so a late joiner also sees a rename made on another phone.
-        guard let group = Group.reading(try await rooms.history(of: cached.room), room: cached.room), !group.hasUnreadable else {
+        guard let group = readGroup(try await rooms.history(of: cached.room), room: cached.room), !group.hasUnreadable else {
             throw SharedRoomError.failed("This phone can't read all of the group yet, so it can't bring them up to date.")
         }
         try await rooms.post(GroupPost.snapshot(of: group).encoded(), to: group.room)
