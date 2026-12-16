@@ -23,7 +23,7 @@ import locale from "../csl/locales-en-US.xml";
 const cslSources = { styles: { apa: apaStyle, mla: mlaStyle, chicago: chicagoStyle }, locale };
 import { toggleWrap, setHeading, toggleList, toggleQuote, setLink, formatState } from "./commands.js";
 import {
-  outline, countWords, sectionAt, inCode, folding, toggleSection, revealing, focusMode, typewriter, smartPunctuation,
+  outline, countWords, sectionAt, inCode, mentionAt, folding, toggleSection, revealing, focusMode, typewriter, smartPunctuation,
   findSupport, setFind, matches, find,
 } from "./tools.js";
 
@@ -77,6 +77,7 @@ let lastStats = "";
 let sentRevision = null;
 /// The last slash-menu message, so Swift only hears when it changes.
 let lastSlash = "";
+let lastMention = "";
 let photoRange = null;
 
 function sendText() {
@@ -224,6 +225,19 @@ function slashAt(state) {
 
 function checkSlash(state) {
   sendSlash(slashAt(state));
+  // Only while the page has the cursor: a note reopening with its saved place doesn't open the picker.
+  sendMention(view && view.hasFocus ? mentionAt(state) : null);
+}
+
+/// Tells Swift when an "@" at the cursor opens, narrows or closes the mention picker.
+function sendMention(info) {
+  const message = info
+    ? { type: "mention", active: true, query: info.query, from: info.from, to: info.to }
+    : { type: "mention", active: false, query: "", from: 0, to: 0 };
+  const key = JSON.stringify(message);
+  if (key === lastMention) return;
+  lastMention = key;
+  post(message);
 }
 
 function slashOpen() {
@@ -315,7 +329,13 @@ function create(text, options) {
           return true;
         },
         // Leaving the page is the last chance to send what was typed.
+        focus(event, v) {
+          sendMention(mentionAt(v.state));
+          return false;
+        },
         blur() {
+          // The picker belongs to the page while it's being typed in; it comes back with the cursor.
+          sendMention(null);
           if (sendTimer) sendText();
           return false;
         },
@@ -453,6 +473,28 @@ const tools = {
     }
     const insert = "\n\n---\n";
     view.dispatch({ changes: { from: line.to, to: line.to, insert }, selection: { anchor: line.to + insert.length }, scrollIntoView: true, userEvent: "input.format" });
+    view.focus();
+    return true;
+  },
+  /// Puts a picked mention in place of the typed "@query": `@name`, or `@[Title](totality:…)`, then a space.
+  mention: (choice) => {
+    if (!choice || typeof choice !== "object") return false;
+    const from = Number(choice.from);
+    const to = Number(choice.to);
+    const text = String(choice.text || "");
+    if (!Number.isInteger(from) || !Number.isInteger(to) || from < 0 || to <= from || to > view.state.doc.length) return false;
+    // Swift has checked the title's length in characters; this only keeps the shape.
+    if (!/^@\[[^\[\]\n]{1,2000}\]\(totality:(?:item|date|person)\/[A-Za-z0-9._\/-]{1,80}\)$/u.test(text)) return false;
+    // Only where the "@" is still being typed: if the text moved meanwhile, nothing is replaced.
+    const now = mentionAt(view.state);
+    if (!now || now.from !== from || now.to !== to || now.query !== String(choice.query ?? now.query)) return false;
+    // A space after it, unless punctuation or a space already follows.
+    const after = view.state.sliceDoc(to, to + 1);
+    const insert = /[\s.,;:!?)\]}"'”’]/u.test(after) ? text : text + " ";
+    // Past a space that was already there, so the next word doesn't join the mention.
+    const anchor = from + insert.length + (after === " " ? 1 : 0);
+    view.dispatch({ changes: { from, to, insert }, selection: { anchor }, userEvent: "input.mention" });
+    sendMention(null);
     view.focus();
     return true;
   },
@@ -612,6 +654,7 @@ window.totality = Object.freeze({
     lastStats = "";
     sentRevision = null;
     lastSlash = "";
+    lastMention = "";
     photoRange = null;
     setNotePhotos(options && options.photos);
     create(typeof text === "string" ? text : "", options || {});

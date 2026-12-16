@@ -2085,6 +2085,12 @@ struct RootView: View {
     }
 
     private func routeContentLink(_ url: URL) -> OpenURLAction.Result {
+        // A tapped mention in any module's text opens where it lives.
+        if let mention = Mention(url: url) {
+            guard contentSession != nil else { return .discarded }
+            openMention(mention)
+            return .handled
+        }
         switch resolveContentLink(url) {
         case .handled:
             return .handled

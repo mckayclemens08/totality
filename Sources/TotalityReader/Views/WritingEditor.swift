@@ -1,4 +1,5 @@
 import SwiftUI
+import TotalityCore
 import TotalityUI
 import WebKit
 #if canImport(UIKit)
@@ -34,6 +35,8 @@ final class WritingEditorController: NSObject {
     private(set) var findRequests = 0
     private(set) var settings = WritingSettings()
     private(set) var slash = WritingSlashState()
+    /// The "@" being typed, if any.
+    private(set) var mention = WritingSlashState()
 
     /// Words added since the doc opened, as they're typed. Deleting doesn't take any back.
     @ObservationIgnored var onWordsWritten: ((Int) -> Void)?
@@ -122,6 +125,7 @@ final class WritingEditorController: NSObject {
         typedRevision = 0
         countedWords = nil
         slash = WritingSlashState()
+        mention = WritingSlashState()
         lastLibraryData = library
         self.settings = settings
         options = ["placeholder": placeholder, "settings": settings.dictionary, "library": Self.items(library),
@@ -163,6 +167,32 @@ final class WritingEditorController: NSObject {
     func focus() {
         guard let webView, pageReady else { return }
         Task { _ = try? await webView.callAsyncJavaScript("window.totality.focus()", arguments: [:], in: nil, contentWorld: .page) }
+    }
+
+    /// How a mention is written in a doc. A person goes in as a link too, since in a doc a bare `@priya` is
+    /// a citation key.
+    nonisolated static func docText(_ mention: Mention) -> String {
+        if case .person(let handle) = mention { return "@[\(handle)](totality:person/\(handle))" }
+        // A backslash in the words would escape the closing bracket in Markdown, so it goes.
+        let token = mention.token
+        guard let end = token.range(of: "](totality:") else { return token }
+        var words = token[token.index(token.startIndex, offsetBy: 2)..<end.lowerBound].replacingOccurrences(of: "\\", with: "")
+        // A leading "^" would make it a footnote, and a "|" would split a table cell.
+        while words.hasPrefix("^") { words.removeFirst() }
+        words = words.replacingOccurrences(of: "|", with: "/")
+        // An "@" in the words would read as a citation key and reach the bibliography; "＠" reads the same.
+        words = words.replacingOccurrences(of: "@", with: "＠")
+        // A backtick would start code for the rest of the line.
+        words = words.replacingOccurrences(of: "`", with: "'")
+        return "@[" + (words.isEmpty ? "…" : words) + token[end.lowerBound...]
+    }
+
+    /// Puts a picked mention where the "@" was typed.
+    func insertMention(_ picked: Mention) {
+        let place = mention
+        guard place.active else { return }
+        mention = WritingSlashState()
+        run("mention", ["from": place.from, "to": place.to, "query": place.query, "text": Self.docText(picked)])
     }
 
     func run(_ command: String, _ argument: Any? = nil) {
@@ -325,6 +355,8 @@ final class WritingEditorController: NSObject {
             onPlace?(cursor, scroll)
         case .slash(let state):
             if state != slash { slash = state }
+        case .mention(let state):
+            if state != mention { mention = state }
         }
     }
 

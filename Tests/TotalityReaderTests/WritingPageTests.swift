@@ -97,6 +97,8 @@ import WebKit
         #expect(WritingMessage.parse(["type": "text", "revision": -1, "text": "x"]) == nil)
         #expect(WritingMessage.parse(["type": "text", "revision": 1]) == nil)
         #expect(WritingMessage.parse(["type": "open", "url": "https://www.folger.edu/"]) == .open(URL(string: "https://www.folger.edu/")!))
+        #expect(WritingMessage.parse(["type": "open", "url": "totality:person/priya"]) == .open(Mention.person(handle: "priya").url))
+        #expect(WritingMessage.parse(["type": "open", "url": "totality:nowhere"]) == nil)
         #expect(WritingMessage.parse(["type": "open", "url": "javascript:alert(1)"]) == nil)
         #expect(WritingMessage.parse(["type": "open", "url": "file:///private/var"]) == nil)
         let phone = URL(string: "tel:5551234")!

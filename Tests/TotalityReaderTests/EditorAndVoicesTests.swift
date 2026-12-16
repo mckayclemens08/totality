@@ -49,6 +49,40 @@ import WebKit
         #expect(WritingMessage.parse(["type": "slash", "active": true, "query": String(repeating: "a", count: 25), "from": 0, "to": 26]) == nil)
     }
 
+    @Test("Mention bridge messages are parsed strictly, and a doc's mention link opens as a mention")
+    func mentionMessageParsing() {
+        #expect(
+            WritingMessage.parse(["type": "mention", "active": true, "query": "pri", "from": 4, "to": 8])
+            == .mention(WritingSlashState(active: true, query: "pri", from: 4, to: 8))
+        )
+        #expect(WritingMessage.parse(["type": "mention", "active": false]) == .mention(WritingSlashState()))
+        #expect(WritingMessage.parse(["type": "mention", "active": true, "query": "", "from": 4, "to": 4]) == nil)
+        #expect(WritingMessage.parse(["type": "mention", "active": true, "query": String(repeating: "a", count: 41), "from": 0, "to": 42]) == nil)
+
+        let id = UUID()
+        // Opening needs only where it lives; the link alone doesn't carry the words.
+        guard case .item(.reader, .note, let found, _)? = DocMentionLink.mention(at: "totality:item/reader/note/\(id.uuidString.lowercased())") else {
+            Issue.record("A note's mention link should open as that note")
+            return
+        }
+        #expect(found == id)
+        #expect(DocMentionLink.mention(at: "https://example.com") == nil)
+        // People go in as links, since a bare @name is a citation key in a doc.
+        let person = WritingEditorController.docText(.person(handle: "priya"))
+        #expect(person == "@[priya](totality:person/priya)")
+        let slashed = WritingEditorController.docText(.item(module: .reader, kind: .note, id: id, title: "Paths\\"))
+        #expect(slashed == "@[Paths](totality:item/reader/note/\(id.uuidString.lowercased()))")
+        let caret = WritingEditorController.docText(.item(module: .reader, kind: .note, id: id, title: "^draft"))
+        #expect(caret == "@[draft](totality:item/reader/note/\(id.uuidString.lowercased()))")
+        let piped = WritingEditorController.docText(.item(module: .reader, kind: .note, id: id, title: "Research | Planning"))
+        #expect(piped == "@[Research / Planning](totality:item/reader/note/\(id.uuidString.lowercased()))")
+        let cited = WritingEditorController.docText(.item(module: .reader, kind: .note, id: id, title: "Notes from @smith2020"))
+        #expect(!cited.dropFirst().contains("@"))
+        #expect(!WritingEditorController.docText(.item(module: .reader, kind: .note, id: id, title: "The `x")).contains("`"))
+        #expect(DocMentionLink.mention(at: "totality:person/priya") == .person(handle: "priya"))
+        #expect(DocMentionLink.mention(at: "totality:item/nowhere") == nil)
+    }
+
     @Test("Source mode toggles cleanly in WritingSettings dictionary")
     func sourceModeSetting() {
         var settings = WritingSettings()

@@ -65,6 +65,7 @@ struct NoteEditor<ReaderActions: View>: View {
     @AppStorage("reader.writing.serif") private var serif = false
     @AppStorage("reader.writing.sourceMode") private var sourceMode = false
     @Environment(\.openURL) private var openURL
+    @Environment(\.openMention) private var openMention
 
     private var settings: Binding<WritingSettings> {
         Binding(
@@ -138,13 +139,19 @@ struct NoteEditor<ReaderActions: View>: View {
     /// The link alert, the toolbar and the outline.
     private func chrome(_ view: some View) -> some View {
         view
-        .alert("Link", isPresented: editingLink) {
-            TextField("Web address", text: $linkAddress)
-                .autocorrectionDisabled()
-            Button("Save") { editor.run("link", linkAddress) }
-            if let link = URL(string: editor.format.link), DocText.isOpenable(link) {
-                Button("Open") { openURL(link) }
-                Button("Remove", role: .destructive) { editor.run("link", "") }
+        .alert(DocMentionLink.mention(at: editor.format.link).map(DocMentionLink.heading) ?? "Link", isPresented: editingLink) {
+            if let mention = DocMentionLink.mention(at: editor.format.link) {
+                // A mention can only be opened here. Its address isn't edited, and it's taken out like any other
+                // words, so no stray "@name" (a citation key in a doc) is ever left behind.
+                if let openMention { Button("Open") { openMention(mention) } }
+            } else {
+                TextField("Web address", text: $linkAddress)
+                    .autocorrectionDisabled()
+                Button("Save") { editor.run("link", linkAddress) }
+                if let link = URL(string: editor.format.link), DocText.isOpenable(link) {
+                    Button("Open") { openURL(link) }
+                    Button("Remove", role: .destructive) { editor.run("link", "") }
+                }
             }
             Button("Cancel", role: .cancel) {}
         }
@@ -446,6 +453,11 @@ struct NoteEditor<ReaderActions: View>: View {
         }
         .safeAreaInset(edge: .bottom) {
             VStack(spacing: Space.s2) {
+                // The page reports any "@word"; the same rules as everywhere else decide (a space only in a date).
+                if editor.mention.active, !editor.slash.active, MentionText.typing("@" + editor.mention.query) != nil {
+                    MentionPicker(query: editor.mention.query) { picked in editor.insertMention(picked) }
+                        .padding(.horizontal, Space.s4)
+                }
                 if editor.slash.active {
                     WritingSlashBar(
                         query: editor.slash.query,
@@ -748,5 +760,24 @@ struct WritingFormatBar: View {
 
     private func checklist(isOn: Bool) -> some View {
         iconButton("checklist", label: "Checklist", isOn: isOn) { controller.run("task") }
+    }
+}
+
+/// The mention a `totality:` link in a doc stands for, or nil.
+enum DocMentionLink {
+    /// Where it really goes, whatever its words say, since a shared doc's words could say anything.
+    static func heading(_ mention: Mention) -> String {
+        switch mention {
+        case .person(let handle): "Open @\(handle)'s profile"
+        case .date: "Open \(mention.shown)"
+        case .item(let module, _, _, _): module == .reader ? "Open a doc in Reader" : "Open in \(module.rawValue.capitalized)"
+        }
+    }
+
+    static func mention(at link: String) -> Mention? {
+        // Read as a tapped mention is: by where it points, with no words of its own.
+        guard link.hasPrefix("totality:"), !link.contains(where: { $0.isWhitespace || $0 == ")" }),
+              let url = URL(string: "totality-mention:" + link.dropFirst("totality:".count)) else { return nil }
+        return Mention(url: url)
     }
 }

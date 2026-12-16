@@ -131,6 +131,8 @@ enum WritingMessage: Equatable {
     case place(cursor: Int, scroll: Double)
     /// Active `/` slash-command trigger at the cursor.
     case slash(WritingSlashState)
+    /// An "@" being typed: the picker shows while it's active.
+    case mention(WritingSlashState)
 
     /// A doc can be as large as an imported file, and no larger.
     static let maxText = ReaderVault.maxTextBytes
@@ -155,9 +157,10 @@ enum WritingMessage: Equatable {
             let url = message["url"] as? String ?? ""
             return .link(String(url.prefix(DocText.maxLinkLength)))
         case "open":
-            guard let raw = message["url"] as? String, raw.count <= DocText.maxLinkLength,
-                  let url = URL(string: raw), DocText.isOpenable(url)
-            else { return nil }
+            guard let raw = message["url"] as? String, raw.count <= DocText.maxLinkLength else { return nil }
+            // A mention's link opens as a mention; the app's link router takes it from there.
+            if let mention = DocMentionLink.mention(at: raw) { return .open(mention.url) }
+            guard let url = URL(string: raw), DocText.isOpenable(url) else { return nil }
             return .open(url)
         case "stats":
             guard let stats = message["stats"] as? [String: Any] else { return nil }
@@ -195,6 +198,15 @@ enum WritingMessage: Equatable {
                   from >= 0, to >= from, to <= maxText
             else { return nil }
             return .slash(WritingSlashState(active: true, query: query, from: from, to: to))
+        case "mention":
+            let active = message["active"] as? Bool ?? false
+            guard active else { return .mention(WritingSlashState()) }
+            let query = message["query"] as? String ?? ""
+            guard query.count <= 40, !query.contains(where: \.isNewline),
+                  let from = message["from"] as? Int, let to = message["to"] as? Int,
+                  from >= 0, to > from, to <= maxText
+            else { return nil }
+            return .mention(WritingSlashState(active: true, query: query, from: from, to: to))
         default:
             return nil
         }

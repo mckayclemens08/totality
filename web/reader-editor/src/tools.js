@@ -284,3 +284,33 @@ export function setFind(view, options) {
 }
 
 export const find = { findNext, findPrevious, replaceNext, replaceAll, closeSearchPanel };
+
+/// An "@" at the start of a line or after a space or bracket, outside code, followed by up to 40 letters,
+/// digits or "._-" (not an email address, which has letters before its @).
+export function mentionAt(state) {
+  const selection = state.selection.main;
+  if (!selection.empty || inCode(state, selection.head)) return null;
+  const line = state.doc.lineAt(selection.head);
+  const before = state.sliceDoc(line.from, selection.head);
+  // One space is allowed for a date being typed ("@dec 18"); Swift decides whether it really is one.
+  // Not the "@" of a mention already written, which starts "@[".
+  // Nor inside a link or image, where a mention would nest one link in another.
+  for (let node = syntaxTree(state).resolveInner(selection.head, -1); node; node = node.parent) {
+    if (node.name === "Link" || node.name === "Image" || node.name === "WikiLink" || node.name === "InlineNote"
+        || node.name === "Citation" || node.name === "FootnoteRef" || node.name === "FrontMatter") return null;
+  }
+  // Nor the middle of a word: picking there would leave the rest of the word behind.
+  const next = state.sliceDoc(selection.head, selection.head + 2);
+  // A "." or "-" ending a sentence or phrase is fine; one with more of the word after it isn't.
+  if (next[0] === "[" || /^(?:[\p{L}\p{M}\p{N}_]|[.:-][\p{L}\p{M}\p{N}_]| \p{N})/u.test(next)) return null;
+  // A query ends in a letter or digit, so a sentence's period after it isn't swallowed by the pick.
+  // Not after "[": in a doc, "[@" starts a citation.
+  const match = /(?:^|[\s({"'“‘])(@((?:[\p{L}\p{M}\p{N}._-]{0,39}[\p{L}\p{M}\p{N}_])?|\p{L}{3,20} \p{N}{0,2}))$/u.exec(before);
+  // Nor a second key in a citation still being typed: "[@smith; @do".
+  if (match) {
+    const at = before.length - match[1].length;
+    const open = before.lastIndexOf("[", at);
+    if (open > before.lastIndexOf("]", at) && before.slice(open, at).includes("@")) return null;
+  }
+  return match ? { query: match[2], from: selection.head - match[1].length, to: selection.head } : null;
+}
