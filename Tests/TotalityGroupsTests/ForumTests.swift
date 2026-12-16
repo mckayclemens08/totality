@@ -179,3 +179,48 @@ struct ForumTests {
         #expect(changed.items[reply]?.body == "Both.")
     }
 }
+
+@MainActor
+struct ForumRoomTests {
+    @Test func onlyTheOwnerCanSetUpAnOlderGroupOnce() async throws {
+        let rooms = FakeRooms()
+        let room = try await rooms.create(.group, inviting: ["ana": 75, "sam": 50, "lee": 10])
+        try await rooms.post(GroupPost.group(name: "Studio", template: .empty, showStatus: false).encoded(), to: room)
+        rooms.me = "ana"
+        try await rooms.accept(room)
+        let admin = GroupsModel(rooms: rooms)
+        await admin.load()
+        await admin.setUpForum(in: try #require(admin.group(room)))
+        #expect(rooms.rooms.count == 1)
+        rooms.me = "mckay"
+        let owner = GroupsModel(rooms: rooms)
+        await owner.load()
+        let before = try #require(owner.group(room))
+        await owner.setUpForum(in: before)
+        await owner.setUpForum(in: before)
+        let group = try #require(owner.group(room))
+        let forum = try #require(owner.channels(of: group).first)
+        #expect(forum.kind == .forum)
+        #expect(rooms.rooms.count == 2)
+        #expect(rooms.rooms[forum.room]?.levels == ["ana": 75, "sam": 50])
+        let history = try await rooms.history(of: forum.room)
+        #expect(Group.binding(history, to: room, owner: group.owner) == .bound)
+        let snapshot = try GroupPost.snapshot(of: group).encoded()
+        #expect(GroupPost.decode(snapshot)?.entries?.first?.channelKind == .forum)
+    }
+
+    @Test func deletingAQuestionRedactsItsEventsAndReplies() async throws {
+        let rooms = FakeRooms()
+        let model = GroupsModel(rooms: rooms)
+        let room = try #require(await model.create(name: "Studio", template: .empty, showStatus: false))
+        let group = try #require(model.group(room))
+        let id = UUID()
+        try await model.send(ForumPost(kind: .topic, id: id, title: "Who is opening?", tags: [], body: ""), in: group)
+        try await model.send(ForumPost(kind: .edit, id: id, body: "Tomorrow morning."), in: group)
+        try await model.send(ForumPost(kind: .reply, id: UUID(), topic: id, body: "I can."), in: group)
+        try await model.send(ForumPost(kind: .remove, id: id), in: group)
+        #expect(rooms.redactions.count == 3)
+        let forum = try await model.forum(in: group)
+        #expect(forum.items.isEmpty)
+    }
+}
