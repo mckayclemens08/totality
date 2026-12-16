@@ -33,7 +33,7 @@ final class MatrixTaskRooms: SharedRooms {
         }
     }
 
-    private func service() async throws -> MatrixMessagesService {
+    func service() async throws -> MatrixMessagesService {
         if messages.phase != .ready { await messages.connect() }
         guard let service = messages.connectedService as? MatrixMessagesService else {
             throw SharedRoomError.unavailable(unavailableReason ?? "Shared lists need Messages to connect. Open Messages to check, then try again.")
@@ -50,7 +50,7 @@ final class MatrixTaskRooms: SharedRooms {
 
     // MARK: Handles
 
-    nonisolated private static func userID(_ handle: String) -> String {
+    nonisolated static func userID(_ handle: String) -> String {
         "@\(handle):\(MatrixMessagesService.serverName)"
     }
 
@@ -152,7 +152,7 @@ final class MatrixTaskRooms: SharedRooms {
     }
 
     /// Throws `noSuchPerson` unless the handle has an account on Totality's server.
-    private func requireAccount(_ username: String, service: MatrixMessagesService) async throws {
+    func requireAccount(_ username: String, service: MatrixMessagesService) async throws {
         do {
             _ = try await service.client.getProfile(userId: Self.userID(username))
         } catch let error as ClientError {
@@ -171,10 +171,10 @@ final class MatrixTaskRooms: SharedRooms {
         role == .owner ? SharedRole.editor.rawValue : role.rawValue
     }
 
-    private static let settingsNotHere = SharedRoomError.failed("This room's settings haven't arrived from the server yet. Try again in a moment.")
+    static let settingsNotHere = SharedRoomError.failed("This room's settings haven't arrived from the server yet. Try again in a moment.")
 
     /// Whether the room's power levels are on this device yet, waiting up to 15 seconds for them.
-    private static func powerLevelsArrived(in room: Room) async throws -> Bool {
+    static func powerLevelsArrived(in room: Room) async throws -> Bool {
         try await MatrixWait.until { (try? await room.roomInfo())?.powerLevels != nil }
     }
 
@@ -418,7 +418,7 @@ final class MatrixTaskRooms: SharedRooms {
     }
 
     /// Who's in the room or invited, and who among them holds unlimited power.
-    private static func members(of room: Room) async throws -> ([SharedRoomMember], [String]) {
+    static func members(of room: Room) async throws -> ([SharedRoomMember], [String]) {
         let iterator = try await room.members()
         var result: [SharedRoomMember] = []
         var unlimited: [String] = []
@@ -426,7 +426,7 @@ final class MatrixTaskRooms: SharedRooms {
             for member in chunk {
                 guard let name = handle(member.userId), member.membership == .join || member.membership == .invite else { continue }
                 if case .infinite = member.powerLevel { unlimited.append(name) }
-                result.append(SharedRoomMember(username: name, role: SharedRole(powerLevel: level(member.powerLevel)), isInvited: member.membership == .invite))
+                result.append(SharedRoomMember(username: name, level: level(member.powerLevel), isInvited: member.membership == .invite))
             }
         }
         return (result, unlimited)
@@ -481,7 +481,7 @@ final class MatrixTaskRooms: SharedRooms {
         model.close()
     }
 
-    private static func translate(_ error: any Error) -> any Error {
+    static func translate(_ error: any Error) -> any Error {
         if let error = error as? SharedRoomError { return error }
         // Messages' wording, which only blames the connection when the network really failed.
         return SharedRoomError.failed((MatrixMessagesService.translate(error) as? MessagesError)?.message ?? "That didn't go through. Try again.")

@@ -1,0 +1,47 @@
+import Foundation
+import TotalityCore
+
+/// The end-to-end encrypted rooms a group lives in, carried over Matrix by the app, so Groups never imports
+/// Messages. A group is one room holding its name, settings and channel list in encrypted posts, plus one
+/// room per channel. The server sees the rooms, who is in each with which power level, and when things are
+/// sent; never a name or a message. Both kinds of room are kept out of Messages' chat list.
+@MainActor
+public protocol GroupRooms: AnyObject {
+    /// Why groups can't be reached right now, or nil when they can.
+    var unavailableReason: String? { get }
+    /// The signed-in person's handle, once connected.
+    var ownUsername: String? { get async }
+    /// Group rooms this person has joined.
+    func groups() async throws -> [String]
+    /// Group rooms this person is invited to.
+    func invites() async throws -> [SharedRoomInvite]
+    /// Makes a new encrypted room of the kind given, with you as its creator and everyone listed at their
+    /// level in its first power levels.
+    func create(_ kind: GroupRoomKind, inviting people: [String: Int]) async throws -> String
+    /// Gives someone a level, then invites them. They never hold more than given.
+    func invite(_ username: String, level: Int, to room: String) async throws
+    func setLevel(_ level: Int, for username: String, in room: String) async throws
+    func remove(_ username: String, from room: String) async throws
+    /// Joins a room you're invited to. Fails, leaving it, if the room isn't end-to-end encrypted.
+    func accept(_ room: String) async throws
+    func leave(_ room: String) async throws
+    /// Your membership of a room, from this device's state. Nil when the device doesn't know the room.
+    func membership(in room: String) -> GroupMembership?
+    /// Whether a room is a group channel room, from its fixed marker.
+    func isChannelRoom(_ room: String) async -> Bool
+    /// Everyone in a room by handle, joined or invited.
+    func members(of room: String) async throws -> [SharedRoomMember]
+    /// A room's history, oldest first, opened on this device.
+    func history(of room: String) async throws -> SharedRoomHistory
+    func post(_ body: String, to room: String) async throws
+    /// Unread messages in each room, from this device's state.
+    func unreadCounts(_ rooms: [String]) async -> [String: Int]
+}
+
+public enum GroupRoomKind: Sendable {
+    case group, channel
+}
+
+public enum GroupMembership: Sendable {
+    case joined, invited, left
+}

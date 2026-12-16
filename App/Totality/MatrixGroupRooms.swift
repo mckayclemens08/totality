@@ -1,0 +1,154 @@
+#if canImport(MatrixRustSDK)
+import Foundation
+@preconcurrency import MatrixRustSDK
+import TotalityCore
+import TotalityGroups
+import TotalityMessages
+
+/// Groups over Matrix: one end-to-end encrypted room per group, and one per channel. It lives in the app,
+/// which may import Messages, so Groups sees only `GroupRooms`. Nothing here logs.
+///
+/// What the server sees: that rooms exist with the fixed names and topics in `SharedRoomMarker.group` and
+/// `.groupChannel`, who is in each with which power level, and when each encrypted event was sent. The
+/// group's name, its channels' names and every message are encrypted on the device.
+@MainActor
+final class MatrixGroupRooms: GroupRooms {
+    private let messages: MessagesModel
+    /// The shared-room machinery, reused for the group room's encrypted history and posts.
+    private let groupRooms: MatrixTaskRooms
+    private let channelRooms: MatrixTaskRooms
+
+    init(messages: MessagesModel) {
+        self.messages = messages
+        groupRooms = MatrixTaskRooms(messages: messages, marker: SharedRoomMarker.group)
+        channelRooms = MatrixTaskRooms(messages: messages, marker: SharedRoomMarker.groupChannel)
+    }
+
+    var unavailableReason: String? { groupRooms.unavailableReason }
+
+    var ownUsername: String? { get async { await groupRooms.ownUsername } }
+
+    private func room(_ id: String) async throws -> Room {
+        guard let room = try await groupRooms.service().client.getRoom(roomId: id) else {
+            throw SharedRoomError.failed("That group isn't on this device yet. Pull down to try again.")
+        }
+        return room
+    }
+
+    func groups() async throws -> [String] { try await groupRooms.rooms() }
+
+    func invites() async throws -> [SharedRoomInvite] { try await groupRooms.invites() }
+
+    func create(_ kind: GroupRoomKind, inviting people: [String: Int]) async throws -> String {
+        let service = try await groupRooms.service()
+        let marker = kind == .group ? SharedRoomMarker.group : SharedRoomMarker.groupChannel
+        do {
+            let invitees = people.filter { MatrixTaskRooms.userID($0.key) != service.userID }
+            let names = invitees.keys.sorted()
+            for name in names { try await groupRooms.requireAccount(name, service: service) }
+            // Only admins and the owner invite, remove, redact or change the room; the server enforces it.
+            // Everyone asked in gets their level in the first power levels, which the server sets before any
+            // invite goes out, so nobody ever holds more than given. The creator isn't listed: in room
+            // version 12 they already outrank everyone, and the server refuses levels that name them.
+            let manage = Int32(GroupRole.manageLevel)
+            let users = Dictionary(invitees.map { (MatrixTaskRooms.userID($0.key), Int32(min($0.value, GroupRole.admin.rawValue))) }, uniquingKeysWith: { first, _ in first })
+            let levels = PowerLevels(
+                usersDefault: 0, eventsDefault: 0, stateDefault: manage,
+                ban: manage, kick: manage, redact: manage, invite: manage,
+                notifications: nil, users: users, events: [:]
+            )
+            let id = try await service.client.createRoom(request: CreateRoomParameters(
+                name: marker.name, topic: marker.topic, isEncrypted: true, isDirect: false,
+                visibility: .private, preset: .privateChat,
+                invite: names.isEmpty ? nil : names.map(MatrixTaskRooms.userID), powerLevelContentOverride: levels
+            ))
+            let arrived = try await MatrixWait.until(attempts: 50) { (try? service.client.getRoom(roomId: id)) != nil }
+            guard arrived, try service.client.getRoom(roomId: id) != nil else {
+                throw SharedRoomError.failed("The new room didn't arrive from the server. Try again.")
+            }
+            return id
+        } catch {
+            throw MatrixTaskRooms.translate(error)
+        }
+    }
+
+    func invite(_ username: String, level: Int, to id: String) async throws {
+        let service = try await groupRooms.service()
+        let person = MatrixTaskRooms.userID(username)
+        guard person != service.userID else { return }
+        do {
+            try await groupRooms.requireAccount(username, service: service)
+            let room = try await room(id)
+            guard try await MatrixTaskRooms.powerLevelsArrived(in: room) else { throw MatrixTaskRooms.settingsNotHere }
+            // The level is set before the invite, and never above Admin: there is one owner.
+            try await room.updatePowerLevelsForUsers(updates: [UserPowerLevelUpdate(userId: person, powerLevel: Int64(min(level, GroupRole.admin.rawValue)))])
+            try await room.inviteUserById(userId: person)
+        } catch {
+            throw MatrixTaskRooms.translate(error)
+        }
+    }
+
+    func setLevel(_ level: Int, for username: String, in id: String) async throws {
+        do {
+            let room = try await room(id)
+            guard try await MatrixTaskRooms.powerLevelsArrived(in: room) else { throw MatrixTaskRooms.settingsNotHere }
+            let info = try await room.roomInfo()
+            let target = MatrixTaskRooms.userID(username)
+            // A creator can't be named in power levels (room version 12), and the owner isn't handed over here.
+            guard !(info.creators ?? []).contains(target) else { throw SharedRoomError.notAllowed }
+            try await room.updatePowerLevelsForUsers(updates: [UserPowerLevelUpdate(userId: target, powerLevel: Int64(min(level, GroupRole.admin.rawValue)))])
+        } catch {
+            throw MatrixTaskRooms.translate(error)
+        }
+    }
+
+    func remove(_ username: String, from id: String) async throws {
+        try await groupRooms.remove(username, from: id)
+    }
+
+    func accept(_ id: String) async throws {
+        try await groupRooms.accept(id)
+    }
+
+    func leave(_ id: String) async throws {
+        try await groupRooms.leave(id)
+    }
+
+    func membership(in id: String) -> GroupMembership? {
+        _ = messages.sharedContentRevision
+        guard let service = messages.connectedService as? MatrixMessagesService,
+              let room = try? service.client.getRoom(roomId: id) else { return nil }
+        switch room.membership() {
+        case .joined: return .joined
+        case .invited: return .invited
+        default: return .left
+        }
+    }
+
+    func isChannelRoom(_ id: String) async -> Bool {
+        guard let room = try? await room(id), let info = try? await room.roomInfo() else { return false }
+        return SharedRoomMarker.groupChannel.matches(name: info.rawName, topic: info.topic)
+    }
+
+    func members(of id: String) async throws -> [SharedRoomMember] {
+        do { return try await MatrixTaskRooms.members(of: room(id)).0 } catch { throw MatrixTaskRooms.translate(error) }
+    }
+
+    func history(of id: String) async throws -> SharedRoomHistory {
+        try await groupRooms.history(of: id)
+    }
+
+    func post(_ body: String, to id: String) async throws {
+        try await groupRooms.post(body, to: id)
+    }
+
+    func unreadCounts(_ ids: [String]) async -> [String: Int] {
+        var counts: [String: Int] = [:]
+        for id in ids {
+            guard let room = try? await room(id), let info = try? await room.roomInfo() else { continue }
+            counts[id] = Int(info.numUnreadMessages) + (info.isMarkedUnread ? 1 : 0)
+        }
+        return counts
+    }
+}
+#endif

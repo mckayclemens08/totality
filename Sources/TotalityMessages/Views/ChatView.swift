@@ -632,10 +632,10 @@ struct ChatView: View {
             if let startVoiceCall, !model.isGroup, model.otherPerson != nil, model.extraPeople.isEmpty {
                 HeaderButton("Voice call", systemImage: "phone") { startVoiceCall(model.chatID) }
             }
-            if let access = model.channelAccess, access.canInvite {
+            if let access = model.channelAccess, access.canInvite, !model.isManaged {
                 HeaderButton("Invite followers", systemImage: "person.badge.plus") { invitingToChannel = true }
             }
-            chatMenu
+            if !model.isManaged { chatMenu }
         }
     }
 
@@ -650,7 +650,7 @@ struct ChatView: View {
             }
             .buttonStyle(SoftPress())
             .accessibilityLabel("\(chatTitle), view profile")
-        } else if model.isGroup {
+        } else if model.isGroup, !model.isManaged {
             Button { showingInfo = true } label: {
                 HStack(spacing: Space.s2) {
                     if model.channelAccess != nil {

@@ -39,14 +39,25 @@ public struct SharedRoomMember: Hashable, Sendable, Identifiable {
     /// Their Totality handle, without the @.
     public let username: String
     public let role: SharedRole
+    /// Their exact power level. Groups use levels between the shared roles (Admin 75, Guest 10).
+    public let level: Int
     /// Invited and not joined yet.
     public let isInvited: Bool
 
     public var id: String { username }
 
     public init(username: String, role: SharedRole, isInvited: Bool = false) {
+        self.init(username: username, role: role, level: role.rawValue, isInvited: isInvited)
+    }
+
+    public init(username: String, level: Int, isInvited: Bool = false) {
+        self.init(username: username, role: SharedRole(powerLevel: level), level: level, isInvited: isInvited)
+    }
+
+    private init(username: String, role: SharedRole, level: Int, isInvited: Bool) {
         self.username = username
         self.role = role
+        self.level = level
         self.isInvited = isInvited
     }
 }
@@ -111,7 +122,7 @@ extension SharedRoomHistory {
         let sawRoles = timeline.contains { if case .roles = $0 { true } else { false } }
         var opening = creatorLevels
         if !reachedStart || !sawRoles {
-            opening = withCreators(Dictionary(members.map { ($0.username, $0.role.rawValue) }, uniquingKeysWith: max))
+            opening = withCreators(Dictionary(members.map { ($0.username, $0.level) }, uniquingKeysWith: max))
         }
         let events: [SharedRoomEvent] = [.roles(opening)] + timeline.map {
             if case .roles(let levels) = $0 { return .roles(withCreators(levels)) }
@@ -233,7 +244,11 @@ public enum SharedRoomMarker {
     /// The Reader's shared docs (issue 228). The doc's title and text travel inside the encrypted room.
     public static let reader = RoomMarker(name: "Totality shared doc", topic: "app.totality.reader.v1", messageType: "app.totality.reader")
     /// Every module's marker, so Messages can leave all of them out of its chats.
-    public static let all = [tasks, social, reader]
+    /// A group's own room: its name, settings and channel list, in encrypted posts.
+    public static let group = RoomMarker(name: "Totality group", topic: "app.totality.groups.v1", messageType: "app.totality.groups")
+    /// One of a group's channels: an encrypted chat whose name lives in the group room.
+    public static let groupChannel = RoomMarker(name: "Totality group channel", topic: "app.totality.groups.channel.v1", messageType: "app.totality.groups.channel")
+    public static let all = [tasks, social, reader, group, groupChannel]
 
     public static var name: String { tasks.name }
     public static var topic: String { tasks.topic }
