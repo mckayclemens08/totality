@@ -580,12 +580,10 @@ public final class GroupsModel {
         if group.hasUnreadable { missed.append("channels this phone can't read yet") }
         if stale.contains(group.room) { missed.append("channels added on another phone") }
         var raised: [String] = []
-        for channel in channels(of: group) {
-            if channel.kind == .adminWiki {
-                // Revoke before demoting. Grant only after the group promotion succeeds.
-                if !role.manages, !(await removeAndCheck(handle, from: channel.room)) { missed.append(channel.name) }
-                continue
-            }
+        if !role.manages {
+            missed += await revokeAdminWikis(handle, in: group)
+        }
+        for channel in channels(of: group) where channel.kind != .adminWiki {
             do {
                 let inIt = try await rooms.members(of: channel.room).contains { $0.username.lowercased() == handle }
                 if inIt {
@@ -629,12 +627,14 @@ public final class GroupsModel {
                 }
             }
         }
-        // A promotion that didn't finish is undone where it took, so nobody holds powers the group doesn't show.
+        var rollbackBlocked = false
         if !missed.isEmpty, role > member.role {
-            for channel in channels(of: group) where channel.kind == .adminWiki {
-                if !(await removeAndCheck(handle, from: channel.room)) { missed.append("\(channel.name) (still invited)") }
-            }
-            for room in raised where (try? await rooms.setLevel(member.role.rawValue, for: member.username, in: room)) == nil {
+            let retained = await revokeAdminWikis(handle, in: group)
+            missed += retained
+            // Keep the promotion in place until restricted membership is confirmed gone.
+            rollbackBlocked = !retained.isEmpty && raised.contains(group.room)
+            for room in raised where !rollbackBlocked {
+                guard (try? await rooms.setLevel(member.role.rawValue, for: member.username, in: room)) == nil else { continue }
                 let name = group.channels.first(where: { $0.room == room })?.name ?? group.name
                 missed.append("\(name) (still raised)")
             }
@@ -642,7 +642,9 @@ public final class GroupsModel {
         var unfinished = unfinishedRoles[group.room] ?? [:]
         unfinished[handle] = missed.isEmpty ? nil : missed
         unfinishedRoles[group.room] = unfinished.isEmpty ? nil : unfinished
-        if !missed.isEmpty {
+        if rollbackBlocked {
+            notice = "@\(handle) is still an admin. Wiki access couldn't be revoked. Try again."
+        } else if !missed.isEmpty {
             notice = "@\(handle)'s role didn't change in \(Self.places(missed, group: group)) yet. Try again."
         }
         await load()
@@ -683,6 +685,16 @@ public final class GroupsModel {
 
     private static func places(_ names: [String], group: Group) -> String {
         names.map { $0 == group.name || $0.contains(" ") ? $0 : "#\($0)" }.formatted(.list(type: .and))
+    }
+
+    private func revokeAdminWikis(_ handle: String, in group: Group) async -> [String] {
+        var missed = uncheckedRetired(in: group).filter { $0.kind == .adminWiki }.map(\.name)
+        for channel in channels(of: group) + retiredChannels(of: group) where channel.kind == .adminWiki {
+            if !(await removeAndCheck(handle, from: channel.room)) {
+                missed.append("\(channel.name) (access not revoked)")
+            }
+        }
+        return missed
     }
 
     private func removeAndCheck(_ handle: String, from room: String) async -> Bool {

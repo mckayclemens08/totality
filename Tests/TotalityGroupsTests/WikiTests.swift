@@ -23,6 +23,120 @@ struct WikiTests {
                      adminsOnly: restricted)
     }
 
+    @Test func controlsWaitForOriginalMaker() throws {
+        let original = try read([event(page(id)), event(page(other))])
+        let snapshot = try original.snapshots().map {
+            SharedRoomEvent.post(id: "snapshot", sender: "ana", date: now, body: $0)
+        }
+        let edit = try event(page(id, title: "Holiday hours"), "priya", later: true)
+        let move = WikiPost(kind: .movePage, id: id, parent: other, order: 4)
+        let remove = WikiPost(kind: .removePage, id: id)
+        let result = try read([edit, event(remove, "priya"), event(move)] + snapshot)
+        #expect(result.pages[id]?.author == "sam")
+        #expect(result.pages[id]?.title == "Holiday hours")
+        #expect(result.pages[id]?.parent == other)
+        #expect(try read([edit, event(move, "priya")] + snapshot).pages[id]?.order == 1)
+        #expect(try read([edit, event(remove)] + snapshot).pages[id] == nil)
+        #expect(try read([event(remove)] + snapshot).pages[id] == nil)
+        #expect(try read([event(move), event(page(id)), event(page(other))]).pages[id]?.order == 4)
+    }
+
+    @Test func cycleMoveLeavesBothMakersPositionsIntact() throws {
+        let move = WikiPost(kind: .movePage, id: id, parent: other, order: 8)
+        let wiki = try read([event(page(id)), event(page(other, parent: id), "priya"), event(move)])
+        #expect(wiki.pages[id]?.order == 1)
+        #expect(wiki.pages[other]?.parent == id)
+        #expect(wiki.tree.map(\.depth) == [0, 1])
+    }
+
+    @Test func onlyAdminAccessCopiesCanNameAMaker() throws {
+        var copy = page(id)
+        copy.maker = "priya"
+        #expect(try read([event(copy, "ana")]).pages[id]?.author == "ana")
+        copy.accessMove = true
+        #expect(try read([event(copy)]).pages[id]?.author == "sam")
+        #expect(try read([event(page(id)), event(copy, "ana")]).pages[id]?.author == "sam")
+    }
+
+    @MainActor @Test func staleEditNeverPostsAfterRemovalOrRestriction() async throws {
+        let rooms = FakeRooms()
+        let owner = GroupsModel(rooms: rooms)
+        let room = try #require(await owner.create(name: "Studio", template: .empty, showStatus: false))
+        let group = try #require(owner.group(room))
+        let shared = try #require(group.channels.first { $0.kind == .wiki })
+        let second = GroupsModel(rooms: rooms)
+        await second.load()
+        for key in [id, other] {
+            try await owner.send(page(key), in: group, channel: shared)
+            if key == id {
+                try await second.changeAccess(key, in: group, from: shared)
+            } else {
+                try await second.send(WikiPost(kind: .removePage, id: key), in: group, channel: shared)
+            }
+            let before = rooms.rooms[shared.room]?.timeline
+            owner.notice = nil
+            do {
+                try await owner.send(page(key, title: "Private schedule"), in: group, channel: shared, editing: true)
+                Issue.record("Stale save succeeded")
+            } catch {
+                #expect(owner.notice != nil)
+            }
+            #expect(rooms.rooms[shared.room]?.timeline == before)
+        }
+    }
+
+    @MainActor @Test func retiredAdminWikiBlocksDemotionAndRemovalUntilRevoked() async throws {
+        let rooms = FakeRooms()
+        let owner = GroupsModel(rooms: rooms)
+        let room = try #require(await owner.create(name: "Studio", template: .empty, showStatus: false))
+        let group = try #require(owner.group(room))
+        let admins = try #require(group.channels.first { $0.kind == .adminWiki })
+        #expect(await owner.invite("sam", as: .admin, to: group))
+        #expect(await owner.invite("ana", as: .admin, to: group))
+        rooms.me = "sam"
+        try await rooms.accept(room)
+        try await rooms.accept(admins.room)
+        rooms.me = "mckay"
+        try await rooms.post(GroupPost.channelRemoved(admins.room).encoded(), to: room)
+        await owner.load()
+        let current = try #require(owner.group(room))
+        let sam = try #require(current.members.first { $0.username == "sam" })
+        let ana = try #require(current.members.first { $0.username == "ana" })
+        rooms.failKick = [admins.room]
+        #expect(await owner.setRole(.member, for: sam, in: current) == false)
+        #expect(owner.group(room)?.role(of: "sam") == .admin)
+        #expect(await owner.remove(ana, from: current) == false)
+        rooms.failKick = []
+        #expect(await owner.setRole(.member, for: sam, in: current))
+        #expect(await owner.remove(ana, from: current))
+        #expect(rooms.rooms[admins.room]?.invited.isEmpty == true)
+        #expect(rooms.rooms[admins.room]?.joined.contains("sam") == false)
+    }
+
+    @MainActor @Test func failedRollbackKeepsAdminRoleUntilRevocation() async throws {
+        let rooms = FakeRooms()
+        let owner = GroupsModel(rooms: rooms)
+        let room = try #require(await owner.create(name: "Studio", template: .empty, showStatus: false))
+        let group = try #require(owner.group(room))
+        let admins = try #require(group.channels.first { $0.kind == .adminWiki })
+        #expect(await owner.invite("sam", as: .member, to: group))
+        rooms.me = "sam"
+        try await rooms.accept(room)
+        rooms.me = "mckay"
+        await owner.load()
+        let sam = try #require(owner.group(room)?.members.first { $0.username == "sam" })
+        rooms.rooms[admins.room]?.timeline.append(.unreadable(id: "gap", sender: "mckay", date: now))
+        rooms.failKick = [admins.room]
+        #expect(await owner.setRole(.admin, for: sam, in: group) == false)
+        #expect(rooms.rooms[admins.room]?.invited.contains("sam") == true)
+        #expect(owner.group(room)?.role(of: "sam") == .admin)
+        #expect(owner.notice != nil)
+        #expect(owner.unfinishedRoles[room]?["sam"] != nil)
+        rooms.failKick = []
+        #expect(await owner.setRole(.member, for: sam, in: group))
+        #expect(rooms.rooms[admins.room]?.invited.isEmpty == true)
+    }
+
     @Test func parsingAndCaps() throws {
         var post = page(id, title: String(repeating: "a", count: 120))
         post.body = String(repeating: "b", count: 20_000)
@@ -166,10 +280,11 @@ struct WikiTests {
         let admins = try #require(group.channels.first { $0.kind == .adminWiki })
         #expect(await owner.invite("sam", as: .member, to: group))
         #expect(rooms.rooms[admins.room]?.invited.isEmpty == true)
-        try await owner.send(page(id), in: group, channel: shared)
+        try await owner.send(page(other), in: group, channel: shared)
+        rooms.post(try page(id, parent: other).encoded(), to: shared.room, as: "sam")
         try await owner.send(page(id, title: "Updated"), in: group, channel: shared)
         try await owner.changeAccess(id, in: group, from: shared)
-        #expect(owner.wikis[shared.room]?.pages.isEmpty == true)
+        #expect(owner.wikis[shared.room]?.pages[id] == nil)
         let copy = try #require(owner.wikis[admins.room]?.pages.values.first)
         #expect(copy.title == "Updated")
         rooms.me = "sam"
@@ -177,7 +292,7 @@ struct WikiTests {
         let member = GroupsModel(rooms: rooms)
         await member.load()
         #expect(member.wikis[admins.room] == nil)
-        #expect(member.wikis[shared.room]?.pages.isEmpty == true)
+        #expect(member.wikis[shared.room]?.pages[id] == nil)
         rooms.me = "mckay"
         await owner.load()
         let sam = try #require(owner.group(room)?.members.first { $0.username == "sam" })
@@ -195,13 +310,19 @@ struct WikiTests {
         rooms.me = "mckay"
         try await owner.changeAccess(copy.id, in: group, from: admins)
         #expect(owner.wikis[admins.room]?.pages.isEmpty == true)
-        let returned = try #require(owner.wikis[shared.room]?.pages.values.first)
+        let returned = try #require(owner.wikis[shared.room]?.pages.values.first { $0.id != other })
         #expect(returned.id != id)
+        #expect(returned.author == "sam")
+        #expect(returned.parent == other)
         #expect(returned.title == "Updated")
         #expect(returned.body == copy.body)
         rooms.me = "sam"
         await member.load()
         #expect(member.wikis[shared.room]?.pages[returned.id] == returned)
+        try await member.send(WikiPost(kind: .movePage, id: returned.id, order: 5), in: group, channel: shared)
+        #expect(member.wikis[shared.room]?.pages[returned.id]?.order == 5)
+        try await member.send(WikiPost(kind: .removePage, id: returned.id), in: group, channel: shared)
+        #expect(member.wikis[shared.room]?.pages[returned.id] == nil)
         #expect(await member.leave(group))
         #expect(member.wikis.isEmpty)
         await owner.closeCalendar()

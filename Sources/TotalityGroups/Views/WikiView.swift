@@ -226,7 +226,7 @@ private struct WikiEditor: View {
                                         title: title.trimmingCharacters(in: .whitespacesAndNewlines),
                                         body: text, order: page?.order ?? wiki.pages.count)
                     do {
-                        try await model.send(post, in: group, channel: channel)
+                        try await model.send(post, in: group, channel: channel, editing: page != nil)
                         dismiss()
                     } catch { problem = GroupsModel.describe(error) }
                 }

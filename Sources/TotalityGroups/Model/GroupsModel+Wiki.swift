@@ -47,16 +47,23 @@ extension GroupsModel {
         }
     }
 
-    func send(_ post: WikiPost, in shown: Group, channel: GroupChannel) async throws {
+    func send(_ post: WikiPost, in shown: Group, channel: GroupChannel, editing: Bool = false) async throws {
         guard let group = group(shown.room), let role = ownRole(in: group),
               post.kind != .contentSnapshot else { throw SharedRoomError.notAllowed }
+        try await checkAudience(channel, in: group)
         let wiki = try await readWiki(channel, in: group)
-        if post.kind != .page {
-            guard let page = wiki.pages[post.id], role.manages || page.author == ownUsername else {
+        if post.kind == .page {
+            if wiki.removed.contains(post.id) || (editing && (wiki.hasUnreadable || wiki.pages[post.id] == nil)) {
+                let message = "This page may have been removed or moved. Your changes weren't sent."
+                notice = message
+                throw SharedRoomError.failed(message)
+            }
+        } else {
+            guard let page = wiki.pages[post.id], role.manages || page.author == ownUsername,
+                  post.kind != .movePage || wiki.canMove(post.id, under: post.parent) else {
                 throw SharedRoomError.notAllowed
             }
         }
-        try await checkAudience(channel, in: group)
         try await rooms.post(post.encoded(), to: channel.room)
         await load()
     }
@@ -73,7 +80,8 @@ extension GroupsModel {
         _ = try await readWiki(target, in: group)
         var copy = page.post
         copy.id = UUID()
-        copy.parent = nil
+        copy.accessMove = true
+        copy.maker = page.author
         try await checkAudience(source, in: group)
         try await checkAudience(target, in: group)
         try await rooms.post(copy.encoded(), to: target.room)
