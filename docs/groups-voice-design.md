@@ -17,8 +17,10 @@ every security fix from the reviews, and approved building.
    Host addresses are still tried if STUN fails.
 3. **CallKit Recents off. The lock screen says "Group call".** Once the phone is
    unlocked, the in-call screen and the Home bar show the group and channel name.
-4. **Audio stops after 60 seconds without a fresh membership check.** After 15 seconds
-   without one, the call shows a quiet "Reconnecting…" so the cutoff never comes as a surprise.
+4. **Audio stops at most 60 seconds after the last confirmed membership check.** This is
+   the outer limit only: a known removal still cuts audio at once, and an unrenewed seat
+   still ends at 30 seconds, whichever comes first. After 15 seconds without a check the
+   call shows a quiet "Checking access…", so a cutoff never comes as a surprise.
 
 The disclosure wording below follows decision 2.
 
@@ -45,7 +47,7 @@ address gathering or peer setup before Join. Show both disclosures before first 
 
 > Audio goes straight between phones, so people in the room can see your network address.
 >
-> Cloudflare helps find your public network address. It sees that address, never your audio.
+> Cloudflare helps find your public network address. It sees that address, the port and the time, never your audio.
 
 Channel members can see who's in voice. Matrix sees membership, traffic timing and
 encrypted event sizes. The admission service also learns which account and device
