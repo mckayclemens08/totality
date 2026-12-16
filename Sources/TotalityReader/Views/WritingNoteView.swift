@@ -65,6 +65,7 @@ struct NoteEditor<ReaderActions: View>: View {
     @AppStorage("reader.writing.serif") private var serif = false
     @AppStorage("reader.writing.sourceMode") private var sourceMode = false
     @Environment(\.openURL) private var openURL
+    @Environment(\.openMention) private var openMention
 
     private var settings: Binding<WritingSettings> {
         Binding(
@@ -148,7 +149,7 @@ struct NoteEditor<ReaderActions: View>: View {
             } else if let mention = DocMentionLink.mention(at: editor.format.link) {
                 // A mention's link: opens where it lives, as a tapped mention does anywhere else. It's taken
                 // out like any other words, so no stray "@Title" is left behind.
-                Button("Open") { openURL(mention.url) }
+                if let openMention { Button("Open") { openMention(mention) } }
             }
             Button("Cancel", role: .cancel) {}
         }

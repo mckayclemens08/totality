@@ -22,6 +22,11 @@ test("the @ of a mention already written doesn't reopen the picker", () => {
   assert.equal(mentionAt(state), null);
 });
 
+test("the cursor inside a word doesn't open the picker", () => {
+  const state = EditorState.create({ doc: "Ask @priya", selection: EditorSelection.cursor(8), extensions: [markdown()] });
+  assert.equal(mentionAt(state), null);
+});
+
 test("a date being typed keeps the picker open past one space", () => {
   assert.deepEqual(at("Due @dec 18"), { query: "dec 18", from: 4, to: 11 });
 });
