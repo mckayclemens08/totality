@@ -175,7 +175,9 @@ final class WritingEditorController: NSObject {
         // A backslash in the words would escape the closing bracket in Markdown, so it goes.
         let token = mention.token
         guard let end = token.range(of: "](totality:") else { return token }
-        let words = token[token.index(token.startIndex, offsetBy: 2)..<end.lowerBound].replacingOccurrences(of: "\\", with: "")
+        var words = token[token.index(token.startIndex, offsetBy: 2)..<end.lowerBound].replacingOccurrences(of: "\\", with: "")
+        // A leading "^" would make it a footnote.
+        while words.hasPrefix("^") { words.removeFirst() }
         return "@[" + (words.isEmpty ? "…" : words) + token[end.lowerBound...]
     }
 
@@ -184,7 +186,7 @@ final class WritingEditorController: NSObject {
         let place = mention
         guard place.active else { return }
         mention = WritingSlashState()
-        run("mention", ["from": place.from, "to": place.to, "text": Self.docText(picked)])
+        run("mention", ["from": place.from, "to": place.to, "query": place.query, "text": Self.docText(picked)])
     }
 
     func run(_ command: String, _ argument: Any? = nil) {

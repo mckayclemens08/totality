@@ -72,6 +72,8 @@ import WebKit
         #expect(person == "@[priya](totality:person/priya)")
         let slashed = WritingEditorController.docText(.item(module: .reader, kind: .note, id: id, title: "Paths\\"))
         #expect(slashed == "@[Paths](totality:item/reader/note/\(id.uuidString.lowercased()))")
+        let caret = WritingEditorController.docText(.item(module: .reader, kind: .note, id: id, title: "^draft"))
+        #expect(caret == "@[draft](totality:item/reader/note/\(id.uuidString.lowercased()))")
         #expect(DocMentionLink.mention(at: "totality:person/priya") == .person(handle: "priya"))
         #expect(DocMentionLink.mention(at: "totality:item/nowhere") == nil)
     }

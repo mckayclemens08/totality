@@ -480,7 +480,7 @@ const tools = {
     if (!/^@\[[^\[\]\n]{1,600}\]\(totality:(?:item|date|person)\/[A-Za-z0-9._\/-]{1,80}\)$/u.test(text)) return false;
     // Only where the "@" is still being typed: if the text moved meanwhile, nothing is replaced.
     const now = mentionAt(view.state);
-    if (!now || now.from !== from || now.to !== to) return false;
+    if (!now || now.from !== from || now.to !== to || now.query !== String(choice.query ?? now.query)) return false;
     // A space after it, unless punctuation or a space already follows.
     const after = view.state.sliceDoc(to, to + 1);
     const insert = /[\s.,;:!?)\]}"'”’]/u.test(after) ? text : text + " ";
