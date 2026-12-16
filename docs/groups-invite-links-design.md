@@ -7,12 +7,10 @@ every security fix from the reviews, and approved building.
 
 1. **Yes, the directory may see who asks to join which group**, limited to the metadata
    below. The preview (group and inviter names) stays encrypted on the phone.
-2. **The trust model is approved, with its prerequisite.** Every in-flow protection below
-   ships: fragment-only secrets, creator-signed links, holder proof, manual acceptance,
-   fenced revocation, authority checked across history, channels only after membership.
-   The Matrix login hardening in "Who can authorize a join" stays a launch requirement:
-   invite links are built now but stay switched off until that hardening lands, and it is
-   part of this track rather than waiting for the security sweep.
+2. **The trust model is approved.** Every in-flow protection below ships: fragment-only
+   secrets, creator-signed links, holder proof, manual acceptance, fenced revocation,
+   authority checked across history, channels only after membership. See "Operator trust"
+   for why links aren't held back on the Matrix login.
 3. **Wording.** Short, warm and literally true, replacing both the mockup and the
    first-draft recommendations:
 
@@ -53,6 +51,22 @@ link sends, with no alternate route for a directory credential to send as an adm
 Keep an independent guard record of spent authorizations and acknowledged revocations
 so rollback cannot replay them. Report revocation complete only after both services
 acknowledge it. Prove these protections in security review before claiming the guarantee.
+
+## Operator trust (amendment, 2026-12-16)
+
+The requirement under "Who can authorize a join" (no Supabase operator can admit someone)
+is a property of all of Groups and Messages, not of invite links. A second Codex review
+confirmed it: with today's login, an operator can impersonate an admin and send an ordinary
+Matrix invite, impersonate the invitee and accept it, or promote another account. None of
+that uses invite links, so holding links back protects nothing.
+
+- Invite links ship with every in-flow protection in this document. They add no path an
+  operator lacks today, and an outsider still can't redeem, forge, extend or replay a link.
+- No screen, label or doc claims protection from a server operator, here or elsewhere.
+- The system-wide fix is the first item of the security sweep. It needs an independent
+  trust root: identity enrollment verified outside Supabase, pinned cross-signing
+  identities, device-signed authority changes and acceptance, and guard enforcement of
+  all of it. It covers ordinary invites, promotions and acceptance as well as links.
 
 ## Create and share
 
