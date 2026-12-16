@@ -86,6 +86,7 @@ public struct GroupPillRow: View {
                                 if selected == group.room { choose(nil) }
                                 model.setHidden(true, room: group.room)
                             }
+                            if model.muting != nil { GroupMuteButton(model: model, group: group) }
                         }
                 }
                 if visible.count < model.groups.count {
@@ -218,5 +219,18 @@ struct GroupInvitesView: View {
             #endif
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done", action: onDone) } }
         }
+    }
+}
+
+struct GroupMuteButton: View {
+    let model: GroupsModel
+    let group: Group
+
+    var body: some View {
+        let muted = model.groupMuted(group)
+        Button(muted ? "Unmute group" : "Mute group", systemImage: muted ? "bell" : "bell.slash") {
+            Task { await model.muteGroup(group, muted: !muted) }
+        }
+        .disabled(model.updatingMutes)
     }
 }

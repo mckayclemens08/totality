@@ -10,7 +10,7 @@ public struct GroupView: View {
     @State private var wikiRoom: String?
     @State private var calendarRoom: String?
     @State private var addingChannel = false
-    @State private var newChannel = ""
+    @State private var editingChannel: GroupChannel?
     @State private var confirmingLeave = false
 
     enum Sheet: String, Identifiable {
@@ -40,6 +40,7 @@ public struct GroupView: View {
                 }
                 Spacer(minLength: Space.s2)
                 HeaderMenu("More for \(group.name)", systemImage: "ellipsis") {
+                    if model.muting != nil { GroupMuteButton(model: model, group: group) }
                     Button("Members", systemImage: "person.2") { sheet = .members }
                     if ownRole?.manages == true {
                         Button("Settings", systemImage: "gearshape") { sheet = .settings }
@@ -113,19 +114,11 @@ public struct GroupView: View {
             case .settings: GroupSettingsView(model: model, group: group) { self.sheet = nil }
             }
         }
-        .alert("New channel", isPresented: $addingChannel) {
-            TextField("Name", text: $newChannel)
-                #if os(iOS)
-                .textInputAutocapitalization(.never)
-                #endif
-            Button("Add") {
-                let name = newChannel
-                newChannel = ""
-                Task { await model.addChannel(name, to: group) }
-            }
-            Button("Cancel", role: .cancel) { newChannel = "" }
-        } message: {
-            Text("Everyone in \(group.name) except guests is added to it.")
+        .sheet(isPresented: $addingChannel) {
+            ChannelEditor(model: model, group: group)
+        }
+        .sheet(item: $editingChannel) { channel in
+            ChannelEditor(model: model, group: group, channel: channel)
         }
         .confirmationDialog("Leave \(group.name)?", isPresented: $confirmingLeave, titleVisibility: .visible) {
             Button("Leave", role: .destructive) { Task { await model.leave(group) } }
@@ -166,28 +159,40 @@ public struct GroupView: View {
                 }
             }
             ForEach(channels) { channel in
-                Button { model.openChannel?(channel.room, "#\(channel.name)") } label: {
-                    HStack(spacing: Space.s3) {
-                        Image(systemName: "number")
-                            .foregroundStyle(theme.textSecondary.color)
-                            .accessibilityHidden(true)
-                        Text(channel.name)
-                            .font(Typeface.body)
-                            .foregroundStyle(theme.textPrimary.color)
-                        Spacer(minLength: Space.s2)
-                        if let count = model.unread[channel.room], count > 0 {
-                            Text(count > 99 ? "99+" : "\(count)")
-                                .font(Typeface.micro)
-                                .foregroundStyle(theme.accentOn.color)
-                                .padding(.horizontal, Space.s2)
-                                .padding(.vertical, Space.s1)
-                                .background(Capsule().fill(theme.accent.color))
+                HStack(spacing: Space.s2) {
+                    Button { model.openChannel?(channel.room, "#\(channel.name)") } label: {
+                        HStack(spacing: Space.s3) {
+                            Image(systemName: "number")
+                                .foregroundStyle(theme.textSecondary.color)
+                                .accessibilityHidden(true)
+                            Text(channel.name)
+                                .font(Typeface.body)
+                                .foregroundStyle(theme.textPrimary.color)
+                            Spacer(minLength: Space.s2)
+                            if let count = model.unread[channel.room], count > 0 {
+                                Text(count > 99 ? "99+" : "\(count)")
+                                    .font(Typeface.micro)
+                                    .foregroundStyle(theme.accentOn.color)
+                                    .padding(.horizontal, Space.s2)
+                                    .padding(.vertical, Space.s1)
+                                    .background(Capsule().fill(theme.accent.color))
+                            }
                         }
+                        .contentShape(Rectangle())
                     }
-                    .itemCard()
+                    .buttonStyle(SoftPress())
+                    .accessibilityLabel(channelLabel(channel))
+                    if ownRole?.manages == true || model.muting != nil {
+                        Button { editingChannel = channel } label: {
+                            Image(systemName: model.groupMuted(group) || model.channelMuted(channel) ? "bell.slash" : "ellipsis")
+                                .padding(Space.s2)
+                        }
+                        .buttonStyle(SoftPress())
+                        .foregroundStyle(theme.textSecondary.color)
+                        .accessibilityLabel("Settings for #\(channel.name)")
+                    }
                 }
-                .buttonStyle(SoftPress())
-                .accessibilityLabel(channelLabel(channel))
+                .itemCard()
             }
             if ownRole == .owner {
                 HeaderPill("Channel", systemImage: "plus") { addingChannel = true }

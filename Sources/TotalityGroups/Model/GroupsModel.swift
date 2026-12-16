@@ -88,6 +88,11 @@ public final class GroupsModel {
     var visibleLayers: Set<String>
     var mutedLayers: Set<String>
     let defaults: UserDefaults?
+    let muting: (any RoomMuting)?
+    let muteKey: String
+    var inheritedMutes: [String: [String]]
+    var updatingMutes = false
+    var muteRevision = 0
     let scheduler: (any ReminderScheduler)?
     var closed = false
     @ObservationIgnored var reminderTask: Task<Void, Never>?
@@ -128,11 +133,15 @@ public final class GroupsModel {
     private(set) var forumRevision = 0
 
     public init(rooms: any GroupRooms, defaults: UserDefaults? = nil, scheduler: (any ReminderScheduler)? = nil,
-                accountID: UUID? = nil, cacheRoot: URL = .cachesDirectory) {
+                accountID: UUID? = nil, cacheRoot: URL = .cachesDirectory, muting: (any RoomMuting)? = nil) {
         let key = accountID.map { "groups.home.\($0.uuidString)" }
         homeKey = key
         homeOrder = key.flatMap { defaults?.stringArray(forKey: $0 + ".order") } ?? []
         hiddenRooms = Set(key.flatMap { defaults?.stringArray(forKey: $0 + ".hidden") } ?? [])
+        self.muting = muting
+        let key = "groups.inheritedMutes." + (accountID?.uuidString ?? "local")
+        muteKey = key
+        inheritedMutes = defaults?.dictionary(forKey: key) as? [String: [String]] ?? [:]
         dismissalKey = accountID.map { "groups.dismissedRemovals.\($0.uuidString)" }
         if let accountID { Self.discardLegacyNames(for: accountID, in: cacheRoot) }
         let file = accountID.map { Self.namesURL(for: $0, in: cacheRoot) }
@@ -445,6 +454,7 @@ public final class GroupsModel {
             calendars = fresh
             calendarFailures = failures
             await updateReminders()
+            if !closed, number == loadNumber { await applyGroupMutes() }
         } catch {
             guard !closed, number == loadNumber else { return result }
             // Nothing shown can be trusted as current, so no change counts as done until a load succeeds.
@@ -682,6 +692,43 @@ public final class GroupsModel {
         await addChannel(typed, kind: .text, to: group)
     }
 
+    func renameChannel(_ channel: GroupChannel, to typed: String, in shown: Group) async -> Bool {
+        guard !isWorking, !closed else { return false }
+        isWorking = true
+        defer { isWorking = false }
+        guard let group = await current(shown), !closed else { return false }
+        guard !stale.contains(group.room), !group.hasUnreadable, ownRole(in: group)?.manages == true,
+              channel.kind == .text, channels(of: group).contains(channel) else {
+            notice = "Can’t edit this channel. Reopen its settings and try again."
+            return false
+        }
+        guard let name = validatedName(typed, kind: .text, in: group, excluding: channel.room) else { return false }
+        if name == channel.name { return true }
+        do {
+            let listing = GroupPost.channel(channel.room, name: name, order: channel.order)
+            try await rooms.post(listing.encoded(), to: group.room)
+            await load()
+            return true
+        } catch {
+            notice = Self.describe(error)
+            return false
+        }
+    }
+
+    private func validatedName(_ typed: String, kind: ChannelKind, in group: Group, excluding room: String? = nil) -> String? {
+        guard let name = GroupNames.channel(typed) else {
+            notice = typed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? "Enter a channel name."
+                : "Use letters, numbers and dashes, up to \(GroupNames.channelLimit) characters."
+            return nil
+        }
+        guard !group.channels.contains(where: { $0.kind == kind && $0.room != room && $0.name == name }) else {
+            notice = "A channel named \(name) already exists."
+            return nil
+        }
+        return name
+    }
+
     public func setUpForum(in shown: Group) async {
         guard !isWorking, let group = await current(shown), !group.hasUnreadable,
               !group.channels.contains(where: { $0.kind == .forum }) else { return }
@@ -703,22 +750,27 @@ public final class GroupsModel {
         }
     }
 
-    private func addChannel(_ typed: String, kind: ChannelKind, to group: Group) async -> Bool {
+    private func addChannel(_ typed: String, kind: ChannelKind, to shown: Group) async -> Bool {
+        guard !isWorking, !closed else { return false }
+        isWorking = true
+        defer { isWorking = false }
+        let group: Group
+        if kind == .text {
+            // Check the latest listing without consuming the post-create refresh that opens the chat.
+            guard let history = try? await rooms.history(of: shown.room), !closed,
+                  let latest = Group.reading(history, room: shown.room), !latest.hasUnreadable else {
+                notice = "Couldn’t check channel names. Try again."
+                return false
+            }
+            group = latest
+        } else {
+            group = shown
+        }
         guard ownRole(in: group) == .owner else {
             notice = "Only the group's owner can add channels."
             return false
         }
-        guard let name = GroupNames.channel(typed) else {
-            notice = "Use letters, numbers and dashes, up to \(GroupNames.channelLimit)."
-            return false
-        }
-        guard !group.channels.contains(where: { $0.kind == kind && $0.name == name }) else {
-            notice = "There's already a #\(name)."
-            return false
-        }
-        guard !isWorking else { return false }
-        isWorking = true
-        defer { isWorking = false }
+        guard let name = validatedName(typed, kind: kind, in: group) else { return false }
         // Read eligible members at their current level from the server so someone
         // just removed on another phone isn't asked back in.
         let current: [SharedRoomMember]

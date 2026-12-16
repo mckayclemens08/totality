@@ -1,4 +1,5 @@
 import Foundation
+import TotalityCore
 
 extension MessagesModel {
     static let mutesSentKey = "messages.mutesSentToServer"
@@ -27,5 +28,13 @@ extension MessagesModel {
             do { try await service.setMuted(chatID, muted: true, isOneToOne: oneToOne) } catch { allSent = false }
         }
         if allSent { defaults.set(true, forKey: Self.mutesSentKey) }
+    }
+}
+
+extension MessagesModel: RoomMuting {
+    public func isRoomMuted(_ room: String) -> Bool { MutedChats.isMuted(room) }
+
+    public func setRoomMuted(_ room: String, muted: Bool) async {
+        await setMuted(room, muted)
     }
 }
