@@ -107,8 +107,8 @@ final class FakeRooms: GroupRooms {
 
     func members(of room: String) async throws -> [SharedRoomMember] {
         guard let r = rooms[room], r.joined.contains(me) else { throw SharedRoomError.notAllowed }
-        let joined = r.joined.map { SharedRoomMember(username: $0, role: SharedRole(powerLevel: power($0, in: r))) }
-        let invited = r.invited.map { SharedRoomMember(username: $0, role: SharedRole(powerLevel: power($0, in: r)), isInvited: true) }
+        let joined = r.joined.map { SharedRoomMember(username: $0, level: power($0, in: r)) }
+        let invited = r.invited.map { SharedRoomMember(username: $0, level: power($0, in: r), isInvited: true) }
         return (joined + invited).sorted { $0.username < $1.username }
     }
 
@@ -521,6 +521,22 @@ struct GroupsTests {
         let group = try #require(Group.reading(history, room: "!g:totality"))
         #expect(group.name == "New name")
         #expect(group.channels.map(\.name) == ["renamed", "added"])
+    }
+
+    @Test func aCutShortChannelHistoryIsUnknownNotUnrelated() throws {
+        var history = SharedRoomHistory(events: [.roles(["mckay": 100])], members: [], isEncrypted: true)
+        history.reachedStart = false
+        #expect(Group.binding(history, to: "!g:totality", owner: "mckay") == .unknown)
+    }
+
+    @Test func newChannelsKeepAdminsAsAdmins() async throws {
+        let rooms = FakeRooms()
+        let model = GroupsModel(rooms: rooms)
+        let room = try #require(await model.create(name: "Studio", template: .empty, showStatus: false))
+        #expect(await model.invite("sam", as: .admin, to: try #require(model.group(room))))
+        #expect(await model.addChannel("launch", to: try #require(model.group(room))))
+        let launch = try #require(model.group(room)?.channels.first { $0.name == "launch" })
+        #expect(try await rooms.members(of: launch.room).first { $0.username == "sam" }?.level == GroupRole.admin.rawValue)
     }
 
     @Test func aRoleChangeForSomeoneWhoLeftStops() async throws {

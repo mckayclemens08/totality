@@ -410,6 +410,13 @@ public final class GroupsModel {
                 missed.append(channel.name)
             }
         }
+        // If they were removed on another phone meanwhile, any channel invite just sent is taken back.
+        if let now = try? await rooms.members(of: group.room), !now.contains(where: { $0.username.lowercased() == handle }) {
+            for channel in channels(of: group) { _ = await removeAndCheck(handle, from: channel.room) }
+            notice = "@\(handle) isn't in \(group.name) any more."
+            await load()
+            return false
+        }
         if missed.isEmpty {
             do {
                 try await rooms.setLevel(role.rawValue, for: member.username, in: group.room)

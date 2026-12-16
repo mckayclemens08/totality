@@ -96,6 +96,8 @@ public struct SharedRoomHistory: Equatable, Sendable {
     public let members: [SharedRoomMember]
     /// Checked on this device before the history was read. A room that isn't is never read.
     public let isEncrypted: Bool
+    /// Whether the history reached the room's first event. A long room's oldest part may not load.
+    public var reachedStart = true
 
     public init(events: [SharedRoomEvent], members: [SharedRoomMember], isEncrypted: Bool) {
         self.events = events
@@ -128,7 +130,9 @@ extension SharedRoomHistory {
             if case .roles(let levels) = $0 { return .roles(withCreators(levels)) }
             return $0
         }
-        return SharedRoomHistory(events: events, members: members, isEncrypted: isEncrypted)
+        var history = SharedRoomHistory(events: events, members: members, isEncrypted: isEncrypted)
+        history.reachedStart = reachedStart
+        return history
     }
 }
 

@@ -67,7 +67,8 @@ public struct Group: Hashable, Sendable, Identifiable {
                 unreadable = true
             }
         }
-        return unreadable ? .unknown : .notBound
+        // A binding older than what loaded can't be ruled out.
+        return unreadable || !channel.reachedStart ? .unknown : .notBound
     }
 
     /// The group's owner: the one member at the creator's level.
