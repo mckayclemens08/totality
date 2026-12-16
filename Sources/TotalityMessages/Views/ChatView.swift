@@ -136,7 +136,7 @@ struct ChatView: View {
                     if let access = model.channelAccess {
                         ChannelNote(access: access, followers: model.channelFollowers, invited: model.channelInvited)
                     } else {
-                        EncryptionNote(isGroup: model.isGroup)
+                        EncryptionNote(isGroup: model.isGroup && !model.isManaged)
                     }
                     if !model.extraPeople.isEmpty {
                         ExtraPeopleNote(people: model.extraPeople, with: model.otherPerson)

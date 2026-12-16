@@ -41,7 +41,6 @@ final class FakeRooms: GroupRooms {
     var delayed: Set<String> = []
     var failListing: Set<String> = []
     var loseReceipt: Set<GroupPost.Kind> = []
-    var beforeGroups: (() async -> Void)?
     private var made = 0
 
     init(me: String = "mckay") { self.me = me }
