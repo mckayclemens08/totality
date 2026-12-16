@@ -257,7 +257,10 @@ final class MatrixTaskRooms: SharedRooms {
             let listed = (info.creators ?? []).compactMap { Self.handle($0) }
             let creators = listed.isEmpty ? unlimited : listed
 
-            if isSocial {
+            // The live timeline can leave out custom encrypted posts that are in the room's history (seen with
+            // Social, then with new group rooms, 2026-12-16). Every shared room is read from the server's
+            // history, decrypted on this device; the timeline is only an offline fallback.
+            do {
                 do {
                     let (events, reachedStart) = try await encryptedHistory(of: room, service: matrixService)
                     guard room.membership() == .joined else { throw SharedRoomError.notAllowed }
@@ -356,6 +359,16 @@ final class MatrixTaskRooms: SharedRooms {
             struct Content: Decodable {
                 var users: [String: Int]?
                 var ciphertext: String?
+                /// Relations stay outside the ciphertext. Shared posts never carry one, so an edit, reply or
+                /// annotation is never replayed as a post of its own.
+                var relation: Relation?
+
+                struct Relation: Decodable {}
+
+                enum CodingKeys: String, CodingKey {
+                    case users, ciphertext
+                    case relation = "m.relates_to"
+                }
             }
         }
     }
@@ -399,7 +412,7 @@ final class MatrixTaskRooms: SharedRooms {
                         if let handle = Self.handle(entry.key) { roles[handle] = entry.value }
                     }
                     events.append(.roles(levels))
-                } else if item.type == "m.room.encrypted", item.content.ciphertext?.isEmpty == false {
+                } else if item.type == "m.room.encrypted", item.content.ciphertext?.isEmpty == false, item.content.relation == nil {
                     try Task.checkCancellation()
                     let date = Date(timeIntervalSince1970: Double(item.origin_server_ts) / 1000)
                     guard let event = try? await room.loadOrFetchEvent(eventId: item.event_id),

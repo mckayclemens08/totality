@@ -114,7 +114,7 @@ struct GroupInvitesView: View {
                             .onTapGesture { model.notice = nil }
                     }
                     if model.invites.isEmpty {
-                        EmptyCard("No invites", systemImage: "person.3", detail: "When someone asks you into a group, it shows here.")
+                        EmptyCard("No invites", systemImage: "person.3")
                     }
                     ForEach(model.invites) { invite in
                         HStack(spacing: Space.s3) {

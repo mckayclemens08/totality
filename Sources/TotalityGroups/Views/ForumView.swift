@@ -84,14 +84,11 @@ struct ForumView: View {
         .scrollClipDisabled()
         if topics.isEmpty {
             if tags.isEmpty && filter != .unanswered {
-                EmptyCard("No topics yet", systemImage: "text.bubble", detail: "Start a topic to ask a question or share an idea.")
+                EmptyCard("No topics yet", systemImage: "text.bubble")
             } else {
                 let names = tags.sorted().formatted(.list(type: .and))
                 let title = "No " + (filter == .unanswered ? "unanswered " : "") + (names.isEmpty ? "" : names + " ") + "topics"
-                let detail = filter == .unanswered && !names.isEmpty && !forum.topics(.new, tags: tags).isEmpty
-                    ? "Everything tagged \(names) has an answer. Clear a filter to see more."
-                    : "Clear a filter to see more."
-                EmptyCard(title, systemImage: "line.3.horizontal.decrease", detail: detail) {
+                EmptyCard(title, systemImage: "line.3.horizontal.decrease") {
                     HeaderPill("Clear filters") { tags.removeAll(); filter = .popular }
                 }
             }
@@ -176,7 +173,7 @@ struct ForumEditor: View {
                         tagPicker
                     }
                     MentionEditor(text: $text, active: writing) { value in
-                        TextField("", text: value, prompt: placeholder(isReply ? "Reply" : "What do you want to ask or share? @ to mention, # for a channel."), axis: .vertical)
+                        TextField("", text: value, prompt: placeholder(isReply ? "Reply" : "What do you want to ask or share?"), axis: .vertical)
                             .focused($writing).font(Typeface.body).lineLimit(5...).raisedField(.block)
                     }
                     Text("Topics and replies are end-to-end encrypted. Only \(group.name)'s members can read them.")
