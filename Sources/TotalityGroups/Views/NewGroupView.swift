@@ -2,90 +2,131 @@ import SwiftUI
 import TotalityCore
 import TotalityUI
 
-/// Making a group (mockup screen 13): a name and a template. Status sharing comes with presence, later. The label says
-/// exactly what's encrypted and what the server still sees.
 struct NewGroupView: View {
     let model: GroupsModel
-    /// The new group's room, or nil if it was cancelled or failed.
     let onDone: (String?) -> Void
-    @State private var name = ""
-    @State private var template: GroupTemplate = .workplace
+    @State private var draftName = ""
+    @State private var draftTemplate: GroupTemplate = .workplace
+    private var pending: GroupsModel.Setup? { created == nil ? model.pendingSetup : nil }
+    var name: String { pending?.name ?? draftName }
+    var template: GroupTemplate { pending?.template ?? draftTemplate }
+    var retrying: Bool { failed || pending != nil }
+    var canSubmit: Bool { !model.isWorking && (pending != nil || GroupNames.group(name) != nil) }
+    @State private var created: String?
+    @State private var inviting = false
+    @State private var failed = false
+
+    func dismissSheet() { onDone(nil) }
 
     var body: some View {
-        let theme = Theme.current
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.s4) {
-                    TextField("", text: $name, prompt: placeholder("Group name"))
-                        .font(Typeface.headline)
-                        .raisedField()
-                    Text("Start with")
-                        .font(Typeface.tileLabel)
-                        .tracking(Typeface.tileLabelTracking)
-                        .foregroundStyle(theme.textSecondary.color)
-                    LazyVGrid(columns: [GridItem(.flexible(), spacing: Space.s3), GridItem(.flexible(), spacing: Space.s3)], spacing: Space.s3) {
-                        ForEach(GroupTemplate.allCases) { option in
-                            Button { template = option } label: {
-                                VStack(alignment: .leading, spacing: Space.s1) {
-                                    Text(option.name)
-                                        .font(Typeface.callout)
-                                        .foregroundStyle(template == option ? theme.accentOn.color : theme.textPrimary.color)
-                                    Text(option.summary)
-                                        .font(Typeface.caption)
-                                        .foregroundStyle(template == option ? theme.accentOn.color : theme.textSecondary.color)
-                                }
-                                .padding(Space.s4)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .background {
-                                    if template == option {
-                                        RoundedRectangle(cornerRadius: Radius.card, style: .continuous).fill(theme.accent.color)
-                                    }
-                                }
-                                .neumorphic(template == option ? .flat : .raised, in: RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
+                    if let progress = model.creationProgress {
+                        VStack(alignment: .leading, spacing: Space.s3) {
+                            Text(name).font(Typeface.headline)
+                            ProgressView(value: Double(progress.completed), total: Double(progress.total)) {
+                                Text(progress.stage).font(Typeface.body)
                             }
-                            .buttonStyle(SoftPress())
-                            .accessibilityAddTraits(template == option ? .isSelected : [])
+                            .tint(Theme.current.accent.color)
                         }
-                    }
-                    Label {
-                        Text("The group's name, its channels' names and every message are end-to-end encrypted. The server sees who's in it and when things are sent.")
-                    } icon: {
-                        Image(systemName: "lock")
-                    }
-                    .font(Typeface.caption)
-                    .foregroundStyle(theme.textSecondary.color)
-                    Text("Only you can invite people at first. You can make others admins.")
-                        .font(Typeface.caption)
-                        .foregroundStyle(theme.textSecondary.color)
-                    if let notice = model.notice {
-                        StateBanner(notice, systemImage: "exclamationmark.circle")
+                        .itemCard()
+                    } else if let created {
+                        EmptyCard(model.group(created)?.name ?? name, systemImage: "checkmark.circle")
+                        contents
+                        HeaderPill("Invite people now", isProminent: true, expands: true) { inviting = true }
+                            .disabled(model.group(created) == nil)
+                        HeaderPill("Open group", expands: true) { onDone(created) }
+                    } else {
+                        preview
                     }
                 }
+                .foregroundStyle(Theme.current.textPrimary.color)
                 .padding(Space.s4)
             }
             .background(Backdrop().ignoresSafeArea())
-            .navigationTitle("New group")
+            .navigationTitle(created != nil ? "Group created" : model.creationProgress != nil ? "New group" : "Preview group")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { onDone(nil) } }
-                ToolbarItem(placement: .confirmationAction) {
-                    if model.isWorking {
-                        ProgressView().accessibilityLabel("Making the group")
-                    } else {
-                        Button("Make") {
-                            Task {
-                                model.notice = nil
-                                if let room = await model.create(name: name, template: template, showStatus: false) { onDone(room) }
-                            }
-                        }
-                        .disabled(GroupNames.group(name) == nil)
-                    }
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(created != nil || pending != nil ? "Done" : "Cancel", action: dismissSheet)
+                        .disabled(model.isWorking)
                 }
             }
-            .interactiveDismissDisabled(model.isWorking)
+            .sheet(isPresented: $inviting) {
+                if let created, let group = model.group(created) {
+                    GroupMembersView(model: model, group: group) { inviting = false }
+                }
+            }
         }
+        .interactiveDismissDisabled(model.isWorking)
+    }
+
+    @ViewBuilder private var preview: some View {
+        SwiftUI.Group {
+            TextField("", text: Binding(get: { name }, set: { draftName = $0 }), prompt: placeholder("Group name"))
+                .font(Typeface.headline)
+                .raisedField()
+                .accessibilityLabel("Group name")
+            Text("Template").font(Typeface.headline)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: Space.s2) {
+                ForEach(GroupTemplate.allCases) { option in
+                    FilterPill(option.name, isSelected: template == option) { draftTemplate = option }
+                }
+                }
+            }
+            .scrollClipDisabled()
+        }
+        .disabled(pending != nil || model.isWorking)
+        contents
+        Label("The group’s name, its channels’ names and every message are end-to-end encrypted. The server sees who’s in it and when things are sent.", systemImage: "lock")
+            .font(Typeface.body)
+            .foregroundStyle(Theme.current.textSecondary.color)
+        if retrying {
+            StateBanner(model.notice ?? "Couldn’t create the group.", systemImage: "exclamationmark.circle")
+        }
+        HeaderPill(retrying ? "Retry" : "Create group", isProminent: true, expands: true) {
+            Task {
+                let room: String?
+                draftName = name
+                draftTemplate = template
+                if let id = pending?.room {
+                    room = await model.retryCreation(in: id)
+                } else {
+                    room = await model.create(name: name, template: template, showStatus: false)
+                }
+                failed = room.map { model.setups[$0] != nil } ?? true
+                if !failed { created = room }
+            }
+        }
+        .disabled(!canSubmit)
+    }
+
+    private var contents: some View {
+        VStack(alignment: .leading, spacing: Space.s3) {
+            Text("Channels").font(Typeface.headline)
+            ForEach(template.channels, id: \.self) { channel in
+                HStack(spacing: Space.s2) {
+                    Image(systemName: "number").frame(width: Space.s6)
+                    Text(channel)
+                }
+            }
+            Divider()
+            Text("Tabs").font(Typeface.headline)
+            ForEach([("Chat", "bubble.left.and.bubble.right"), ("Forum", "text.bubble"), ("Calendar", "calendar"),
+                     ("Wiki", "book")], id: \.0) { name, icon in
+                HStack(spacing: Space.s2) {
+                    Image(systemName: icon).frame(width: Space.s6)
+                    Text(name)
+                }
+            }
+        }
+        .font(Typeface.body)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .itemCard()
     }
 }
 

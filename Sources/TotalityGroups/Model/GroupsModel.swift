@@ -191,13 +191,20 @@ public final class GroupsModel {
     // MARK: Loading
 
     public func load() async {
-        guard !closed else { return }
+        _ = await refresh(checking: nil)
+    }
+
+    /// Only the newest refresh updates shared state. Creation still gets its own verified channels.
+    private func refresh(checking target: String?) async -> [GroupChannel]? {
+        var result: [GroupChannel]?
+        guard !closed else { return result }
+        if groups.isEmpty && (phase != .ready || isIncomplete) { phase = .loading }
         loadNumber += 1
         let number = loadNumber
         if let reason = rooms.unavailableReason {
             stale = Set(groups.map(\.room))
             if groups.isEmpty { phase = .unavailable(reason) } else { notice = reason }
-            return
+            return nil
         }
         do {
             let own = await rooms.ownUsername
@@ -206,7 +213,20 @@ public final class GroupsModel {
             var behind: Set<String> = []
             var elsewhere: Set<String> = []
             let joinedGroups = try await rooms.groups()
-            guard !closed, number == loadNumber else { return }
+            guard !closed else { return nil }
+            if number != loadNumber {
+                // Superseded before reading any histories. Check just the new group without
+                // applying an old membership list or accepting invites.
+                guard let target, joinedGroups.contains(target),
+                      let group = Group.reading(try await rooms.history(of: target), room: target) else { return nil }
+                var channels: [GroupChannel] = []
+                for channel in group.channels {
+                    if channel.kind == .adminWiki && group.role(of: own)?.manages != true { continue }
+                    if rooms.membership(in: channel.room) == .joined,
+                       await binding(channel, in: group) == .bound { channels.append(channel) }
+                }
+                return channels
+            }
             if own != ownUsername { wikis.removeAll() }
             for old in groups where !joinedGroups.contains(old.room) { forgetWiki(old) }
             let departed = Set(calendars.keys).union(visibleLayers).union(mutedLayers).subtracting(joinedGroups)
@@ -265,15 +285,18 @@ public final class GroupsModel {
                     }
                 }
             }
+            if let target, !behind.contains(target), let group = read.first(where: { $0.room == target }) {
+                result = group.channels.filter { checked.contains(Self.pair(target, $0)) }
+            }
             let joined = Set(checked.compactMap { $0.split(separator: " ").last.map(String.init) })
             let counts = await rooms.unreadCounts(Array(joined))
-            guard !closed, number == loadNumber else { return }
+            guard !closed, number == loadNumber else { return result }
             let joinedRooms = Set(joinedGroups)
             var changes: [String: GroupMembershipChange] = [:]
             let departedRooms = Set(currentNames.keys).subtracting(joinedRooms)
             for room in departedRooms {
                 changes[room] = await rooms.membershipChange(in: room)
-                guard !closed, number == loadNumber else { return }
+                guard !closed, number == loadNumber else { return result }
             }
             var names = currentNames
             for group in read { names[group.room] = group.name }
@@ -314,10 +337,10 @@ public final class GroupsModel {
                         let wiki = try await readWiki(channel, in: group)
                         loaded[channel.room] = wiki
                     } catch {
-                        guard !closed, number == loadNumber else { return }
+                        guard !closed, number == loadNumber else { return result }
                         wikiFailures.insert(channel.room)
                     }
-                    guard !closed, number == loadNumber else { return }
+                    guard !closed, number == loadNumber else { return result }
                 }
             }
             wikis = loaded
@@ -333,18 +356,19 @@ public final class GroupsModel {
                     failures.insert(group.room)
                     if let earlier = calendars[group.room] { fresh[group.room] = earlier }
                 }
-                guard !closed, number == loadNumber else { return }
+                guard !closed, number == loadNumber else { return result }
             }
             calendars = fresh
             calendarFailures = failures
             await updateReminders()
         } catch {
-            guard !closed, number == loadNumber else { return }
+            guard !closed, number == loadNumber else { return result }
             // Nothing shown can be trusted as current, so no change counts as done until a load succeeds.
             stale = Set(groups.map(\.room))
             isIncomplete = true
             if groups.isEmpty { phase = .unavailable(Self.describe(error)) } else { notice = Self.describe(error) }
         }
+        return result
     }
 
     /// The group as it is right now, read straight from its room, for a change to act on. A refresh that
@@ -395,45 +419,176 @@ public final class GroupsModel {
 
     // MARK: Making
 
-    /// Makes a group with its template's channels. Returns its room, or nil with `notice` saying why.
-    /// If some channels couldn't be made, the group is still made, and `notice` names them.
+    struct Setup {
+        enum Delivery { case unsent, uncertain, confirmed }
+
+        struct Piece {
+            let name: String
+            let kind: ChannelKind
+            let order: Int
+            var room: String?
+            var binding: Delivery = .unsent
+            var listing: Delivery = .unsent
+
+            func matches(_ channel: GroupChannel) -> Bool {
+                channel.kind == kind && (kind != .text || channel.name == name)
+            }
+
+            var label: String {
+                switch kind {
+                case .text: "#\(name)"
+                case .adminWiki: "Admin wiki"
+                default: name.capitalized
+                }
+            }
+        }
+
+        let name: String
+        let template: GroupTemplate
+        let showStatus: Bool
+        var room: String?
+        var details: Delivery = .unsent
+        var posted: Bool { details == .confirmed }
+        var missing: [Piece]
+        let plan: [Piece]
+        var total: Int { plan.count + 1 }
+
+        init(name: String, template: GroupTemplate, showStatus: Bool) {
+            self.name = name
+            self.template = template
+            self.showStatus = showStatus
+            let channels = template.channels.map { ($0, ChannelKind.text) }
+                + [("forum", .forum), ("calendar", .calendar), ("wiki", .wiki), ("admin-wiki", .adminWiki)]
+            plan = channels.enumerated().map { Piece(name: $0.element.0, kind: $0.element.1, order: $0.offset) }
+            missing = plan
+        }
+    }
+
+    struct CreationProgress {
+        let stage: String
+        let completed: Int
+        let total: Int
+    }
+
+    private(set) var creationProgress: CreationProgress?
+    private(set) var setups: [String: Setup] = [:]
+    var pendingSetup: Setup? { setups.keys.sorted().first.flatMap { setups[$0] } }
+
     @discardableResult
     public func create(name typed: String, template: GroupTemplate, showStatus: Bool) async -> String? {
         guard let name = GroupNames.group(typed) else {
             notice = "Give the group a name of up to \(GroupNames.groupLimit) characters."
             return nil
         }
-        guard !isWorking else { return nil }
+        guard !isWorking, !closed else { return nil }
+        return await finish(Setup(name: name, template: template, showStatus: showStatus))
+    }
+
+    func retryCreation(in room: String? = nil) async -> String? {
+        let draft = room.map { setups[$0] } ?? pendingSetup
+        guard let draft, !isWorking, !closed else { return nil }
+        return await finish(draft)
+    }
+
+    // A thrown send may have committed. Only a complete, readable history can establish absence.
+    private func publish(_ post: GroupPost, to room: String, delivery: inout Setup.Delivery) async throws {
+        if delivery == .confirmed { return }
+        if delivery == .uncertain {
+            let history = try await rooms.publicationHistory(of: room)
+            guard history.isEncrypted, let own = await rooms.ownUsername else { throw SharedRoomError.deliveryUnknown }
+            var complete = history.reachedStart
+            for event in history.events {
+                switch event {
+                case let .post(_, sender, _, body) where sender == own && GroupPost.decode(body) == post:
+                    delivery = .confirmed
+                    return
+                case .unreadable: complete = false
+                default: break
+                }
+            }
+            guard complete else { throw SharedRoomError.deliveryUnknown }
+        }
+        let body = try post.encoded()
+        delivery = .uncertain
+        try await rooms.post(body, to: room)
+        delivery = .confirmed
+    }
+
+    private func finish(_ draft: Setup) async -> String? {
+        var setup = draft
+        var complete = false
         isWorking = true
-        defer { isWorking = false }
+        notice = nil
+        defer {
+            if let room = setup.room { setups[room] = complete ? nil : setup }
+            creationProgress = nil
+            isWorking = false
+        }
+        func progress(_ stage: String) {
+            creationProgress = CreationProgress(stage: stage,
+                completed: setup.total - setup.missing.count - (setup.posted ? 0 : 1), total: setup.total)
+        }
         let room: String
         do {
-            room = try await rooms.create(.group, inviting: [:])
-            try await rooms.post(GroupPost.group(name: name, template: template, showStatus: showStatus).encoded(), to: room)
+            progress(setup.posted ? "Checking group…" : "Creating group…")
+            if let existing = setup.room {
+                room = existing
+                if setup.posted && !setup.missing.isEmpty {
+                    let history = try await rooms.history(of: room)
+                    guard let group = Group.reading(history, room: room), !group.hasUnreadable,
+                          group.role(of: await rooms.ownUsername) == .owner else {
+                        notice = "Couldn’t verify group ownership."
+                        return nil
+                    }
+                    setup.missing.removeAll { piece in
+                        group.channels.contains(where: piece.matches)
+                    }
+                }
+            } else {
+                let allocation = try await rooms.allocate(.group, inviting: [:])
+                room = allocation.id
+                setup.room = room
+                try allocation.requireArrival()
+            }
+            if !setup.posted {
+                try await publish(.group(name: setup.name, template: setup.template, showStatus: setup.showStatus),
+                                  to: room, delivery: &setup.details)
+            }
         } catch {
             notice = Self.describe(error)
             return nil
         }
-        var missing: [String] = []
-        for (index, channel) in template.channels.enumerated() {
-            if await makeChannel(channel, order: index, in: room, members: [:]) == nil { missing.append("#\(channel)") }
-        }
-        if await makeChannel("forum", order: template.channels.count, in: room, members: [:], kind: .forum) == nil {
-            missing.append("Forum")
-        }
-        if await makeChannel("calendar", order: template.channels.count + 1, in: room, members: [:], kind: .calendar) == nil {
-            missing.append("Calendar")
-        }
-        for (offset, kind) in [ChannelKind.wiki, .adminWiki].enumerated() {
-            let label = kind == .wiki ? "wiki" : "admin-wiki"
-            if await makeChannel(label, order: template.channels.count + 2 + offset, in: room, members: [:], kind: kind) == nil {
-                missing.append(label)
+        for var piece in setup.missing {
+            progress("Setting up \(piece.label)")
+            do {
+                let channel: String
+                if let existing = piece.room {
+                    channel = existing
+                } else {
+                    let allocation = try await rooms.allocate(.channel, inviting: [:])
+                    channel = allocation.id
+                    piece.room = channel
+                    try allocation.requireArrival()
+                }
+                try await publish(.binding(to: room, kind: piece.kind), to: channel, delivery: &piece.binding)
+                try await publish(.channel(channel, name: piece.name, order: piece.order, channelKind: piece.kind),
+                                  to: room, delivery: &piece.listing)
+                setup.missing.removeAll { $0.order == piece.order }
+            } catch {
+                if let index = setup.missing.firstIndex(where: { $0.order == piece.order }) {
+                    setup.missing[index] = piece
+                }
             }
         }
-        if !missing.isEmpty {
-            notice = "\(name) is made, but not \(missing.formatted(.list(type: .and)))."
+        progress("Checking group…")
+        let fresh = await refresh(checking: room)
+        if !setup.missing.isEmpty {
+            notice = "\(setup.name) is made, but not \(setup.missing.map(\.label).formatted(.list(type: .and)))."
+        } else if let fresh, setup.plan.allSatisfy({ fresh.contains(where: $0.matches) }) {
+            complete = true
+        } else {
+            notice = "Couldn’t load \(setup.name)."
         }
-        await load()
         return room
     }
 
@@ -518,13 +673,17 @@ public final class GroupsModel {
     private func makeChannel(_ name: String, order: Int, in group: String, members: [String: Int], kind: ChannelKind = .text) async -> String? {
         do {
             let channel = try await rooms.create(.channel, inviting: members)
-            try await rooms.post(GroupPost.binding(to: group, kind: kind).encoded(), to: channel)
-            try await rooms.post(GroupPost.channel(channel, name: name, order: order, channelKind: kind).encoded(), to: group)
+            try await publishChannel(channel, name: name, order: order, in: group, kind: kind)
             return channel
         } catch {
             notice = Self.describe(error)
             return nil
         }
+    }
+
+    private func publishChannel(_ channel: String, name: String, order: Int, in group: String, kind: ChannelKind) async throws {
+        try await rooms.post(GroupPost.binding(to: group, kind: kind).encoded(), to: channel)
+        try await rooms.post(GroupPost.channel(channel, name: name, order: order, channelKind: kind).encoded(), to: group)
     }
 
     // MARK: People

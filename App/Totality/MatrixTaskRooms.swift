@@ -240,7 +240,12 @@ final class MatrixTaskRooms: SharedRooms {
         try await history(of: id, requireFresh: true)
     }
 
-    private func history(of id: String, requireFresh: Bool) async throws -> SharedRoomHistory {
+    /// An offline timeline can omit a send whose receipt was lost.
+    func publicationHistory(of id: String) async throws -> SharedRoomHistory {
+        try await history(of: id, requireFresh: false, allowCached: false)
+    }
+
+    private func history(of id: String, requireFresh: Bool, allowCached: Bool = true) async throws -> SharedRoomHistory {
         let matrixService = try await service()
         let isSocial = marker.messageType == SharedRoomMarker.social.messageType
         if requireFresh, !isSocial { try await requireCurrentMembership(in: id, service: matrixService) }
@@ -266,7 +271,7 @@ final class MatrixTaskRooms: SharedRooms {
                     guard room.membership() == .joined else { throw SharedRoomError.notAllowed }
                     if requireFresh { try await requireCurrentMembership(in: id, service: matrixService) }
                     return SharedRoomHistory.reading(timeline: events, creators: creators, members: members, reachedStart: reachedStart)
-                } catch let error as URLError where !requireFresh &&
+                } catch let error as URLError where allowCached && !requireFresh &&
                     [.notConnectedToInternet, .networkConnectionLost, .timedOut, .cannotConnectToHost].contains(error.code) {
                     // The SDK can still replay cached history when a connection is unavailable.
                 }
