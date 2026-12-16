@@ -29,6 +29,25 @@ struct Forum: Sendable {
         }
     }
 
+    struct ReplyDraft {
+        var text = ""
+        var parent: Item?
+
+        mutating func confirm(_ post: ForumPost, in forum: Forum) -> String? {
+            guard let topic = post.topic, let id = post.id else { return "Your reply wasn't added: invalid reply." }
+            if forum.items[id]?.topic == topic {
+                self = ReplyDraft()
+                return nil
+            }
+            if forum.items[topic] == nil { return "Your reply wasn't added: the topic was removed." }
+            if forum.items[topic]?.lockedBy != nil { return "Your reply wasn't added: the topic is locked." }
+            if let parent = post.parent, forum.items[parent]?.topic != topic {
+                return "Your reply wasn't added: the reply you responded to was removed."
+            }
+            return "Your reply wasn't added: it didn't appear after reloading."
+        }
+    }
+
     enum Filter: String, CaseIterable {
         case popular = "Popular", new = "New", unanswered = "Unanswered"
     }
@@ -39,7 +58,14 @@ struct Forum: Sendable {
     private var known = Set<UUID>()
     private var approved = Set<String>()
     private(set) var events: [UUID: [String]] = [:]
-    private var pending: [UUID: Data] = [:]
+    private struct Snapshot {
+        let sender: String
+        let parts: Int
+        var chunks: [Int: Data] = [:]
+    }
+
+    private var pending: [UUID: Snapshot] = [:]
+    private var finished = Set<UUID>()
     private(set) var hasUnreadable = false
 
     var tags: [String] {
@@ -72,7 +98,8 @@ struct Forum: Sendable {
         let children = Dictionary(grouping: replies, by: \.parent)
         let threaded = (children[nil] ?? []).flatMap { [$0] + (children[$0.id] ?? []) }
         guard let answer = topic.answer, let pinned = items[answer], pinned.topic == topic.id else { return threaded }
-        return [pinned] + threaded.filter { $0.id != answer }
+        let branch = [pinned] + (children[answer] ?? [])
+        return branch + threaded.filter { $0.id != answer && $0.parent != answer }
     }
 
     /// A later change of role never changes the authority of an earlier post.
@@ -90,7 +117,7 @@ struct Forum: Sendable {
                 forum.apply(post, sender: sender, admin: role.manages, date: date, event: eventID, restricted: group.adminTags)
             }
         }
-        // A snapshot may name an answer that arrives in a later chunk.
+        // A locally removed reply may still be marked in a snapshot.
         for id in forum.order {
             if let topic = forum.items[id]?.topic { forum.counts[topic, default: 0] += 1 }
             if let answer = forum.items[id]?.answer, forum.items[answer]?.topic != id {
@@ -98,8 +125,8 @@ struct Forum: Sendable {
                 forum.items[id]?.markedBy = nil
             }
         }
-        if !forum.pending.isEmpty { forum.hasUnreadable = true }
         forum.pending.removeAll()
+        forum.finished.removeAll()
         return forum
     }
 
@@ -112,11 +139,11 @@ struct Forum: Sendable {
         }
     }
 
-    private mutating func insert(_ original: Item, admin: Bool, restricted: Bool, snapshot: Bool) {
+    private mutating func insert(_ original: Item, admin: Bool, restricted: Bool, restoredTopics: Set<UUID> = []) {
         guard !known.contains(original.id) else { return }
         var item = original
         if let topic = item.topic {
-            guard let question = items[topic], question.topic == nil, snapshot || question.lockedBy == nil else { return }
+            guard let question = items[topic], question.topic == nil, question.lockedBy == nil || restoredTopics.contains(topic) else { return }
             if let parent = item.parent {
                 guard let reply = items[parent], reply.topic == topic else { return }
                 item.parent = reply.parent ?? parent
@@ -141,7 +168,7 @@ struct Forum: Sendable {
                 item.topic = post.topic
                 item.parent = post.parent
             }
-            insert(item, admin: admin, restricted: restricted, snapshot: false)
+            insert(item, admin: admin, restricted: restricted)
             if items[id] != nil { events[id] = [event] }
         case .answer, .lock:
             guard let topic = post.topic, let question = items[topic], question.topic == nil,
@@ -166,7 +193,12 @@ struct Forum: Sendable {
             items[id] = item
             events[id, default: []].append(event)
         case .remove:
-            guard let id = post.id, let item = items[id], admin || sender == item.author else { return }
+            guard let id = post.id else { return }
+            guard let item = items[id] else {
+                known.insert(id)
+                return
+            }
+            guard admin || sender == item.author else { return }
             items[id] = nil
             if let topic = item.topic, items[topic]?.answer == id {
                 items[topic]?.answer = nil
@@ -177,45 +209,60 @@ struct Forum: Sendable {
                 else if other.parent == id { items[other.id]?.parent = nil }
             }
         case .contentSnapshot:
-            guard admin else { return }
-            var entries = post.items
-            if entries == nil, let id = post.id, let part = post.part {
-                var data = pending.removeValue(forKey: id) ?? Data()
-                data.append(part)
-                guard data.count <= 131_072 else { return }
-                guard post.last == true else { pending[id] = data; return }
-                guard let item = try? JSONDecoder().decode(Item.self, from: data), item.valid else { return }
-                entries = [item]
+            guard admin, let id = post.id, !finished.contains(id),
+                  let part = post.part, let parts = post.parts, let chunk = post.chunk else { return }
+            if pending[id] == nil {
+                pending[id] = Snapshot(sender: sender, parts: parts)
+                hasUnreadable = true
             }
-            for item in entries ?? [] { insert(item, admin: true, restricted: restricted, snapshot: true) }
+            guard pending[id]?.sender == sender, pending[id]?.parts == parts,
+                  pending[id]?.chunks[part] == nil else { return }
+            pending[id]?.chunks[part] = chunk
+            guard pending[id]?.chunks.count == parts, let snapshot = pending.removeValue(forKey: id) else { return }
+            finished.insert(id)
+            var data = Data()
+            for index in 1...parts {
+                guard let bytes = snapshot.chunks[index] else { return }
+                data.append(bytes)
+            }
+            guard let entries = try? JSONDecoder().decode([Item].self, from: data),
+                  Self.validSnapshot(entries) else { hasUnreadable = true; return }
+
+            var restored = Set<UUID>()
+            for item in entries where !known.contains(item.id) {
+                insert(item, admin: true, restricted: restricted, restoredTopics: restored)
+                if item.topic == nil { restored.insert(item.id) }
+            }
             hasUnreadable = false
         }
     }
 
-    /// Send parents before children. A long multibyte body may need more than one post.
-    func snapshots() throws -> [String] {
-        var result: [String] = []
-        var batch: [Item] = []
-        var size = 0
-        for item in order.compactMap({ items[$0] }) {
-            let data = try JSONEncoder().encode(item)
-            if size + data.count >= 59_000, !batch.isEmpty {
-                result.append(try ForumPost(kind: .contentSnapshot, items: batch).encoded())
-                batch = []
-                size = 0
+    private static func validSnapshot(_ entries: [Item]) -> Bool {
+        var seen: [UUID: Item] = [:]
+        for item in entries {
+            guard item.valid, seen[item.id] == nil else { return false }
+            if let topic = item.topic {
+                guard let question = seen[topic], question.topic == nil else { return false }
+                if let parent = item.parent, seen[parent]?.topic != topic { return false }
             }
-            if data.count >= 59_000 {
-                let id = UUID()
-                for start in stride(from: 0, to: data.count, by: 36_000) {
-                    let end = min(start + 36_000, data.count)
-                    result.append(try ForumPost(kind: .contentSnapshot, id: id, part: data[start..<end], last: end == data.count).encoded())
-                }
-            } else {
-                batch.append(item)
-                size += data.count + 1
-            }
+            seen[item.id] = item
         }
-        if !batch.isEmpty || result.isEmpty { result.append(try ForumPost(kind: .contentSnapshot, items: batch).encoded()) }
-        return result
+        for item in entries {
+            if let answer = item.answer, seen[answer]?.topic != item.id { return false }
+        }
+        return true
+    }
+
+    /// 17,700 bytes become 23,600 base64 characters, leaving room for the JSON envelope.
+    func snapshots() throws -> [String] {
+        let data = try JSONEncoder().encode(order.compactMap { items[$0] })
+        let id = UUID()
+        let size = 17_700
+        let parts = (data.count + size - 1) / size
+        return try (0..<parts).map { index in
+            let start = index * size
+            let bytes = data[start..<min(start + size, data.count)]
+            return try ForumPost(kind: .contentSnapshot, id: id, part: index + 1, parts: parts, chunk: bytes).encoded()
+        }
     }
 }

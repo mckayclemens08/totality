@@ -102,7 +102,8 @@ struct ForumTests {
         #expect(locked.items[first]?.lockedBy == "ana")
         #expect(locked.items[first]?.answer == nil)
         #expect(locked.items[blocked] == nil)
-        #expect(!locked.items.values.contains(where: \.edited))
+        let edited = locked.items.values.contains { $0.edited }
+        #expect(!edited)
         events += try [post(ForumPost(kind: .lock, topic: first, locked: false)), post(answer), post(response(first, blocked))]
         #expect(read(events).items[first]?.answer == reply)
         #expect(read(events).items[blocked] != nil)
@@ -156,6 +157,82 @@ struct ForumTests {
         #expect(forum.topics(.unanswered, tags: ["legal"]).map(\.id) == [second])
     }
 
+    @Test func unknownRemovalsBlockOnlyTheirOwnID() throws {
+        let remove = ForumPost(kind: .remove, id: reply)
+        let creation = try post(response(first, reply))
+        let topic = try post(question(first))
+        let snapshot = try read([topic, creation]).snapshots().map {
+            SharedRoomEvent.post(id: UUID().uuidString, sender: "ana", date: now, body: $0)
+        }
+        let blocked = try read([post(remove, "priya"), topic, creation, post(question(reply))] + snapshot)
+        #expect(Set(blocked.items.keys) == [first])
+        let guest = try read([post(remove, "lee"), topic, creation])
+        #expect(guest.items[reply] != nil)
+        let unauthorized = try read([topic, creation, post(remove, "priya")])
+        #expect(unauthorized.items[reply] != nil)
+    }
+
+    @Test func onlyACompleteValidatedSnapshotResolvesUnreadableHistory() throws {
+        var large = question(first)
+        large.body = String(repeating: "界", count: 12_000)
+        let original = try read([post(large)])
+        func snapshot() throws -> [SharedRoomEvent] {
+            try original.snapshots().map {
+                .post(id: UUID().uuidString, sender: "ana", date: now, body: $0)
+            }
+        }
+        let gap = SharedRoomEvent.unreadable(id: "missing", sender: "sam", date: now)
+        let chunks = try snapshot()
+        let other = try snapshot()
+        let start = try #require(chunks.first)
+        let incomplete = read([gap, start, start] + Array(other.dropFirst()))
+        #expect(incomplete.hasUnreadable)
+        #expect(incomplete.items.isEmpty)
+        let restored = read([gap, start, start] + Array(chunks.dropFirst().reversed()))
+        #expect(!restored.hasUnreadable)
+        #expect(restored.items == original.items)
+        #expect(read([gap] + chunks + [gap] + chunks).hasUnreadable)
+
+        var invalid = try #require(original.items[first])
+        invalid.title = ""
+        let data = try JSONEncoder().encode([invalid])
+        let bad = ForumPost(kind: .contentSnapshot, id: UUID(), part: 1, parts: 1, chunk: data)
+        let rejected = try read([gap, post(bad, "ana")])
+        #expect(rejected.hasUnreadable)
+        #expect(rejected.items.isEmpty)
+    }
+
+    @Test func pinnedAnswerKeepsItsChildrenTogether() throws {
+        let answer = UUID(), child = UUID(), other = UUID()
+        let forum = try read([
+            post(question(first)), post(response(first, reply)), post(response(first, answer)),
+            post(response(first, other, parent: reply)), post(response(first, child, parent: answer)),
+            post(ForumPost(kind: .answer, topic: first, reply: answer)),
+        ])
+        let topic = try #require(forum.items[first])
+        #expect(forum.replies(to: topic).map(\.id) == [answer, child, reply, other])
+    }
+
+    @Test func draftClearsOnlyWhenReloadContainsTheSentReply() throws {
+        let before = try [post(question(first)), post(response(first, reply))]
+        let sent = response(first, second, parent: reply)
+        var draft = Forum.ReplyDraft(text: try #require(sent.body), parent: read(before).items[reply])
+        let locked = try read(before + [post(ForumPost(kind: .lock, topic: first, locked: true)), post(sent)])
+        let lockedProblem = draft.confirm(sent, in: locked)
+        #expect(lockedProblem == "Your reply wasn't added: the topic is locked.")
+        #expect(draft.text == sent.body)
+        #expect(draft.parent?.id == reply)
+        let removed = try read(before + [post(ForumPost(kind: .remove, id: reply)), post(sent)])
+        let removedProblem = draft.confirm(sent, in: removed)
+        #expect(removedProblem == "Your reply wasn't added: the reply you responded to was removed.")
+        #expect(draft.text == sent.body)
+        let accepted = try read(before + [post(sent)])
+        let problem = draft.confirm(sent, in: accepted)
+        #expect(problem == nil)
+        #expect(draft.text.isEmpty)
+        #expect(draft.parent == nil)
+    }
+
     @Test func snapshotsFillOnlyUnknownItemsAndPreserveAuthorship() throws {
         var large = question(first)
         large.body = String(repeating: "界", count: 20_000)
@@ -164,10 +241,18 @@ struct ForumTests {
                                  post(ForumPost(kind: .lock, topic: first, locked: true))])
         let chunks = try original.snapshots()
         #expect(chunks.count > 1)
-        #expect(chunks.allSatisfy { $0.utf8.count < 60_000 })
+        let decoded = chunks.compactMap { ForumPost.decode($0) }
+        #expect(decoded.compactMap(\.part) == Array(1...chunks.count))
+        #expect(Set(decoded.compactMap(\.id)).count == 1)
+        for chunk in chunks {
+            #expect(chunk.utf8.count <= 24_000)
+            #expect(ForumPost.decode(chunk)?.parts == chunks.count)
+        }
         let snapshots = chunks.map { SharedRoomEvent.post(id: UUID().uuidString, sender: "ana", date: .now, body: $0) }
         #expect(read(snapshots).items == original.items)
         #expect(read(chunks.map { .post(id: "1", sender: "sam", date: .now, body: $0) }).items.isEmpty)
+        let locked = try read([post(question(first)), post(ForumPost(kind: .lock, topic: first, locked: true))] + snapshots)
+        #expect(locked.items[reply] == nil)
         let known = try read([post(question(first), "priya")] + snapshots)
         #expect(known.items[first]?.author == "priya")
         #expect(known.items[first]?.lockedBy == nil)

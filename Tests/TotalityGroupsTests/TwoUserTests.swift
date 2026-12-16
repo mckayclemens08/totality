@@ -10,7 +10,7 @@ import TotalityCore
         let rooms = FakeRooms()
         let owner = GroupsModel(rooms: rooms)
         let room = try #require(await owner.create(name: "Studio", template: .empty, showStatus: false))
-        #expect(await owner.invite("ana", as: .admin, to: try #require(owner.group(room))))
+        #expect(try await owner.invite("ana", as: .admin, to: #require(owner.group(room))))
         rooms.me = "ana"
         let admin = GroupsModel(rooms: rooms)
         await admin.load()
@@ -25,7 +25,9 @@ import TotalityCore
             guard case .post(_, _, _, let body) = event else { return nil }
             return ForumPost.decode(body)
         }.last
-        #expect(snapshot?.items?.first?.id == earlier)
+        let data = try #require(snapshot?.chunk)
+        #expect(snapshot?.parts == 1)
+        #expect(try JSONDecoder().decode([Forum.Item].self, from: data).first?.id == earlier)
         rooms.me = "sam"
         let member = GroupsModel(rooms: rooms)
         await member.load()

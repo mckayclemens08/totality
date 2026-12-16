@@ -51,7 +51,7 @@ struct ForumView: View {
                 ForumTopicView(model: model, group: group, forum: $forum, id: topic.id)
             }
             .sheet(isPresented: $model.makingTopic) {
-                NewTopicView(model: model, group: group, existing: forum?.tags ?? [])
+                ForumEditor(model: model, group: group, existing: forum?.tags ?? [])
             }
         }
     }
@@ -116,15 +116,18 @@ struct ForumView: View {
 
     private func metadata(_ topic: Forum.Item, count: Int) -> String {
         let replies = count == 1 ? "1 reply" : "\(count) replies"
-        return ([topic.author] + topic.tags + [replies, topic.date.formatted(.dateTime.weekday(.abbreviated))]).joined(separator: " · ")
+        var details = [topic.author] + topic.tags + [replies, topic.date.formatted(.dateTime.weekday(.abbreviated))]
+        if topic.edited { details.append("Edited") }
+        return details.joined(separator: " · ")
     }
 }
 
-/// A new question. Tags keep the spelling the author chose.
-private struct NewTopicView: View {
+/// New topics and author edits share the same fields and tag rules.
+struct ForumEditor: View {
     let model: GroupsModel
     let group: Group
     let existing: [String]
+    let item: Forum.Item?
     @Environment(\.dismiss) private var dismiss
     @State private var title = ""
     @State private var tags: [String] = []
@@ -135,6 +138,23 @@ private struct NewTopicView: View {
     @State private var problem: String?
     @FocusState private var writing: Bool
 
+    init(model: GroupsModel, group: Group, existing: [String], item: Forum.Item? = nil) {
+        self.model = model
+        self.group = group
+        self.existing = existing
+        self.item = item
+        _title = State(initialValue: item?.title ?? "")
+        _tags = State(initialValue: item?.tags ?? [])
+        _text = State(initialValue: item?.body ?? "")
+    }
+
+    private var isReply: Bool { item?.topic != nil }
+    private var heading: String { item == nil ? "New topic" : (isReply ? "Edit reply" : "Edit topic") }
+    private var valid: Bool {
+        guard text.count <= 20_000 else { return false }
+        return isReply ? !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty : ForumPost.label(trimmed, limit: 120)
+    }
+
     private var trimmed: String { title.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     var body: some View {
@@ -142,25 +162,27 @@ private struct NewTopicView: View {
         VStack(spacing: Space.s3) {
             HStack(spacing: Space.s2) {
                 HeaderButton("Back", systemImage: "chevron.left") { dismiss() }
-                Text("New topic").font(Typeface.title)
+                Text(heading).font(Typeface.title)
                 Spacer()
-                HeaderPill("Post", isProminent: true) { post() }
-                    .disabled(posting || !ForumPost.label(trimmed, limit: 120) || text.count > 20_000)
+                HeaderPill(item == nil ? "Post" : "Save", isProminent: true) { post() }
+                    .disabled(posting || !valid)
             }
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.s4) {
-                    TextField("", text: $title, prompt: placeholder("Title"))
-                        .font(Typeface.headline).raisedField()
-                    Text("TAGS").font(Typeface.tileLabel).foregroundStyle(theme.textSecondary.color)
-                    tagPicker
+                    if !isReply {
+                        TextField("", text: $title, prompt: placeholder("Title"))
+                            .font(Typeface.headline).raisedField()
+                        Text("TAGS").font(Typeface.tileLabel).foregroundStyle(theme.textSecondary.color)
+                        tagPicker
+                    }
                     MentionEditor(text: $text, active: writing) { value in
-                        TextField("", text: value, prompt: placeholder("What do you want to ask or share? @ to mention, # for a channel."), axis: .vertical)
+                        TextField("", text: value, prompt: placeholder(isReply ? "Reply" : "What do you want to ask or share? @ to mention, # for a channel."), axis: .vertical)
                             .focused($writing).font(Typeface.body).lineLimit(5...).raisedField(.block)
                     }
                     Text("Topics and replies are end-to-end encrypted. Only \(group.name)'s members can read them.")
                         .font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
                     if trimmed.count > 120 || text.count > 20_000 {
-                        StateBanner("Use up to 120 characters for the title and 20,000 for the body.", systemImage: "exclamationmark.circle")
+                        StateBanner(isReply ? "Use up to 20,000 characters." : "Use up to 120 characters for the title and 20,000 for the body.", systemImage: "exclamationmark.circle")
                     }
                     if let problem { StateBanner(problem, systemImage: "exclamationmark.circle") }
                 }
@@ -201,7 +223,8 @@ private struct NewTopicView: View {
 
     private func post() {
         posting = true
-        let post = ForumPost(kind: .topic, id: UUID(), title: trimmed, tags: tags, body: text)
+        let post = ForumPost(kind: item == nil ? .topic : .edit, id: item?.id ?? UUID(),
+                             title: isReply ? nil : trimmed, tags: isReply ? nil : tags, body: text)
         Task {
             defer { posting = false }
             do {

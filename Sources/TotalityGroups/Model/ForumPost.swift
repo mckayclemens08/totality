@@ -17,16 +17,18 @@ struct ForumPost: Codable, Equatable, Sendable {
     var tags: [String]?
     var body: String?
     var locked: Bool?
-    var items: [Forum.Item]?
-    var part: Data?
-    var last: Bool?
+    var part: Int?
+    var parts: Int?
+    var chunk: Data?
+
+    private var byteLimit: Int { kind == .contentSnapshot ? 24_000 : 65_536 }
 
     func encoded() throws -> String {
         let encoder = JSONEncoder()
         // Base64 parts keep their size even when they contain many slashes.
         encoder.outputFormatting = .withoutEscapingSlashes
         let data = try encoder.encode(self)
-        guard data.count <= 65_536, valid else {
+        guard data.count <= byteLimit, valid else {
             throw SharedRoomError.failed("Check the title, tags and length of your post.")
         }
         return String(decoding: data, as: UTF8.self)
@@ -34,7 +36,7 @@ struct ForumPost: Codable, Equatable, Sendable {
 
     static func decode(_ body: String) -> Self? {
         guard body.utf8.count <= 65_536, let post = try? JSONDecoder().decode(Self.self, from: Data(body.utf8)),
-              post.valid else { return nil }
+              body.utf8.count <= post.byteLimit, post.valid else { return nil }
         return post
     }
 
@@ -55,8 +57,8 @@ struct ForumPost: Codable, Equatable, Sendable {
         case .edit: return id != nil && (title != nil || tags != nil || body != nil)
         case .remove: return id != nil
         case .contentSnapshot:
-            if let items { return items.allSatisfy(\.valid) }
-            return id != nil && part != nil && last != nil
+            guard let part, let parts, let chunk else { return false }
+            return id != nil && part > 0 && part <= parts && !chunk.isEmpty
         }
     }
 }

@@ -14,10 +14,10 @@ struct ForumTopicView: View {
     @Binding var forum: Forum?
     let id: UUID
     @Environment(\.dismiss) private var dismiss
-    @State private var parent: Forum.Item?
+    @State private var editing: Forum.Item?
     @State private var quote: Forum.Item?
     @State private var deleting = false
-    @State private var draft = ""
+    @State private var draft = Forum.ReplyDraft()
     @State private var sending = false
     @State private var problem: String?
     @FocusState private var writing: Bool
@@ -31,11 +31,11 @@ struct ForumTopicView: View {
 
     var body: some View {
         VStack(spacing: Space.s3) {
+            if let problem { StateBanner(problem, systemImage: "exclamationmark.circle") }
             if let forum, let topic = forum.items[id] {
                 let replies = forum.replies(to: topic)
                 header(topic)
                 discussion(topic, replies: replies)
-                if let problem { StateBanner(problem, systemImage: "exclamationmark.circle") }
                 composer(topic)
                     .sheet(isPresented: $deleting) { deleteSheet(topic, count: replies.count) }
             } else {
@@ -47,6 +47,9 @@ struct ForumTopicView: View {
         .padding(Space.s4)
         .foregroundStyle(theme.textPrimary.color)
         .background(Backdrop().ignoresSafeArea())
+        .sheet(item: $editing) { item in
+            ForumEditor(model: model, group: group, existing: forum?.tags ?? [], item: item)
+        }
         .confirmationDialog("Quote in chat", isPresented: Binding(
             get: { quote != nil }, set: { if !$0 { quote = nil } }
         ), titleVisibility: .visible, presenting: quote) { reply in
@@ -71,6 +74,9 @@ struct ForumTopicView: View {
             Spacer(minLength: Space.s1)
             if manages(topic) {
                 HeaderMenu("More for this topic", systemImage: "ellipsis") {
+                    if topic.lockedBy == nil && topic.author == model.ownUsername {
+                        Button("Edit") { editing = topic }
+                    }
                     Button(topic.lockedBy == nil ? "Lock" : "Unlock") {
                         send(ForumPost(kind: .lock, topic: id, locked: topic.lockedBy == nil))
                     }
@@ -132,6 +138,9 @@ struct ForumTopicView: View {
                     Text(byline(reply)).font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
                     Spacer()
                     HeaderMenu("More for this reply", systemImage: "ellipsis") {
+                        if topic.lockedBy == nil && reply.author == model.ownUsername {
+                            Button("Edit") { editing = reply }
+                        }
                         if topic.lockedBy == nil && manages(topic) {
                             let marked = topic.answer == reply.id
                             Button(marked ? "Clear answer" : "Mark as answer") {
@@ -152,7 +161,8 @@ struct ForumTopicView: View {
                 }
                 Text(MentionText.collapse(reply.body).shown).font(Typeface.body)
                 if topic.lockedBy == nil {
-                    Button("Reply") { parent = reply; writing = true }
+                    Button("Reply") { draft.parent = reply; writing = true }
+                        .disabled(sending)
                         .buttonStyle(SoftPress()).font(Typeface.caption)
                 }
             }
@@ -162,22 +172,25 @@ struct ForumTopicView: View {
 
     @ViewBuilder private func composer(_ topic: Forum.Item) -> some View {
         if let name = topic.lockedBy {
+            if !draft.text.isEmpty {
+                Text(draft.text).font(Typeface.body).textSelection(.enabled).lineLimit(5).itemCard()
+            }
             Label("Locked by \(name)", systemImage: "lock").font(Typeface.callout).itemCard()
         } else {
-            if let parent {
+            if let parent = draft.parent {
                 HStack(spacing: Space.s2) {
                     Text("Replying to \(parent.author)").font(Typeface.caption)
                     Spacer()
-                    Button("Cancel") { self.parent = nil }
+                    Button("Cancel") { draft.parent = nil }.disabled(sending)
                 }
             }
             HStack(spacing: Space.s2) {
-                TextField("", text: $draft, prompt: placeholder("Reply to the topic"), axis: .vertical)
+                TextField("", text: $draft.text, prompt: placeholder("Reply to the topic"), axis: .vertical)
                     .font(Typeface.body).focused($writing).lineLimit(1...5)
                 HeaderPill("Send", systemImage: "arrow.up", isProminent: true, iconOnly: true) {
-                    send(ForumPost(kind: .reply, id: UUID(), topic: id, parent: parent?.id, body: draft))
+                    send(ForumPost(kind: .reply, id: UUID(), topic: id, parent: draft.parent?.id, body: draft.text))
                 }
-                .disabled(sending || draft.count > 20_000 || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .disabled(sending || draft.text.count > 20_000 || draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
             .raisedField()
             .disabled(sending)
@@ -215,9 +228,16 @@ struct ForumTopicView: View {
             defer { sending = false }
             do {
                 try await model.send(post, in: group)
-                if post.kind == .reply { draft = ""; parent = nil }
+                if post.kind == .reply {
+                    let refreshed = try await model.forum(in: group)
+                    forum = refreshed
+                    problem = draft.confirm(post, in: refreshed)
+                }
                 if post.kind == .remove && post.id == id { dismiss() }
-            } catch { problem = GroupsModel.describe(error) }
+            } catch {
+                let reason = GroupsModel.describe(error)
+                problem = post.kind == .reply ? "Your reply wasn't added: \(reason)" : reason
+            }
         }
     }
 
