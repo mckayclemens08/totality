@@ -155,9 +155,12 @@ struct DatabasePropertiesSheet: View {
     @State private var adding = false
     @State private var newName = ""
     @State private var newKind = DBProperty.Kind.text
+    /// Choices as typed, read into each select's options only on Save, so spaces and commas can be typed.
+    @State private var choices: [UUID: String] = [:]
 
     init(properties: [DBProperty], canEdit: Bool, onSave: @escaping ([DBProperty]) async -> Bool) {
         _properties = State(initialValue: properties)
+        _choices = State(initialValue: Dictionary(uniqueKeysWithValues: properties.map { ($0.id, $0.options.joined(separator: ", ")) }))
         self.canEdit = canEdit
         self.onSave = onSave
     }
@@ -181,11 +184,9 @@ struct DatabasePropertiesSheet: View {
                             }
                             if property.kind == .select {
                                 TextField("", text: Binding {
-                                    property.options.joined(separator: ", ")
+                                    choices[property.id] ?? ""
                                 } set: {
-                                    property.options = Array($0.split(separator: ",")
-                                        .map { String($0.trimmingCharacters(in: .whitespaces).prefix(DBLimits.name)) }
-                                        .filter { !$0.isEmpty }.prefix(DBLimits.options))
+                                    choices[property.id] = $0
                                 }, prompt: Text("Choices, separated by commas").foregroundStyle(theme.textTertiary.color))
                                 .font(Typeface.callout)
                             }
@@ -214,6 +215,7 @@ struct DatabasePropertiesSheet: View {
                             let clean = properties.map { p in
                                 var p = p
                                 p.name = String(p.name.trimmingCharacters(in: .whitespaces).prefix(DBLimits.name))
+                                if p.kind == .select { p.options = DBProperty.options(choices[p.id] ?? "") }
                                 return p
                             }
                             if await onSave(clean) { dismiss() }
@@ -227,8 +229,10 @@ struct DatabasePropertiesSheet: View {
                 ForEach(DBProperty.Kind.allCases, id: \.self) { kind in
                     Button(kind.name) {
                         let name = newName.trimmingCharacters(in: .whitespaces)
-                        properties.append(DBProperty(name: name.isEmpty ? kind.name : String(name.prefix(DBLimits.name)), kind: kind,
-                                                     options: kind == .select ? ["Planned", "Done"] : []))
+                        let added = DBProperty(name: name.isEmpty ? kind.name : String(name.prefix(DBLimits.name)), kind: kind,
+                                               options: kind == .select ? ["Planned", "Done"] : [])
+                        properties.append(added)
+                        choices[added.id] = added.options.joined(separator: ", ")
                         newName = ""
                     }
                 }
@@ -372,6 +376,8 @@ struct DatabaseSaveView: View {
     let properties: [DBProperty]
     let canShare: Bool
     let updating: DBView?
+    /// Whether the view being updated is shared already; a view kept only for you stays that way unless you share it.
+    let updatingShared: Bool
     let onSave: (DBView, Bool) async -> Bool
     @Environment(\.dismiss) private var dismiss
     @State private var name = ""
@@ -429,10 +435,11 @@ struct DatabaseSaveView: View {
         .onAppear {
             name = updating?.name ?? view.name
             asNew = updating == nil
-            shared = canShare
+            shared = canShare && !asNew && updatingShared
         }
         .onChange(of: asNew) { _, new in
             name = new ? "" : (updating?.name ?? view.name)
+            shared = canShare && !new && updatingShared
         }
     }
 }

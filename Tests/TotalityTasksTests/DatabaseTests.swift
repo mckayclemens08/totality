@@ -99,6 +99,10 @@ private func names(_ rows: [DBRow]) -> [String] { rows.map { $0.value(title) ?? 
         #expect(DBDay.parse("2026-13-01") == nil && DBDay.parse("12/16/2026") == nil)
     }
 
+    @Test func choicesReadOnlyOnSave() {
+        #expect(DBProperty.options(" Planned, In progress ,, Done, Done ,") == ["Planned", "In progress", "Done"])
+    }
+
     @Test func viewSummaryAndDroppedProperties() {
         let view = DBView(name: "x", filters: [DBFilter(property: status.id, op: .isNot, value: "Done"),
                                                DBFilter(property: due.id, op: .isEmpty)],
@@ -146,8 +150,7 @@ private func names(_ rows: [DBRow]) -> [String] { rows.map { $0.value(title) ?? 
         #expect(echoed.schema?.views.count == 1)
         #expect(echoed.rows == state.rows)
 
-        let snap = try #require(state.snapshot())
-        let rebuilt = DatabaseState.build(history: try history([snap]))
+        let rebuilt = DatabaseState.build(history: try history(state.snapshot()))
         #expect(rebuilt.rows == state.rows && rebuilt.schema == state.schema)
     }
 
@@ -163,6 +166,30 @@ private func names(_ rows: [DBRow]) -> [String] { rows.map { $0.value(title) ?? 
         var badKey = DBRow(order: 1)
         badKey.values["not-a-uuid"] = "x"
         #expect(throws: (any Error).self) { try DatabasePost(kind: .dbRow, docID: docID, row: badKey).encoded() }
+    }
+
+    @Test func aLargeDatabaseSnapshotsInPostsThatFit() throws {
+        let schema = DBSchema.starter(title: "Big")
+        var state = DatabaseState.build(history: try history([DatabasePost(kind: .doc, docID: docID, schema: schema)]))
+        for index in 0..<600 {
+            state.apply(DatabasePost(kind: .dbRow, docID: docID, row: DBRow(order: Double(index), values: [
+                schema.properties[0].id.uuidString: "Row \(index) " + String(repeating: "words ", count: 40),
+            ])))
+        }
+        let posts = state.snapshot()
+        #expect(posts.count > 1)
+        #expect(posts.first?.kind == .snapshot && posts.dropFirst().allSatisfy { $0.kind == .dbRows })
+        let bodies = try posts.map { try $0.encoded() }
+        #expect(bodies.allSatisfy { $0.utf8.count <= DatabasePost.maxBytes })
+        let rebuilt = DatabaseState.build(history: try history(posts))
+        #expect(rebuilt.rows == state.rows)
+
+        var tooLong = DBRow(order: 1)
+        for _ in 0..<(DBLimits.rowText / DBLimits.value + 1) { tooLong.values[UUID().uuidString] = String(repeating: "x", count: DBLimits.value) }
+        #expect(throws: (any Error).self) { try DatabasePost(kind: .dbRow, docID: docID, row: tooLong).encoded() }
+        var dupes = schema
+        dupes.properties[1].options = ["Done", "Done"]
+        #expect(throws: (any Error).self) { try DatabasePost(kind: .dbSchema, docID: docID, schema: dupes).encoded() }
     }
 
     @Test func csvEscapesAndNeutralisesFormulas() throws {

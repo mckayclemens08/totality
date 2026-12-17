@@ -111,7 +111,6 @@ private struct TasksGroupDocView: View {
 
     @State private var addingTask = false
     @State private var newTaskTitle = ""
-    @State private var commentDraft = ""
     @State private var isBusy = false
     @State private var errorMessage: String?
 
@@ -276,43 +275,9 @@ private struct TasksGroupDocView: View {
     }
 
     private var commentsSection: some View {
-        let theme = Theme.current
-        return VStack(alignment: .leading, spacing: Space.s3) {
-            Text("Comments")
-                .font(Typeface.headline)
-                .foregroundStyle(theme.textPrimary.color)
-            ForEach(comments) { comment in
-                VStack(alignment: .leading, spacing: Space.s1) {
-                    HStack(spacing: Space.s2) {
-                        Text(comment.author)
-                            .font(Typeface.caption.weight(.semibold))
-                            .foregroundStyle(theme.textPrimary.color)
-                        Spacer(minLength: 0)
-                        Text(comment.date.formatted(date: .abbreviated, time: .shortened))
-                            .font(Typeface.micro)
-                            .foregroundStyle(theme.textSecondary.color)
-                    }
-                    Text(comment.text)
-                        .font(Typeface.callout)
-                        .foregroundStyle(theme.textPrimary.color)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .itemCard()
-            }
-            if canComment {
-                HStack(alignment: .bottom, spacing: Space.s2) {
-                    TextField("", text: $commentDraft, prompt: placeholder("Write a comment…"), axis: .vertical)
-                        .font(Typeface.callout)
-                        .lineLimit(1...4)
-                        .raisedField()
-                    HeaderPill("Post", isProminent: true) {
-                        Task { await sendComment() }
-                    }
-                    .disabled(isBusy || commentDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
-            }
+        GroupDocCommentsSection(comments: comments, canComment: canComment, isBusy: isBusy) { text in
+            await sendComment(text)
         }
-        .padding(.top, Space.s2)
     }
 
     private var newTaskSheet: some View {
@@ -420,10 +385,10 @@ private struct TasksGroupDocView: View {
         }
     }
 
-    private func sendComment() async {
-        guard canComment, !isBusy else { return }
-        let trimmed = commentDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
+    private func sendComment(_ text: String) async -> Bool {
+        guard canComment, !isBusy else { return false }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
         isBusy = true
         defer { isBusy = false }
         do {
@@ -437,15 +402,14 @@ private struct TasksGroupDocView: View {
                 date: Date(),
                 text: String(trimmed.prefix(GroupDocCommentPost.maxLength))
             ))
-            commentDraft = ""
-        } catch SharedRoomError.notAllowed {
-            wipeLocalStateForAccessLoss()
+            return true
         } catch {
             if case .notAllowed = error as? SharedRoomError {
                 wipeLocalStateForAccessLoss()
             } else {
                 errorMessage = error.localizedDescription
             }
+            return false
         }
     }
 
@@ -456,7 +420,6 @@ private struct TasksGroupDocView: View {
         tasks = []
         comments = []
         newTaskTitle = ""
-        commentDraft = ""
         errorMessage = nil
     }
 }

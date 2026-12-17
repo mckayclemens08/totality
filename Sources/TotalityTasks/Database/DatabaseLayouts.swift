@@ -17,6 +17,7 @@ extension DatabaseDocView {
     func gallery(_ rows: [DBRow]) -> some View {
         let groups = DatabaseQuery.groups(rows, view: current, properties: properties)
         let grouped = current.groupBy != nil
+        let numbers = Dictionary(uniqueKeysWithValues: rows.enumerated().map { ($0.element.id, $0.offset) })
         VStack(alignment: .leading, spacing: Space.s4) {
             ForEach(groups) { group in
                 VStack(alignment: .leading, spacing: Space.s2) {
@@ -28,7 +29,7 @@ extension DatabaseDocView {
                             .padding(.horizontal, Space.s1)
                     }
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: Space.s8 * 2), spacing: Space.s3)], spacing: Space.s3) {
-                        ForEach(group.rows) { row in card(row, index: rows.firstIndex(of: row) ?? 0) }
+                        ForEach(group.rows) { row in card(row, index: numbers[row.id] ?? 0) }
                     }
                 }
             }

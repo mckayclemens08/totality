@@ -420,7 +420,7 @@ struct GroupDocsView: View {
     }
 
     private func titlePromptSheet(for kind: GroupDocKind) -> some View {
-        let heading = switch kind { case .reader: "New document"; case .list: "New list"; case .database: "New database" }
+        let heading = kind.newHeading
         return NavigationStack {
             VStack(alignment: .leading, spacing: Space.s4) {
                 TextField("", text: $draftTitle, prompt: placeholder("Title"))

@@ -9,10 +9,12 @@ struct DatabaseDocView: View {
     let room: String
     let accessLevel: Int
     let post: GroupDocEventPoster
+    let postComment: GroupDocCommentPoster
     let isVoided: Bool
     let isClosed: Bool
 
     @State var state: DatabaseState
+    @State var comments: [GroupDocComment]
     /// What's on screen now: a saved view, or one being changed.
     @State var current: DBView
     @State var savedID: UUID?
@@ -27,10 +29,13 @@ struct DatabaseDocView: View {
     @State var month: Date = Date()
     @State var selectedDay: String?
 
-    init(room: String, accessLevel: Int, replay: GroupDocReplay, post: @escaping GroupDocEventPoster) {
+    init(room: String, accessLevel: Int, replay: GroupDocReplay, post: @escaping GroupDocEventPoster,
+         postComment: @escaping GroupDocCommentPoster) {
         self.room = room
         self.accessLevel = accessLevel
         self.post = post
+        self.postComment = postComment
+        _comments = State(initialValue: replay.comments)
         isVoided = replay.isVoided
         isClosed = replay.isClosed
         let built = DatabaseState.build(history: replay.sanitizedHistory)
@@ -43,6 +48,7 @@ struct DatabaseDocView: View {
     }
 
     var canEdit: Bool { accessLevel >= 50 && !isClosed && !isVoided && !accessLost }
+    var canComment: Bool { accessLevel >= 25 && !isClosed && !isVoided && !accessLost }
     var properties: [DBProperty] { state.schema?.properties ?? [] }
     var shown: [DBRow] { DatabaseQuery.rows(state.rows, view: current, properties: properties) }
     var saved: DBView? {
@@ -65,6 +71,11 @@ struct DatabaseDocView: View {
                     header
                     controls
                     content
+                    if !comments.isEmpty || canComment {
+                        GroupDocCommentsSection(comments: comments, canComment: canComment, isBusy: isBusy) { text in
+                            await comment(text)
+                        }
+                    }
                 }
                 if let errorMessage {
                     Text(errorMessage)
@@ -94,7 +105,8 @@ struct DatabaseDocView: View {
             DatabaseViewSettings(view: $current, properties: properties)
         }
         .sheet(isPresented: $showingSave) {
-            DatabaseSaveView(view: current, properties: properties, canShare: canEdit, updating: saved) { view, shared in
+            DatabaseSaveView(view: current, properties: properties, canShare: canEdit, updating: saved,
+                             updatingShared: saved.map { view in state.schema?.views.contains { $0.id == view.id } == true } ?? false) { view, shared in
                 await save(view: view, shared: shared)
             }
         }
@@ -106,7 +118,7 @@ struct DatabaseDocView: View {
             Text(state.title)
                 .font(Typeface.title)
                 .foregroundStyle(theme.textPrimary.color)
-            Text(canEdit ? "Can edit" : "View only")
+            Text(canEdit ? "Can edit" : canComment ? "Can comment" : "View only")
                 .font(Typeface.caption)
                 .foregroundStyle(theme.textSecondary.color)
         }
@@ -183,8 +195,8 @@ struct DatabaseDocView: View {
 
     func newRowValues() -> [String: String] {
         // A row added from a calendar day starts on that day.
-        guard current.layout == .calendar, let day = selectedDay, let date = current.dateProperty else { return [:] }
-        return [date.uuidString: day]
+        guard current.layout == .calendar, let day = selectedDay, let date = dateProperty else { return [:] }
+        return [date.id.uuidString: day]
     }
 
     func send(_ change: DatabasePost) async -> Bool {
@@ -201,8 +213,31 @@ struct DatabaseDocView: View {
                 accessLost = true
                 state = DatabaseState()
                 personal = []
+                comments = []
             } else {
                 errorMessage = "Couldn’t save. Your change is still here; try again."
+            }
+            return false
+        }
+    }
+
+    func comment(_ text: String) async -> Bool {
+        guard canComment, !isBusy, !text.isEmpty else { return false }
+        isBusy = true
+        defer { isBusy = false }
+        do {
+            errorMessage = nil
+            try await postComment(try GroupDocCommentPost(text: text).encoded())
+            comments.append(GroupDocComment(id: UUID().uuidString, author: "You", date: Date(),
+                                            text: String(text.prefix(GroupDocCommentPost.maxLength))))
+            return true
+        } catch {
+            if case .notAllowed = error as? SharedRoomError {
+                accessLost = true
+                state = DatabaseState()
+                comments = []
+            } else {
+                errorMessage = "Couldn’t post your comment. It’s still here; try again."
             }
             return false
         }
@@ -211,7 +246,11 @@ struct DatabaseDocView: View {
     func save(row action: DatabaseRowEditor.Action) async -> Bool {
         guard canEdit, let docID = state.docID else { return false }
         switch action {
-        case .save(let row): return await send(DatabasePost(kind: .dbRow, docID: docID, row: row))
+        case .save(var row):
+            // Values of properties that were removed go, so they never count against the row's limits.
+            let kept = Set(properties.map(\.id.uuidString))
+            row.values = row.values.filter { kept.contains($0.key) }
+            return await send(DatabasePost(kind: .dbRow, docID: docID, row: row))
         case .remove(let id): return await send(DatabasePost(kind: .dbRemoveRow, docID: docID, rowID: id))
         }
     }

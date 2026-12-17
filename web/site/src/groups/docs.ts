@@ -159,7 +159,7 @@ export function replay(h: History, expectedDocID: string | null, owner: string |
         gap = false; complete = true; out.push(ev); break;
       }
       case "blocks": case "title": case "task": case "removeTask":
-      case "dbSchema": case "dbRow": case "dbRemoveRow": case "dbView": case "dbRemoveView": {
+      case "dbSchema": case "dbRow": case "dbRows": case "dbRemoveRow": case "dbView": case "dbRemoveView": {
         if (lv < 50 || gap || !docID) break;
         const p = typeof env.docID === "string" ? env.docID : typeof env.task?.listID === "string" ? (env.task.listID as string) : null;
         if (p && !sameID(p, docID)) break;
@@ -499,7 +499,12 @@ export function readDatabase(events: HistoryEvent[]): ReadDatabase {
         break;
       }
       case "dbSchema": { const s = complete ? dbSchema(p.schema) : null; if (s) { title = s.title; properties = s.properties; } break; }
-      case "dbRow": { const r = complete ? dbRow(p.row) : null; if (r && (rows.has(r.id) || rows.size < 2000)) rows.set(r.id, r); break; }
+      case "dbRow": case "dbRows": {
+        if (!complete) break;
+        const list = p.kind === "dbRow" ? [p.row] : Array.isArray(p.rows) && p.rows.length <= 2000 ? p.rows : [];
+        for (const x of list) { const r = dbRow(x); if (r && (rows.has(r.id) || rows.size < 2000)) rows.set(r.id, r); }
+        break;
+      }
       case "dbRemoveRow": if (isID(p.rowID)) rows.delete(p.rowID.toUpperCase()); break;
     }
   }

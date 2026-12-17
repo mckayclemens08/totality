@@ -1,0 +1,60 @@
+import SwiftUI
+import TotalityCore
+
+/// Comments under a group doc, list or database, and a box to add one: one implementation for every doc host.
+public struct GroupDocCommentsSection: View {
+    let comments: [GroupDocComment]
+    let canComment: Bool
+    let isBusy: Bool
+    /// Sends a comment; true when it was posted, so the box clears.
+    let onPost: (String) async -> Bool
+    @State private var draft = ""
+
+    public init(comments: [GroupDocComment], canComment: Bool, isBusy: Bool, onPost: @escaping (String) async -> Bool) {
+        self.comments = comments
+        self.canComment = canComment
+        self.isBusy = isBusy
+        self.onPost = onPost
+    }
+
+    public var body: some View {
+        let theme = Theme.current
+        VStack(alignment: .leading, spacing: Space.s3) {
+            Text("Comments")
+                .font(Typeface.headline)
+                .foregroundStyle(theme.textPrimary.color)
+            ForEach(comments) { comment in
+                VStack(alignment: .leading, spacing: Space.s1) {
+                    HStack(spacing: Space.s2) {
+                        Text(comment.author)
+                            .font(Typeface.caption.weight(.semibold))
+                            .foregroundStyle(theme.textPrimary.color)
+                        Spacer(minLength: 0)
+                        Text(comment.date.formatted(date: .abbreviated, time: .shortened))
+                            .font(Typeface.micro)
+                            .foregroundStyle(theme.textSecondary.color)
+                    }
+                    Text(comment.text)
+                        .font(Typeface.callout)
+                        .foregroundStyle(theme.textPrimary.color)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .itemCard()
+            }
+            if canComment {
+                HStack(alignment: .bottom, spacing: Space.s2) {
+                    TextField("", text: $draft, prompt: placeholder("Write a comment…"), axis: .vertical)
+                        .font(Typeface.callout)
+                        .lineLimit(1...4)
+                        .raisedField()
+                    HeaderPill("Post", isProminent: true) {
+                        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+                        Task { if await onPost(text) { draft = "" } }
+                    }
+                    .disabled(isBusy || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+        }
+        .padding(.top, Space.s2)
+    }
+}

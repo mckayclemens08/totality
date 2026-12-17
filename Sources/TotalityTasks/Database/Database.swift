@@ -26,6 +26,15 @@ public struct DBProperty: Codable, Equatable, Identifiable, Sendable, Hashable {
     /// A select's choices, in order.
     public var options: [String]
 
+    /// "Planned, In progress, Done" → its choices: trimmed, no blanks or repeats, within the limits.
+    public static func options(_ text: String) -> [String] {
+        var seen = Set<String>()
+        return Array(text.split(separator: ",")
+            .map { String($0.trimmingCharacters(in: .whitespaces).prefix(DBLimits.name)) }
+            .filter { !$0.isEmpty && seen.insert($0).inserted }
+            .prefix(DBLimits.options))
+    }
+
     public init(id: UUID = UUID(), name: String, kind: Kind, options: [String] = []) {
         self.id = id
         self.name = name
@@ -196,6 +205,8 @@ public enum DBLimits {
     public static let rows = 2000
     public static let name = 120
     public static let value = 2000
+    /// All of one row's text together, so a row always fits in one post.
+    public static let rowText = 12_000
     public static let filters = 10
 }
 

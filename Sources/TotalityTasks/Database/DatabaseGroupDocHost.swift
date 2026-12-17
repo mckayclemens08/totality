@@ -27,8 +27,7 @@ public struct DatabaseGroupDocHost: GroupDocHosting, Sendable {
     public func snapshotPayloads(room: String, replay: GroupDocReplay) throws -> [String] {
         guard !replay.isVoided, !replay.isClosed else { return [] }
         let state = DatabaseState.build(history: replay.sanitizedHistory)
-        guard let post = state.snapshot() else { return [] }
-        return [try post.encoded()]
+        return try state.snapshot().map { try $0.encoded() }
     }
 
     public func export(room: String, replay: GroupDocReplay) -> GroupDocExport? {
@@ -53,6 +52,6 @@ public struct DatabaseGroupDocHost: GroupDocHosting, Sendable {
         postMutation: @escaping GroupDocEventPoster,
         postComment: @escaping GroupDocCommentPoster
     ) -> AnyView {
-        AnyView(DatabaseDocView(room: room, accessLevel: accessLevel, replay: replay, post: postMutation))
+        AnyView(DatabaseDocView(room: room, accessLevel: accessLevel, replay: replay, post: postMutation, postComment: postComment))
     }
 }

@@ -12,7 +12,12 @@ public struct DatabasePost: Codable, Equatable, Sendable {
         /// Title and properties.
         case dbSchema
         case dbRow, dbRemoveRow, dbView, dbRemoveView
+        /// More rows after a snapshot: a large database's copy is split to fit Matrix's event size.
+        case dbRows
     }
+
+    /// Matrix refuses events over 64 KiB, and encryption adds to the size; every post stays under this.
+    public static let maxBytes = 56_000
 
     public var v = 1
     public var kind: Kind
@@ -37,14 +42,16 @@ public struct DatabasePost: Codable, Equatable, Sendable {
     }
 
     public func encoded() throws -> String {
-        guard isValid else { throw SharedRoomError.failed("That change is too large to save.") }
+        guard isValid else { throw SharedRoomError.failed("That’s too long to save. Shorten it and try again.") }
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys
-        return String(decoding: try encoder.encode(self), as: UTF8.self)
+        let data = try encoder.encode(self)
+        guard data.count <= Self.maxBytes else { throw SharedRoomError.failed("That’s too long to save. Shorten it and try again.") }
+        return String(decoding: data, as: UTF8.self)
     }
 
     public static func decode(_ body: String) -> DatabasePost? {
-        guard body.utf8.count <= 1_000_000,
+        guard body.utf8.count <= maxBytes,
               let post = try? JSONDecoder().decode(Self.self, from: Data(body.utf8)),
               post.v == 1, post.isValid else { return nil }
         return post
@@ -57,6 +64,9 @@ public struct DatabasePost: Codable, Equatable, Sendable {
             guard let schema, Self.valid(schema), let rows, rows.count <= DBLimits.rows else { return false }
             return rows.allSatisfy(Self.valid)
         case .dbRow: return row.map(Self.valid) ?? false
+        case .dbRows:
+            guard let rows, !rows.isEmpty, rows.count <= DBLimits.rows else { return false }
+            return rows.allSatisfy(Self.valid)
         case .dbRemoveRow: return rowID != nil
         case .dbView: return view.map(Self.valid) ?? false
         case .dbRemoveView: return viewID != nil
@@ -68,12 +78,14 @@ public struct DatabasePost: Codable, Equatable, Sendable {
         return !schema.title.isEmpty && schema.title.count <= DBLimits.name
             && schema.properties.count <= DBLimits.properties && Set(ids).count == ids.count
             && schema.properties.allSatisfy { !$0.name.isEmpty && $0.name.count <= DBLimits.name && $0.options.count <= DBLimits.options
+                && Set($0.options).count == $0.options.count
                 && $0.options.allSatisfy { !$0.isEmpty && $0.count <= DBLimits.name } }
             && schema.views.count <= DBLimits.views && schema.views.allSatisfy(valid)
     }
 
     static func valid(_ row: DBRow) -> Bool {
         row.order.isFinite && row.values.count <= DBLimits.properties
+            && row.values.values.reduce(0) { $0 + $1.count } <= DBLimits.rowText
             && row.values.allSatisfy { UUID(uuidString: $0.key) != nil && $0.value.count <= DBLimits.value }
     }
 
@@ -125,13 +137,15 @@ public struct DatabaseState: Equatable, Sendable {
                 schema.title = next.title
                 schema.properties = next.properties
                 state.schema = schema
-            case .dbRow:
-                guard state.schema != nil, let row = post.row else { continue }
-                if rows[row.id] == nil {
-                    guard order.count < DBLimits.rows else { state.refused += 1; continue }
-                    order.append(row.id)
+            case .dbRow, .dbRows:
+                guard state.schema != nil else { continue }
+                for row in post.row.map { [$0] } ?? post.rows ?? [] {
+                    if rows[row.id] == nil {
+                        guard order.count < DBLimits.rows else { state.refused += 1; continue }
+                        order.append(row.id)
+                    }
+                    rows[row.id] = row
                 }
-                rows[row.id] = row
             case .dbRemoveRow:
                 guard let id = post.rowID else { continue }
                 rows[id] = nil
@@ -167,10 +181,33 @@ public struct DatabaseState: Equatable, Sendable {
         members = keptMembers
     }
 
-    /// Everything in one post, for people who join later.
-    public func snapshot() -> DatabasePost? {
-        guard let docID, let schema else { return nil }
-        return DatabasePost(kind: .snapshot, docID: docID, schema: schema, rows: rows)
+    /// Everything, for people who join later: a snapshot with the schema and as many rows as fit, then the rest
+    /// in `dbRows` posts, each under the event size limit. Each row is measured once.
+    public func snapshot() -> [DatabasePost] {
+        guard let docID, let schema else { return [] }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        let envelope = (try? encoder.encode(DatabasePost(kind: .snapshot, docID: docID, schema: schema, rows: [])).count) ?? DatabasePost.maxBytes
+        // Room for the envelope of a dbRows post and a little to spare.
+        let budget = DatabasePost.maxBytes - 512
+        var posts: [DatabasePost] = []
+        var chunk: [DBRow] = []
+        var used = envelope
+        func flush() {
+            posts.append(posts.isEmpty
+                ? DatabasePost(kind: .snapshot, docID: docID, schema: schema, rows: chunk)
+                : DatabasePost(kind: .dbRows, docID: docID, rows: chunk))
+            chunk = []
+            used = 200
+        }
+        for row in rows {
+            guard DatabasePost.valid(row), let size = try? encoder.encode(row).count, size + 200 <= budget else { continue }
+            if used + size + 1 > budget { flush() }
+            chunk.append(row)
+            used += size + 1
+        }
+        if !chunk.isEmpty || posts.isEmpty { flush() }
+        return posts
     }
 
     /// The next row's place at the end.
