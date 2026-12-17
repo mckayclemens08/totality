@@ -16,7 +16,7 @@ public struct GroupView: View {
     @State private var linkOpens: String?
 
     enum Sheet: String, Identifiable {
-        case members, settings, ownerLeave, search
+        case members, settings, ownerLeave, search, export
         var id: String { rawValue }
     }
 
@@ -47,6 +47,7 @@ public struct GroupView: View {
                     Button("Members", systemImage: "person.2") { sheet = .members }
                     if ownRole?.manages == true {
                         Button("Settings", systemImage: "gearshape") { sheet = .settings }
+                        Button("Export", systemImage: "square.and.arrow.up") { sheet = .export }
                     }
                     Button("Leave \(group.name)", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) {
                         if ownRole == .owner { sheet = .ownerLeave }
@@ -120,6 +121,7 @@ public struct GroupView: View {
                 .presentationDetents([.medium, .large])
             case .members: GroupMembersView(model: model, group: group) { self.sheet = nil }
             case .settings: GroupSettingsView(model: model, group: group) { self.sheet = nil }
+            case .export: GroupExportView(model: model, group: group) { self.sheet = nil }
             }
         }
         .sheet(item: Binding(

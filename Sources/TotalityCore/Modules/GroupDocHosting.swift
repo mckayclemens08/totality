@@ -151,6 +151,9 @@ public protocol GroupDocHosting: Sendable {
     /// Produces initial encrypted payload strings referencing an encrypted attachment inside the doc.
     func initialPayloads(for attachment: GroupDocAttachment) async throws -> (docID: UUID, payloads: [String])
 
+    /// The doc's readable content for a decrypted export, or nil if it can't be read in full.
+    func export(room: String, replay: GroupDocReplay) -> GroupDocExport?
+
     /// Renders the embedded doc or task-list screen for a room.
     @MainActor
     func view(
@@ -165,6 +168,25 @@ public protocol GroupDocHosting: Sendable {
 public extension GroupDocHosting {
     func initialPayloads(for attachment: GroupDocAttachment) async throws -> (docID: UUID, payloads: [String]) {
         try await initialPayloads(title: attachment.filename, from: nil)
+    }
+
+    func export(room: String, replay: GroupDocReplay) -> GroupDocExport? { nil }
+}
+
+/// A doc's readable content for a decrypted export, made on the phone and never sent anywhere by Totality.
+public struct GroupDocExport: Sendable, Equatable {
+    public let title: String
+    /// The file's extension, such as "md".
+    public let fileExtension: String
+    public let text: String
+    /// Files inside the doc, still sealed; the exporter downloads and opens each one.
+    public let attachments: [GroupDocAttachment]
+
+    public init(title: String, fileExtension: String, text: String, attachments: [GroupDocAttachment] = []) {
+        self.title = title
+        self.fileExtension = fileExtension
+        self.text = text
+        self.attachments = attachments
     }
 }
 
