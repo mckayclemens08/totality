@@ -84,7 +84,14 @@ public final class AIModel {
     }
 
     public var hasAnyGrant: Bool {
-        grants.values.contains { $0.isAnyGranted }
+        grants.values.contains { $0.isAnyGranted } || !groupSharing.isEmpty
+    }
+
+    /// Groups that get free/busy from this phone without asking each time.
+    public var groupSharing: [AIGroupSharing] { bridge?.groupSharing ?? [] }
+
+    public func revokeGroupSharing(_ id: String) {
+        bridge?.revokeGroupSharing(id)
     }
 
     public var grantedReadModules: Set<ModuleID> {
@@ -253,6 +260,7 @@ public final class AIModel {
     public func turnEverythingOff() async {
         guard !closed, phase == .ready || phase == .thinking, !isSavingAccess, pendingGrantChange == nil else { return }
         stopThinking()
+        for sharing in groupSharing { bridge?.revokeGroupSharing(sharing.id) }
         for key in grants.keys { grants[key]?.setMode(.off) }
         await saveGrantChange(nil, what: "Turned everything off", revokesAccess: true)
     }

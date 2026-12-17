@@ -104,6 +104,20 @@ public final class GroupsModel {
     var wikiFailures = Set<String>()
     var calendars: [String: GroupCalendar] = [:]
     var calendarFailures = Set<String>()
+    /// Agent jobs by group, read with each Calendar room.
+    public internal(set) var agentBoards: [String: AgentBoard] = [:]
+    /// Groups this phone shares free/busy with without asking, and what Ask did for groups here.
+    public internal(set) var agentGrants: [AgentGrant] = []
+    public internal(set) var agentActivity: [AgentActivity] = []
+    /// Groups where this person turned on Ask.
+    public internal(set) var askOn: Set<String> = []
+    /// People the asker chose to go on without, by job; on this phone only.
+    public internal(set) var skippedAgentPeople: [UUID: Set<String>] = [:]
+    var answeringAgentJobs = Set<UUID>()
+    let agentStore: AgentLocalStore
+    /// This person's busy times from their calendars, for a free/busy reply they allowed. The app sets it, so Groups
+    /// never imports Calendar. Nil when no calendar can be read.
+    @ObservationIgnored public var busyTimes: (@MainActor (Date, Date) async -> [DateInterval]?)?
     var visibleLayers: Set<String>
     var mutedLayers: Set<String>
     let defaults: UserDefaults?
@@ -195,6 +209,10 @@ public final class GroupsModel {
             .flatMap { try? JSONDecoder().decode([String: String].self, from: $0) } ?? [:]
         self.defaults = defaults
         self.scheduler = scheduler
+        agentStore = AgentLocalStore(defaults: defaults, account: accountID?.uuidString ?? "local")
+        agentGrants = agentStore.grants()
+        agentActivity = agentStore.activity()
+        askOn = agentStore.askOn()
         visibleLayers = Set(defaults?.stringArray(forKey: "groups.visible") ?? [])
         mutedLayers = Set(defaults?.stringArray(forKey: "groups.muted") ?? [])
         self.rooms = rooms
@@ -572,7 +590,9 @@ public final class GroupsModel {
             }
             calendars = fresh
             calendarFailures = failures
+            agentBoards = agentBoards.filter { fresh[$0.key] != nil }
             await updateReminders()
+            if !closed, number == loadNumber { await answerStandingAgentRequests() }
             if !closed, number == loadNumber { await applyGroupMutes() }
             if target == nil, !closed, number == loadNumber {
                 await processClaimedInviteRequests()

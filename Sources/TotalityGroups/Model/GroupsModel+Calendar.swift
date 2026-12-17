@@ -11,6 +11,7 @@ extension GroupsModel: GroupEventSource {
         guard history.isEncrypted else { throw SharedRoomError.notEncrypted }
         guard !closed, rooms.membership(in: channel.room) == .joined,
               rooms.membership(in: group.room) == .joined else { throw SharedRoomError.notAllowed }
+        agentBoards[group.room] = AgentBoard.reading(history)
         return GroupCalendar.reading(history)
     }
 
@@ -76,7 +77,10 @@ extension GroupsModel: GroupEventSource {
     }
 
     func forgetCalendars(_ rooms: Set<String>) {
-        for room in rooms { calendars[room] = nil }
+        for room in rooms {
+            calendars[room] = nil
+            agentBoards[room] = nil
+        }
         visibleLayers.subtract(rooms)
         mutedLayers.subtract(rooms)
         defaults?.set(Array(visibleLayers), forKey: "groups.visible")

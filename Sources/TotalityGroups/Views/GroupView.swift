@@ -10,6 +10,7 @@ public struct GroupView: View {
     @State private var wikiRoom: String?
     @State private var calendarRoom: String?
     @State private var docsRoom: String?
+    @State private var agentsRoom: String?
     @State private var addingChannel = false
     @State private var editingChannel: GroupChannel?
     @State private var confirmingLeave = false
@@ -27,6 +28,11 @@ public struct GroupView: View {
     }
 
     private var ownRole: GroupRole? { model.ownRole(in: group) }
+
+    /// Agents comes after Wiki once someone turns on Ask here, or a request waits for this person.
+    private var tabs: [String] {
+        model.showsAgents(in: group) ? ["Chat", "Forum", "Calendar", "Wiki", "Agents", "Docs"] : ["Chat", "Forum", "Calendar", "Wiki", "Docs"]
+    }
 
     public var body: some View {
         let theme = Theme.current
@@ -46,6 +52,14 @@ public struct GroupView: View {
                 HeaderMenu("More for \(group.name)", systemImage: "ellipsis") {
                     if model.muting != nil { GroupMuteButton(model: model, group: group) }
                     Button("Members", systemImage: "person.2") { sheet = .members }
+                    if model.agentsAvailable(in: group) {
+                        Toggle(isOn: Binding(get: { model.askOn.contains(group.room) }, set: { on in
+                            Task { await model.setAskOn(on, in: group) }
+                            if on { agentsRoom = group.room; wikiRoom = nil; calendarRoom = nil; docsRoom = nil; model.showingForum = nil }
+                        })) {
+                            Label("Use Ask in this group", systemImage: "sparkles")
+                        }
+                    }
                     if ownRole?.manages == true {
                         Button("Settings", systemImage: "gearshape") { sheet = .settings }
                         Button("Export", systemImage: "square.and.arrow.up") { sheet = .export }
@@ -62,12 +76,13 @@ public struct GroupView: View {
             .padding(.horizontal, Space.s1)
 
             HStack(spacing: Space.s5) {
-                ForEach(["Chat", "Forum", "Calendar", "Wiki", "Docs"], id: \.self) { tab in
-                    let selected = tab == (model.showingForum == group.room ? "Forum" : calendarRoom == group.room ? "Calendar" : wikiRoom == group.room ? "Wiki" : docsRoom == group.room ? "Docs" : "Chat")
+                ForEach(tabs, id: \.self) { tab in
+                    let selected = tab == (model.showingForum == group.room ? "Forum" : calendarRoom == group.room ? "Calendar" : wikiRoom == group.room ? "Wiki" : agentsRoom == group.room ? "Agents" : docsRoom == group.room ? "Docs" : "Chat")
                     Button(tab) {
                         model.showingForum = tab == "Forum" ? group.room : nil
                         wikiRoom = tab == "Wiki" ? group.room : nil
                         calendarRoom = tab == "Calendar" ? group.room : nil
+                        agentsRoom = tab == "Agents" ? group.room : nil
                         docsRoom = tab == "Docs" ? group.room : nil
                     }
                         .buttonStyle(SoftPress())
@@ -89,6 +104,8 @@ public struct GroupView: View {
                 GroupCalendarView(model: model, group: group).id(group.room)
             } else if wikiRoom == group.room {
                 WikiView(model: model, group: group).id(group.room)
+            } else if agentsRoom == group.room, model.showsAgents(in: group) {
+                GroupAgentsView(model: model, group: group).id(group.room)
             } else if docsRoom == group.room {
                 GroupDocsView(model: model, group: group).id(group.room)
             } else {
@@ -150,6 +167,7 @@ public struct GroupView: View {
                 model.showingForum = nil
                 wikiRoom = nil
                 calendarRoom = nil
+                agentsRoom = nil
                 docsRoom = group.room
                 linkOpens = doc.room
                 model.linkedDoc = nil

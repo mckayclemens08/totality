@@ -440,3 +440,116 @@ private struct ExportTwoUserMissing: Error {}
     @Test("Two-user live: delete group", .disabled("Waits for the second account on another iPhone."))
     func live() {}
 }
+
+/// Two people's phones: one asks, the other answers once, then always, then takes it back.
+@MainActor
+@Suite struct GroupAgentsTwoUserTests {
+    @Test("Free/busy search: approve once, find a time, invite; standing grant answers; revoke stops it")
+    func searchAnswerInviteAndGrant() async throws {
+        let rooms = FakeRooms()
+        let owner = GroupsModel(rooms: rooms)
+        let room = try #require(await owner.create(name: "Studio North", template: .empty, showStatus: false))
+        #expect(await owner.invite("priya", as: .member, to: try #require(owner.group(room))))
+        rooms.me = "priya"
+        let member = GroupsModel(rooms: rooms)
+        await member.load()
+        await member.accept(try #require(member.invites.first))
+
+        let start = Date().addingTimeInterval(86_400)
+        let window = DateInterval(start: FreeBusy.quarterHour(atOrAfter: start), duration: 4 * 3600)
+        owner.busyTimes = { _, _ in [DateInterval(start: window.start, duration: 3600)] }
+        member.busyTimes = { _, _ in [DateInterval(start: window.start, duration: 5400)] }
+
+        rooms.me = "mckay"
+        await owner.load()
+        let group = try #require(owner.group(room))
+        #expect(owner.agentsAvailable(in: group))
+        await owner.setAskOn(true, in: group)
+        try await owner.startAgentJob(title: "Launch review", window: window, minutes: 30, people: ["priya", "stranger"],
+                                      includeMe: true, in: group)
+        let job = try #require(owner.agentJobs(in: group).first)
+        #expect(job.to == ["priya"])
+        #expect(job.replies["mckay"] != nil)
+        #expect(owner.waitingOn(job) == ["priya"])
+
+        rooms.me = "priya"
+        await member.load()
+        let theirs = try #require(member.group(room))
+        #expect(member.showsAgents(in: theirs))
+        let asked = try #require(member.agentRequests(in: theirs).first)
+        #expect(asked.author == "mckay")
+        try await member.answer(asked, with: .once, in: theirs)
+        #expect(member.agentRequests(in: theirs).isEmpty)
+        #expect(member.agentGrants.isEmpty)
+        #expect(member.agentActivity.first?.kind == .shared)
+
+        rooms.me = "mckay"
+        await owner.load()
+        let answered = try #require(owner.agentJobs(in: group).first)
+        #expect(owner.waitingOn(answered).isEmpty)
+        let slot = try #require(owner.opening(for: answered))
+        #expect(slot.start == window.start.addingTimeInterval(5400))
+        try await owner.sendAgentInvite(answered, slot: slot, in: group)
+        #expect(owner.agentJobs(in: group).first?.invited == slot.start)
+        #expect(owner.calendars[room]?.items.values.contains { $0.post.title == "Launch review" && $0.post.start == slot.start } == true)
+
+        // A second request: Priya allows always, and the third is answered without asking.
+        try await owner.startAgentJob(title: "Copy pass", window: window, minutes: 15, people: ["priya"], includeMe: false, in: group)
+        rooms.me = "priya"
+        await member.load()
+        let second = try #require(member.agentRequests(in: theirs).first)
+        try await member.answer(second, with: .always, in: theirs)
+        #expect(member.agentGrants.map(\.group) == [room])
+
+        rooms.me = "mckay"
+        try await owner.startAgentJob(title: "Retro", window: window, minutes: 15, people: ["priya"], includeMe: false, in: group)
+        rooms.me = "priya"
+        await member.load()
+        #expect(member.agentRequests(in: theirs).isEmpty)
+        rooms.me = "mckay"
+        await owner.load()
+        #expect(owner.agentJobs(in: group).first { $0.title == "Retro" }?.replies["priya"] != nil)
+
+        // Revoked: the next request waits for Priya again.
+        rooms.me = "priya"
+        member.revokeGrant(room)
+        rooms.me = "mckay"
+        try await owner.startAgentJob(title: "Wrap-up", window: window, minutes: 15, people: ["priya"], includeMe: false, in: group)
+        rooms.me = "priya"
+        await member.load()
+        #expect(member.agentRequests(in: theirs).map(\.title) == ["Wrap-up"])
+        try await member.answer(try #require(member.agentRequests(in: theirs).first), with: .deny, in: theirs)
+        rooms.me = "mckay"
+        await owner.load()
+        let declined = try #require(owner.agentJobs(in: group).first { $0.title == "Wrap-up" })
+        #expect(owner.declinedIn(declined) == ["priya"])
+        #expect(owner.opening(for: declined) == nil)
+    }
+
+    @Test("Without a readable calendar nothing is shared")
+    func noCalendarSharesNothing() async throws {
+        let rooms = FakeRooms()
+        let owner = GroupsModel(rooms: rooms)
+        let room = try #require(await owner.create(name: "Studio North", template: .empty, showStatus: false))
+        #expect(await owner.invite("priya", as: .member, to: try #require(owner.group(room))))
+        rooms.me = "priya"
+        let member = GroupsModel(rooms: rooms)
+        await member.load()
+        await member.accept(try #require(member.invites.first))
+        rooms.me = "mckay"
+        await owner.load()
+        let window = DateInterval(start: Date().addingTimeInterval(86_400), duration: 3600)
+        try await owner.startAgentJob(title: "Check", window: window, minutes: 30, people: ["priya"], includeMe: false,
+                                      in: try #require(owner.group(room)))
+        rooms.me = "priya"
+        await member.load()
+        let theirs = try #require(member.group(room))
+        let asked = try #require(member.agentRequests(in: theirs).first)
+        await #expect(throws: (any Error).self) { try await member.answer(asked, with: .always, in: theirs) }
+        #expect(member.agentGrants.isEmpty)
+        #expect(member.agentRequests(in: theirs).count == 1)
+    }
+
+    @Test("Two-user live: free/busy search between two iPhones", .disabled("Waits for the second account on another iPhone."))
+    func live() {}
+}

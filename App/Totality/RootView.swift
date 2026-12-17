@@ -1619,7 +1619,7 @@ struct RootView: View {
                 calendar: content.calendar, mail: mail, tasks: content.tasks, reader: content.reader,
                 weather: content.weather, messages: messages, contacts: content.contacts, hiking: content.hiking,
                 health: content.health, music: content.music, web: content.web, clock: content.clock, news: content.news,
-                photos: { photos }, social: { social }
+                photos: { photos }, social: { social }, groups: { groups }
             )
             ai = content.ai
             music = content.music
@@ -1635,6 +1635,18 @@ struct RootView: View {
             groups = groupModel
             groupModel?.documentEditor = content.registry.documentEditor
             groupModel?.docHosts = content.registry.groupDocHosts
+            // Busy times for a free/busy reply the person allowed: timed calendar events only, never their details.
+            groupModel?.busyTimes = { [registry = content.registry] start, end in
+                let calendars = registry.agendas.filter { $0.module == .calendar }
+                guard !calendars.isEmpty else { return nil }
+                var busy: [DateInterval] = []
+                for provider in calendars {
+                    busy += await provider.agenda(from: start, to: end)
+                        .filter { $0.module == nil && !$0.isAllDay && $0.end > $0.start }
+                        .map { DateInterval(start: $0.start, end: $0.end) }
+                }
+                return busy
+            }
             groupModel?.documents = content.registry.providers(for: .messages).first { $0.module == .reader }
             groupModel?.openReference = { [weak groupModel] ref, room in
                 guard let groupModel, groups === groupModel, let registry else { return false }

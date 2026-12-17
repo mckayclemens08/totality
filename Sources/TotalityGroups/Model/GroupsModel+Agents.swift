@@ -1,0 +1,225 @@
+import Foundation
+import TotalityCore
+
+/// Group agents: free/busy searches that ask each person's phone, which answers only with their approval or a
+/// standing grant they gave this group. Requests, replies and the invite are encrypted posts in the group's
+/// Calendar room.
+extension GroupsModel {
+    /// Whether the group can run agent jobs here: it needs a Calendar tab this account is in.
+    public func agentsAvailable(in group: Group) -> Bool {
+        guard let role = ownRole(in: group), role >= .member else { return false }
+        return channels(of: group).contains { $0.kind == .calendar }
+    }
+
+    /// Show the Agents tab: someone turned on Ask here, or a request is waiting for this person.
+    public func showsAgents(in group: Group) -> Bool {
+        guard agentsAvailable(in: group) else { return false }
+        return agentBoards[group.room]?.enabled == true || askOn.contains(group.room) || !agentRequests(in: group).isEmpty
+    }
+
+    /// Jobs this person started or was asked to answer, newest first.
+    public func agentJobs(in group: Group) -> [AgentJob] {
+        guard let own = ownUsername, let board = agentBoards[group.room] else { return [] }
+        return board.jobs.values
+            .filter { !$0.cancelled && $0.author == own }
+            .sorted { $0.created > $1.created }
+    }
+
+    /// Requests waiting for this person's answer.
+    public func agentRequests(in group: Group, now: Date = Date()) -> [AgentJob] {
+        guard let own = ownUsername, let board = agentBoards[group.room] else { return [] }
+        return board.jobs.values
+            .filter { $0.isOpen(at: now) && $0.to.contains(own) && !$0.hasAnswered(own) }
+            .sorted { $0.created < $1.created }
+    }
+
+    public func grant(for group: Group) -> AgentGrant? { agentGrants.first { $0.group == group.room } }
+
+    // MARK: Turning Ask on
+
+    public func setAskOn(_ on: Bool, in shown: Group) async {
+        guard let group = group(shown.room), agentsAvailable(in: group) else { return }
+        if on { askOn.insert(group.room) } else { askOn.remove(group.room) }
+        agentStore.setAskOn(askOn)
+        guard on, agentBoards[group.room]?.enabled != true else { return }
+        do {
+            try await postAgent(AgentPost(kind: .agentsOn), in: group)
+        } catch {
+            notice = "Couldn’t add the Agents tab for \(group.name). Try again."
+        }
+    }
+
+    // MARK: Asking
+
+    /// Sends a free/busy request to `people`, after the person approved it. With `includeMe`, this person's own busy
+    /// times go with it, so the search can count them.
+    public func startAgentJob(title: String, window: DateInterval, minutes: Int, people: [String], includeMe: Bool,
+                              in shown: Group) async throws {
+        guard let group = group(shown.room), agentsAvailable(in: group), let own = ownUsername else {
+            throw SharedRoomError.notAllowed
+        }
+        let members = Set(group.members.filter { !$0.isInvited && $0.role >= .member }.map(\.username))
+        let to = people.filter { $0 != own && members.contains($0) }
+        guard !to.isEmpty else { throw SharedRoomError.failed("Choose at least one person in \(group.name).") }
+        let trimmed = String(title.trimmingCharacters(in: .whitespacesAndNewlines).prefix(120))
+        let request = AgentPost.request(title: trimmed.isEmpty ? "Find a time" : trimmed, start: window.start,
+                                        end: window.end, minutes: minutes, to: to)
+        _ = try request.encoded()
+        var ownBusy: [DateInterval]?
+        if includeMe {
+            guard let busy = await busyTimes?(window.start, window.end) else {
+                throw SharedRoomError.failed("Couldn’t read your calendar. Turn off Include my free/busy or try again.")
+            }
+            ownBusy = busy
+        }
+        try await postAgent(request, in: group)
+        record(AgentActivity(date: Date(), kind: .requested, group: group.room, groupName: group.name,
+                             person: to.map { "@\($0)" }.joined(separator: ", "), title: request.title, window: window))
+        if let ownBusy, let id = request.id {
+            try? await postAgent(reply(id, busy: ownBusy, within: window), in: group)
+        }
+        await reloadAgents(in: group)
+    }
+
+    public func cancelAgentJob(_ job: AgentJob, in shown: Group) async throws {
+        guard let group = group(shown.room), job.author == ownUsername else { throw SharedRoomError.notAllowed }
+        try await postAgent(AgentPost(kind: .fbCancel, id: job.id), in: group)
+        await reloadAgents(in: group)
+    }
+
+    /// Leaves someone out of this search, on this phone.
+    public func skip(_ username: String, in job: AgentJob) {
+        skippedAgentPeople[job.id, default: []].insert(username)
+    }
+
+    /// Everyone counted in the search: those who replied, less anyone left out.
+    public func counted(in job: AgentJob) -> [String: [DateInterval]] {
+        let skipped = skippedAgentPeople[job.id] ?? []
+        return job.replies.filter { !skipped.contains($0.key) }
+    }
+
+    /// Who the search still waits on, less anyone left out.
+    public func waitingOn(_ job: AgentJob) -> [String] {
+        let skipped = skippedAgentPeople[job.id] ?? []
+        return job.waiting.filter { !skipped.contains($0) }
+    }
+
+    public func declinedIn(_ job: AgentJob) -> [String] {
+        let skipped = skippedAgentPeople[job.id] ?? []
+        return job.to.filter { job.declined.contains($0) && !skipped.contains($0) }
+    }
+
+    /// The first time everyone counted is free, once nobody is left to wait for.
+    public func opening(for job: AgentJob) -> DateInterval? {
+        guard waitingOn(job).isEmpty, declinedIn(job).isEmpty, !counted(in: job).isEmpty else { return nil }
+        return FreeBusy.firstOpening(in: job.window, minutes: job.minutes, busy: counted(in: job).values.flatMap { $0 })
+    }
+
+    /// Adds the meeting to the group's calendar, asking everyone to answer, after the person approved it.
+    public func sendAgentInvite(_ job: AgentJob, slot: DateInterval, in shown: Group) async throws {
+        guard let group = group(shown.room), job.author == ownUsername, job.invited == nil, !job.cancelled,
+              job.window.contains(slot.start) else { throw SharedRoomError.notAllowed }
+        if calendars[group.room] == nil { calendars[group.room] = try await calendar(in: group) }
+        var event = CalendarPost(kind: .event)
+        event.id = UUID()
+        event.title = job.title
+        event.start = slot.start
+        event.end = slot.end
+        event.allDay = false
+        event.askAnswers = true
+        try await send(event, in: group)
+        try await postAgent(AgentPost(kind: .fbDone, id: job.id, slot: slot.start), in: group)
+        record(AgentActivity(date: Date(), kind: .invited, group: group.room, groupName: group.name,
+                             person: job.to.map { "@\($0)" }.joined(separator: ", "), title: job.title, window: slot))
+        await reloadAgents(in: group)
+    }
+
+    // MARK: Answering
+
+    public enum AgentAnswer: Sendable { case once, always, deny }
+
+    /// Answers a request on this phone. Only busy times inside the window leave it: no titles, places, notes or guests.
+    public func answer(_ job: AgentJob, with answer: AgentAnswer, in shown: Group) async throws {
+        guard let group = group(shown.room), let own = ownUsername, job.to.contains(own), !job.hasAnswered(own),
+              job.isOpen(at: Date()) else { throw SharedRoomError.notAllowed }
+        if answer == .deny {
+            try await postAgent(AgentPost(kind: .fbDecline, id: job.id), in: group)
+            record(AgentActivity(date: Date(), kind: .declined, group: group.room, groupName: group.name,
+                                 person: "@\(job.author)", title: job.title, window: job.window))
+            await reloadAgents(in: group)
+            return
+        }
+        try await shareBusy(for: job, in: group)
+        if answer == .always, grant(for: group) == nil {
+            agentGrants.append(AgentGrant(group: group.room, groupName: group.name, since: Date()))
+            agentStore.saveGrants(agentGrants)
+            record(AgentActivity(date: Date(), kind: .allowedFuture, group: group.room, groupName: group.name))
+        }
+        await reloadAgents(in: group)
+    }
+
+    public func revokeGrant(_ room: String) {
+        guard let grant = agentGrants.first(where: { $0.group == room }) else { return }
+        agentGrants.removeAll { $0.group == room }
+        agentStore.saveGrants(agentGrants)
+        record(AgentActivity(date: Date(), kind: .revoked, group: room, groupName: grant.groupName))
+    }
+
+    public func revokeAllGrants() {
+        for grant in agentGrants { revokeGrant(grant.group) }
+    }
+
+    /// Answers requests from groups this person always shares with. Runs after each load.
+    func answerStandingAgentRequests() async {
+        guard !closed, !agentGrants.isEmpty else { return }
+        for grant in agentGrants {
+            guard let group = group(grant.group) else { continue }
+            for job in agentRequests(in: group) where !answeringAgentJobs.contains(job.id) {
+                answeringAgentJobs.insert(job.id)
+                defer { answeringAgentJobs.remove(job.id) }
+                // A failure leaves the request waiting; the next load tries again.
+                try? await shareBusy(for: job, in: group)
+                guard !closed else { return }
+            }
+        }
+    }
+
+    private func shareBusy(for job: AgentJob, in group: Group) async throws {
+        guard let busy = await busyTimes?(job.start, job.end) else {
+            throw SharedRoomError.failed("Couldn’t read your calendar, so nothing was shared. Try again.")
+        }
+        let post = reply(job.id, busy: busy, within: job.window)
+        try await postAgent(post, in: group)
+        let free = FreeBusy.free(in: job.window, busy: (post.busy ?? []).map { DateInterval(start: $0.start, end: $0.end) })
+        record(AgentActivity(date: Date(), kind: .shared, group: group.room, groupName: group.name,
+                             person: "@\(job.author)", title: job.title, window: job.window,
+                             sent: FreeBusy.describe(free: free, window: job.window)))
+        if var board = agentBoards[group.room], let own = ownUsername {
+            board.apply(post, from: own, at: Date())
+            agentBoards[group.room] = board
+        }
+    }
+
+    private func reply(_ id: UUID, busy: [DateInterval], within window: DateInterval) -> AgentPost {
+        let spans = FreeBusy.merged(busy, within: window).prefix(AgentPost.maxSpans)
+            .map { AgentPost.Span(start: $0.start, end: $0.end) }
+        return AgentPost(kind: .fbReply, id: id, busy: Array(spans))
+    }
+
+    private func postAgent(_ post: AgentPost, in group: Group) async throws {
+        guard !closed, let channel = channels(of: group).first(where: { $0.kind == .calendar }),
+              rooms.membership(in: group.room) == .joined, rooms.membership(in: channel.room) == .joined else {
+            throw SharedRoomError.notAllowed
+        }
+        try await rooms.post(post.encoded(), to: channel.room)
+    }
+
+    private func reloadAgents(in group: Group) async {
+        if let fresh = try? await calendar(in: group) { calendars[group.room] = fresh }
+    }
+
+    private func record(_ entry: AgentActivity) {
+        agentActivity = Array(([entry] + agentActivity).prefix(AgentLocalStore.activityLimit))
+        agentStore.saveActivity(agentActivity)
+    }
+}

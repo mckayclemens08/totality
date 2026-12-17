@@ -8,6 +8,7 @@ import TotalitySocial
 import TotalityPhotos
 import TotalityNews
 import TotalityClock
+import TotalityGroups
 import TotalityHealth
 import TotalityHiking
 import TotalityMail
@@ -36,6 +37,7 @@ final class AppAIToolBridge: AISourceBridge {
     private let news: NewsModel
     private let photos: @MainActor () -> PhotosModel
     private let social: @MainActor () -> SocialModel?
+    private let groups: @MainActor () -> GroupsModel?
 
     init(
         calendar: CalendarModel,
@@ -49,8 +51,10 @@ final class AppAIToolBridge: AISourceBridge {
         health: HealthModel,
         music: MusicModel,
         web: WebModel, clock: ClockModel, news: NewsModel,
-        photos: @escaping @MainActor () -> PhotosModel, social: @escaping @MainActor () -> SocialModel?
+        photos: @escaping @MainActor () -> PhotosModel, social: @escaping @MainActor () -> SocialModel?,
+        groups: @escaping @MainActor () -> GroupsModel? = { nil }
     ) {
+        self.groups = groups
         self.calendar = calendar
         self.mail = mail
         self.tasks = tasks
@@ -66,6 +70,14 @@ final class AppAIToolBridge: AISourceBridge {
         self.news = news
         self.photos = photos
         self.social = social
+    }
+
+    var groupSharing: [AIGroupSharing] {
+        groups()?.agentGrants.map { AIGroupSharing(id: $0.group, name: $0.groupName, since: $0.since) } ?? []
+    }
+
+    func revokeGroupSharing(_ id: String) {
+        groups()?.revokeGrant(id)
     }
 
     var outsideMailboxes: [AIOutsideMailbox] {
