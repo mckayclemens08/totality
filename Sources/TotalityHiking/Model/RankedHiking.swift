@@ -34,13 +34,13 @@ public struct TimedClimb: Codable, Hashable, Sendable {
     /// The server's name for the board: the OpenStreetMap way or relation.
     public static func boardRef(_ trail: Trail) -> String? { boardRef(id: trail.id) }
 
-    /// The trail's public board on the website, for Everyone times.
+    /// The trail's board on the website, read signed in.
     public static func webBoard(_ trail: Trail) -> URL? {
         guard boardRef(trail) != nil else { return nil }
         let slug = trail.name.lowercased().map { $0.isLetter && $0.isASCII || $0.isNumber && $0.isASCII ? String($0) : "-" }.joined()
             .split(separator: "-").joined(separator: "-").prefix(80)
         let path = trail.id.replacingOccurrences(of: "/", with: "-")
-        return URL(string: "https://app.usetotality.com/hiking/\(path)" + (slug.isEmpty ? "" : "/\(slug)"))
+        return URL(string: "https://app.usetotality.com/#/hiking/\(path)" + (slug.isEmpty ? "" : "/\(slug)"))
     }
 
     public static func boardRef(id: String) -> String? {

@@ -1,5 +1,7 @@
 -- Ranked hiking: "Fastest up" trail boards (step 6 mockup, Ranked hiking; owner 2026-12-16: "include fastest up
--- times and public boards"). A board row holds a climb time, its length and gain, an OpenStreetMap trail ID and
+-- times and public boards"). Boards are read signed in, on the iPhone and the website: no function here is
+-- callable by anon (scripts/check-schema-invariants.sql), so a signed-out public page waits for a reviewed
+-- design, like public articles (20261202000002). A board row holds a climb time, its length and gain, an OpenStreetMap trail ID and
 -- a season. Routes never leave the phone. Board results are not encrypted, which the app says. The server keeps
 -- only the day a time was sent (to the day, not the hour), times show from the next day, and boards never show a date.
 
@@ -159,24 +161,6 @@ language sql stable security definer set search_path = '' as $$
   limit 100;
 $$;
 
--- The public website's board: Everyone times only, best per person, no dates.
-create function public.public_hike_board(p_trail text, p_season text)
-returns table(rank integer, handle text, display_name text, seconds integer)
-language sql stable security definer set search_path = '' as $$
-  with best as (
-    select distinct on (t.owner_id) t.owner_id, t.climb_seconds, t.id from public.hike_board_times t
-    where t.trail_ref = p_trail and (p_season is null or t.season = p_season)
-      and t.visibility = 'public' and t.visible_after <= now()
-      and (select count(*) from public.hike_board_flags f where f.time_id = t.id) < 3
-    order by t.owner_id, t.climb_seconds, t.id
-  )
-  select (row_number() over (order by b.climb_seconds, b.id))::integer, p.handle::text,
-    case when p.visibility = 'public' then p.display_name end, b.climb_seconds
-  from best b join public.profiles p on p.id = b.owner_id
-  order by b.climb_seconds, b.id
-  limit 100;
-$$;
-
 -- Reports a time someone else sent that the reporter can see.
 create function public.flag_hike_time(p_time uuid, p_reason text)
 returns void language plpgsql security definer set search_path = '' as $$
@@ -200,10 +184,8 @@ $$;
 
 revoke all on function public.submit_hike_time(text, text, integer, integer, integer) from public;
 revoke all on function public.hike_board(text, text, text) from public;
-revoke all on function public.public_hike_board(text, text) from public;
 revoke all on function public.flag_hike_time(uuid, text) from public;
 revoke all on function private.hike_settings_follow() from public;
 grant execute on function public.submit_hike_time(text, text, integer, integer, integer) to authenticated;
 grant execute on function public.hike_board(text, text, text) to authenticated;
-grant execute on function public.public_hike_board(text, text) to anon, authenticated;
 grant execute on function public.flag_hike_time(uuid, text) to authenticated;

@@ -40,7 +40,7 @@ import TotalityCore
         let flat = Trail(id: "way/9", name: "Flat", lines: [walk(points: 50)], profile: Array(repeating: 1500, count: 50))
         #expect(TimedClimb.of(flat) == nil)
         #expect(TimedClimb.boardRef(id: "imported/abc") == nil)
-        #expect(TimedClimb.webBoard(climbTrail())?.absoluteString == "https://app.usetotality.com/hiking/way-123/mount-sanitas")
+        #expect(TimedClimb.webBoard(climbTrail())?.absoluteString == "https://app.usetotality.com/#/hiking/way-123/mount-sanitas")
     }
 
     @Test func theClockRunsFromLeavingTheStartToReachingTheTop() throws {

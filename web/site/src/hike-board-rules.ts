@@ -1,11 +1,10 @@
-// Pure helpers for the public "Fastest up" board, kept apart so tests can build them alone.
-// The address carries the OpenStreetMap ID and a readable slug for the heading: /hiking/way-123/mount-sanitas
-const route = /^\/hiking\/(way|relation)-([0-9]{1,15})(?:\/([a-z0-9-]{1,80}))?\/?$/;
-
-export function parseBoardPath(path: string): { ref: string; title: string } | null {
-  const m = route.exec(path);
+// Pure helpers for the website's "Fastest up" board, kept apart so tests can build them alone.
+// The address carries the OpenStreetMap ID and a readable slug for the heading: #/hiking/way-123/mount-sanitas
+export function parseBoard(id: string | null, slug: string | null): { ref: string; title: string } | null {
+  const m = /^(way|relation)-([0-9]{1,15})$/.exec(id ?? "");
   if (!m?.[1] || !m[2]) return null;
-  const words = (m[3] ?? "").split("-").filter(Boolean);
+  if (slug !== null && !/^[a-z0-9-]{1,80}$/.test(slug)) slug = null;
+  const words = (slug ?? "").split("-").filter(Boolean);
   const title = words.length ? words.map((w) => w[0]!.toUpperCase() + w.slice(1)).join(" ") : "Trail board";
   return { ref: `osm:${m[1]}/${m[2]}`, title };
 }

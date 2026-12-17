@@ -348,3 +348,4 @@ button.grp-channel { padding: 8px 10px; gap: 8px; }
 .hike-board-seg { display: flex; gap: .5rem; margin-block: 1rem; }
 .hike-board-seg .seg { border: 0; border-radius: 999px; padding: .4rem 1rem; background: transparent; color: inherit; font: inherit; cursor: pointer; opacity: .65; }
 .hike-board-seg .seg.on { opacity: 1; font-weight: 600; }
+.hike-board li.mine { font-weight: 600; }

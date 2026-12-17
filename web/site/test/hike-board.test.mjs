@@ -3,14 +3,15 @@ import assert from "node:assert/strict";
 import { build } from "esbuild";
 
 await build({ entryPoints: ["src/hike-board-rules.ts"], bundle: true, format: "esm", outfile: "dist-test/hike-board-rules.mjs", platform: "node", logLevel: "silent" });
-const { parseBoardPath, currentSeason, clock } = await import("../dist-test/hike-board-rules.mjs");
+const { parseBoard, currentSeason, clock } = await import("../dist-test/hike-board-rules.mjs");
 
 test("board paths name an OpenStreetMap way or relation", () => {
-  assert.deepEqual(parseBoardPath("/hiking/way-123/mount-sanitas"), { ref: "osm:way/123", title: "Mount Sanitas" });
-  assert.deepEqual(parseBoardPath("/hiking/relation-9"), { ref: "osm:relation/9", title: "Trail board" });
-  assert.equal(parseBoardPath("/hiking/node-1/x"), null);
-  assert.equal(parseBoardPath("/hiking/way-12a"), null);
-  assert.equal(parseBoardPath("/@ana/post"), null);
+  assert.deepEqual(parseBoard("way-123", "mount-sanitas"), { ref: "osm:way/123", title: "Mount Sanitas" });
+  assert.deepEqual(parseBoard("relation-9", null), { ref: "osm:relation/9", title: "Trail board" });
+  assert.deepEqual(parseBoard("way-9", "<b>"), { ref: "osm:way/9", title: "Trail board" });
+  assert.equal(parseBoard("node-1", "x"), null);
+  assert.equal(parseBoard("way-12a", null), null);
+  assert.equal(parseBoard(null, null), null);
 });
 
 test("seasons are UTC quarters and times read as clocks", () => {

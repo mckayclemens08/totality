@@ -10,6 +10,7 @@ import { showMail, stopMail } from "./mail/view";
 import { showMessages, showGroups, stopMessages, endMessages } from "./messages/view";
 import { showWeather, stopWeather } from "./weather/view";
 import { showClock, stopClock } from "./clock/view";
+import { showHikeBoard, stopHikeBoard } from "./hiking/board";
 
 interface Module { id: string; name: string; icon: string[]; ready: boolean; blurb: string }
 const MODULES: Module[] = [
@@ -50,7 +51,7 @@ export function renderShell(into: HTMLElement, ctx: Ctx & { ownComputer: boolean
 
   const route = () => {
     const [, mod = "home", id = null] = location.hash.split("/");
-    const current = mod === "reader" || mod === "calendar" || mod === "tasks" || mod === "photos" || mod === "mail" || mod === "messages" || mod === "groups" || mod === "weather" || mod === "clock" ? mod : "home";
+    const current = mod === "reader" || mod === "calendar" || mod === "tasks" || mod === "photos" || mod === "mail" || mod === "messages" || mod === "groups" || mod === "weather" || mod === "clock" || mod === "hiking" ? mod : "home";
     nav.replaceChildren(
       h("div", { class: "brand" }, h("span", { class: "badge small" }, svg("svg", { width: "18", height: "18", viewBox: "0 0 24 24", "aria-hidden": "true" },
         ...[[12, 6], [6.5, 10], [17.5, 10], [8.5, 16.5], [15.5, 16.5]].map(([x, y]) => svg("circle", { cx: String(x), cy: String(y), r: "3.2" })), svg("circle", { cx: "12", cy: "12", r: "3" }))), h("span", { class: "brand-name" }, "Totality")),
@@ -60,7 +61,8 @@ export function renderShell(into: HTMLElement, ctx: Ctx & { ownComputer: boolean
         : h("span", { class: "nav-item soon", "aria-disabled": "true" }, icon(m.icon), h("span", {}, m.name), h("span", { class: "soon-tag" }, "Soon"))),
       h("div", { class: "who" }, h("div", { class: "who-name" }, `@${username}`),
         h("button", { type: "button", class: "quiet small-btn", onclick: onSignOut }, "Sign out")));
-    stopCalendar(); stopReader(); stopTasks(); stopPhotos(); stopWeather(); stopMail(); stopMessages(); stopClock();
+    stopCalendar(); stopReader(); stopTasks(); stopPhotos(); stopWeather(); stopMail(); stopMessages(); stopClock(); stopHikeBoard();
+    if (current === "hiking") { const [, , trail = null, slug = null] = location.hash.split("/"); void showHikeBoard(main, ctx, trail, slug); return; }
     if (current === "clock") { void showClock(main, ctx); return; }
     if (current === "reader") { void showReader(main, ctx, id && /^[0-9a-f-]{36}$/.test(id) ? id : null); return; }
     if (current === "calendar") { void showCalendar(main, ctx); return; }

@@ -360,21 +360,21 @@ interface PublicArticle {
   edited_at: string | null;
 }
 
-export interface PublicBoardRow { rank: number; handle: string; display_name: string | null; seconds: number }
+export interface BoardRow { rank: number; handle: string; display_name: string | null; seconds: number; mine: boolean }
 
-/** A trail's public board: Everyone times only. Signed-out visitors can read it. */
-export async function publicHikeBoard(ref: string, season: string | null): Promise<PublicBoardRow[]> {
-  const res = await call("/rest/v1/rpc/public_hike_board", {
+/** A trail's board as the signed-in person may see it: Everyone times, plus their own and people's who share with them. */
+export async function hikeBoard(token: string, ref: string, season: string | null): Promise<BoardRow[]> {
+  const res = await call("/rest/v1/rpc/hike_board", {
     method: "POST",
-    headers: { apikey: config.key, "content-type": "application/json" },
-    body: JSON.stringify({ p_trail: ref, p_season: season }),
+    headers: { ...headers(token), "content-type": "application/json" },
+    body: JSON.stringify({ p_trail: ref, p_season: season, p_scope: "everyone" }),
   });
   if (!res.ok) throw new NetError("failed");
   const rows = await res.json() as unknown;
   if (!Array.isArray(rows)) throw new NetError("failed");
-  return rows.filter((r): r is PublicBoardRow => !!r && typeof r === "object"
+  return rows.filter((r): r is BoardRow => !!r && typeof r === "object"
     && typeof r.rank === "number" && typeof r.handle === "string" && typeof r.seconds === "number"
-    && (r.display_name === null || typeof r.display_name === "string"));
+    && typeof r.mine === "boolean" && (r.display_name === null || typeof r.display_name === "string"));
 }
 
 export async function publicArticle(handle: string, id: string): Promise<PublicArticle | undefined> {

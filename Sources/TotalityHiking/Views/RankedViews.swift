@@ -221,7 +221,7 @@ struct TrailBoardView: View {
                         .font(Typeface.caption)
                         .foregroundStyle(theme.textSecondary.color)
                     if let url = TimedClimb.webBoard(trail) {
-                        Link("Public board on the web", destination: url)
+                        Link("Board on the website", destination: url)
                             .font(Typeface.caption)
                             .foregroundStyle(theme.accent.color)
                     }
