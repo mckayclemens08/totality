@@ -80,6 +80,7 @@ struct RootView: View {
     @State private var launchGPXURL: URL?
     @State private var launchPostURL: URL?
     @State private var launchInviteURL: URL?
+    @State private var launchDocURL: URL?
     /// A .gpx file opened in Totality, waiting for Hiking to be ready to take it.
     @State private var pendingGPX: PendingGPXImport?
     @State private var gpxNotice: String?
@@ -254,6 +255,9 @@ struct RootView: View {
             deliverGPX()
             if !launching, isSignedIn, let pendingInvite = launchInviteURL {
                 deliverInviteURL(pendingInvite)
+            }
+            if !launching, isSignedIn, let pendingDoc = launchDocURL {
+                deliverDocURL(pendingDoc)
             }
         }
         .onChange(of: ObjectIdentifier(mail.current)) { Task { await warmMailForHome() } }
@@ -573,6 +577,14 @@ struct RootView: View {
             deliverInviteURL(url)
             return
         }
+        if url.scheme == "totality", url.host == GroupDocLink.host {
+            if launching || !isSignedIn {
+                launchDocURL = url
+                return
+            }
+            deliverDocURL(url)
+            return
+        }
         if url.scheme == "totality", url.host == "forum" {
             if let room = groups?.openForum(url) {
                 open = nil
@@ -691,6 +703,25 @@ struct RootView: View {
         }
         if isSignedIn, let launchInviteURL {
             deliverInviteURL(launchInviteURL)
+        }
+        if isSignedIn, let launchDocURL {
+            deliverDocURL(launchDocURL)
+        }
+    }
+
+    /// Opens a private group-doc link once signed in, making Groups first if it isn't open yet.
+    private func deliverDocURL(_ url: URL) {
+        launchDocURL = nil
+        if groups == nil { groups = makeGroups() }
+        let session = contentSession
+        Task { @MainActor in
+            guard let room = await groups?.openDocLink(url) else {
+                if session == contentSession { homeChatNotice = "That document isn't available to you." }
+                return
+            }
+            guard session == contentSession else { return }
+            open = nil
+            homeGroup = room
         }
     }
 
@@ -2031,6 +2062,7 @@ struct RootView: View {
             launchGPXURL = nil
             launchPostURL = nil
             launchInviteURL = nil
+            launchDocURL = nil
             mail.people = nil
             messages.requestedChat = nil
             clearContentPresentations()
