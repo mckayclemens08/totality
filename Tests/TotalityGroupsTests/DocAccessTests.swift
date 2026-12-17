@@ -65,12 +65,55 @@ struct DocAccessTests {
         #expect(!owner.canChange(.owner))
     }
 
+    @Test func restrictedDocWithoutRoleGrantShowsWhatTheRoomEnforces() {
+        let s = snapshot(restricted: true, grants: GroupDocGrants(userGrants: ["priya": .view]))
+        #expect(s.access(for: .member) == .noAccess)
+        #expect(s.access(for: .guest) == .noAccess)
+        #expect(s.access(for: .admin) == .edit)
+        let next = s.setting(.comment, for: .guest)
+        #expect(next.roleGrants[.member] == .noAccess)
+        #expect(next.userGrants["priya"] == .view)
+    }
+
+    @Test func roleChangeOnInheritedDocSetsEveryMembersLevel() async throws {
+        let rooms = FakeRooms()
+        let owner = GroupsModel(rooms: rooms)
+        owner.docHosts = [.reader: StubGroupDocHost(docKind: .reader)]
+        let room = try #require(await owner.create(name: "Studio North", template: .empty, showStatus: false))
+        for name in ["priya", "sam"] {
+            #expect(await owner.invite(name, as: .member, to: try live(owner, room)))
+            rooms.me = name
+            try await rooms.accept(room)
+            rooms.me = "mckay"
+        }
+        await owner.load()
+        #expect(await owner.topUpDocPool(in: try live(owner, room)))
+        let docRoom = try #require(await owner.createHostedDoc(kind: .reader, title: "Print guide", in: try live(owner, room)))
+        for name in ["priya", "sam"] {
+            rooms.me = name
+            try await rooms.accept(docRoom)
+        }
+        rooms.me = "mckay"
+        await owner.load()
+        let doc = try #require(owner.group(room)?.docs.first { $0.room == docRoom })
+        let before = try await owner.docAccessSnapshot(doc, in: try live(owner, room))
+        #expect(await owner.saveDocAccess(before.setting(.comment, for: .member), for: before, in: try live(owner, room)))
+        #expect(rooms.rooms[docRoom]?.levels["priya"] == 25)
+        #expect(rooms.rooms[docRoom]?.levels["sam"] == 25)
+        let restricted = try #require(owner.group(room)?.docs.first { $0.room == docRoom })
+        #expect(restricted.restricted)
+        let after = try await owner.docAccessSnapshot(restricted, in: try live(owner, room))
+        #expect(after.access(for: .member) == .comment)
+        #expect(after.access(for: .admin) == .edit)
+        #expect(after.roster.map(\.username) == ["priya", "sam"])
+    }
+
     @Test func labelsMatchTheMockup() {
         #expect(GroupDocAccess.allCases.map(\.label) == ["No access", "View only", "Can comment", "Can edit"])
         #expect(GroupRole.member.pluralName == "Members")
     }
 
-    @Test func roleChangeRestrictsInheritedDocAndRestoreBringsItBack() async throws {
+    @Test func personalLevelRestrictsInheritedDocAndRestoreBringsItBack() async throws {
         let rooms = FakeRooms()
         let owner = GroupsModel(rooms: rooms)
         owner.docHosts = [.reader: StubGroupDocHost(docKind: .reader), .list: StubGroupDocHost(docKind: .list)]

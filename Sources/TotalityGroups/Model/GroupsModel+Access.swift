@@ -32,7 +32,13 @@ public struct GroupDocAccessSnapshot: Equatable, Sendable {
     }
 
     public func access(for role: GroupRole) -> GroupDocAccess {
-        grants.roleGrants[role] ?? Self.inherited(role, docDefault: docDefault)
+        grants.roleGrants[role] ?? fallback(for: role)
+    }
+
+    /// What a role gets with no stored grant. Restricted docs use the same fallback the room levels are set from.
+    private func fallback(for role: GroupRole) -> GroupDocAccess {
+        guard restricted else { return Self.inherited(role, docDefault: docDefault) }
+        return role >= .admin ? .edit : .noAccess
     }
 
     /// Whether a role still has the level it would get from the group.
@@ -58,10 +64,8 @@ public struct GroupDocAccessSnapshot: Equatable, Sendable {
         role != .owner && (role != .admin || callerIsOwner)
     }
 
-    /// The levels a role or person may be given. Members and Guests top out at Can edit, which the type already caps.
-    public func levels(for role: GroupRole) -> [GroupDocAccess] {
-        [.edit, .comment, .view, .noAccess]
-    }
+    /// The levels a role or person may be given, highest first.
+    public static let levels: [GroupDocAccess] = [.edit, .comment, .view, .noAccess]
 
     public func setting(_ access: GroupDocAccess, for role: GroupRole) -> GroupDocGrants {
         var next = fullGrants
@@ -85,7 +89,7 @@ public struct GroupDocAccessSnapshot: Equatable, Sendable {
     private var fullGrants: GroupDocGrants {
         var next = grants
         for role in Self.roles where next.roleGrants[role] == nil {
-            next.roleGrants[role] = Self.inherited(role, docDefault: docDefault)
+            next.roleGrants[role] = fallback(for: role)
         }
         return next
     }
@@ -116,7 +120,9 @@ extension GroupsModel {
         guard let group = readGroup(groupHistory, room: shown.room), !group.hasUnreadable,
               let own = await rooms.ownUsername,
               let ownRole = group.role(of: own), ownRole.manages,
-              let liveDoc = group.docs.first(where: { $0.room == doc.room }), !liveDoc.pool else {
+              let liveDoc = group.docs.first(where: { $0.room == doc.room }), !liveDoc.pool,
+              rooms.membership(in: liveDoc.room) == .joined,
+              try await rooms.publicationHistory(of: shown.room).isEncrypted else {
             throw SharedRoomError.notAllowed
         }
         let state = try await readDoc(liveDoc, in: group)
@@ -129,10 +135,15 @@ extension GroupsModel {
                 guard let role = GroupRole(level: member.level), role != .owner else { return nil }
                 return GroupMember(username: member.username, role: role, isInvited: member.isInvited)
             }
-            .sorted { ($0.role.rawValue, $0.username.lowercased()) > ($1.role.rawValue, $1.username.lowercased()) }
-        let grants = liveDoc.restricted
-            ? (state.grants ?? GroupDocGrants())
-            : GroupDocAccessSnapshot.inheritedGrants(docDefault: group.docDefault)
+            .sorted { $0.role != $1.role ? $0.role > $1.role : $0.username.lowercased() < $1.username.lowercased() }
+        let grants: GroupDocGrants
+        if liveDoc.restricted {
+            // Without readable grants the screen can't say who has access, so it refuses rather than guessing.
+            guard let stored = state.grants else { throw SharedRoomError.failed("This doc’s access couldn’t be read.") }
+            grants = stored
+        } else {
+            grants = GroupDocAccessSnapshot.inheritedGrants(docDefault: group.docDefault)
+        }
         return GroupDocAccessSnapshot(
             doc: liveDoc,
             restricted: liveDoc.restricted,

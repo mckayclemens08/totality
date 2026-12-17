@@ -143,6 +143,7 @@ struct DocumentAccessView: View {
 
     private func save(_ grants: GroupDocGrants, _ snapshot: GroupDocAccessSnapshot) async -> Bool {
         saveFailed = false
+        model.notice = nil
         let saved = await model.saveDocAccess(grants, for: snapshot, in: model.group(group.room) ?? group)
         saveFailed = !saved
         await load()
@@ -151,6 +152,7 @@ struct DocumentAccessView: View {
 
     private func restoreGroup() async {
         saveFailed = false
+        model.notice = nil
         let restored = await model.restoreGroupAccess(doc, in: model.group(group.room) ?? group)
         saveFailed = !restored
         await load()
@@ -179,9 +181,9 @@ private struct RoleAccessView: View {
     var body: some View {
         AccessScreen(title: role.pluralName) {
             AccessLabel("\(role.pluralName) · This doc")
-            LevelPicker(selection: $level, options: snapshot.levels(for: role))
+            LevelPicker(selection: $level, options: GroupDocAccessSnapshot.levels)
             AccessButton("Save role access", disabled: isWorking || level == snapshot.access(for: role)) {
-                if await save(snapshot.setting(level, for: role)) { dismiss() }
+                _ = await save(snapshot.setting(level, for: role)); dismiss()
             }
         }
     }
@@ -207,16 +209,16 @@ private struct PersonAccessView: View {
     var body: some View {
         AccessScreen(title: "@\(member.username)") {
             AccessRow(person: member, detail: member.role.name + " · " + (snapshot.override(for: member)?.label ?? ""), showsChevron: false)
-            LevelPicker(selection: $level, options: snapshot.levels(for: member.role))
+            LevelPicker(selection: $level, options: GroupDocAccessSnapshot.levels)
             AccessButton("Save", disabled: isWorking || level == snapshot.override(for: member)) {
-                if await save(snapshot.setting(level, for: member)) { dismiss() }
+                _ = await save(snapshot.setting(level, for: member)); dismiss()
             }
             Text("@\(member.username) will inherit \(snapshot.roleAccess(for: member).label) from \(member.role.pluralName).")
                 .font(Typeface.caption)
                 .foregroundStyle(Theme.current.textSecondary.color)
                 .padding(.horizontal, Space.s1)
             AccessButton("Restore inherited access", prominent: false, disabled: isWorking) {
-                if await save(snapshot.removingOverride(for: member)) { dismiss() }
+                _ = await save(snapshot.removingOverride(for: member)); dismiss()
             }
         }
     }
@@ -269,9 +271,9 @@ private struct AddPersonAccessView: View {
                 }
             }
             if let chosen {
-                LevelPicker(selection: $level, options: snapshot.levels(for: chosen.role))
+                LevelPicker(selection: $level, options: GroupDocAccessSnapshot.levels)
                 AccessButton("Add @\(chosen.username)", disabled: isWorking) {
-                    if await save(snapshot.setting(level, for: chosen)) { dismiss() }
+                    _ = await save(snapshot.setting(level, for: chosen)); dismiss()
                 }
             }
         }
