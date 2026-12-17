@@ -4,7 +4,8 @@
 import "./tasks.css";
 import { h } from "../dom";
 import type { Ctx } from "../reader/view";
-import { dayText, inBucket, inList, timeText, type Bucket, type Task, type TaskList } from "./model";
+import { bucketOf, dayText, inBucket, inList, timeText, type Bucket, type Task, type TaskList } from "./model";
+import { registerAction, registerSearch } from "../registry";
 import { parseRules, RULE_KINDS, smartTasks, type SmartRule } from "./rules";
 import { parseLines } from "./quickadd";
 import { appleNow, newID, type Raw } from "./edit";
@@ -35,6 +36,25 @@ export const stopTasks = (): void => {
 
 interface Ui { view: string; taskId: string | null; selecting: boolean; selected: Set<string>; lingering: Set<string>; done: { id: string; title: string; timer: ReturnType<typeof setTimeout> } | null }
 const ui: Ui = { view: "today", taskId: null, selecting: false, selected: new Set(), lingering: new Set(), done: null };
+
+// The command bar searches task titles here, in this browser, and can add one to the Inbox.
+registerSearch({ module: "tasks", list: async (ctx) => {
+  const store = new TasksStore(ctx);
+  await store.load();
+  const today = localToday();
+  return store.allTasks.filter((t) => bucketOf(t, today) !== "logbook").map((t) => ({
+    title: t.title || "Untitled task", detail: "Tasks", href: `#/tasks/${bucketOf(t, today)}/${t.id}`,
+  }));
+} });
+registerAction({
+  label: (q) => `Create task “${q}”`,
+  run: async (ctx, q) => {
+    const store = new TasksStore(ctx);
+    await store.load();
+    const [id] = await store.add(q, "inbox");
+    return id ? `#/tasks/inbox/${id}` : null;
+  },
+});
 
 export async function showTasks(into: HTMLElement, ctx: Ctx, view: string | null, taskId: string | null): Promise<void> {
   const mine = ++run;
