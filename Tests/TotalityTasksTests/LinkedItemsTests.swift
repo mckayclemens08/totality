@@ -121,3 +121,17 @@ final class Ticks: @unchecked Sendable {
         return agreed.addingTimeInterval(seconds)
     }
 }
+
+@Suite struct TaskDraftDueTests {
+    @Test("A draft's due date and time become the task's deadline")
+    func dueBecomesDeadline() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "America/Denver")!
+        let due = try #require(calendar.date(from: DateComponents(year: 2026, month: 12, day: 18, hour: 18)))
+        let draft = TaskDraft(title: "Water bottles", source: TaskSource(module: .hiking, itemID: "way/1", title: "Saturday"), due: due)
+        let task = TaskConnections.task(from: draft, order: 1, now: due, in: calendar)
+        #expect(task.deadline == TaskDay(year: 2026, month: 12, day: 18))
+        #expect(task.deadlineTime == TaskTime(hour: 18))
+        #expect(task.when == nil)
+    }
+}

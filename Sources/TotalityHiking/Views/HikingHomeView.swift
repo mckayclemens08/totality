@@ -21,6 +21,7 @@ public struct HikingHomeView: View {
     @State private var openBoard: Trail?
     @State private var showsRecording = false
     @State private var showsStatistics = false
+    @State private var showsTemplates = false
     @State private var showsImporter = false
     @State private var importing: ImportChoice?
     @State private var moving: Trail?
@@ -111,6 +112,9 @@ public struct HikingHomeView: View {
         .sheet(item: $moving) { trail in
             MoveToGroupView(model: model, trail: trail) { moving = nil }
         }
+        .sheet(isPresented: $showsTemplates) {
+            TemplatesView(model: model) { showsTemplates = false }
+        }
         .sheet(isPresented: $showsStatistics) {
             StatisticsView(model: model) { showsStatistics = false } onOpenHike: { hike in
                 showsStatistics = false
@@ -199,6 +203,7 @@ public struct HikingHomeView: View {
         ModuleHeader("Hiking", onBack: onClose) {
             AskTotalityButton(context: AIAskContext(module: .hiking))
             if model.phase == .ready {
+                HeaderButton("Templates", systemImage: "square.on.square") { showsTemplates = true }
                 HeaderButton("Statistics", systemImage: "chart.bar.fill") { showsStatistics = true }
             }
         }

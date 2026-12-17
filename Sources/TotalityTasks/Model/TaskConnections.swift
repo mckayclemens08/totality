@@ -9,9 +9,13 @@ public enum TaskConnections {
 
     /// A task made from another module's content. It goes to the Inbox, like quick add (decision 7), and
     /// keeps only the title the person kept plus the link, so a message's words aren't copied (decision 4).
-    public static func task(from draft: TaskDraft, order: Double, now: Date) -> TaskItem {
+    public static func task(from draft: TaskDraft, order: Double, now: Date, in calendar: Calendar = .current) -> TaskItem {
         let title = draft.title.trimmingCharacters(in: .whitespacesAndNewlines)
         var task = TaskItem(title: title.isEmpty ? draft.source.title : title, place: .inbox, order: order, createdAt: now)
+        if let due = draft.due {
+            task.deadline = TaskDay(due, in: calendar)
+            task.deadlineTime = TaskTime(due, in: calendar)
+        }
         var source = draft.source
         source.quote = source.quote?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfBlank
         task.source = source

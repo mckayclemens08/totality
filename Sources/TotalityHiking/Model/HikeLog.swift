@@ -15,8 +15,10 @@ public actor HikeLog {
     public static let cacheSuffix = ".hikecache"
     /// How a key move finds each blob to seal again.
     public static let groupsSuffix = ".hikegroups"
+    public static let templateSuffix = ".hiketemplate"
     public static let sealedPurposes: [String: KeyPurpose] = [
         hikeSuffix: .hike, trailSuffix: .hikeTrail, cacheSuffix: .hikeCache, groupsSuffix: .hikeGroups,
+        templateSuffix: .hikeTemplate,
     ]
 
     private let store: any BlobStore
@@ -90,6 +92,27 @@ public actor HikeLog {
 
     public func saveGroups(_ groups: [HikeGroup]) throws {
         try write(groups, id: groupsID, purpose: .hikeGroups, suffix: Self.groupsSuffix)
+    }
+
+    // MARK: Trip templates
+
+    public func templates() -> [TripTemplate] {
+        let names = (try? store.names()) ?? []
+        return names.compactMap { name -> TripTemplate? in
+            guard name.hasSuffix(Self.templateSuffix),
+                  let id = UUID(uuidString: String(name.dropLast(Self.templateSuffix.count))) else { return nil }
+            return open(name, id: id, purpose: .hikeTemplate)
+        }
+        .sorted { $0.displayName.localizedStandardCompare($1.displayName) == .orderedAscending }
+    }
+
+    public func save(_ template: TripTemplate) throws {
+        try write(template, id: template.id, purpose: .hikeTemplate, suffix: Self.templateSuffix)
+    }
+
+    public func delete(template id: UUID) throws {
+        guard !isClosed else { throw HikingError.closed }
+        try store.delete(name(id, Self.templateSuffix))
     }
 
     // MARK: Nearby

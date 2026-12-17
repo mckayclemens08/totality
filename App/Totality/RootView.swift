@@ -1651,6 +1651,9 @@ struct RootView: View {
             connectContacts(content.contacts, registry: content.registry)
             hiking = content.hiking
             health = content.health
+            // Trips from templates reach the Calendar and Tasks through these, never by import.
+            content.hiking.eventMaker = content.calendar
+            content.hiking.taskMaker = content.registry.taskMaker
             content.hiking.onHikesChanged = { [weak model = content.health] in
                 guard let model, health === model, contentSession != nil else { return }
                 Task { await model.reloadActivities() }
