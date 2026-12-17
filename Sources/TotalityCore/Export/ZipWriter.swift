@@ -49,14 +49,16 @@ public final class ZipFileWriter {
 
     deinit { try? handle.close() }
 
-    /// A name not used yet in this zip: "Notes.md" becomes "Notes 2.md" the second time.
+    /// A name not used yet in this zip, ignoring case so nothing overwrites on unzipping:
+    /// "Notes.md" becomes "Notes 2.md" the second time.
     public func uniqueName(_ name: String) -> String {
-        guard names.contains(name) else { return name }
+        guard names.contains(name.lowercased()) else { return name }
         let ext = (name as NSString).pathExtension
         let stem = ext.isEmpty ? name : String(name.dropLast(ext.count + 1))
         var index = 2
-        while names.contains(ext.isEmpty ? "\(stem) \(index)" : "\(stem) \(index).\(ext)") { index += 1 }
-        return ext.isEmpty ? "\(stem) \(index)" : "\(stem) \(index).\(ext)"
+        func candidate() -> String { ext.isEmpty ? "\(stem) \(index)" : "\(stem) \(index).\(ext)" }
+        while names.contains(candidate().lowercased()) { index += 1 }
+        return candidate()
     }
 
     public func add(_ name: String, _ contents: Data) throws {
@@ -83,14 +85,14 @@ public final class ZipFileWriter {
     }
 
     private func addEntry(_ name: String, size: UInt64, crc: UInt32, body: () throws -> Void) throws {
-        guard size <= UInt64(UInt32.max), offset <= UInt64(UInt32.max), count < Int(UInt16.max) else { throw Failure.tooLarge }
-        let header = ZipFormat.localHeader(name: name, crc: crc, size: UInt32(size))
+        let header = ZipFormat.localHeader(name: name, crc: crc, size: UInt32(clamping: size))
+        guard offset + UInt64(header.count) + size <= UInt64(UInt32.max), count < Int(UInt16.max) else { throw Failure.tooLarge }
         let start = UInt32(offset)
         try handle.write(contentsOf: header)
         try body()
         offset += UInt64(header.count) + size
         directory.append(ZipFormat.centralEntry(name: name, crc: crc, size: UInt32(size), offset: start))
-        names.insert(name)
+        names.insert(name.lowercased())
         count += 1
     }
 

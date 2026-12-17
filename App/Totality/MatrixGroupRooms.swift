@@ -13,9 +13,9 @@ import TotalityMessages
 /// group's name, its channels' names and every message are encrypted on the device.
 @MainActor
 final class MatrixGroupRooms: GroupRooms, GroupTranscript {
-    func scan(channel: String, receive: @escaping @MainActor @Sendable ([TranscriptLine]) async throws -> Void) async throws {
+    func scan(channel: String, limit: Int, receive: @escaping @MainActor @Sendable ([TranscriptLine]) async throws -> Void) async throws {
         let service = try await channelRooms.service()
-        try await service.scanChannel(channel, receive: receive)
+        try await service.scanChannel(channel, limit: limit, receive: receive)
     }
 
     private let messages: MessagesModel

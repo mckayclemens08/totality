@@ -13,6 +13,8 @@ struct GroupExportView: View {
     @State private var includeChat = true
     @State private var phase: Phase = .choosing
     @State private var job: Task<Void, Never>?
+    /// The export whose progress is shown; a cancelled one can't overwrite a newer one's.
+    @State private var jobID: UUID?
     @State private var saving = false
 
     enum Phase: Equatable {
@@ -86,6 +88,7 @@ struct GroupExportView: View {
             warning
             cancelButton("Cancel export") {
                 job?.cancel()
+                jobID = nil
                 phase = .choosing
             }
         case .ready(let file):
@@ -106,6 +109,13 @@ struct GroupExportView: View {
             }
             .itemCard()
             .accessibilityElement(children: .combine)
+            if !file.missing.isEmpty {
+                StateBanner(
+                    "Some content couldn’t be read",
+                    systemImage: "exclamationmark.circle",
+                    detail: file.missing.joined(separator: ", ")
+                )
+            }
             warning
             HeaderPill("Save to Files", isProminent: true, expands: true) { saving = true }
         case .empty:
@@ -165,6 +175,8 @@ struct GroupExportView: View {
 
     private func start() {
         job?.cancel()
+        let id = UUID()
+        jobID = id
         phase = .preparing("Starting", 0)
         let live = model.group(group.room) ?? group
         let docs = includeDocs
@@ -172,16 +184,17 @@ struct GroupExportView: View {
         job = Task {
             do {
                 let file = try await model.exportGroup(live, includeDocs: docs, includeChat: chat) { line, fraction in
-                    if case .preparing = phase { phase = .preparing(line, fraction) }
+                    guard jobID == id, case .preparing = phase else { return }
+                    phase = .preparing(line, fraction)
                 }
-                guard !Task.isCancelled else { return }
+                guard jobID == id, !Task.isCancelled else { return }
                 phase = .ready(file)
             } catch is CancellationError {
-                GroupsModel.removeUnsavedExports()
+                // The export removed its own folder; nothing else to clear.
             } catch GroupExportError.nothingReadable {
-                if !Task.isCancelled { phase = .empty }
+                if jobID == id { phase = .empty }
             } catch {
-                if !Task.isCancelled { phase = .failed(GroupsModel.describe(error)) }
+                if jobID == id { phase = .failed(GroupsModel.describe(error)) }
             }
         }
     }

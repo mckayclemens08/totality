@@ -19,5 +19,23 @@ public struct TranscriptLine: Sendable {
 }
 
 @MainActor public protocol GroupTranscript: Sendable {
-    func scan(channel: String, receive: @escaping @MainActor @Sendable ([TranscriptLine]) async throws -> Void) async throws
+    /// Reads up to `limit` text messages, newest first, in pages.
+    func scan(channel: String, limit: Int, receive: @escaping @MainActor @Sendable ([TranscriptLine]) async throws -> Void) async throws
+}
+
+public extension GroupTranscript {
+    /// Search reads the newest 5,000 messages of a channel.
+    static var searchLimit: Int { 5_000 }
+
+    func scan(channel: String, receive: @escaping @MainActor @Sendable ([TranscriptLine]) async throws -> Void) async throws {
+        try await scan(channel: channel, limit: Self.searchLimit, receive: receive)
+    }
+}
+
+public extension TranscriptLine {
+    /// The Matrix event this line came from.
+    var eventID: String? {
+        if case .room(_, let event) = ref.keyRef { return event }
+        return nil
+    }
 }

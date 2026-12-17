@@ -12,9 +12,11 @@ public enum GroupExportError: Error, Equatable, LocalizedError {
     case notAllowed
     case nothingReadable
     case notEnoughSpace(neededMB: Int)
+    case tooLarge
 
     public var errorDescription: String? {
         switch self {
+        case .tooLarge: "This export is over 4 GB. Export documents and chat separately."
         case .notAllowed: "Only owners and admins can export a group."
         case .nothingReadable: "There are no readable documents or messages yet."
         case .notEnoughSpace(let mb): "Not enough space. Free up \(mb) MB and try again."
@@ -26,6 +28,8 @@ public enum GroupExportError: Error, Equatable, LocalizedError {
 public struct GroupExportFile: Equatable, Sendable {
     public let url: URL
     public let byteCount: Int64
+    /// What couldn't be read in full, such as "#general" or "Print guide: Cover.pdf". Also listed in the zip.
+    public var missing: [String] = []
 }
 
 extension GroupsModel {
@@ -33,6 +37,9 @@ extension GroupsModel {
     static var exportsDirectory: URL {
         FileManager.default.temporaryDirectory.appendingPathComponent("GroupExports", isDirectory: true)
     }
+
+    /// The most messages an export reads from one channel.
+    static let exportMessageLimit = 200_000
 
     /// Deletes every unsaved export on this phone.
     public static func removeUnsavedExports() {
@@ -92,67 +99,114 @@ extension GroupsModel {
             throw GroupExportError.notEnoughSpace(neededMB: Int((needed - free) / 1_048_576) + 1)
         }
 
+        var missing: [String] = []
         let zip = try ZipFileWriter(url: zipURL)
         var wrote = 0
-        for (index, export) in exports.enumerated() {
-            try Task.checkCancellation()
-            progress("Preparing document \(index + 1) of \(exports.count)", 0.5 + Double(index) / Double(max(exports.count, 1)) * 0.3)
-            let base = Self.fileSafe(export.title)
-            try zip.add(zip.uniqueName("Documents/\(base).\(export.fileExtension)"), Data(export.text.utf8))
-            wrote += 1
-            for attachment in export.attachments {
+        do {
+            for (index, export) in exports.enumerated() {
                 try Task.checkCancellation()
-                let sealed = try await downloadAttachment(from: attachment.location)
-                let plain = folder.appendingPathComponent(UUID().uuidString)
-                try GroupDocAttachmentCrypto.open(sealed, attachment: attachment, to: plain)
-                defer { try? FileManager.default.removeItem(at: plain) }
-                try zip.add(zip.uniqueName("Documents/\(base) files/\(Self.fileSafe(attachment.filename))"), file: plain)
-            }
-        }
-
-        if !channels.isEmpty, let transcript {
-            for (index, channel) in channels.enumerated() {
-                try Task.checkCancellation()
-                progress("Preparing #\(channel.name)", 0.8 + Double(index) / Double(channels.count) * 0.2)
-                var lines: [String] = []
-                do {
-                    try await transcript.scan(channel: channel.room) { page in
-                        try Task.checkCancellation()
-                        for line in page where line.expires == nil {
-                            lines.append(Self.chatLine(line))
-                        }
-                    }
-                } catch is CancellationError {
-                    throw CancellationError()
-                } catch {
-                    continue
-                }
-                guard !lines.isEmpty else { continue }
-                try zip.add(zip.uniqueName("Chat/\(channel.name).txt"), Data((lines.joined(separator: "\n") + "\n").utf8))
+                progress("Preparing document \(index + 1) of \(exports.count)", 0.5 + Double(index) / Double(max(exports.count, 1)) * 0.3)
+                let docName = zip.uniqueName("Documents/\(Self.fileSafe(export.title)).\(export.fileExtension)")
+                try zip.add(docName, Data(export.text.utf8))
                 wrote += 1
+                let filesFolder = String(docName.dropLast(export.fileExtension.count + 1)) + " files"
+                for attachment in export.attachments {
+                    try Task.checkCancellation()
+                    let plain = folder.appendingPathComponent(UUID().uuidString)
+                    defer { try? FileManager.default.removeItem(at: plain) }
+                    do {
+                        let sealed = try await downloadAttachment(from: attachment.location)
+                        try GroupDocAttachmentCrypto.open(sealed, attachment: attachment, to: plain)
+                    } catch is CancellationError {
+                        throw CancellationError()
+                    } catch {
+                        // One unreadable file doesn't stop the rest; it's listed as missing.
+                        missing.append("\(export.title): \(attachment.filename)")
+                        continue
+                    }
+                    try zip.add(zip.uniqueName("\(filesFolder)/\(Self.fileSafe(attachment.filename))"), file: plain)
+                }
             }
-        }
 
-        guard wrote > 0 else { throw GroupExportError.nothingReadable }
-        try zip.finish()
+            if !channels.isEmpty, let transcript {
+                for (index, channel) in channels.enumerated() {
+                    try Task.checkCancellation()
+                    progress("Preparing #\(channel.name)", 0.8 + Double(index) / Double(channels.count) * 0.2)
+                    var lines: [TranscriptLine] = []
+                    var read = 0
+                    do {
+                        try await transcript.scan(channel: channel.room, limit: Self.exportMessageLimit) { page in
+                            try Task.checkCancellation()
+                            read += page.count
+                            lines += page.filter { $0.expires == nil }
+                        }
+                        if read >= Self.exportMessageLimit { missing.append("#\(channel.name) (older messages)") }
+                    } catch is CancellationError {
+                        throw CancellationError()
+                    } catch {
+                        // Keep what was read; say the channel is incomplete.
+                        missing.append("#\(channel.name)")
+                    }
+                    guard !lines.isEmpty else { continue }
+                    try zip.add(zip.uniqueName("Chat/\(Self.fileSafe(channel.name)).txt"), Data(Self.chatText(lines).utf8))
+                    wrote += 1
+                }
+            }
+
+            guard wrote > 0 else { throw GroupExportError.nothingReadable }
+            if !missing.isEmpty {
+                try zip.add(zip.uniqueName("Not included.txt"), Data(("Couldn’t be read in full:\n" + missing.map { "- \($0)" }.joined(separator: "\n") + "\n").utf8))
+            }
+            try zip.finish()
+        } catch ZipFileWriter.Failure.tooLarge {
+            throw GroupExportError.tooLarge
+        }
         progress("Ready", 1)
         finished = true
         let size = (try? FileManager.default.attributesOfItem(atPath: zipURL.path)[.size] as? NSNumber)?.int64Value ?? 0
-        return GroupExportFile(url: zipURL, byteCount: size)
+        return GroupExportFile(url: zipURL, byteCount: size, missing: missing)
+    }
+
+    /// A channel's messages oldest first, each thread's replies right after the message that started it.
+    nonisolated static func chatText(_ lines: [TranscriptLine]) -> String {
+        let sorted = lines.sorted { $0.date < $1.date }
+        let roots = Set(sorted.compactMap(\.eventID))
+        var replies: [String: [TranscriptLine]] = [:]
+        var top: [TranscriptLine] = []
+        for line in sorted {
+            if let root = line.thread, roots.contains(root) { replies[root, default: []].append(line) } else { top.append(line) }
+        }
+        var out: [String] = []
+        for line in top {
+            out.append(chatLine(line))
+            for reply in replies[line.eventID ?? ""] ?? [] { out.append(chatLine(reply)) }
+        }
+        return out.joined(separator: "\n") + "\n"
     }
 
     nonisolated static func chatLine(_ line: TranscriptLine) -> String {
         let stamp = line.date.formatted(.iso8601.year().month().day().time(includingFractionalSeconds: false).dateSeparator(.dash).timeSeparator(.colon))
         let indent = line.thread == nil ? "" : "    ↳ "
-        return "\(indent)[\(stamp)] @\(line.sender): \(line.ref.preview.title)"
+        let head = "\(indent)[\(stamp)] @\(line.sender): "
+        // Later lines of a multi-line message line up under its first, so they don't read as new messages.
+        let pad = String(repeating: " ", count: head.count)
+        let body = line.ref.preview.title.components(separatedBy: .newlines).enumerated()
+            .map { $0.offset == 0 ? $0.element : pad + $0.element }
+            .joined(separator: "\n")
+        return head + body
     }
 
-    /// A name that's safe as a file name everywhere: no slashes, colons or control characters, and not empty.
+    /// A name that's safe as a file name everywhere: no slashes, colons or control characters, not empty,
+    /// and at most 80 characters before its extension, which is kept.
     nonisolated static func fileSafe(_ name: String) -> String {
         let banned = CharacterSet(charactersIn: "/\\:*?\"<>|").union(.controlCharacters).union(.newlines)
         let cleaned = name.unicodeScalars.map { banned.contains($0) ? "-" : String($0) }.joined()
             .trimmingCharacters(in: CharacterSet(charactersIn: " .").union(.whitespaces))
-        return cleaned.isEmpty ? "Untitled" : String(cleaned.prefix(80))
+        guard !cleaned.isEmpty else { return "Untitled" }
+        let ext = (cleaned as NSString).pathExtension
+        guard !ext.isEmpty, ext.count <= 10 else { return String(cleaned.prefix(80)) }
+        let stem = String(cleaned.dropLast(ext.count + 1))
+        return String(stem.prefix(80)) + "." + ext
     }
 
     nonisolated static func freeSpace(at url: URL) -> Int64? {
