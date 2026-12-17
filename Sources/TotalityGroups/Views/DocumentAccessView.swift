@@ -1,0 +1,426 @@
+import SwiftUI
+import TotalityCore
+import TotalityUI
+
+/// Who can open one group doc (mockup screen 10): a level per role and personal overrides.
+/// A personal level overrides the role. Restoring someone previews the level they'll inherit.
+struct DocumentAccessView: View {
+    let model: GroupsModel
+    let group: Group
+    let doc: GroupDoc
+
+    @State private var phase: Phase = .loading
+    @State private var saveFailed = false
+    @State private var confirmingRestore = false
+    @State private var addingPerson = false
+
+    enum Phase: Equatable {
+        case loading
+        case ready(GroupDocAccessSnapshot)
+        case failed(String)
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: Space.s4) {
+                switch phase {
+                case .loading:
+                    loading
+                case .failed(let message):
+                    ProblemCard("Couldn’t load permissions", systemImage: "exclamationmark.triangle", detail: message) {
+                        HeaderPill("Try again", isProminent: true) { Task { await load() } }
+                    }
+                case .ready(let snapshot):
+                    if saveFailed { failedBanner }
+                    if model.isWorking { loading }
+                    ready(snapshot)
+                }
+            }
+            .padding(Space.s4)
+        }
+        .background(Backdrop().ignoresSafeArea())
+        .navigationTitle("Access")
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        #endif
+        .task { await load() }
+        .confirmationDialog("Use the group’s access?", isPresented: $confirmingRestore, titleVisibility: .visible) {
+            Button("Restore group access") { Task { await restoreGroup() } }
+        } message: {
+            Text("Personal levels are removed. Guests lose access.")
+        }
+    }
+
+    private var loading: some View {
+        HStack {
+            Spacer(minLength: 0)
+            ProgressView("Checking permissions…")
+                .font(Typeface.callout)
+                .foregroundStyle(Theme.current.textSecondary.color)
+            Spacer(minLength: 0)
+        }
+        .padding(.vertical, Space.s4)
+    }
+
+    private var failedBanner: some View {
+        StateBanner(
+            "Couldn’t save changes. Previous permissions still apply.",
+            systemImage: "exclamationmark.circle",
+            detail: model.notice
+        )
+        .onTapGesture { saveFailed = false }
+    }
+
+    @ViewBuilder
+    private func ready(_ snapshot: GroupDocAccessSnapshot) -> some View {
+        AccessLabel("Roles")
+        VStack(spacing: Space.s2) {
+            ForEach(GroupDocAccessSnapshot.roles) { role in
+                NavigationLink {
+                    RoleAccessView(snapshot: snapshot, role: role, isWorking: model.isWorking) { grants in
+                        await save(grants, snapshot)
+                    }
+                } label: {
+                    AccessRow(
+                        title: role.pluralName,
+                        detail: snapshot.access(for: role).label + (snapshot.isGroupDefault(role) ? " · Group default" : ""),
+                        showsChevron: snapshot.canChange(role)
+                    )
+                }
+                .buttonStyle(.plain)
+                .disabled(!snapshot.canChange(role) || model.isWorking)
+            }
+        }
+
+        AccessLabel("People")
+        if !snapshot.overrides.isEmpty {
+            VStack(spacing: Space.s2) {
+                ForEach(snapshot.overrides) { member in
+                    NavigationLink {
+                        PersonAccessView(snapshot: snapshot, member: member, isWorking: model.isWorking) { grants in
+                            await save(grants, snapshot)
+                        }
+                    } label: {
+                        AccessRow(
+                            person: member,
+                            detail: member.role.name + " · " + (snapshot.override(for: member)?.label ?? ""),
+                            showsChevron: snapshot.canChange(member.role)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!snapshot.canChange(member.role) || model.isWorking)
+                }
+            }
+        }
+        if !snapshot.addable.isEmpty {
+            HeaderPill("+ Add a person") { addingPerson = true }
+                .disabled(model.isWorking)
+                .navigationDestination(isPresented: $addingPerson) {
+                    AddPersonAccessView(snapshot: snapshot, isWorking: model.isWorking) { grants in
+                        await save(grants, snapshot)
+                    }
+                }
+        }
+
+        if snapshot.restricted {
+            Button("Restore group access") { confirmingRestore = true }
+                .font(Typeface.callout)
+                .foregroundStyle(Theme.current.textPrimary.color)
+                .frame(maxWidth: .infinity)
+                .padding(.top, Space.s3)
+                .disabled(model.isWorking)
+        }
+    }
+
+    private func load() async {
+        if case .ready = phase {} else { phase = .loading }
+        do {
+            phase = .ready(try await model.docAccessSnapshot(doc, in: model.group(group.room) ?? group))
+        } catch {
+            phase = .failed(GroupsModel.describe(error))
+        }
+    }
+
+    private func save(_ grants: GroupDocGrants, _ snapshot: GroupDocAccessSnapshot) async -> Bool {
+        saveFailed = false
+        model.notice = nil
+        let saved = await model.saveDocAccess(grants, for: snapshot, in: model.group(group.room) ?? group)
+        saveFailed = !saved
+        await load()
+        return saved
+    }
+
+    private func restoreGroup() async {
+        saveFailed = false
+        model.notice = nil
+        let restored = await model.restoreGroupAccess(doc, in: model.group(group.room) ?? group)
+        saveFailed = !restored
+        await load()
+    }
+}
+
+// MARK: - Role, person and add screens
+
+/// One role's level for this doc.
+private struct RoleAccessView: View {
+    let snapshot: GroupDocAccessSnapshot
+    let role: GroupRole
+    let isWorking: Bool
+    let save: (GroupDocGrants) async -> Bool
+    @State private var level: GroupDocAccess
+    @Environment(\.dismiss) private var dismiss
+
+    init(snapshot: GroupDocAccessSnapshot, role: GroupRole, isWorking: Bool, save: @escaping (GroupDocGrants) async -> Bool) {
+        self.snapshot = snapshot
+        self.role = role
+        self.isWorking = isWorking
+        self.save = save
+        _level = State(initialValue: snapshot.access(for: role))
+    }
+
+    var body: some View {
+        AccessScreen(title: role.pluralName) {
+            AccessLabel("\(role.pluralName) · This doc")
+            LevelPicker(selection: $level, options: GroupDocAccessSnapshot.levels)
+            AccessButton("Save role access", disabled: isWorking || level == snapshot.access(for: role)) {
+                _ = await save(snapshot.setting(level, for: role)); dismiss()
+            }
+        }
+    }
+}
+
+/// One person's personal level, with a way back to their role's level.
+private struct PersonAccessView: View {
+    let snapshot: GroupDocAccessSnapshot
+    let member: GroupMember
+    let isWorking: Bool
+    let save: (GroupDocGrants) async -> Bool
+    @State private var level: GroupDocAccess
+    @Environment(\.dismiss) private var dismiss
+
+    init(snapshot: GroupDocAccessSnapshot, member: GroupMember, isWorking: Bool, save: @escaping (GroupDocGrants) async -> Bool) {
+        self.snapshot = snapshot
+        self.member = member
+        self.isWorking = isWorking
+        self.save = save
+        _level = State(initialValue: snapshot.override(for: member) ?? snapshot.roleAccess(for: member))
+    }
+
+    var body: some View {
+        AccessScreen(title: "@\(member.username)") {
+            AccessRow(person: member, detail: member.role.name + " · " + (snapshot.override(for: member)?.label ?? ""), showsChevron: false)
+            LevelPicker(selection: $level, options: GroupDocAccessSnapshot.levels)
+            AccessButton("Save", disabled: isWorking || level == snapshot.override(for: member)) {
+                _ = await save(snapshot.setting(level, for: member)); dismiss()
+            }
+            Text("@\(member.username) will inherit \(snapshot.roleAccess(for: member).label) from \(member.role.pluralName).")
+                .font(Typeface.caption)
+                .foregroundStyle(Theme.current.textSecondary.color)
+                .padding(.horizontal, Space.s1)
+            AccessButton("Restore inherited access", prominent: false, disabled: isWorking) {
+                _ = await save(snapshot.removingOverride(for: member)); dismiss()
+            }
+        }
+    }
+}
+
+/// Gives someone in the group a personal level.
+private struct AddPersonAccessView: View {
+    let snapshot: GroupDocAccessSnapshot
+    let isWorking: Bool
+    let save: (GroupDocGrants) async -> Bool
+    @State private var query = ""
+    @State private var chosen: GroupMember?
+    @State private var level: GroupDocAccess = .view
+    @Environment(\.dismiss) private var dismiss
+
+    private var matches: [GroupMember] {
+        let typed = GroupsModel.handle(query)
+        guard !typed.isEmpty else { return snapshot.addable }
+        return snapshot.addable.filter { $0.username.lowercased().contains(typed) }
+    }
+
+    var body: some View {
+        let theme = Theme.current
+        AccessScreen(title: "Add a person") {
+            HStack(spacing: Space.s2) {
+                Image(systemName: "magnifyingglass")
+                    .foregroundStyle(theme.textSecondary.color)
+                    .accessibilityHidden(true)
+                TextField("", text: $query, prompt: placeholder("Search the group"))
+                    #if os(iOS)
+                    .textInputAutocapitalization(.never)
+                    #endif
+                    .autocorrectionDisabled()
+            }
+            .raisedField()
+            VStack(spacing: Space.s2) {
+                ForEach(matches) { member in
+                    Button {
+                        chosen = member
+                        level = snapshot.roleAccess(for: member)
+                    } label: {
+                        AccessRow(
+                            person: member,
+                            detail: member.role.name + " · " + snapshot.roleAccess(for: member).label,
+                            showsChevron: false,
+                            checked: chosen == member
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            if let chosen {
+                LevelPicker(selection: $level, options: GroupDocAccessSnapshot.levels)
+                AccessButton("Add @\(chosen.username)", disabled: isWorking) {
+                    _ = await save(snapshot.setting(level, for: chosen)); dismiss()
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Parts
+
+private struct AccessScreen<Content: View>: View {
+    let title: String
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: Space.s4) { content }
+                .padding(Space.s4)
+        }
+        .background(Backdrop().ignoresSafeArea())
+        .navigationTitle(title)
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        #endif
+    }
+}
+
+private struct AccessLabel: View {
+    let text: String
+    init(_ text: String) { self.text = text }
+
+    var body: some View {
+        Text(text)
+            .font(Typeface.caption.weight(.semibold))
+            .foregroundStyle(Theme.current.textSecondary.color)
+            .padding(.horizontal, Space.s1)
+            .accessibilityAddTraits(.isHeader)
+    }
+}
+
+private struct AccessRow: View {
+    let title: String
+    let detail: String
+    let person: GroupMember?
+    let showsChevron: Bool
+    let checked: Bool
+
+    init(title: String, detail: String, showsChevron: Bool, checked: Bool = false) {
+        self.title = title
+        self.detail = detail
+        self.person = nil
+        self.showsChevron = showsChevron
+        self.checked = checked
+    }
+
+    init(person: GroupMember, detail: String, showsChevron: Bool, checked: Bool = false) {
+        self.title = "@\(person.username)"
+        self.detail = detail
+        self.person = person
+        self.showsChevron = showsChevron
+        self.checked = checked
+    }
+
+    var body: some View {
+        let theme = Theme.current
+        HStack(spacing: Space.s3) {
+            if let person {
+                PersonFace(photo: nil, name: person.username, diameter: Metric.headerButton)
+            }
+            VStack(alignment: .leading, spacing: Space.s1) {
+                Text(title)
+                    .font(Typeface.body)
+                    .foregroundStyle(theme.textPrimary.color)
+                if !detail.isEmpty {
+                    Text(detail)
+                        .font(Typeface.caption)
+                        .foregroundStyle(theme.textSecondary.color)
+                }
+            }
+            Spacer(minLength: Space.s2)
+            if checked {
+                Image(systemName: "checkmark")
+                    .font(Typeface.callout.weight(.semibold))
+                    .foregroundStyle(theme.accent.color)
+                    .accessibilityHidden(true)
+            } else if showsChevron {
+                Image(systemName: "chevron.right")
+                    .font(Typeface.caption.weight(.semibold))
+                    .foregroundStyle(theme.textSecondary.color)
+                    .accessibilityHidden(true)
+            }
+        }
+        .contentShape(Rectangle())
+        .itemCard()
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(checked ? .isSelected : [])
+    }
+}
+
+private struct LevelPicker: View {
+    @Binding var selection: GroupDocAccess
+    let options: [GroupDocAccess]
+
+    var body: some View {
+        VStack(spacing: Space.s2) {
+            ForEach(options, id: \.self) { option in
+                Button { selection = option } label: {
+                    AccessRow(title: option.label, detail: "", showsChevron: false, checked: selection == option)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+}
+
+private struct AccessButton: View {
+    let title: String
+    let prominent: Bool
+    let disabled: Bool
+    let action: () async -> Void
+    @State private var running = false
+
+    init(_ title: String, prominent: Bool = true, disabled: Bool, action: @escaping () async -> Void) {
+        self.title = title
+        self.prominent = prominent
+        self.disabled = disabled
+        self.action = action
+    }
+
+    var body: some View {
+        HeaderPill(title, isProminent: prominent, expands: true) {
+            guard !running else { return }
+            running = true
+            Task {
+                await action()
+                running = false
+            }
+        }
+        .disabled(disabled || running)
+    }
+}
+
+extension GroupRole {
+    var pluralName: String {
+        switch self {
+        case .guest: "Guests"
+        case .member: "Members"
+        case .admin: "Admins"
+        case .owner: "Owner"
+        }
+    }
+}

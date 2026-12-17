@@ -599,7 +599,7 @@ private final class SendableBox<Value>: @unchecked Sendable {
     }
 }
 
-private struct StubGroupDocHost: GroupDocHosting, Sendable {
+struct StubGroupDocHost: GroupDocHosting, Sendable {
     let docKind: GroupDocKind
 
     private struct Envelope: Codable {

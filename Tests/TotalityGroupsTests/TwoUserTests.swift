@@ -213,3 +213,64 @@ import TotalityCore
           .disabled("Waits for the second account on another iPhone."))
     func liveInviteLinkFlow() async throws {}
 }
+
+/// Batch 13: the owner restricts a doc from the Access screen and a second account loses, then regains, it.
+@MainActor
+@Suite struct DocAccessTwoUserTests {
+    @Test("Owner removes a member from one doc, then restores group access")
+    func ownerRestrictsAndRestores() async throws {
+        let rooms = FakeRooms()
+        let owner = GroupsModel(rooms: rooms)
+        owner.docHosts = [.reader: StubGroupDocHost(docKind: .reader)]
+        let room = try #require(await owner.create(name: "Studio North", template: .empty, showStatus: false))
+        #expect(await owner.invite("priya", as: .member, to: try g(owner, room)))
+        rooms.me = "priya"
+        try await rooms.accept(room)
+        rooms.me = "mckay"
+        await owner.load()
+        #expect(await owner.topUpDocPool(in: try g(owner, room)))
+        let docRoom = try #require(await owner.createHostedDoc(kind: .reader, title: "Print guide", in: try g(owner, room)))
+
+        rooms.me = "priya"
+        try await rooms.accept(docRoom)
+        let member = GroupsModel(rooms: rooms)
+        member.docHosts = owner.docHosts
+        await member.load()
+        let doc = try #require(member.group(room)?.docs.first { $0.room == docRoom })
+        _ = try await member.readDoc(doc, in: try g(member, room))
+
+        rooms.me = "mckay"
+        await owner.load()
+        let ownerDoc = try #require(owner.group(room)?.docs.first { $0.room == docRoom })
+        let snap = try await owner.docAccessSnapshot(ownerDoc, in: try g(owner, room))
+        let priya = try #require(snap.roster.first { $0.username == "priya" })
+        #expect(await owner.saveDocAccess(snap.setting(.noAccess, for: priya), for: snap, in: try g(owner, room)))
+
+        rooms.me = "priya"
+        await member.load()
+        let hidden = try #require(member.group(room)?.docs.first { $0.room == docRoom })
+        await #expect(throws: SharedRoomError.notAllowed) {
+            _ = try await member.readDoc(hidden, in: try g(member, room))
+        }
+
+        rooms.me = "mckay"
+        await owner.load()
+        let restricted = try #require(owner.group(room)?.docs.first { $0.room == docRoom })
+        #expect(await owner.restoreGroupAccess(restricted, in: try g(owner, room)))
+        rooms.me = "priya"
+        try await rooms.accept(docRoom)
+        await member.load()
+        let back = try #require(member.group(room)?.docs.first { $0.room == docRoom })
+        #expect(!back.restricted)
+        _ = try await member.readDoc(back, in: try g(member, room))
+    }
+
+    @Test("Two-user live: Access screen restrict and restore", .disabled("Waits for the second account on another iPhone."))
+    func live() {}
+}
+
+private struct DocAccessNoGroup: Error {}
+@MainActor private func g(_ model: GroupsModel, _ room: String) throws -> Group {
+    guard let group = model.group(room) else { throw DocAccessNoGroup() }
+    return group
+}

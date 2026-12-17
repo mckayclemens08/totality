@@ -21,6 +21,7 @@ struct GroupDocsView: View {
     @State private var pickingFile = false
     @State private var openedDoc: OpenedGroupDoc?
     @State private var openError: String?
+    @State private var showingAccess = false
 
     private struct OpenedGroupDoc: Identifiable {
         let doc: GroupDoc
@@ -122,6 +123,7 @@ struct GroupDocsView: View {
             titlePromptSheet(for: pending.kind)
         }
         .sheet(item: $openedDoc, onDismiss: {
+            showingAccess = false
             Task { await model.loadDocs(in: group) }
         }) { opened in
             openedSheet(opened)
@@ -462,6 +464,14 @@ struct GroupDocsView: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Done") { openedDoc = nil }
                 }
+                if model.canManageAccess(of: opened.doc, in: model.group(group.room) ?? group, accessLevel: opened.accessLevel) {
+                    ToolbarItem(placement: .primaryAction) {
+                        Button("Access") { showingAccess = true }
+                    }
+                }
+            }
+            .navigationDestination(isPresented: $showingAccess) {
+                DocumentAccessView(model: model, group: model.group(group.room) ?? group, doc: opened.doc)
             }
         }
     }
