@@ -124,6 +124,7 @@ struct ChatView: View {
     @State private var appointmentLookup: AppointmentMessageLookup?
     @State private var appointmentAttempt = 0
     @State private var showingPins = false
+    @State private var threadSheet: ThreadDestination?
     @State private var pinJump: String?
     /// Whose profile is open, by Matrix ID.
     @State private var showingPerson: ShownPerson?
@@ -137,7 +138,7 @@ struct ChatView: View {
                 LazyVStack(spacing: Metric.tileBleed) {
                     if let access = model.channelAccess {
                         ChannelNote(access: access, followers: model.channelFollowers, invited: model.channelInvited)
-                    } else {
+                    } else if model.threadRoot == nil {
                         EncryptionNote(isGroup: model.isGroup && !model.isManaged)
                     }
                     if !model.extraPeople.isEmpty {
@@ -181,6 +182,14 @@ struct ChatView: View {
                                 joinsNext: ChatTranscript.sameRun(message, next, calendar: calendar),
                                 showsSeen: message.seen && !history[(index + 1)...].contains { $0.isOwn && $0.seen }
                             )
+                            if model.isManaged, model.threadRoot == nil, let root = message.matrixEventID,
+                               let activity = message.threadActivity, activity.count > 0 {
+                                Button { threadSheet = ThreadDestination(root: root) } label: {
+                                    ThreadLabel(activity: activity)
+                                }
+                                .buttonStyle(.plain)
+                                .frame(maxWidth: .infinity, alignment: message.isOwn ? .trailing : .leading)
+                            }
                         }
                         .id(message.id)
                     }
@@ -203,7 +212,7 @@ struct ChatView: View {
                 // Keep short conversations below the header while opening long ones at the newest message.
                 .frame(minHeight: minHeight, alignment: .top)
             }
-            .defaultScrollAnchor(.bottom)
+            .defaultScrollAnchor(model.threadRoot == nil ? .bottom : .top)
             .onChange(of: history.last?.id) {
                 guard appointmentMessageID == nil || openedAppointmentMessage else { return }
                 guard let last = history.last else { return }
@@ -211,6 +220,7 @@ struct ChatView: View {
                     // The first messages arrive a few at a time: land on the newest without animating,
                     // and again once the list has laid itself out.
                     startedAtBottom = true
+                    guard model.threadRoot == nil else { return }
                     proxy.scrollTo(ChatScroll.bottom, anchor: .bottom)
                     Task {
                         try? await Task.sleep(for: .milliseconds(150))
@@ -256,7 +266,17 @@ struct ChatView: View {
 
     private var conversation: some View {
         VStack(spacing: 0) {
-            chatHeader
+            Group {
+                if model.threadRoot != nil {
+                    HStack {
+                        Text("Thread").font(Typeface.tileRow.weight(.semibold))
+                        Spacer()
+                        HeaderPill("Close", action: onGone)
+                    }
+                } else {
+                    chatHeader
+                }
+            }
                 .padding(.horizontal, Space.s4)
                 .padding(.top, Space.s2)
             if model.pinUpdateFailed {
@@ -302,7 +322,9 @@ struct ChatView: View {
             if model.editingEvent == nil, let reply = model.replyingTo {
                 ReplyBar(message: reply) { model.replyingTo = nil }
             }
-            if let access = model.channelAccess, !access.canPost {
+            if let root = model.threadRoot, model.messages.contains(where: { $0.matrixEventID == root && $0.kind == .deleted }) {
+                EmptyView()
+            } else if let access = model.channelAccess, !access.canPost {
                 ChannelFollowerBar(owner: model.channelOwner) { messageOwner() }
             } else if model.editingEvent != nil {
                 editComposer
@@ -344,6 +366,10 @@ struct ChatView: View {
             // Group members' names and photos; the one other person in a chat is fetched by the list.
             guard model.isGroup else { return }
             await messages.people.want(matrixIDs: Array(otherSenders))
+        }
+        .sheet(item: $threadSheet) { destination in
+            ChannelThreadSheet(channel: model, messages: messages, onOpenAccount: onOpenAccount,
+                               initialRoot: destination.root)
         }
         .sheet(isPresented: $showingPins) { pinsSheet }
         .sheet(item: $showingPerson) { personSheet($0) }
@@ -652,6 +678,9 @@ struct ChatView: View {
                 model.replyingTo = message
                 writing = true
             },
+            onThread: model.isManaged && model.threadRoot == nil && message.canPin && message.canReply ? {
+                if let root = message.matrixEventID { threadSheet = ThreadDestination(root: root) }
+            } : nil,
             onDelete: { deleting = message },
             onAddToTasks: messages.taskMaker == nil || message.kind == .deleted || message.isOnceNotice ? nil : { taskDraft = draft(for: message) },
             onAddToCalendar: calendarHandoffs.draftAppointment == nil || message.appointmentText == nil || message.matrixEventID == nil ? nil : {
@@ -744,6 +773,9 @@ struct ChatView: View {
                 HeaderButton("Invite followers", systemImage: "person.badge.plus") { invitingToChannel = true }
             }
             if model.isManaged {
+                HeaderButton("Threads", systemImage: "bubble.left.and.bubble.right") {
+                    threadSheet = ThreadDestination(root: nil)
+                }
                 if model.pins.isEmpty {
                     HeaderButton("Pins", systemImage: "pin") { showingPins = true }
                 }
@@ -870,8 +902,8 @@ struct ChatView: View {
             busy: model.sendingPhoto || model.sendingVideo, canUseCamera: camera,
             onCamera: { showingCameraForCompose = false; showingCamera = true },
             onPhotos: { showingPhotos = true },
-            onOnce: model.channelAccess == nil ? { showingOncePhotos = true } : nil,
-            onQuickCamera: model.channelAccess == nil ? { startOnceCapture() } : nil,
+            onOnce: model.threadRoot == nil && model.channelAccess == nil ? { showingOncePhotos = true } : nil,
+            onQuickCamera: model.threadRoot == nil && model.channelAccess == nil ? { startOnceCapture() } : nil,
             onSend: {
                 guard sendingPicks == nil else { return }
                 // Your own notes can't be opened by anyone else until they're shared, so ask first. Only
@@ -1286,6 +1318,7 @@ struct Bubble: View {
     let onRetry: () -> Void
     let onOpenPhoto: () -> Void
     let onReply: () -> Void
+    var onThread: (() -> Void)? = nil
     let onDelete: () -> Void
     var onAddToTasks: (() -> Void)? = nil
     var onAddToCalendar: (() -> Void)? = nil
@@ -1443,6 +1476,9 @@ struct Bubble: View {
             }
             .controlGroupStyle(.compactMenu)
         }
+        if let onThread {
+            Button("Reply in thread", systemImage: "bubble.left.and.bubble.right", action: onThread)
+        }
         if model.canManagePins, message.canPin {
             let pinned = model.isPinned(message)
             Button(pinned ? "Unpin" : "Pin message", systemImage: pinned ? "pin.slash" : "pin") {
@@ -1459,7 +1495,7 @@ struct Bubble: View {
         if let onAddToCalendar {
             Button("Add to Calendar", systemImage: "calendar.badge.plus", action: onAddToCalendar)
         }
-        if model.editingEvent == nil && message.canReply && message.kind != .deleted {
+        if model.threadRoot == nil && model.editingEvent == nil && message.canReply && message.kind != .deleted {
             Button("Reply", systemImage: "arrowshape.turn.up.left", action: onReply)
         }
         if let text = message.copyableText {
