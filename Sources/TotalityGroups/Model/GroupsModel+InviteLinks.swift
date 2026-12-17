@@ -1,0 +1,764 @@
+import CryptoKit
+import Foundation
+import TotalityCore
+
+/// Verified preview information displayed to the applicant before tapping "Ask to join".
+public struct LookedUpInvitePreview: Sendable, Equatable {
+    public let parsedLink: InviteLink
+    public let serverLink: LookedUpInviteLink
+    public let preview: InvitePreviewPayload
+    public var existingRequest: PersistedJoinRequest?
+
+    public init(
+        parsedLink: InviteLink,
+        serverLink: LookedUpInviteLink,
+        preview: InvitePreviewPayload,
+        existingRequest: PersistedJoinRequest? = nil
+    ) {
+        self.parsedLink = parsedLink
+        self.serverLink = serverLink
+        self.preview = preview
+        self.existingRequest = existingRequest
+    }
+}
+
+extension GroupsModel {
+    static func mxidLocalpart(_ mxid: String) -> String? {
+        guard mxid.hasPrefix("@") else { return nil }
+        let body = mxid.dropFirst()
+        guard let colon = body.firstIndex(of: ":") else { return nil }
+        let local = String(body[..<colon])
+        return local.isEmpty ? nil : local
+    }
+
+    // MARK: Creator — Active Links, Create, Revoke
+
+    public func loadInviteLinks(for group: Group, now: Date = Date()) {
+        guard let account = inviteAccountID, let keychain = inviteKeychain else {
+            activeInviteLinks[group.room] = []
+            return
+        }
+        activeInviteLinks[group.room] = keychain.createdLinks(account: account, groupRoomId: group.room, now: now)
+    }
+
+    public func originalInviteURL(for linkId: String, now: Date = Date()) -> String? {
+        guard let account = inviteAccountID, let keychain = inviteKeychain else { return nil }
+        return keychain.originalURL(for: linkId, account: account, now: now)
+    }
+
+    @discardableResult
+    public func createInviteLink(
+        for shown: Group,
+        ttl: GroupInviteTTL = .day,
+        maxUses: GroupInviteMaxUses = .one,
+        now: Date = Date()
+    ) async throws -> StoredCreatedInviteLink {
+        guard !closed else { throw GroupInviteServiceError.unavailable }
+        guard let service = inviteService, let signer = inviteSigner else {
+            throw GroupInviteServiceError.unavailable
+        }
+        guard let group = await current(shown) else {
+            throw GroupInviteServiceError.failed("\(shown.name) didn't load just now. Try again in a moment.")
+        }
+        guard !stale.contains(group.room), !group.hasUnreadable else {
+            throw GroupInviteServiceError.failed("\(group.name) didn't load just now. Try again in a moment.")
+        }
+        guard ownRole(in: group)?.manages == true else {
+            throw GroupInviteServiceError.forbidden
+        }
+
+        try await signer.registerDeviceIfNeeded()
+        let identity = try await signer.identity()
+        let link = InviteLink.generate()
+        let linkId = UUID().uuidString.lowercased()
+        let nowSec = Int64(floor(now.timeIntervalSince1970))
+        let expiresAtSec = nowSec + Int64(ttl.rawValue)
+        let authorityGeneration: Int64 = 1
+
+        let inviterName = ownUsername ?? Self.mxidLocalpart(identity.mxid) ?? identity.mxid
+        let payload = InvitePreviewPayload(groupName: group.name, inviterName: inviterName)
+        let (nonce, sealed) = try InviteLinkCrypto.sealPreview(
+            payload,
+            previewKey: link.previewKey,
+            linkId: linkId,
+            groupRoomId: group.room,
+            creatorId: identity.userId.uuidString.lowercased(),
+            creatorMxid: identity.mxid,
+            role: "member",
+            expiresAtSec: expiresAtSec,
+            maxUses: maxUses.rawValue,
+            authorityGeneration: authorityGeneration
+        )
+
+        let immutable = ImmutableLinkFields(
+            linkId: linkId,
+            groupRoomId: group.room,
+            creatorId: identity.userId.uuidString.lowercased(),
+            creatorMxid: identity.mxid,
+            role: "member",
+            expiresAtSec: expiresAtSec,
+            maxUses: maxUses.rawValue,
+            authorityGeneration: authorityGeneration,
+            redemptionPub: link.redemptionPublicKey,
+            previewNonce: nonce,
+            sealedPreview: sealed
+        )
+        let createMsg = try InviteLinkCrypto.creatorSignedMessage(immutable)
+        let creatorSig = try await signer.sign(createMsg)
+
+        let created = try await service.create(CreateGroupInviteRequest(
+            linkId: linkId,
+            groupRoomId: group.room,
+            role: "member",
+            maxUses: maxUses.rawValue,
+            ttlSeconds: ttl.rawValue,
+            expiresAtSec: expiresAtSec,
+            authorityGeneration: authorityGeneration,
+            code: link.code,
+            redemptionPub: link.redemptionPublicKey,
+            creatorDevicePub: identity.devicePublicKey,
+            sealedPreview: sealed,
+            previewNonce: nonce,
+            creatorSignature: creatorSig
+        ))
+
+        let expiresDate = InviteLinkCrypto.parseISO8601EpochSeconds(created.expiresAt)
+            .map { Date(timeIntervalSince1970: TimeInterval($0)) }
+            ?? Date(timeIntervalSince1970: TimeInterval(expiresAtSec))
+        let stored = StoredCreatedInviteLink(
+            id: created.id.lowercased(),
+            groupRoomId: created.groupRoomId,
+            role: created.role,
+            maxUses: created.maxUses,
+            usesCount: created.usesCount,
+            authorityGeneration: created.authorityGeneration,
+            expiresAt: expiresDate,
+            createdAt: now,
+            revokedAt: nil,
+            originalURL: link.urlString
+        )
+        if let account = inviteAccountID, let keychain = inviteKeychain {
+            keychain.saveCreatedLink(stored, account: account)
+            activeInviteLinks[group.room] = keychain.createdLinks(account: account, groupRoomId: group.room, now: now)
+        } else {
+            var currentLinks = activeInviteLinks[group.room] ?? []
+            currentLinks.insert(stored, at: 0)
+            activeInviteLinks[group.room] = currentLinks
+        }
+        return stored
+    }
+
+    public func revokeInviteLink(_ link: StoredCreatedInviteLink, in group: Group, now: Date = Date()) async throws {
+        guard !closed, let service = inviteService else {
+            throw GroupInviteServiceError.unavailable
+        }
+        guard ownRole(in: group)?.manages == true else {
+            throw GroupInviteServiceError.forbidden
+        }
+        _ = try await service.revoke(linkId: link.id, groupRoomId: group.room)
+        if let account = inviteAccountID, let keychain = inviteKeychain {
+            keychain.markRevoked(linkId: link.id, account: account)
+            activeInviteLinks[group.room] = keychain.createdLinks(account: account, groupRoomId: group.room, now: now)
+        } else {
+            activeInviteLinks[group.room] = (activeInviteLinks[group.room] ?? []).filter { $0.id != link.id }
+        }
+    }
+
+    // MARK: Applicant — Lookup, Ask to Join, Status
+
+    public func lookupInviteLink(from rawInput: String, now: Date = Date()) async throws -> LookedUpInvitePreview {
+        guard let parsed = InviteLink.parse(rawInput) else {
+            throw GroupInviteServiceError.unusableCode
+        }
+        guard let service = inviteService else {
+            throw GroupInviteServiceError.unavailable
+        }
+        let serverLink = try await service.lookup(code: parsed.code)
+        let nowSec = Int64(floor(now.timeIntervalSince1970))
+
+        guard serverLink.role == "member",
+              serverLink.signedFieldsVersion == 1,
+              serverLink.authorityGeneration >= 1,
+              serverLink.redemptionPub.count == 32,
+              serverLink.creatorDevicePub.count == 32,
+              serverLink.previewNonce.count == 12,
+              serverLink.sealedPreview.count >= 16,
+              serverLink.expiresAtSec > nowSec,
+              InviteLinkCrypto.constantTimeEqual(parsed.redemptionPublicKey, serverLink.redemptionPub) else {
+            throw GroupInviteServiceError.unusableCode
+        }
+
+        let hasLiveRequest = serverLink.myRequest.map { $0.status != "cancelled" && $0.status != "expired" } ?? false
+        guard serverLink.usesCount < serverLink.maxUses || hasLiveRequest else {
+            throw GroupInviteServiceError.unusableCode
+        }
+
+        let createMsg: Data
+        let preview: InvitePreviewPayload
+        do {
+            createMsg = try InviteLinkCrypto.creatorSignedMessage(serverLink.immutableFields)
+            guard InviteLinkCrypto.verifyEd25519(
+                signature: serverLink.creatorSignature,
+                message: createMsg,
+                publicKey: serverLink.creatorDevicePub
+            ) else {
+                throw GroupInviteServiceError.unusableCode
+            }
+            preview = try InviteLinkCrypto.openPreview(
+                nonce: serverLink.previewNonce,
+                sealed: serverLink.sealedPreview,
+                previewKey: parsed.previewKey,
+                linkId: serverLink.id,
+                groupRoomId: serverLink.groupRoomId,
+                creatorId: serverLink.creatorId,
+                creatorMxid: serverLink.creatorMxid,
+                role: serverLink.role,
+                expiresAtSec: serverLink.expiresAtSec,
+                maxUses: serverLink.maxUses,
+                authorityGeneration: serverLink.authorityGeneration
+            )
+        } catch {
+            throw GroupInviteServiceError.unusableCode
+        }
+
+        var existing: PersistedJoinRequest?
+        if let account = inviteAccountID, let keychain = inviteKeychain {
+            existing = keychain.joinRequest(account: account, linkId: serverLink.id)
+        }
+        return LookedUpInvitePreview(
+            parsedLink: parsed,
+            serverLink: serverLink,
+            preview: preview,
+            existingRequest: existing
+        )
+    }
+
+    @discardableResult
+    public func askToJoin(_ lookedUp: LookedUpInvitePreview, now: Date = Date()) async throws -> PersistedJoinRequest {
+        guard !closed else { throw GroupInviteServiceError.unavailable }
+        guard let service = inviteService, let signer = inviteSigner else {
+            throw GroupInviteServiceError.unavailable
+        }
+        try await signer.registerDeviceIfNeeded()
+        let identity = try await signer.identity()
+        guard identity.userId.uuidString.lowercased() != lookedUp.serverLink.creatorId.lowercased() else {
+            throw GroupInviteServiceError.unusableCode
+        }
+
+        let nowSec = Int64(floor(now.timeIntervalSince1970))
+        let authHash = try InviteLinkCrypto.computeAuthHash(lookedUp.serverLink.immutableFields)
+
+        // Persist the request ID, challenge, and deadline locally BEFORE calling redeem so an
+        // uncertain network outcome retries with the exact same idempotency payload and receipt.
+        let staged: PersistedJoinRequest
+        if let account = inviteAccountID,
+           let keychain = inviteKeychain,
+           let existing = keychain.joinRequest(account: account, linkId: lookedUp.serverLink.id),
+           existing.status != "cancelled",
+           existing.status != "expired",
+           InviteLinkCrypto.constantTimeEqual(existing.authHash, authHash),
+           existing.proofDeadlineSec > nowSec + 30 {
+            staged = existing
+        } else {
+            let requestId = UUID().uuidString.lowercased()
+            let challenge = UUID().uuidString.lowercased() + "-" + UUID().uuidString.lowercased()
+            let proofDeadlineSec = nowSec + 300
+            let expiresDate = Date(timeIntervalSince1970: TimeInterval(lookedUp.serverLink.expiresAtSec))
+            let newRequest = PersistedJoinRequest(
+                id: requestId,
+                linkId: lookedUp.serverLink.id.lowercased(),
+                groupRoomId: lookedUp.serverLink.groupRoomId,
+                code: lookedUp.parsedLink.code,
+                authHash: authHash,
+                challenge: challenge,
+                proofDeadlineSec: proofDeadlineSec,
+                status: "staged",
+                receipt: nil,
+                senderMxid: nil,
+                groupInviteEventId: nil,
+                groupName: lookedUp.preview.groupName,
+                creatorHandle: lookedUp.serverLink.creatorHandle,
+                createdAt: now,
+                expiresAt: expiresDate
+            )
+            if let account = inviteAccountID, let keychain = inviteKeychain {
+                keychain.saveJoinRequest(newRequest, account: account)
+                pendingJoinRequests = keychain.joinRequests(account: account, now: now)
+            }
+            staged = newRequest
+        }
+
+        let proofFields = RedeemProofFields(
+            authHash: staged.authHash,
+            requestId: staged.id,
+            applicantId: identity.userId.uuidString.lowercased(),
+            applicantMxid: identity.mxid,
+            challenge: staged.challenge,
+            proofDeadlineSec: staged.proofDeadlineSec
+        )
+        let seedMsg = try InviteLinkCrypto.redeemSignedMessage(
+            purpose: InviteLinkCrypto.redeemSeedPurpose,
+            fields: proofFields
+        )
+        let deviceMsg = try InviteLinkCrypto.redeemSignedMessage(
+            purpose: InviteLinkCrypto.redeemDevicePurpose,
+            fields: proofFields
+        )
+        let seedProof = try InviteLinkCrypto.signEd25519(
+            message: seedMsg,
+            privateKey: lookedUp.parsedLink.redemptionPrivateKey
+        )
+        let deviceProof = try await signer.sign(deviceMsg)
+
+        let result = try await service.redeem(RedeemGroupInviteRequest(
+            code: lookedUp.parsedLink.code,
+            requestId: staged.id,
+            applicantDevicePub: identity.devicePublicKey,
+            authHash: staged.authHash,
+            challenge: staged.challenge,
+            proofDeadlineSec: staged.proofDeadlineSec,
+            redemptionProof: seedProof,
+            deviceProof: deviceProof
+        ))
+
+        var updated = staged
+        updated.status = result.status
+        updated.receipt = result.receipt
+        if let account = inviteAccountID, let keychain = inviteKeychain {
+            keychain.saveJoinRequest(updated, account: account)
+            pendingJoinRequests = keychain.joinRequests(account: account, now: now)
+        }
+        return updated
+    }
+
+    func refreshApplicantStatusesIfNeeded(now: Date = Date()) async {
+        guard let service = inviteService, let account = inviteAccountID, let keychain = inviteKeychain else {
+            return
+        }
+        var current = keychain.joinRequests(account: account, now: now)
+        pendingJoinRequests = current
+        guard current.contains(where: { !$0.isTerminal }) else { return }
+        guard let remote = try? await service.status(requestId: nil) else { return }
+        let byId = Dictionary(remote.map { ($0.requestId.lowercased(), $0) }, uniquingKeysWith: { first, _ in first })
+        for idx in current.indices {
+            if let match = byId[current[idx].id.lowercased()] {
+                current[idx].status = match.status
+                current[idx].receipt = match.receipt
+                current[idx].senderMxid = match.senderMxid ?? current[idx].senderMxid
+                current[idx].groupInviteEventId = match.groupInviteEventId ?? current[idx].groupInviteEventId
+                keychain.saveJoinRequest(current[idx], account: account)
+            }
+        }
+        pendingJoinRequests = keychain.joinRequests(account: account, now: now)
+    }
+
+    func matchTrackedLinkInvite(for invite: SharedRoomInvite) async -> PersistedJoinRequest? {
+        guard let inviterHandle = invite.inviter?.lowercased(), !inviterHandle.isEmpty else { return nil }
+        if let account = inviteAccountID, let keychain = inviteKeychain {
+            pendingJoinRequests = keychain.joinRequests(account: account)
+        }
+        var candidates = pendingJoinRequests.filter {
+            $0.groupRoomId == invite.room && !$0.isTerminal
+        }
+        if candidates.contains(where: { $0.senderMxid == nil }), let service = inviteService {
+            if let remote = try? await service.status(requestId: nil) {
+                for row in remote {
+                    if let idx = candidates.firstIndex(where: { $0.id.lowercased() == row.requestId.lowercased() }) {
+                        candidates[idx].status = row.status
+                        candidates[idx].senderMxid = row.senderMxid
+                        candidates[idx].groupInviteEventId = row.groupInviteEventId
+                        if let account = inviteAccountID, let keychain = inviteKeychain {
+                            keychain.saveJoinRequest(candidates[idx], account: account)
+                        }
+                    }
+                }
+                if let account = inviteAccountID, let keychain = inviteKeychain {
+                    pendingJoinRequests = keychain.joinRequests(account: account)
+                }
+            }
+        }
+        return candidates.first { req in
+            guard req.status == "invited" || req.status == "claimed" || req.status == "pending" else { return false }
+            if let senderMxid = req.senderMxid, let sender = Self.mxidLocalpart(senderMxid)?.lowercased() {
+                return sender == inviterHandle
+            }
+            return req.creatorHandle.lowercased() == inviterHandle
+        }
+    }
+
+    // MARK: Admin Background Processing
+
+    /// Processes claimed link requests for manageable groups: verifies all signatures/bindings, reconciles
+    /// Matrix state, sends group-room-only invites (never granting Member before manual join), grants
+    /// Member + eligible channels after confirmed join, and completes with the lease generation.
+    public func processClaimedInviteRequests(now: Date = Date()) async {
+        guard !processingClaimedInvites, !closed,
+              let service = inviteService, let signer = inviteSigner else {
+            return
+        }
+        processingClaimedInvites = true
+        processingInviteLinks = true
+        defer {
+            processingClaimedInvites = false
+            processingInviteLinks = false
+        }
+
+        guard let ownIdentity = try? await signer.identity() else { return }
+        let manageableGroups = groups.filter {
+            ownRole(in: $0)?.manages == true && !stale.contains($0.room) && !$0.hasUnreadable
+        }
+
+        for group in manageableGroups {
+            guard !closed else { return }
+            let claimed: [ClaimedJoinRequest]
+            do {
+                claimed = try await service.claim(groupRoomId: group.room, leaseSeconds: 60)
+            } catch {
+                continue
+            }
+            guard !claimed.isEmpty else { continue }
+
+            for req in claimed {
+                guard !closed else { return }
+                await processSingleClaimedRequest(req, in: group.room, ownIdentity: ownIdentity, service: service, now: now)
+            }
+        }
+    }
+
+    private func processSingleClaimedRequest(
+        _ req: ClaimedJoinRequest,
+        in roomId: String,
+        ownIdentity: GroupInviteIdentity,
+        service: any GroupInviteService,
+        now: Date
+    ) async {
+        // Re-read authoritative group history right before acting so stale/demoted state stops immediately.
+        guard let latestHistory = try? await rooms.history(of: roomId),
+              let latestGroup = readGroup(latestHistory, room: roomId),
+              !latestGroup.hasUnreadable,
+              ownRole(in: latestGroup)?.manages == true else {
+            return
+        }
+
+        guard verifyClaimedRequest(req, in: latestGroup, now: now) else {
+            _ = try? await service.complete(
+                requestId: req.requestId,
+                groupRoomId: latestGroup.room,
+                leaseGeneration: req.leaseGeneration,
+                outcome: .cancelled,
+                groupInviteEventId: nil,
+                historyCheckpoint: "invalid-proofs"
+            )
+            return
+        }
+
+        guard let applicantHandle = Self.mxidLocalpart(req.applicantMxid) else {
+            _ = try? await service.complete(
+                requestId: req.requestId,
+                groupRoomId: latestGroup.room,
+                leaseGeneration: req.leaseGeneration,
+                outcome: .cancelled,
+                groupInviteEventId: nil,
+                historyCheckpoint: "invalid-mxid"
+            )
+            return
+        }
+
+        let state: GroupRoomMemberState?
+        do {
+            state = try await rooms.roomMemberState(for: req.applicantMxid, in: latestGroup.room)
+        } catch {
+            return
+        }
+        await reconcileAndAdvance(
+            req: req,
+            state: state,
+            applicantHandle: applicantHandle,
+            group: latestGroup,
+            ownIdentity: ownIdentity,
+            service: service
+        )
+    }
+
+    private func verifyClaimedRequest(_ req: ClaimedJoinRequest, in group: Group, now: Date) -> Bool {
+        let nowSec = Int64(floor(now.timeIntervalSince1970))
+        guard req.groupRoomId == group.room,
+              req.role == "member",
+              req.signedFieldsVersion == 1,
+              req.authorityGeneration >= 1,
+              req.expiresAtSec > nowSec,
+              !req.receipt.isEmpty,
+              req.creatorId.lowercased() != req.applicantId.lowercased(),
+              req.creatorMxid.lowercased() != req.applicantMxid.lowercased() else {
+            return false
+        }
+        // Creator must still have admin/owner authority in the group roster.
+        guard let creatorHandle = Self.mxidLocalpart(req.creatorMxid),
+              group.role(of: creatorHandle)?.manages == true else {
+            return false
+        }
+        do {
+            let immutable = req.immutableFields
+            let createMsg = try InviteLinkCrypto.creatorSignedMessage(immutable)
+            guard InviteLinkCrypto.verifyEd25519(
+                signature: req.creatorSignature,
+                message: createMsg,
+                publicKey: req.creatorDevicePub
+            ) else {
+                return false
+            }
+            let expectedHash = try InviteLinkCrypto.computeAuthHash(immutable)
+            guard InviteLinkCrypto.constantTimeEqual(req.authHash, expectedHash) else {
+                return false
+            }
+            let proofFields = req.redeemProofFields
+            let seedMsg = try InviteLinkCrypto.redeemSignedMessage(
+                purpose: InviteLinkCrypto.redeemSeedPurpose,
+                fields: proofFields
+            )
+            let deviceMsg = try InviteLinkCrypto.redeemSignedMessage(
+                purpose: InviteLinkCrypto.redeemDevicePurpose,
+                fields: proofFields
+            )
+            let seedValid = InviteLinkCrypto.verifyEd25519(
+                signature: req.redemptionProof,
+                message: seedMsg,
+                publicKey: req.redemptionPub
+            )
+            let deviceValid = InviteLinkCrypto.verifyEd25519(
+                signature: req.deviceProof,
+                message: deviceMsg,
+                publicKey: req.applicantDevicePub
+            )
+            return seedValid && deviceValid
+        } catch {
+            return false
+        }
+    }
+
+    private func reconcileAndAdvance(
+        req: ClaimedJoinRequest,
+        state: GroupRoomMemberState?,
+        applicantHandle: String,
+        group: Group,
+        ownIdentity: GroupInviteIdentity,
+        service: any GroupInviteService
+    ) async {
+        // Banned applicants can never be re-invited.
+        if state?.membership == "ban" {
+            _ = try? await service.complete(
+                requestId: req.requestId,
+                groupRoomId: group.room,
+                leaseGeneration: req.leaseGeneration,
+                outcome: .cancelled,
+                groupInviteEventId: nil,
+                historyCheckpoint: "banned"
+            )
+            return
+        }
+
+        // Pre-existing member or unrelated pending invite: never alter existing roles or act on unrelated invites.
+        if req.status == "claimed" && (state?.membership == "join" || state?.membership == "invite") {
+            _ = try? await service.complete(
+                requestId: req.requestId,
+                groupRoomId: group.room,
+                leaseGeneration: req.leaseGeneration,
+                outcome: .cancelled,
+                groupInviteEventId: nil,
+                historyCheckpoint: state?.membership == "join" ? "already-member" : "unrelated-invite"
+            )
+            return
+        }
+
+        // Previously invited via link, now declined or withdrawn before joining.
+        if req.status == "invited" && (state == nil || state?.membership == "leave") {
+            _ = try? await service.complete(
+                requestId: req.requestId,
+                groupRoomId: group.room,
+                leaseGeneration: req.leaseGeneration,
+                outcome: .cancelled,
+                groupInviteEventId: nil,
+                historyCheckpoint: "declined-or-withdrawn"
+            )
+            return
+        }
+
+        // Pending link invite already waiting for the applicant to manually tap Join.
+        if req.status == "invited" && state?.membership == "invite" {
+            if let expectedEvent = req.groupInviteEventId,
+               let actualEvent = state?.eventId,
+               actualEvent != expectedEvent {
+                _ = try? await service.complete(
+                    requestId: req.requestId,
+                    groupRoomId: group.room,
+                    leaseGeneration: req.leaseGeneration,
+                    outcome: .cancelled,
+                    groupInviteEventId: nil,
+                    historyCheckpoint: "mismatched-invite-event"
+                )
+            }
+            return
+        }
+
+        // Applicant confirmed joined after link invite: promote to Member(50) and deliver channels.
+        if state?.membership == "join" && (req.status == "invited" || req.groupInviteEventId != nil) {
+            await finalizeJoinedMember(
+                req: req,
+                state: state,
+                applicantHandle: applicantHandle,
+                group: group,
+                service: service
+            )
+            return
+        }
+
+        // Initial invite delivery: send group-room-only invite with zero power level (manual acceptance).
+        if req.status == "claimed" && (state == nil || state?.membership == "leave") {
+            guard await rooms.isRoomEncrypted(group.room) else {
+                _ = try? await service.complete(
+                    requestId: req.requestId,
+                    groupRoomId: group.room,
+                    leaseGeneration: req.leaseGeneration,
+                    outcome: .cancelled,
+                    groupInviteEventId: nil,
+                    historyCheckpoint: "room-not-encrypted"
+                )
+                return
+            }
+
+            // Re-check latest local admin authority right before sending the Matrix invite.
+            guard let liveHistory = try? await rooms.history(of: group.room),
+                  let liveGroup = readGroup(liveHistory, room: group.room),
+                  !liveGroup.hasUnreadable,
+                  ownRole(in: liveGroup)?.manages == true,
+                  let creatorHandle = Self.mxidLocalpart(req.creatorMxid),
+                  liveGroup.role(of: creatorHandle)?.manages == true else {
+                return
+            }
+
+            let eventId: String
+            do {
+                eventId = try await rooms.inviteViaLink(
+                    req.applicantMxid,
+                    to: liveGroup.room,
+                    receipt: req.receipt,
+                    linkId: req.linkId,
+                    requestId: req.requestId
+                )
+            } catch {
+                // Reconcile if another worker or partial send already placed the invite on Matrix.
+                if let reconciled = try? await rooms.roomMemberState(for: req.applicantMxid, in: liveGroup.room),
+                   reconciled.membership == "invite",
+                   reconciled.sender == ownIdentity.mxid,
+                   let foundEvent = reconciled.eventId {
+                    _ = try? await service.complete(
+                        requestId: req.requestId,
+                        groupRoomId: liveGroup.room,
+                        leaseGeneration: req.leaseGeneration,
+                        outcome: .invited,
+                        groupInviteEventId: foundEvent,
+                        historyCheckpoint: "reconciled-invite"
+                    )
+                }
+                return
+            }
+
+            do {
+                _ = try await service.complete(
+                    requestId: req.requestId,
+                    groupRoomId: liveGroup.room,
+                    leaseGeneration: req.leaseGeneration,
+                    outcome: .invited,
+                    groupInviteEventId: eventId,
+                    historyCheckpoint: "group-invited"
+                )
+            } catch GroupInviteServiceError.unusableCode, GroupInviteServiceError.forbidden,
+                    GroupInviteServiceError.staleLease, GroupInviteServiceError.terminalOutcome {
+                // Link was revoked/expired or our lease was superseded while sending; withdraw if still pending.
+                if let currentState = try? await rooms.roomMemberState(for: req.applicantMxid, in: liveGroup.room),
+                   currentState.membership == "invite",
+                   currentState.sender == ownIdentity.mxid {
+                    _ = await removeAndCheck(applicantHandle, from: liveGroup.room)
+                }
+            } catch {
+                // Lease remains on `.claimed`; next claim will reconcile `reconciled.sender == ownIdentity.mxid`.
+            }
+        }
+    }
+
+    private func finalizeJoinedMember(
+        req: ClaimedJoinRequest,
+        state: GroupRoomMemberState?,
+        applicantHandle: String,
+        group: Group,
+        service: any GroupInviteService
+    ) async {
+        guard unchecked(in: group).isEmpty, !group.hasUnreadable else { return }
+        guard await rooms.isRoomEncrypted(group.room) else { return }
+
+        let targetLevel = GroupRole.member.rawValue
+        var promotedHere = false
+        if (state?.powerLevel ?? 0) < targetLevel {
+            do {
+                try await rooms.setLevel(targetLevel, for: applicantHandle, in: group.room)
+                promotedHere = true
+            } catch {
+                return
+            }
+        }
+
+        for channel in channels(of: group) where channel.kind != .adminWiki {
+            guard await rooms.isRoomEncrypted(channel.room) else { continue }
+            do {
+                let members = try await rooms.members(of: channel.room)
+                if !members.contains(where: { $0.username.lowercased() == applicantHandle.lowercased() }) {
+                    try await rooms.invite(applicantHandle, level: targetLevel, to: channel.room)
+                }
+                try await rooms.post(GroupPost.binding(to: group.room, kind: channel.kind).encoded(), to: channel.room)
+            } catch {
+                // Leave lease at `.invited` so next cycle retries missing channels.
+                return
+            }
+        }
+
+        // Confirm applicant remained joined during channel invites; otherwise roll back channel invites.
+        let confirmed: GroupRoomMemberState?
+        do {
+            confirmed = try await rooms.roomMemberState(for: req.applicantMxid, in: group.room)
+        } catch {
+            return
+        }
+        guard confirmed?.membership == "join" else {
+            for channel in channels(of: group) where channel.kind != .adminWiki {
+                _ = await removeAndCheck(applicantHandle, from: channel.room)
+            }
+            if promotedHere {
+                try? await rooms.setLevel(0, for: applicantHandle, in: group.room)
+            }
+            _ = try? await service.complete(
+                requestId: req.requestId,
+                groupRoomId: group.room,
+                leaseGeneration: req.leaseGeneration,
+                outcome: .cancelled,
+                groupInviteEventId: nil,
+                historyCheckpoint: "departed-mid-delivery"
+            )
+            return
+        }
+
+        do {
+            try await repostDetails(of: group, includeAdmins: false)
+        } catch {
+            return
+        }
+
+        _ = try? await service.complete(
+            requestId: req.requestId,
+            groupRoomId: group.room,
+            leaseGeneration: req.leaseGeneration,
+            outcome: .completed,
+            groupInviteEventId: state?.eventId ?? req.groupInviteEventId,
+            historyCheckpoint: "channels-delivered"
+        )
+    }
+}

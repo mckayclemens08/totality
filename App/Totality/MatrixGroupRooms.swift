@@ -679,5 +679,121 @@ final class MatrixGroupRooms: GroupRooms, GroupTranscript {
         }
         return counts
     }
+
+    var inviteAccessToken: String? {
+        get async {
+            guard let service = try? await groupRooms.service() else { return nil }
+            return try? service.client.session().accessToken
+        }
+    }
+
+    func inviteViaLink(_ mxid: String, to id: String, receipt: String, linkId: String, requestId: String) async throws -> String {
+        let service = try await groupRooms.service()
+        guard mxid != service.userID else { throw SharedRoomError.notAllowed }
+        let room = try await room(id)
+        guard await room.isEncrypted() else { throw SharedRoomError.notAllowed }
+        guard let url = MatrixMessagesService.clientURL(path: "/rooms/\(id)/invite") else {
+            throw SharedRoomError.notAllowed
+        }
+        var request = try MatrixMessagesService.freshRead(url, client: service.client)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue(receipt, forHTTPHeaderField: "X-Group-Invite-Receipt")
+        request.httpBody = try JSONSerialization.data(withJSONObject: ["user_id": mxid])
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let status = (response as? HTTPURLResponse)?.statusCode else {
+            throw SharedRoomError.unavailable("Try again when you’re online.")
+        }
+        guard status == 200 else {
+            throw status == 403 ? SharedRoomError.notAllowed : SharedRoomError.failed("Couldn't send that invite.")
+        }
+        if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let eventId = json["event_id"] as? String, eventId.hasPrefix("$") {
+            return eventId
+        }
+        if let state = try? await roomMemberState(for: mxid, in: id),
+           state.membership == "invite", let eventId = state.eventId, eventId.hasPrefix("$") {
+            return eventId
+        }
+        throw SharedRoomError.failed("Invite sent without a server event ID.")
+    }
+
+    func roomMemberState(for mxid: String, in id: String) async throws -> GroupRoomMemberState? {
+        let service = try await groupRooms.service()
+        guard let url = MatrixMessagesService.clientURL(path: "/rooms/\(id)/state") else {
+            throw SharedRoomError.notAllowed
+        }
+        let request = try MatrixMessagesService.freshRead(url, client: service.client)
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let status = (response as? HTTPURLResponse)?.statusCode else {
+            throw SharedRoomError.unavailable("Try again when you’re online.")
+        }
+        if status == 403 || status == 404 { return nil }
+        guard status == 200 else {
+            throw SharedRoomError.failed("Couldn't read group membership.")
+        }
+        guard let events = try JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
+            throw SharedRoomError.notAllowed
+        }
+        var creators = Set<String>()
+        var usersDefault = 0
+        var userLevels: [String: Int] = [:]
+        var membership: String?
+        var memberSender: String?
+        var memberEventId: String?
+
+        for event in events {
+            guard let type = event["type"] as? String else { continue }
+            let stateKey = event["state_key"] as? String ?? ""
+            let content = event["content"] as? [String: Any] ?? [:]
+            switch (type, stateKey) {
+            case ("m.room.create", ""):
+                if let sender = event["sender"] as? String { creators.insert(sender) }
+                if let extra = content["additional_creators"] as? [String] {
+                    creators.formUnion(extra)
+                }
+            case ("m.room.power_levels", ""):
+                if let def = content["users_default"] as? NSNumber { usersDefault = def.intValue }
+                if let users = content["users"] as? [String: NSNumber] {
+                    userLevels = users.mapValues(\.intValue)
+                }
+            case ("m.room.member", mxid):
+                membership = content["membership"] as? String
+                memberSender = event["sender"] as? String
+                memberEventId = event["event_id"] as? String
+            default:
+                break
+            }
+        }
+        let level = creators.contains(mxid) ? GroupRole.owner.rawValue : (userLevels[mxid] ?? usersDefault)
+        guard let membership else {
+            if level == 0 { return nil }
+            return GroupRoomMemberState(membership: "leave", sender: nil, eventId: nil, powerLevel: level)
+        }
+        return GroupRoomMemberState(
+            membership: membership,
+            sender: memberSender,
+            eventId: memberEventId,
+            powerLevel: level
+        )
+    }
+
+    func isValidZeroPowerGroupInvite(for invite: SharedRoomInvite) async -> Bool {
+        guard let service = try? await groupRooms.service(),
+              let room = try? service.client.getRoom(roomId: invite.room),
+              room.membership() == .invited,
+              let info = try? await room.roomInfo(),
+              SharedRoomMarker.group.matches(name: info.rawName, topic: info.topic),
+              let sender = info.inviter.flatMap({ MatrixTaskRooms.handle($0.userId) }),
+              !sender.isEmpty, sender == invite.inviter else {
+            return false
+        }
+        return true
+    }
+
+    func isRoomEncrypted(_ id: String) async -> Bool {
+        guard let room = try? await room(id) else { return false }
+        return await room.isEncrypted()
+    }
 }
 #endif

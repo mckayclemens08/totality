@@ -1,7 +1,19 @@
 import { after, before, describe, test } from 'node:test'
 import assert from 'node:assert/strict'
+import { mkdtemp, rm } from 'node:fs/promises'
 import { createServer, request } from 'node:http'
-import { classify, guard, invitees, liveGate, localpart, MAX_BODY, INVITES_PER_HOUR } from './guard.mjs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import {
+  classify,
+  GroupInviteStore,
+  guard,
+  invitees,
+  liveGate,
+  localpart,
+  MAX_BODY,
+  INVITES_PER_HOUR,
+} from './guard.mjs'
 
 const SERVER = 'usetotality.com'
 const TOKENS = { 'token-leo': '@leo_m:usetotality.com', 'token-mia': '@mia_r:usetotality.com' }
@@ -388,6 +400,772 @@ describe('pushers', () => {
       assert.equal(JSON.parse(seen[1].body).data, undefined)
     } finally {
       up.close(); g.close()
+    }
+  })
+})
+
+describe('group invite guard endpoints and invite enforcement', () => {
+  const GUARD_SECRET = 'g'.repeat(40)
+  const AUTH_HASH = Buffer.alloc(32, 7).toString('base64url')
+
+  const IDS = {
+    owner: '11111111-1111-4111-8111-111111111111',
+    admin: '22222222-2222-4222-8222-222222222222',
+    member: '33333333-3333-4333-8333-333333333333',
+    applicant: '44444444-4444-4444-8444-444444444444',
+    applicant2: '55555555-5555-4555-8555-555555555555',
+    banned: '66666666-6666-4666-8666-666666666666',
+    joined: '77777777-7777-4777-8777-777777777777',
+  }
+  const MXIDS = {
+    [IDS.owner]: '@alice_o:usetotality.com',
+    [IDS.admin]: '@carol_a:usetotality.com',
+    [IDS.member]: '@dave_m:usetotality.com',
+    [IDS.applicant]: '@bob_a:usetotality.com',
+    [IDS.applicant2]: '@erin_a:usetotality.com',
+    [IDS.banned]: '@mallory_b:usetotality.com',
+    [IDS.joined]: '@frank_j:usetotality.com',
+  }
+  const TOKEN_TO_MXID = {
+    'tok-owner': MXIDS[IDS.owner],
+    'tok-admin': MXIDS[IDS.admin],
+    'tok-member': MXIDS[IDS.member],
+  }
+
+  function makeGroupEnv({ dataDir = null, receiptTtlMs = 60_000, store = null, clockRef = { now: 1_800_000_000_000 }, groupInviteSecret = GUARD_SECRET } = {}) {
+    const rooms = new Map()
+    const history = new Map()
+    const historyStatus = new Map()
+    const clientReads = []
+    const upstreamSeen = []
+
+    // Default v12 group room: owner omitted from power_levels.users (implicit 100), carol=75, dave=50, frank joined, mallory banned.
+    rooms.set('!grp1:usetotality.com', [
+      { type: 'm.room.create', state_key: '', sender: MXIDS[IDS.owner], content: { room_version: '12' }, event_id: '$cr1', origin_server_ts: 1000 },
+      { type: 'm.room.name', state_key: '', sender: MXIDS[IDS.owner], content: { name: 'Totality group' }, event_id: '$nm1', origin_server_ts: 1001 },
+      { type: 'm.room.topic', state_key: '', sender: MXIDS[IDS.owner], content: { topic: 'app.totality.groups.v1' }, event_id: '$tp1', origin_server_ts: 1002 },
+      {
+        type: 'm.room.power_levels',
+        state_key: '',
+        sender: MXIDS[IDS.owner],
+        content: { users_default: 0, users: { [MXIDS[IDS.admin]]: 75, [MXIDS[IDS.member]]: 50 } },
+        event_id: '$pl1',
+        origin_server_ts: 1003,
+      },
+      { type: 'm.room.member', state_key: MXIDS[IDS.owner], sender: MXIDS[IDS.owner], content: { membership: 'join' }, event_id: '$m_owner', origin_server_ts: 1004 },
+      { type: 'm.room.member', state_key: MXIDS[IDS.admin], sender: MXIDS[IDS.admin], content: { membership: 'join' }, event_id: '$m_admin', origin_server_ts: 1005 },
+      { type: 'm.room.member', state_key: MXIDS[IDS.member], sender: MXIDS[IDS.member], content: { membership: 'join' }, event_id: '$m_member', origin_server_ts: 1006 },
+      { type: 'm.room.member', state_key: MXIDS[IDS.joined], sender: MXIDS[IDS.joined], content: { membership: 'join' }, event_id: '$m_joined', origin_server_ts: 1007 },
+      { type: 'm.room.member', state_key: MXIDS[IDS.banned], sender: MXIDS[IDS.owner], content: { membership: 'ban' }, event_id: '$m_banned', origin_server_ts: 1008 },
+    ])
+    // A channel room (not a group room).
+    rooms.set('!chan1:usetotality.com', [
+      { type: 'm.room.create', state_key: '', sender: MXIDS[IDS.owner], content: { room_version: '12' }, event_id: '$cr2', origin_server_ts: 1000 },
+      { type: 'm.room.name', state_key: '', sender: MXIDS[IDS.owner], content: { name: 'Totality group channel' }, event_id: '$nm2', origin_server_ts: 1001 },
+      { type: 'm.room.topic', state_key: '', sender: MXIDS[IDS.owner], content: { topic: 'app.totality.groups.channel.v1' }, event_id: '$tp2', origin_server_ts: 1002 },
+      { type: 'm.room.member', state_key: MXIDS[IDS.owner], sender: MXIDS[IDS.owner], content: { membership: 'join' }, event_id: '$m2', origin_server_ts: 1003 },
+    ])
+
+    const bearerToken = (req) => {
+      const auth = req.headers.authorization ?? ''
+      const m = /^Bearer\s+(.+)$/i.exec(auth.trim())
+      if (m) return m[1]
+      return new URL(req.url, 'http://x').searchParams.get('access_token')
+    }
+
+    const up = createServer((req, res) => {
+      const rawUrl = req.url.split('?')[0]
+      if (rawUrl === '/_matrix/client/v3/account/whoami') {
+        const user = TOKEN_TO_MXID[bearerToken(req)]
+        res.writeHead(user ? 200 : 401, { 'Content-Type': 'application/json' })
+        return res.end(JSON.stringify(user ? { user_id: user } : { errcode: 'M_UNKNOWN_TOKEN' }))
+      }
+      if (req.method === 'GET' && rawUrl.startsWith('/_matrix/client/v3/rooms/')) {
+        const rest = rawUrl.slice('/_matrix/client/v3/rooms/'.length)
+        const parts = rest.split('/')
+        const roomId = decodeURIComponent(parts[0])
+        if (parts[1] === 'state' && parts[2] === 'm.room.power_levels') {
+          const state = rooms.get(roomId)
+          const pl = state?.find((e) => e.type === 'm.room.power_levels')
+          res.writeHead(200, { 'Content-Type': 'application/json' })
+          return res.end(JSON.stringify(pl?.content ?? { events_default: 0 }))
+        }
+        if (parts[1] === 'state' && parts.length === 2) {
+          clientReads.push({ kind: 'state', roomId })
+          const callerMxid = TOKEN_TO_MXID[bearerToken(req)]
+          if (!callerMxid) {
+            res.writeHead(401, { 'Content-Type': 'application/json' })
+            return res.end(JSON.stringify({ errcode: 'M_UNKNOWN_TOKEN' }))
+          }
+          const state = rooms.get(roomId)
+          if (!state) {
+            res.writeHead(404, { 'Content-Type': 'application/json' })
+            return res.end(JSON.stringify({ errcode: 'M_NOT_FOUND' }))
+          }
+          const joined = state.some((e) => e.type === 'm.room.member' && e.state_key === callerMxid && e.content?.membership === 'join')
+          if (!joined) {
+            res.writeHead(403, { 'Content-Type': 'application/json' })
+            return res.end(JSON.stringify({ errcode: 'M_FORBIDDEN' }))
+          }
+          res.writeHead(200, { 'Content-Type': 'application/json' })
+          return res.end(JSON.stringify(state))
+        }
+        if (parts[1] === 'messages' && parts.length === 2) {
+          clientReads.push({ kind: 'messages', roomId })
+          const callerMxid = TOKEN_TO_MXID[bearerToken(req)]
+          if (!callerMxid) {
+            res.writeHead(401, { 'Content-Type': 'application/json' })
+            return res.end(JSON.stringify({ errcode: 'M_UNKNOWN_TOKEN' }))
+          }
+          const state = rooms.get(roomId)
+          if (!state) {
+            res.writeHead(404, { 'Content-Type': 'application/json' })
+            return res.end(JSON.stringify({ errcode: 'M_NOT_FOUND' }))
+          }
+          const joined = state.some((e) => e.type === 'm.room.member' && e.state_key === callerMxid && e.content?.membership === 'join')
+          if (!joined) {
+            res.writeHead(403, { 'Content-Type': 'application/json' })
+            return res.end(JSON.stringify({ errcode: 'M_FORBIDDEN' }))
+          }
+          const errStatus = historyStatus.get(roomId)
+          if (errStatus) {
+            res.writeHead(errStatus, { 'Content-Type': 'application/json' })
+            return res.end(JSON.stringify({ errcode: 'M_UNKNOWN' }))
+          }
+          const chunk = history.get(roomId) ?? [...state].reverse()
+          res.writeHead(200, { 'Content-Type': 'application/json' })
+          return res.end(JSON.stringify({ chunk }))
+        }
+      }
+      const chunks = []
+      req.on('data', (c) => chunks.push(c))
+      req.on('end', () => {
+        upstreamSeen.push({ method: req.method, url: req.url, body: Buffer.concat(chunks).toString(), headers: req.headers })
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end('{"event_id":"$inv1"}')
+      })
+    }).listen(0)
+
+    const start = async () => {
+      await new Promise((r) => up.once('listening', r))
+      const g = createServer(guard({
+        upstream: `http://127.0.0.1:${up.address().port}`,
+        serverName: SERVER,
+        gate: async (_sender, recipients) => Object.fromEntries(recipients.map((r) => [r, true])),
+        clock: () => clockRef.now,
+        groupInviteSecret,
+        resolveMxid: async (id) => MXIDS[id] ?? null,
+        dataDir,
+        receiptTtlMs,
+        groupInviteStore: store,
+      })).listen(0)
+      await new Promise((r) => g.once('listening', r))
+      const call = (method, path, { body, headers = {} } = {}) => new Promise((resolve, reject) => {
+        const req = request({
+          port: g.address().port,
+          method,
+          path,
+          headers: { ...(body !== undefined ? { 'content-type': 'application/json' } : {}), ...headers },
+        }, (res) => {
+          const chunks = []
+          res.on('data', (c) => chunks.push(c))
+          res.on('end', () => resolve({ status: res.statusCode, text: Buffer.concat(chunks).toString() }))
+        })
+        req.on('error', reject)
+        req.end(body === undefined ? undefined : typeof body === 'string' ? body : JSON.stringify(body))
+      })
+      const postGuard = (path, body, secret = GUARD_SECRET) =>
+        call('POST', path, { body, headers: secret === null ? {} : { 'X-Gate-Secret': secret } })
+      const inviteMember = (token, roomId, targetMxid, body) =>
+        call('PUT', `/_matrix/client/v3/rooms/${encodeURIComponent(roomId)}/state/m.room.member/${encodeURIComponent(targetMxid)}`, {
+          body,
+          headers: { Authorization: `Bearer ${token}` },
+        })
+      const postInvite = (token, roomId, body) =>
+        call('POST', `/_matrix/client/v3/rooms/${encodeURIComponent(roomId)}/invite`, {
+          body,
+          headers: { Authorization: `Bearer ${token}` },
+        })
+      return {
+        up, g, call, postGuard, inviteMember, postInvite,
+        rooms, history, historyStatus, clientReads, upstreamSeen,
+        close: () => { g.close(); up.close() },
+      }
+    }
+    return start
+  }
+
+  test('all /group-invites/* endpoints fail closed on missing/bad/unset secret and bad methods', async () => {
+    const env = await makeGroupEnv()()
+    const closedEnv = await makeGroupEnv({ groupInviteSecret: null })()
+    try {
+      const payloads = [
+        ['/group-invites/authority', { userId: IDS.owner, groupRoomId: '!grp1:usetotality.com', matrixToken: 'tok-owner' }],
+        ['/group-invites/creator-authority', { creatorId: IDS.owner, groupRoomId: '!grp1:usetotality.com', authorityGeneration: 1, matrixToken: 'tok-owner' }],
+        ['/group-invites/link-status', {
+          linkId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+          groupRoomId: '!grp1:usetotality.com',
+          creatorId: IDS.owner,
+          authorityGeneration: 1,
+        }],
+        ['/group-invites/redeem', {
+          applicantId: IDS.applicant,
+          linkId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+          requestId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+          challenge: 'challenge-0123456789',
+          authHash: AUTH_HASH,
+          proofDeadlineSec: 1_800_000_120,
+        }],
+        ['/group-invites/revoke', {
+          linkId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+          groupRoomId: '!grp1:usetotality.com',
+          actorId: IDS.owner,
+          matrixToken: 'tok-owner',
+        }],
+      ]
+      for (const [path, body] of payloads) {
+        assert.equal((await env.postGuard(path, body, null)).status, 401, `${path} missing secret`)
+        assert.equal((await env.postGuard(path, body, 'x'.repeat(40))).status, 401, `${path} wrong secret`)
+        assert.equal((await env.postGuard(path, body, 'short')).status, 401, `${path} short secret`)
+        assert.equal((await env.call('GET', path, { headers: { 'X-Gate-Secret': GUARD_SECRET } })).status, 405, `${path} GET`)
+        assert.equal((await closedEnv.postGuard(path, body, GUARD_SECRET)).status, 503, `${path} unset server secret`)
+      }
+      assert.equal((await env.postGuard('/group-invites/unknown', {})).status, 404)
+      assert.equal(env.upstreamSeen.length, 0)
+      assert.equal(closedEnv.upstreamSeen.length, 0)
+    } finally {
+      env.close()
+      closedEnv.close()
+    }
+  })
+
+  test('authority and creator-authority verify caller token, whoami match, group room, power >= 75, v12 owner 100, history fail-closed, and permanent demotion/departure invalidation', async () => {
+    const clockRef = { now: 1_800_000_000_000 }
+    const env = await makeGroupEnv({ clockRef })()
+    try {
+      // Missing or bad matrixToken fails closed.
+      assert.equal((await env.postGuard('/group-invites/authority', {
+        userId: IDS.owner, groupRoomId: '!grp1:usetotality.com',
+      })).status, 400)
+      assert.deepEqual(JSON.parse((await env.postGuard('/group-invites/authority', {
+        userId: IDS.owner, groupRoomId: '!grp1:usetotality.com', matrixToken: 'tok-invalid',
+      })).text), { allowed: false })
+
+      // whoami mismatch: admin's token cannot authorize owner's userId or creatorId.
+      assert.deepEqual(JSON.parse((await env.postGuard('/group-invites/authority', {
+        userId: IDS.owner, groupRoomId: '!grp1:usetotality.com', matrixToken: 'tok-admin',
+      })).text), { allowed: false })
+      assert.deepEqual(JSON.parse((await env.postGuard('/group-invites/creator-authority', {
+        creatorId: IDS.owner, groupRoomId: '!grp1:usetotality.com', authorityGeneration: 1, matrixToken: 'tok-admin',
+      })).text), { valid: false })
+
+      // Room v12 owner (100, omitted from power_levels.users) and admin (75) succeed at generation 1.
+      const ownerAuth = await env.postGuard('/group-invites/authority', {
+        userId: IDS.owner, groupRoomId: '!grp1:usetotality.com', expectedAuthorityGeneration: 1, matrixToken: 'tok-owner',
+      })
+      assert.deepEqual(JSON.parse(ownerAuth.text), { allowed: true, authorityGeneration: 1 })
+
+      const adminAuth = await env.postGuard('/group-invites/authority', {
+        userId: IDS.admin, groupRoomId: '!grp1:usetotality.com', expectedAuthorityGeneration: 1, matrixToken: 'tok-admin',
+      })
+      assert.deepEqual(JSON.parse(adminAuth.text), { allowed: true, authorityGeneration: 1 })
+
+      // Non-admin (power 50), missing room, and channel room are denied.
+      assert.deepEqual(JSON.parse((await env.postGuard('/group-invites/authority', {
+        userId: IDS.member, groupRoomId: '!grp1:usetotality.com', matrixToken: 'tok-member',
+      })).text), { allowed: false })
+      assert.deepEqual(JSON.parse((await env.postGuard('/group-invites/authority', {
+        userId: IDS.owner, groupRoomId: '!missing:usetotality.com', matrixToken: 'tok-owner',
+      })).text), { allowed: false })
+      assert.deepEqual(JSON.parse((await env.postGuard('/group-invites/authority', {
+        userId: IDS.owner, groupRoomId: '!chan1:usetotality.com', matrixToken: 'tok-owner',
+      })).text), { allowed: false })
+
+      // Fail closed on missing or errored /messages history.
+      env.historyStatus.set('!grp1:usetotality.com', 500)
+      assert.equal((await env.postGuard('/group-invites/authority', {
+        userId: IDS.owner, groupRoomId: '!grp1:usetotality.com', matrixToken: 'tok-owner',
+      })).status, 503)
+      env.historyStatus.delete('!grp1:usetotality.com')
+      env.history.set('!grp1:usetotality.com', [])
+      assert.equal((await env.postGuard('/group-invites/authority', {
+        userId: IDS.owner, groupRoomId: '!grp1:usetotality.com', matrixToken: 'tok-owner',
+      })).status, 503)
+      env.history.delete('!grp1:usetotality.com')
+
+      // creator-authority confirms carol (admin) at generation 1, and admin callerId can verify owner.
+      assert.deepEqual(JSON.parse((await env.postGuard('/group-invites/creator-authority', {
+        creatorId: IDS.admin, groupRoomId: '!grp1:usetotality.com', authorityGeneration: 1, matrixToken: 'tok-admin',
+      })).text), { valid: true })
+      assert.deepEqual(JSON.parse((await env.postGuard('/group-invites/creator-authority', {
+        creatorId: IDS.owner, callerId: IDS.admin, groupRoomId: '!grp1:usetotality.com', authorityGeneration: 1, matrixToken: 'tok-admin',
+      })).text), { valid: true })
+
+      // Demote carol to 50, check creator-authority -> false, then re-promote carol to 75 -> gen 1 stays dead, gen 2 works.
+      const state = env.rooms.get('!grp1:usetotality.com')
+      const pl = state.find((e) => e.type === 'm.room.power_levels')
+      pl.content.users[MXIDS[IDS.admin]] = 50
+      pl.event_id = '$pl2'
+      assert.deepEqual(JSON.parse((await env.postGuard('/group-invites/creator-authority', {
+        creatorId: IDS.admin, groupRoomId: '!grp1:usetotality.com', authorityGeneration: 1, matrixToken: 'tok-admin',
+      })).text), { valid: false })
+
+      pl.content.users[MXIDS[IDS.admin]] = 75
+      pl.event_id = '$pl3'
+      assert.deepEqual(JSON.parse((await env.postGuard('/group-invites/creator-authority', {
+        creatorId: IDS.admin, groupRoomId: '!grp1:usetotality.com', authorityGeneration: 1, matrixToken: 'tok-admin',
+      })).text), { valid: false })
+      assert.deepEqual(JSON.parse((await env.postGuard('/group-invites/creator-authority', {
+        creatorId: IDS.admin, groupRoomId: '!grp1:usetotality.com', authorityGeneration: 2, matrixToken: 'tok-admin',
+      })).text), { valid: true })
+
+      // Simulate intervening departure+rejoin of owner between checks recorded in /messages history.
+      clockRef.now += 1_000
+      const ownerMember = state.find((e) => e.type === 'm.room.member' && e.state_key === MXIDS[IDS.owner])
+      ownerMember.event_id = '$m_owner_rejoin'
+      env.history.set('!grp1:usetotality.com', [
+        { type: 'm.room.member', state_key: MXIDS[IDS.owner], content: { membership: 'join' }, event_id: '$m_owner_rejoin', origin_server_ts: clockRef.now },
+        { type: 'm.room.member', state_key: MXIDS[IDS.owner], content: { membership: 'leave' }, event_id: '$m_owner_leave', origin_server_ts: clockRef.now - 100 },
+      ])
+      assert.deepEqual(JSON.parse((await env.postGuard('/group-invites/creator-authority', {
+        creatorId: IDS.owner, groupRoomId: '!grp1:usetotality.com', authorityGeneration: 1, matrixToken: 'tok-owner',
+      })).text), { valid: false })
+      assert.deepEqual(JSON.parse((await env.postGuard('/group-invites/creator-authority', {
+        creatorId: IDS.owner, groupRoomId: '!grp1:usetotality.com', authorityGeneration: 2, matrixToken: 'tok-owner',
+      })).text), { valid: true })
+    } finally {
+      env.close()
+    }
+  })
+
+  test('redeem and link-status perform no live room reads, reject ended generations, enforce retries/maxUses, and keep post-purge replay markers', async () => {
+    const clockRef = { now: 1_800_000_000_000 }
+    const store = new GroupInviteStore(null, { clock: () => clockRef.now, receiptTtlMs: 60_000, markerTtlMs: 30 * 86_400_000 })
+    const env = await makeGroupEnv({ clockRef, store })()
+    try {
+      const nowSec = Math.floor(clockRef.now / 1000)
+      const link1 = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1'
+      const link2 = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2'
+      const linkDemoted = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa9'
+      const req1 = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1'
+      const req2 = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb2'
+
+      // Establish admin at generation 1, then demote admin to end generation 1.
+      assert.deepEqual(JSON.parse((await env.postGuard('/group-invites/authority', {
+        userId: IDS.admin, groupRoomId: '!grp1:usetotality.com', expectedAuthorityGeneration: 1, matrixToken: 'tok-admin',
+      })).text), { allowed: true, authorityGeneration: 1 })
+      const state = env.rooms.get('!grp1:usetotality.com')
+      state.find((e) => e.type === 'm.room.power_levels').content.users[MXIDS[IDS.admin]] = 50
+      assert.deepEqual(JSON.parse((await env.postGuard('/group-invites/authority', {
+        userId: IDS.admin, groupRoomId: '!grp1:usetotality.com', matrixToken: 'tok-admin',
+      })).text), { allowed: false })
+
+      env.clientReads.length = 0
+
+      // link-status and redeem reject links whose recorded creator generation ended, with zero live room reads.
+      assert.deepEqual(JSON.parse((await env.postGuard('/group-invites/link-status', {
+        linkId: linkDemoted,
+        groupRoomId: '!grp1:usetotality.com',
+        creatorId: IDS.admin,
+        authorityGeneration: 1,
+      })).text), { usable: false })
+      assert.deepEqual(JSON.parse((await env.postGuard('/group-invites/redeem', {
+        applicantId: IDS.applicant,
+        linkId: linkDemoted,
+        requestId: req1,
+        challenge: 'challenge-endedgen-001',
+        authHash: AUTH_HASH,
+        proofDeadlineSec: nowSec + 120,
+        groupRoomId: '!grp1:usetotality.com',
+        creatorId: IDS.admin,
+        authorityGeneration: 1,
+      })).text), { ok: false })
+      assert.equal(env.clientReads.length, 0)
+
+      // Valid link-status and redeem (with maxUses: 1) issue a receipt with zero live room reads;
+      // identical retry returns same receipt; substitution rejected.
+      assert.deepEqual(JSON.parse((await env.postGuard('/group-invites/link-status', {
+        linkId: link1,
+        groupRoomId: '!grp1:usetotality.com',
+        creatorId: IDS.owner,
+        authorityGeneration: 1,
+      })).text), { usable: true })
+      const redeemPayload = {
+        applicantId: IDS.applicant,
+        linkId: link1,
+        requestId: req1,
+        challenge: 'challenge-valid-00001',
+        authHash: AUTH_HASH,
+        proofDeadlineSec: nowSec + 120,
+        groupRoomId: '!grp1:usetotality.com',
+        creatorId: IDS.owner,
+        authorityGeneration: 1,
+        maxUses: 1,
+        expiresAtSec: nowSec + 20 * 86_400,
+      }
+      const first = JSON.parse((await env.postGuard('/group-invites/redeem', redeemPayload)).text)
+      assert.equal(first.ok, true)
+      assert.ok(typeof first.receipt === 'string' && first.receipt.length >= 16)
+      assert.equal(env.clientReads.length, 0)
+
+      const retry = JSON.parse((await env.postGuard('/group-invites/redeem', redeemPayload)).text)
+      assert.deepEqual(retry, first)
+
+      // Challenge/requestId substitution rejected.
+      assert.deepEqual(JSON.parse((await env.postGuard('/group-invites/redeem', {
+        ...redeemPayload,
+        requestId: req2,
+      })).text), { ok: false })
+
+      // Second applicant blocked by maxUses: 1.
+      assert.deepEqual(JSON.parse((await env.postGuard('/group-invites/redeem', {
+        ...redeemPayload,
+        applicantId: IDS.applicant2,
+        requestId: req2,
+        challenge: 'challenge-second-0001',
+      })).text), { ok: false })
+
+      // Simulate 8 days passing (past 7-day request purge, before 20-day link expiry) and run purge.
+      clockRef.now += 8 * 86_400_000
+      await store.purgeExpired(clockRef.now)
+      const afterPurgeSec = Math.floor(clockRef.now / 1000)
+
+      // Post-purge replay markers still reject repeat applicant, reused challenge, and second applicant over maxUses.
+      assert.deepEqual(JSON.parse((await env.postGuard('/group-invites/redeem', {
+        ...redeemPayload,
+        requestId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb3',
+        challenge: 'challenge-repeat-0001',
+        proofDeadlineSec: afterPurgeSec + 120,
+      })).text), { ok: false })
+      assert.deepEqual(JSON.parse((await env.postGuard('/group-invites/redeem', {
+        ...redeemPayload,
+        applicantId: IDS.applicant2,
+        requestId: req2,
+        challenge: 'challenge-second-0002',
+        proofDeadlineSec: afterPurgeSec + 120,
+      })).text), { ok: false })
+      assert.deepEqual(JSON.parse((await env.postGuard('/group-invites/redeem', {
+        applicantId: IDS.applicant2,
+        linkId: link2,
+        requestId: req2,
+        challenge: 'challenge-valid-00001',
+        authHash: AUTH_HASH,
+        proofDeadlineSec: afterPurgeSec + 120,
+      })).text), { ok: false })
+    } finally {
+      env.close()
+    }
+  })
+
+  test('revoke requires admin >= 75 and whoami match and blocks redemption, link-status, and invite use', async () => {
+    const clockRef = { now: 1_800_000_000_000 }
+    const env = await makeGroupEnv({ clockRef })()
+    try {
+      const nowSec = Math.floor(clockRef.now / 1000)
+      const linkId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa3'
+      const reqId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb4'
+
+      // Non-admin cannot revoke; whoami mismatch cannot revoke.
+      assert.deepEqual(JSON.parse((await env.postGuard('/group-invites/revoke', {
+        linkId, groupRoomId: '!grp1:usetotality.com', actorId: IDS.member, matrixToken: 'tok-member',
+      })).text), { acknowledged: false })
+      assert.deepEqual(JSON.parse((await env.postGuard('/group-invites/revoke', {
+        linkId, groupRoomId: '!grp1:usetotality.com', actorId: IDS.owner, matrixToken: 'tok-admin',
+      })).text), { acknowledged: false })
+
+      // Redeem using the exact 6-field shape that Edge can send.
+      const redeemed = JSON.parse((await env.postGuard('/group-invites/redeem', {
+        applicantId: IDS.applicant,
+        linkId,
+        requestId: reqId,
+        challenge: 'challenge-revoke-0001',
+        authHash: AUTH_HASH,
+        proofDeadlineSec: nowSec + 120,
+      })).text)
+      assert.equal(redeemed.ok, true)
+
+      // Another admin (power 75) revokes the link.
+      assert.deepEqual(JSON.parse((await env.postGuard('/group-invites/revoke', {
+        linkId, groupRoomId: '!grp1:usetotality.com', actorId: IDS.admin, matrixToken: 'tok-admin',
+      })).text), { acknowledged: true })
+
+      // Unspent receipt is now rejected on m.room.member invite, link-status is false, and new redemptions are rejected.
+      const inv = await env.inviteMember('tok-owner', '!grp1:usetotality.com', MXIDS[IDS.applicant], {
+        membership: 'invite',
+        'app.totality.group_invite': { receipt: redeemed.receipt, link_id: linkId, request_id: reqId },
+      })
+      assert.equal(inv.status, 403)
+      assert.equal(env.upstreamSeen.length, 0)
+
+      assert.deepEqual(JSON.parse((await env.postGuard('/group-invites/link-status', {
+        linkId, groupRoomId: '!grp1:usetotality.com', creatorId: IDS.owner, authorityGeneration: 1,
+      })).text), { usable: false })
+
+      assert.deepEqual(JSON.parse((await env.postGuard('/group-invites/redeem', {
+        applicantId: IDS.applicant2,
+        linkId,
+        requestId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb5',
+        challenge: 'challenge-revoke-0002',
+        authHash: AUTH_HASH,
+        proofDeadlineSec: nowSec + 120,
+      })).text), { ok: false })
+    } finally {
+      env.close()
+    }
+  })
+
+  test('invite enforcement checks live admin/creator authority, banned/joined applicants, single-use/expiry/binding while preserving ordinary invites', async () => {
+    const clockRef = { now: 1_800_000_000_000 }
+    const env = await makeGroupEnv({ clockRef, receiptTtlMs: 30_000 })()
+    try {
+      const nowSec = Math.floor(clockRef.now / 1000)
+
+      // 1. Ordinary group invite (does not claim to come from a link) follows existing invite-gate behaviour unchanged.
+      const ordinary = await env.inviteMember('tok-member', '!grp1:usetotality.com', MXIDS[IDS.applicant], {
+        membership: 'invite',
+      })
+      assert.equal(ordinary.status, 200)
+      assert.equal(env.upstreamSeen.length, 1)
+      env.upstreamSeen.length = 0
+
+      // 2. Link-claimed m.room.member invite without a receipt is refused.
+      const missingReceipt = await env.inviteMember('tok-owner', '!grp1:usetotality.com', MXIDS[IDS.applicant], {
+        membership: 'invite',
+        'app.totality.group_invite': { link_id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa4' },
+      })
+      assert.equal(missingReceipt.status, 403)
+      assert.equal(env.upstreamSeen.length, 0)
+
+      // 3. Banned and already-joined applicants are rejected at send enforcement even with a valid receipt.
+      const bannedReceipt = JSON.parse((await env.postGuard('/group-invites/redeem', {
+        applicantId: IDS.banned,
+        linkId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaab1',
+        requestId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1',
+        challenge: 'challenge-banned-0001',
+        authHash: AUTH_HASH,
+        proofDeadlineSec: nowSec + 120,
+        groupRoomId: '!grp1:usetotality.com',
+        creatorId: IDS.owner,
+        authorityGeneration: 1,
+      })).text)
+      assert.equal(bannedReceipt.ok, true)
+      assert.equal((await env.inviteMember('tok-owner', '!grp1:usetotality.com', MXIDS[IDS.banned], {
+        membership: 'invite',
+        'app.totality.group_invite': { receipt: bannedReceipt.receipt },
+      })).status, 403)
+      assert.equal(env.upstreamSeen.length, 0)
+
+      const joinedReceipt = JSON.parse((await env.postGuard('/group-invites/redeem', {
+        applicantId: IDS.joined,
+        linkId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaab2',
+        requestId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb2',
+        challenge: 'challenge-joined-0001',
+        authHash: AUTH_HASH,
+        proofDeadlineSec: nowSec + 120,
+        groupRoomId: '!grp1:usetotality.com',
+        creatorId: IDS.owner,
+        authorityGeneration: 1,
+      })).text)
+      assert.equal(joinedReceipt.ok, true)
+      assert.equal((await env.inviteMember('tok-owner', '!grp1:usetotality.com', MXIDS[IDS.joined], {
+        membership: 'invite',
+        'app.totality.group_invite': { receipt: joinedReceipt.receipt },
+      })).status, 403)
+      assert.equal(env.upstreamSeen.length, 0)
+
+      // 4. Issue a valid receipt for applicant1 and verify invite succeeds once, then replay fails.
+      const r1 = JSON.parse((await env.postGuard('/group-invites/redeem', {
+        applicantId: IDS.applicant,
+        linkId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa4',
+        requestId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb6',
+        challenge: 'challenge-invite-0001',
+        authHash: AUTH_HASH,
+        proofDeadlineSec: nowSec + 120,
+      })).text)
+      assert.equal(r1.ok, true)
+
+      // Wrong applicant cannot use r1.
+      const wrongTarget = await env.inviteMember('tok-owner', '!grp1:usetotality.com', MXIDS[IDS.applicant2], {
+        membership: 'invite',
+        'app.totality.group_invite': { receipt: r1.receipt },
+      })
+      assert.equal(wrongTarget.status, 403)
+      assert.equal(env.upstreamSeen.length, 0)
+
+      // Non-admin sender cannot send link invite even with valid receipt.
+      const nonAdminInvite = await env.inviteMember('tok-member', '!grp1:usetotality.com', MXIDS[IDS.applicant], {
+        membership: 'invite',
+        'app.totality.group_invite': { receipt: r1.receipt },
+      })
+      assert.equal(nonAdminInvite.status, 403)
+      assert.equal(env.upstreamSeen.length, 0)
+
+      // Admin sends invite via POST /invite with valid receipt -> 200, then replay fails -> 403.
+      const accepted = await env.postInvite('tok-owner', '!grp1:usetotality.com', {
+        user_id: MXIDS[IDS.applicant],
+        'app.totality.group_invite': { receipt: r1.receipt },
+      })
+      assert.equal(accepted.status, 200)
+      assert.equal(env.upstreamSeen.length, 1)
+      env.upstreamSeen.length = 0
+
+      // Replayed receipt -> 403.
+      const replayed = await env.inviteMember('tok-owner', '!grp1:usetotality.com', MXIDS[IDS.applicant], {
+        membership: 'invite',
+        'app.totality.group_invite': { receipt: r1.receipt },
+      })
+      assert.equal(replayed.status, 403)
+      assert.equal(env.upstreamSeen.length, 0)
+
+      // 5. Expired receipt -> 403.
+      const r2 = JSON.parse((await env.postGuard('/group-invites/redeem', {
+        applicantId: IDS.applicant2,
+        linkId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa5',
+        requestId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb7',
+        challenge: 'challenge-invite-0002',
+        authHash: AUTH_HASH,
+        proofDeadlineSec: nowSec + 120,
+      })).text)
+      assert.equal(r2.ok, true)
+
+      clockRef.now += 31_000
+      const expiredInvite = await env.inviteMember('tok-owner', '!grp1:usetotality.com', MXIDS[IDS.applicant2], {
+        membership: 'invite',
+        'app.totality.group_invite': { receipt: r2.receipt },
+      })
+      assert.equal(expiredInvite.status, 403)
+      assert.equal(env.upstreamSeen.length, 0)
+
+      // 6. Creator demoted between syncs is caught at send enforcement with live client-API read.
+      const afterDemoteSec = Math.floor(clockRef.now / 1000)
+      assert.deepEqual(JSON.parse((await env.postGuard('/group-invites/authority', {
+        userId: IDS.admin, groupRoomId: '!grp1:usetotality.com', expectedAuthorityGeneration: 1, matrixToken: 'tok-admin',
+      })).text), { allowed: true, authorityGeneration: 1 })
+      const r3 = JSON.parse((await env.postGuard('/group-invites/redeem', {
+        applicantId: IDS.applicant,
+        linkId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaab3',
+        requestId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb8',
+        challenge: 'challenge-demote-send-1',
+        authHash: AUTH_HASH,
+        proofDeadlineSec: afterDemoteSec + 120,
+        groupRoomId: '!grp1:usetotality.com',
+        creatorId: IDS.admin,
+        authorityGeneration: 1,
+      })).text)
+      assert.equal(r3.ok, true)
+      const state = env.rooms.get('!grp1:usetotality.com')
+      const pl = state.find((e) => e.type === 'm.room.power_levels')
+      pl.content.users[MXIDS[IDS.admin]] = 50
+      pl.event_id = '$pl_demote_send'
+      const demotedCreatorInvite = await env.inviteMember('tok-owner', '!grp1:usetotality.com', MXIDS[IDS.applicant], {
+        membership: 'invite',
+        'app.totality.group_invite': { receipt: r3.receipt },
+      })
+      assert.equal(demotedCreatorInvite.status, 403)
+      assert.equal(env.upstreamSeen.length, 0)
+    } finally {
+      env.close()
+    }
+  })
+
+  test('replay store, authority generations, and revocations survive restarts', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'matrix-guard-test-'))
+    const clockRef = { now: 1_800_000_000_000 }
+    try {
+      const nowSec = Math.floor(clockRef.now / 1000)
+      const linkKeep = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa6'
+      const linkSpent = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa7'
+      const linkRevoked = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa8'
+
+      let receiptKeep, receiptSpent
+      const env1 = await makeGroupEnv({ dataDir: dir, clockRef, receiptTtlMs: 300_000 })()
+      try {
+        // Bump admin generation 1 -> 2 before restart.
+        assert.deepEqual(JSON.parse((await env1.postGuard('/group-invites/authority', {
+          userId: IDS.admin, groupRoomId: '!grp1:usetotality.com', expectedAuthorityGeneration: 1, matrixToken: 'tok-admin',
+        })).text), { allowed: true, authorityGeneration: 1 })
+        const state = env1.rooms.get('!grp1:usetotality.com')
+        const pl = state.find((e) => e.type === 'm.room.power_levels')
+        pl.content.users[MXIDS[IDS.admin]] = 50
+        assert.deepEqual(JSON.parse((await env1.postGuard('/group-invites/authority', {
+          userId: IDS.admin, groupRoomId: '!grp1:usetotality.com', matrixToken: 'tok-admin',
+        })).text), { allowed: false })
+
+        // Issue two receipts: spend one before restart, keep one unspent.
+        receiptKeep = JSON.parse((await env1.postGuard('/group-invites/redeem', {
+          applicantId: IDS.applicant,
+          linkId: linkKeep,
+          requestId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb8',
+          challenge: 'challenge-persist-001',
+          authHash: AUTH_HASH,
+          proofDeadlineSec: nowSec + 120,
+        })).text).receipt
+        receiptSpent = JSON.parse((await env1.postGuard('/group-invites/redeem', {
+          applicantId: IDS.applicant2,
+          linkId: linkSpent,
+          requestId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb9',
+          challenge: 'challenge-persist-002',
+          authHash: AUTH_HASH,
+          proofDeadlineSec: nowSec + 120,
+        })).text).receipt
+        assert.equal((await env1.inviteMember('tok-owner', '!grp1:usetotality.com', MXIDS[IDS.applicant2], {
+          membership: 'invite',
+          'app.totality.group_invite': { receipt: receiptSpent },
+        })).status, 200)
+
+        // Revoke linkRevoked before restart.
+        assert.deepEqual(JSON.parse((await env1.postGuard('/group-invites/revoke', {
+          linkId: linkRevoked, groupRoomId: '!grp1:usetotality.com', actorId: IDS.owner, matrixToken: 'tok-owner',
+        })).text), { acknowledged: true })
+      } finally {
+        env1.close()
+      }
+
+      // Start fresh guard instance against the same dataDir (simulating process restart).
+      clockRef.now += 5_000
+      const env2 = await makeGroupEnv({ dataDir: dir, clockRef, receiptTtlMs: 300_000 })()
+      try {
+        // Re-promote admin in upstream room: generation 1 must STILL be rejected after restart; generation 2 valid.
+        const state = env2.rooms.get('!grp1:usetotality.com')
+        state.find((e) => e.type === 'm.room.power_levels').content.users[MXIDS[IDS.admin]] = 75
+        assert.deepEqual(JSON.parse((await env2.postGuard('/group-invites/creator-authority', {
+          creatorId: IDS.admin, groupRoomId: '!grp1:usetotality.com', authorityGeneration: 1, matrixToken: 'tok-admin',
+        })).text), { valid: false })
+        assert.deepEqual(JSON.parse((await env2.postGuard('/group-invites/creator-authority', {
+          creatorId: IDS.admin, groupRoomId: '!grp1:usetotality.com', authorityGeneration: 2, matrixToken: 'tok-admin',
+        })).text), { valid: true })
+
+        // Spent receipt stays spent across restart.
+        assert.equal((await env2.inviteMember('tok-owner', '!grp1:usetotality.com', MXIDS[IDS.applicant2], {
+          membership: 'invite',
+          'app.totality.group_invite': { receipt: receiptSpent },
+        })).status, 403)
+        assert.equal(env2.upstreamSeen.length, 0)
+
+        // Unspent receipt survives restart and works once, then replay is rejected.
+        assert.equal((await env2.inviteMember('tok-owner', '!grp1:usetotality.com', MXIDS[IDS.applicant], {
+          membership: 'invite',
+          'app.totality.group_invite': { receipt: receiptKeep },
+        })).status, 200)
+        assert.equal((await env2.inviteMember('tok-owner', '!grp1:usetotality.com', MXIDS[IDS.applicant], {
+          membership: 'invite',
+          'app.totality.group_invite': { receipt: receiptKeep },
+        })).status, 403)
+
+        // Revoked link stays revoked across restart.
+        assert.deepEqual(JSON.parse((await env2.postGuard('/group-invites/redeem', {
+          applicantId: IDS.applicant,
+          linkId: linkRevoked,
+          requestId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbb10',
+          challenge: 'challenge-persist-003',
+          authHash: AUTH_HASH,
+          proofDeadlineSec: Math.floor(clockRef.now / 1000) + 120,
+        })).text), { ok: false })
+      } finally {
+        env2.close()
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true })
     }
   })
 })

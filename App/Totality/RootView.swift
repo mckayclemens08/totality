@@ -79,6 +79,7 @@ struct RootView: View {
     /// A file opened during launch, before the restored session can take it.
     @State private var launchGPXURL: URL?
     @State private var launchPostURL: URL?
+    @State private var launchInviteURL: URL?
     /// A .gpx file opened in Totality, waiting for Hiking to be ready to take it.
     @State private var pendingGPX: PendingGPXImport?
     @State private var gpxNotice: String?
@@ -249,9 +250,18 @@ struct RootView: View {
     var body: some View {
         notificationRoutingBody
         .onChange(of: hiking != nil) { deliverGPX() }
-        .onChange(of: isSignedIn) { deliverGPX() }
+        .onChange(of: isSignedIn) {
+            deliverGPX()
+            if !launching, isSignedIn, let pendingInvite = launchInviteURL {
+                deliverInviteURL(pendingInvite)
+            }
+        }
         .onChange(of: ObjectIdentifier(mail.current)) { Task { await warmMailForHome() } }
         .onOpenURL(perform: openURL)
+        .onContinueUserActivity(NSUserActivityTypeBrowsingWeb) { activity in
+            guard let url = activity.webpageURL else { return }
+            openURL(url)
+        }
         .alert("Couldn’t open this file", isPresented: gpxNoticeShown) {
             Button("OK", role: .cancel) { gpxNotice = nil }
         } message: {
@@ -555,6 +565,14 @@ struct RootView: View {
 
     /// Routes incoming files and links to the module that opens them.
     private func openURL(_ url: URL) {
+        if url.host == InviteLink.host {
+            if launching || !isSignedIn {
+                launchInviteURL = url
+                return
+            }
+            deliverInviteURL(url)
+            return
+        }
         if url.scheme == "totality", url.host == "forum" {
             if let room = groups?.openForum(url) {
                 open = nil
@@ -671,6 +689,21 @@ struct RootView: View {
             self.launchPostURL = nil
             openURL(launchPostURL)
         }
+        if isSignedIn, let launchInviteURL {
+            deliverInviteURL(launchInviteURL)
+        }
+    }
+
+    private func deliverInviteURL(_ url: URL) {
+        guard isSignedIn else {
+            launchInviteURL = url
+            return
+        }
+        if groups == nil { groups = makeGroups() }
+        launchInviteURL = nil
+        open = nil
+        homeGroup = nil
+        groups?.incomingInviteURL = url
     }
 
     /// Opens each module from its cache, then waits up to `LaunchView.limit` for network tiles.
@@ -1985,6 +2018,7 @@ struct RootView: View {
             if let previous = followedAccount { clearGroupSearch(for: previous) }
             if case .signedOut = account?.phase, let previous = followedAccount, let id = UUID(uuidString: previous) {
                 groups?.signedOut(account: id)
+                GroupInviteKeychainStore(store: KeychainKeyStore(service: "app.totality.group-invites")).clearAll(account: id)
                 GroupsModel.discardMutes(for: id, defaults: ContentSetup.defaults())
                 messages.discardGroupMutes(for: previous)
             }
@@ -1993,6 +2027,7 @@ struct RootView: View {
             #endif
             launchGPXURL = nil
             launchPostURL = nil
+            launchInviteURL = nil
             mail.people = nil
             messages.requestedChat = nil
             clearContentPresentations()
@@ -2030,9 +2065,27 @@ struct RootView: View {
     /// screen under its own name, with the group's settings kept out of it.
     private func makeGroups() -> GroupsModel? {
         #if canImport(MatrixRustSDK)
-        let model = GroupsModel(rooms: MatrixGroupRooms(messages: messages), defaults: ContentSetup.defaults(),
-                                scheduler: SystemReminders(owner: SignedInAccount.shared.id, groups: true),
-                                accountID: SignedInAccount.shared.id.flatMap { UUID(uuidString: $0) }, muting: messages)
+        let groupRooms = MatrixGroupRooms(messages: messages)
+        let inviteService: (any GroupInviteService)? = AccountSetup.config.flatMap { config in
+            guard let supabaseToken = AccountSetup.searchToken else { return nil }
+            return EdgeGroupInviteService(
+                config: config,
+                supabaseToken: supabaseToken,
+                matrixToken: { await groupRooms.inviteAccessToken }
+            )
+        }
+        let inviteSigner: (any GroupInviteSigner)? = inviteService == nil ? nil : AppGroupInviteSigner()
+        let inviteKeyStore = KeychainKeyStore(service: "app.totality.group-invites")
+        let model = GroupsModel(
+            rooms: groupRooms,
+            defaults: ContentSetup.defaults(),
+            scheduler: SystemReminders(owner: SignedInAccount.shared.id, groups: true),
+            accountID: SignedInAccount.shared.id.flatMap { UUID(uuidString: $0) },
+            muting: messages,
+            inviteService: inviteService,
+            inviteSigner: inviteSigner,
+            inviteKeyStore: inviteKeyStore
+        )
         let account = SignedInAccount.shared.id
         model.searchStorage = { [messages] in
             guard let service = messages.connectedService as? MatrixMessagesService,

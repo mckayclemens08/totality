@@ -1,0 +1,10 @@
+{
+  "name": "totality-invite",
+  "private": true,
+  "description": "invite.usetotality.com static fallback page and Universal Links association for Cloudflare Pages. No build step, no scripts, no dependencies.",
+  "license": "UNLICENSED",
+  "type": "module",
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  }
+}

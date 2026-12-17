@@ -93,6 +93,21 @@ public struct SupabaseAccountService: AccountService, ProfileBackgroundStore {
         try await client.auth.session.accessToken
     }
 
+    /// The signed-in Supabase user UUID from the active session.
+    public func currentUserID() async throws -> UUID {
+        try await client.auth.session.user.id
+    }
+
+    /// This device's 32-byte Ed25519 public key.
+    public func devicePublicKey() throws -> Data {
+        try DeviceKey.publicKey(in: deviceStore)
+    }
+
+    /// Signs `message` with this device's Ed25519 private key.
+    public func signWithDeviceKey(_ message: Data) throws -> Data {
+        try DeviceKey.sign(message, in: deviceStore)
+    }
+
     public func currentUsername() async -> String? {
         client.auth.currentSession?.user.email.flatMap { Username(address: $0)?.value }
     }

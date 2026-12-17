@@ -204,3 +204,12 @@ import TotalityCore
         }
     }
 }
+
+@Suite struct InviteLinkTwoUserTests {
+    /// Run by hand with two signed-in iPhones: an admin phone offline when the request arrives,
+    /// recovery on its next open, manual acceptance only, an unrelated invite left alone,
+    /// encrypted channel delivery after joining, then revocation stopping a second request.
+    @Test("Two-user live: link request, offline admin recovery, manual accept, revoke",
+          .disabled("Waits for the second account on another iPhone."))
+    func liveInviteLinkFlow() async throws {}
+}
