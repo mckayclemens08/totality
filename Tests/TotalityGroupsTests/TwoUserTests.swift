@@ -411,3 +411,32 @@ private struct ExportTwoUserMissing: Error {}
     @Test("Two-user live: guest channel access", .disabled("Waits for the second account on another iPhone."))
     func live() {}
 }
+
+/// Delete group: the owner deletes, and the second account is out of every room and no longer sees it.
+@MainActor
+@Suite struct DeleteGroupTwoUserTests {
+    @Test("Owner deletes the group; the member's phone no longer has it")
+    func ownerDeletes() async throws {
+        let rooms = FakeRooms()
+        let owner = GroupsModel(rooms: rooms)
+        let room = try #require(await owner.create(name: "Studio North", template: .club, showStatus: false))
+        #expect(await owner.invite("priya", as: .member, to: try g(owner, room)))
+        rooms.me = "priya"
+        try await rooms.accept(room)
+        let member = GroupsModel(rooms: rooms)
+        await member.load()
+        #expect(member.group(room) != nil)
+
+        rooms.me = "mckay"
+        await owner.load()
+        #expect(await owner.deleteGroup(try g(owner, room)))
+
+        rooms.me = "priya"
+        await member.load()
+        #expect(member.group(room) == nil)
+        for id in rooms.rooms.keys { #expect(rooms.rooms[id]?.joined.contains("priya") != true) }
+    }
+
+    @Test("Two-user live: delete group", .disabled("Waits for the second account on another iPhone."))
+    func live() {}
+}

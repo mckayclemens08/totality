@@ -1036,3 +1036,89 @@ struct GroupsTests {
         #expect(model.phase == .unavailable("Open Messages to connect."))
     }
 }
+
+@MainActor
+@Suite struct GroupDeleteTests {
+    @Test func theOwnerDeletesAGroupAndEveryoneIsRemovedFromEveryRoom() async throws {
+        let rooms = FakeRooms()
+        let model = GroupsModel(rooms: rooms)
+        let room = try #require(await model.create(name: "Studio", template: .club, showStatus: false))
+        #expect(try await model.invite("priya", as: .member, to: #require(model.group(room))))
+        #expect(try await model.invite("sam", as: .admin, to: #require(model.group(room))))
+        rooms.rooms[room]?.invited.remove("priya")
+        rooms.rooms[room]?.joined.insert("priya")
+        await model.load()
+        let group = try #require(model.group(room))
+        let all = [room] + group.channels.map(\.room)
+        #expect(await model.deleteGroup(group))
+        for id in all {
+            #expect(rooms.rooms[id]?.joined.contains("priya") != true)
+            #expect(rooms.rooms[id]?.invited.isEmpty == true)
+            #expect(rooms.rooms[id]?.joined.contains("mckay") != true)
+        }
+        #expect(model.group(room) == nil)
+        #expect(model.deletionProgress == nil)
+    }
+
+    @Test func onlyTheOwnerCanDelete() async throws {
+        let rooms = FakeRooms()
+        let owner = GroupsModel(rooms: rooms)
+        let room = try #require(await owner.create(name: "Studio", template: .club, showStatus: false))
+        #expect(try await owner.invite("sam", as: .admin, to: #require(owner.group(room))))
+        rooms.me = "sam"
+        try await rooms.accept(room)
+        let admin = GroupsModel(rooms: rooms)
+        await admin.load()
+        #expect(await admin.deleteGroup(try #require(admin.group(room))) == false)
+        #expect(admin.notice?.contains("Only the owner") == true)
+        #expect(rooms.rooms[room]?.joined.contains("sam") == true)
+    }
+
+    @Test func aDeletionThatStopsNamesTheRoomAndKeepsTheGroupRoom() async throws {
+        let rooms = FakeRooms()
+        let model = GroupsModel(rooms: rooms)
+        let room = try #require(await model.create(name: "Studio", template: .club, showStatus: false))
+        #expect(try await model.invite("priya", as: .member, to: #require(model.group(room))))
+        rooms.rooms[room]?.invited.remove("priya")
+        rooms.rooms[room]?.joined.insert("priya")
+        await model.load()
+        let group = try #require(model.group(room))
+        rooms.ignoreKick.insert("priya")
+        #expect(await model.deleteGroup(group) == false)
+        #expect(model.unfinishedGroupDeletions[room]?.isEmpty == false)
+        #expect(rooms.rooms[room]?.joined.contains("mckay") == true)
+        #expect(rooms.rooms[room]?.joined.contains("priya") == true)
+        rooms.ignoreKick.remove("priya")
+        #expect(await model.deleteGroup(try #require(model.group(room))))
+        #expect(model.unfinishedGroupDeletions[room] == nil)
+        #expect(rooms.rooms[room]?.joined.contains("priya") == false)
+    }
+}
+
+@MainActor
+@Suite struct GroupDeleteEdgeTests {
+    @Test func aChannelTheOwnerHasntJoinedStopsTheDeletion() async throws {
+        let rooms = FakeRooms()
+        let model = GroupsModel(rooms: rooms)
+        let room = try #require(await model.create(name: "Studio", template: .club, showStatus: false))
+        #expect(try await model.invite("priya", as: .member, to: #require(model.group(room))))
+        let channel = try #require(model.group(room)?.channels.first { $0.kind == .text })
+        rooms.rooms[channel.room]?.joined.remove("mckay")
+        let fresh = GroupsModel(rooms: rooms)
+        await fresh.load()
+        #expect(await fresh.deleteGroup(try #require(fresh.group(room))) == false)
+        #expect(fresh.unfinishedGroupDeletions[room]?.isEmpty == false)
+        #expect(rooms.rooms[room]?.invited.contains("priya") == true)
+    }
+
+    @Test func aFailedLeaveIsReportedNotHidden() async throws {
+        let rooms = FakeRooms()
+        let model = GroupsModel(rooms: rooms)
+        let room = try #require(await model.create(name: "Studio", template: .club, showStatus: false))
+        rooms.failLeave.insert(room)
+        #expect(await model.deleteGroup(try #require(model.group(room))) == false)
+        #expect(model.unfinishedGroupDeletions[room] == ["Studio"])
+        rooms.failLeave.remove(room)
+        #expect(await model.deleteGroup(try #require(model.group(room))))
+    }
+}

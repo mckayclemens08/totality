@@ -5,7 +5,8 @@ import { fromByteaLiteral, openBlob, OpenFailure } from "../sealed";
 import { uuidBytes } from "../pairing/protocol";
 import { blobIdFromKey, displayTitle, inLibrary, parseItem, typeName, type ReaderItem } from "./item";
 import { isMarkdown, parse, plain, type Block, type Run } from "./markdown";
-import { register } from "../registry";
+import { register, registerAction, registerSearch } from "../registry";
+import { create as createNote } from "./save";
 import { editNote, newDoc } from "./editor";
 import { editable, openNoteBody } from "./edit";
 
@@ -45,6 +46,16 @@ async function loadLibrary(ctx: Ctx): Promise<{ entries: Entry[]; unreadable: nu
 register({ module: "reader", for: ["calendar"], attachable: async (ctx) => (await loadLibrary(ctx)).entries.map(({ item }) => ({
   module: "reader", kind: item.kind === "note" ? "note" : "file", id: item.id.toUpperCase(), keyRef: `crk:${item.id}`, preview: { title: displayTitle(item) },
 })) });
+
+// The command bar searches the library's titles here, in this browser, and can start a note with a title.
+// The journal is left out, as everywhere outside the Reader.
+registerSearch({ module: "reader", list: async (ctx) => (await loadLibrary(ctx)).entries.map(({ item }) => ({
+  title: displayTitle(item), detail: `Reader · ${typeName(item)}`, href: `#/reader/${item.id.toLowerCase()}`,
+})) });
+registerAction({
+  label: (q) => `Create note “${q}”`,
+  run: async (ctx, q) => `#/reader/${String((await createNote(ctx, q)).raw.id).toLowerCase()}`,
+});
 
 // ---- drawing a note: elements built from the tree with textContent only ----
 
