@@ -17,6 +17,10 @@ begin
 end
 $$;
 
+-- Supabase runs migrations as a non-superuser, which may hand objects only to roles it belongs to.
+-- Membership is granted for the ownership changes below and revoked at the end of this migration.
+grant group_invite_routine to current_user;
+
 grant usage on schema private to group_invite_routine;
 grant usage on schema public to group_invite_routine;
 
@@ -1018,3 +1022,6 @@ grant execute on function public.group_invite_status(uuid, uuid) to service_role
 grant execute on function public.group_invite_link_target(uuid) to service_role;
 grant execute on function public.group_invite_request_target(uuid) to service_role;
 grant execute on function public.group_invite_cleanup() to service_role;
+
+-- Only needed while assigning ownership above.
+revoke group_invite_routine from current_user;
