@@ -38,7 +38,7 @@ struct PostTile: View {
                     BlueskyPostMenuItems(model: model, post: post)
                 } else {
                     Button("Remind me", systemImage: "bell") {
-                        let words = (post.title ?? post.body).trimmingCharacters(in: .whitespacesAndNewlines)
+                        let words = MentionText.plain(post.title ?? post.body).trimmingCharacters(in: .whitespacesAndNewlines)
                         remindDraft = RemindMeDraft(
                             target: NotificationTarget(module: .social, kind: "post", item: post.id.uuidString),
                             title: words.isEmpty ? "Post" : String(words.prefix(80)),

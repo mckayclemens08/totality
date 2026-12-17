@@ -1610,7 +1610,7 @@ struct Bubble: View {
         }
         if message.decrypted, message.kind != .deleted, !message.viewOnce {
             Button("Remind me", systemImage: "bell") {
-                let words = message.body.trimmingCharacters(in: .whitespacesAndNewlines)
+                let words = MentionText.plain(message.body) { resolveName?($0) }.trimmingCharacters(in: .whitespacesAndNewlines)
                 remindDraft = RemindMeDraft(
                     target: NotificationTarget(module: .messages, kind: "chat", item: model.chatID),
                     title: words.isEmpty ? (message.attachmentName ?? "Message") : String(words.prefix(80)),

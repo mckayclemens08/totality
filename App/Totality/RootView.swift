@@ -2017,8 +2017,6 @@ struct RootView: View {
         if let previous = followedAccount, previous != now, let id = UUID(uuidString: previous) {
             clearGroupSearch(for: previous)
             GroupsModel.discardNames(for: id)
-            // The previous account's reminders leave this phone with it.
-            RemindMe.shared.erase(owner: previous)
         }
         ContentSetup.follow(account: now)
         followedAccount = now

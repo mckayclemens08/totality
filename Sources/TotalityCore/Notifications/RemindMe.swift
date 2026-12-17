@@ -37,6 +37,7 @@ public protocol RemindMeAlerts: Sendable {
 public final class RemindMe {
     public static let shared = RemindMe()
     nonisolated public static let prefix = "remindme."
+    nonisolated public static let thread = "remindme"
     nonisolated public static let titleLimit = 200
     /// iOS keeps 64 pending alerts for the whole app; Remind me takes at most this many of them.
     nonisolated public static let limit = 30
@@ -45,11 +46,15 @@ public final class RemindMe {
 
     public private(set) var items: [RemindMeItem] = []
     public private(set) var phase: Phase = .closed
+    /// Set when a damaged list was put aside and a fresh one started.
+    public private(set) var notice: String?
 
     @ObservationIgnored private var owner: String?
     @ObservationIgnored private var folder: URL
     @ObservationIgnored private var alerts: any RemindMeAlerts
     @ObservationIgnored private let now: @Sendable () -> Date
+    /// Device alert updates run one after another, so a stale list never lands after a newer one.
+    @ObservationIgnored private var alertWork: Task<Void, Never>?
 
     public init(folder: URL = URL.applicationSupportDirectory.appending(path: "RemindMe", directoryHint: .isDirectory),
                 alerts: any RemindMeAlerts = SystemRemindMeAlerts(), now: @escaping @Sendable () -> Date = { Date() }) {
@@ -68,17 +73,25 @@ public final class RemindMe {
     public func open(owner: String) {
         guard self.owner != owner || phase != .ready else { return }
         self.owner = owner
-        do {
-            let data = try Data(contentsOf: file(for: owner))
-            items = try JSONDecoder().decode([RemindMeItem].self, from: data)
-            phase = .ready
-        } catch CocoaError.fileReadNoSuchFile {
+        notice = nil
+        let url = file(for: owner)
+        if !FileManager.default.fileExists(atPath: url.path) {
             items = []
             phase = .ready
-        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
-            items = []
+        } else if let data = try? Data(contentsOf: url) {
+            if let decoded = try? JSONDecoder().decode([RemindMeItem].self, from: data) {
+                items = decoded
+            } else {
+                // Unreadable: kept beside it, not overwritten, and a fresh list starts.
+                let aside = url.deletingPathExtension().appendingPathExtension("damaged")
+                try? FileManager.default.removeItem(at: aside)
+                try? FileManager.default.moveItem(at: url, to: aside)
+                items = []
+                notice = "Some reminders couldn’t be read. New ones will work."
+            }
             phase = .ready
-        } catch {
+        } else {
+            // Locked or unreadable right now: try again next time.
             items = []
             phase = .failed
             return
@@ -88,7 +101,7 @@ public final class RemindMe {
             items.removeAll { $0.fireDate <= current }
             try? save()
         }
-        Task { await alerts.replace(with: upcoming, owner: owner) }
+        updateAlerts(owner: owner)
     }
 
     /// Signs out: the list leaves memory and its alerts are taken off the device.
@@ -97,7 +110,8 @@ public final class RemindMe {
         owner = nil
         items = []
         phase = .closed
-        Task { await alerts.replace(with: [], owner: leaving) }
+        notice = nil
+        updateAlerts(owner: leaving)
     }
 
     /// Wipes this account's reminders from the phone, for account deletion or sign-out with erase.
@@ -121,7 +135,7 @@ public final class RemindMe {
             items = earlier
             throw RemindMeError.unavailable
         }
-        Task { await alerts.replace(with: upcoming, owner: owner) }
+        updateAlerts(owner: owner)
     }
 
     public func reschedule(_ id: UUID, to date: Date) throws {
@@ -138,12 +152,17 @@ public final class RemindMe {
             items = earlier
             throw RemindMeError.unavailable
         }
-        Task { await alerts.replace(with: upcoming, owner: owner) }
+        updateAlerts(owner: owner)
     }
 
     private func save() throws {
         guard let owner else { throw RemindMeError.unavailable }
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        // Titles stay on this iPhone: the folder is left out of iCloud and computer backups.
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        var excluded = folder
+        try? excluded.setResourceValues(values)
         let data = try JSONEncoder().encode(items)
         #if os(iOS)
         try data.write(to: file(for: owner), options: [.atomic, .completeFileProtection])
@@ -151,6 +170,18 @@ public final class RemindMe {
         try data.write(to: file(for: owner), options: .atomic)
         #endif
     }
+
+    private func updateAlerts(owner: String?) {
+        let items = owner == nil || self.owner == nil ? [] : upcoming
+        let previous = alertWork
+        alertWork = Task { [alerts] in
+            await previous?.value
+            await alerts.replace(with: items, owner: owner)
+        }
+    }
+
+    /// Waits for alert updates already started, for tests.
+    func settled() async { await alertWork?.value }
 
     private func file(for owner: String) -> URL {
         // The account ID is opaque; only letters, digits and dashes reach the file name.
@@ -204,7 +235,7 @@ public struct SystemRemindMeAlerts: RemindMeAlerts {
             content.body = item.source
             content.categoryIdentifier = PlannedAlert.category(for: [.snoozeTen, .open])
             content.userInfo = item.target.userInfo
-            content.threadIdentifier = "remindme"
+            content.threadIdentifier = RemindMe.thread
             if preferences.isQuiet(at: item.fireDate) {
                 content.interruptionLevel = .passive
             } else {

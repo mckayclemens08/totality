@@ -304,7 +304,8 @@ public final class NotificationHub: NSObject {
 
     private func snoozeCalendar(_ target: NotificationTarget, box: NotificationCenterBox) async {
         // Calendar's alerts and Remind me's, which point at the item's own module.
-        let remindMe = box.request.identifier.hasPrefix(RemindMe.prefix)
+        // The thread survives each snooze's re-post, so a Remind me alert can be snoozed again and again.
+        let remindMe = box.request.content.threadIdentifier == RemindMe.thread
         guard target.module == .calendar || remindMe, target.owner != nil || acceptsLegacyResponses else { return }
         if owner == nil {
             pendingCalendarSnoozes.append((target, box))

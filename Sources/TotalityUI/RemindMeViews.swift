@@ -10,6 +10,9 @@ public struct RemindMeSheet: View {
     @State private var choice: Choice
     @State private var custom: Date
     @State private var problem: String?
+    /// Tonight's time as it was when the sheet opened, so the choice never changes under the person.
+    private let tonightAt: Date?
+    private let tomorrowAt: Date
 
     enum Choice: String, CaseIterable, Identifiable {
         case tonight, tomorrow, custom
@@ -28,6 +31,8 @@ public struct RemindMeSheet: View {
         self.editing = editing
         self.onDone = onDone
         let now = Date()
+        tonightAt = Self.tonight(after: now)
+        tomorrowAt = Self.tomorrowMorning(after: now)
         let start = editing?.fireDate ?? Self.tomorrowMorning(after: now)
         _choice = State(initialValue: editing == nil ? (Self.tonight(after: now) == nil ? .tomorrow : .tonight) : .custom)
         _custom = State(initialValue: start)
@@ -47,13 +52,13 @@ public struct RemindMeSheet: View {
     }
 
     private var choices: [Choice] {
-        Self.tonight(after: Date()) == nil ? [.tomorrow, .custom] : [.tonight, .tomorrow, .custom]
+        tonightAt == nil ? [.tomorrow, .custom] : [.tonight, .tomorrow, .custom]
     }
 
     private var fireDate: Date {
         switch choice {
-        case .tonight: Self.tonight(after: Date()) ?? Self.tomorrowMorning(after: Date())
-        case .tomorrow: Self.tomorrowMorning(after: Date())
+        case .tonight: tonightAt ?? tomorrowAt
+        case .tomorrow: tomorrowAt
         case .custom: custom
         }
     }
@@ -73,7 +78,7 @@ public struct RemindMeSheet: View {
                     VStack(alignment: .leading, spacing: Space.s3) {
                         FilterPills(choices, selection: $choice) { $0.title }
                         if choice == .custom {
-                            DatePicker("Date", selection: $custom, in: Date()..., displayedComponents: [.date])
+                            DatePicker("Date", selection: $custom, in: Calendar.current.startOfDay(for: Date())..., displayedComponents: [.date])
                             DatePicker("Time", selection: $custom, displayedComponents: [.hourAndMinute])
                         } else {
                             Text(fireDate.formatted(.dateTime.weekday(.wide).month(.abbreviated).day().hour().minute()))
@@ -87,6 +92,11 @@ public struct RemindMeSheet: View {
                         .font(Typeface.caption)
                         .foregroundStyle(theme.textSecondary.color)
                     if let problem { StateBanner(problem, systemImage: "exclamationmark.circle") }
+                    if fireDate <= Date() {
+                        Text("Choose a time that hasn’t passed.")
+                            .font(Typeface.caption)
+                            .foregroundStyle(theme.textSecondary.color)
+                    }
                     HeaderPill("Set reminder", isProminent: true, expands: true) { set() }
                         .disabled(fireDate <= Date())
                     HeaderPill("Cancel", expands: true, action: onDone)
@@ -127,9 +137,19 @@ public struct SnoozedView: View {
     }
 
     public var body: some View {
+        // Redrawn each minute, so a reminder that has fired leaves the list.
+        TimelineView(.periodic(from: .now, by: 60)) { _ in list }
+            .sheet(item: $changing) { item in
+                RemindMeSheet(draft: RemindMeDraft(target: item.target, title: item.title, source: item.source), editing: item) {
+                    changing = nil
+                }
+            }
+    }
+
+    private var list: some View {
         let theme = Theme.current
         let remind = RemindMe.shared
-        VStack(alignment: .leading, spacing: Space.s3) {
+        return VStack(alignment: .leading, spacing: Space.s3) {
             HStack(alignment: .firstTextBaseline) {
                 Text("Snoozed").font(Typeface.headline).foregroundStyle(theme.textPrimary.color)
                 Spacer(minLength: 0)
@@ -138,6 +158,7 @@ public struct SnoozedView: View {
                 }
             }
             if let problem { StateBanner(problem, systemImage: "exclamationmark.circle") }
+            if let notice = remind.notice { StateBanner(notice, systemImage: "exclamationmark.circle") }
             switch remind.phase {
             case .failed:
                 Text("Couldn’t load reminders").font(Typeface.callout).foregroundStyle(theme.textSecondary.color)
@@ -173,11 +194,6 @@ public struct SnoozedView: View {
                     }
                     .itemCard()
                 }
-            }
-        }
-        .sheet(item: $changing) { item in
-            RemindMeSheet(draft: RemindMeDraft(target: item.target, title: item.title, source: item.source), editing: item) {
-                changing = nil
             }
         }
     }

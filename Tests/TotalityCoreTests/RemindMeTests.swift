@@ -31,8 +31,8 @@ struct RemindMeTests {
                      title: title, source: "Mail · Ana Reyes", fireDate: clock.now.addingTimeInterval(minutes * 60))
     }
 
-    private func settle() async {
-        for _ in 0..<5 { await Task.yield() }
+    private func settle(_ remind: RemindMe) async {
+        await remind.settled()
     }
 
     @Test func addsKeepsOrderAndBindsToTheAccount() async throws {
@@ -44,7 +44,7 @@ struct RemindMeTests {
         #expect(remind.upcoming.map(\.title) == ["Sooner", "Later"])
         #expect(remind.upcoming.allSatisfy { $0.target.owner == "acct-1" })
         #expect(throws: RemindMeError.past) { try remind.add(item(-1)) }
-        await settle()
+        await settle(remind)
         #expect(await alerts.last.map(\.title) == ["Sooner", "Later"])
 
         let reopened = make()
@@ -87,7 +87,7 @@ struct RemindMeTests {
         remind.close()
         #expect(remind.items.isEmpty)
         #expect(remind.phase == .closed)
-        await settle()
+        await settle(remind)
         #expect(await alerts.last.isEmpty)
         remind.erase(owner: "acct-1")
         let reopened = make()
@@ -96,13 +96,16 @@ struct RemindMeTests {
         #expect(reopened.phase == .ready)
     }
 
-    @Test func aDamagedFileFailsWithoutLosingIt() throws {
+    @Test func aDamagedFileIsPutAsideAndANewListStarts() throws {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         try Data("not json".utf8).write(to: folder.appending(path: "acct-1.json"))
         let remind = make()
         remind.open(owner: "acct-1")
-        #expect(remind.phase == .failed)
-        #expect(throws: RemindMeError.unavailable) { try remind.add(item(30)) }
-        #expect(try Data(contentsOf: folder.appending(path: "acct-1.json")) == Data("not json".utf8))
+        #expect(remind.phase == .ready)
+        #expect(remind.notice != nil)
+        #expect(try Data(contentsOf: folder.appending(path: "acct-1.damaged")) == Data("not json".utf8))
+        try remind.add(item(30))
+        #expect(remind.upcoming.count == 1)
+        #expect(try folder.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup == true)
     }
 }
