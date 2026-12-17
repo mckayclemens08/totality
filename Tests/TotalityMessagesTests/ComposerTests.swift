@@ -36,8 +36,8 @@ struct ComposerTests {
         #expect(reopened.delivery.items.first?.failure == MessagesError.offline.message)
         #expect(ChatModel(channel: channel, threadRoot: "$proofs").draft.isEmpty)
         #expect(try store.scoped(room: "!studio", thread: nil).read("text") == nil)
-        let files = try #require(FileManager.default.enumerator(atPath: folder.path))
-        for case let path as String in files where ["text", "index", file.id.uuidString].contains((path as NSString).lastPathComponent) {
+        let files = try FileManager.default.subpathsOfDirectory(atPath: folder.path)
+        for path in files where ["text", "index", file.id.uuidString].contains((path as NSString).lastPathComponent) {
             let bytes = try Data(contentsOf: folder.appendingPathComponent(path))
             for plaintext in [Data(chat.draft.utf8), Data(file.name.utf8), content] {
                 #expect(bytes.range(of: plaintext) == nil)
