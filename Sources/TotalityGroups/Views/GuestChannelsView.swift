@@ -14,7 +14,7 @@ struct GuestChannelsView: View {
     @State private var phase: Phase = .loading
     @State private var saved: Set<String> = []
     @State private var allowed: Set<String> = []
-    @State private var missed: [String] = []
+    @State private var result = GroupsModel.GuestChannelResult()
 
     private var current: Group { model.group(group.room) ?? group }
     private var choices: [GroupChannel] { model.guestChannelChoices(in: current) }
@@ -65,9 +65,15 @@ struct GuestChannelsView: View {
 
     @ViewBuilder private var content: some View {
         let theme = Theme.current
-        if !missed.isEmpty {
-            ProblemCard("Still in " + missed.map { "#\($0)" }.joined(separator: ", "), systemImage: "number",
+        if !result.stillIn.isEmpty {
+            ProblemCard("Still in " + result.stillIn.map { "#\($0)" }.joined(separator: ", "), systemImage: "number",
                         detail: "@\(member.username) may still receive new messages here.") {
+                HeaderPill("Try again") { Task { await save() } }
+            }
+        }
+        if !result.notAdded.isEmpty {
+            ProblemCard("Not added to " + result.notAdded.map { "#\($0)" }.joined(separator: ", "), systemImage: "number",
+                        detail: "Check your connection.") {
                 HeaderPill("Try again") { Task { await save() } }
             }
         }
@@ -93,7 +99,7 @@ struct GuestChannelsView: View {
         }
         .disabled(phase == .saving)
         HeaderPill(phase == .saving ? "Saving…" : "Save changes", isProminent: true) { Task { await save() } }
-            .disabled(phase == .saving || (allowed == saved && missed.isEmpty))
+            .disabled(phase == .saving || (allowed == saved && result.isDone))
     }
 
     private func load() async {
@@ -110,13 +116,15 @@ struct GuestChannelsView: View {
     private func save() async {
         phase = .saving
         model.notice = nil
-        guard let result = await model.setGuestChannels(allowed, for: member, in: current) else {
+        guard let outcome = await model.setGuestChannels(allowed, for: member, in: current) else {
             phase = .ready
             if model.notice != nil { onDone() }
             return
         }
-        missed = result
+        result = outcome
+        if outcome.isDone { onDone(); return }
+        // What took is read back from the rooms, so later edits compare against where they really are.
+        if let now = try? await model.guestChannels(of: member, in: current) { saved = now }
         phase = .ready
-        if result.isEmpty { onDone() }
     }
 }

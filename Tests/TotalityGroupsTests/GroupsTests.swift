@@ -618,7 +618,7 @@ struct GroupsTests {
         let first = try #require(choices.first), second = try #require(choices.dropFirst().first)
         #expect(try await model.guestChannels(of: sam, in: group).isEmpty)
 
-        #expect(await model.setGuestChannels([first.room, second.room], for: sam, in: group) == [])
+        #expect(await model.setGuestChannels([first.room, second.room], for: sam, in: group)?.isDone == true)
         #expect(rooms.rooms[first.room]?.invited.contains("sam") == true)
         #expect(rooms.rooms[first.room]?.levels["sam"] == GroupRole.guest.rawValue)
         #expect(try await model.guestChannels(of: sam, in: group) == [first.room, second.room])
@@ -626,14 +626,14 @@ struct GroupsTests {
 
         rooms.rooms[first.room]?.invited.remove("sam")
         rooms.rooms[first.room]?.joined.insert("sam")
-        #expect(await model.setGuestChannels([second.room], for: sam, in: group) == [])
+        #expect(await model.setGuestChannels([second.room], for: sam, in: group)?.isDone == true)
         #expect(rooms.rooms[first.room]?.joined.contains("sam") == false)
         #expect(try await model.guestChannels(of: sam, in: group) == [second.room])
 
         // A removal that doesn't take is named, not reported as done.
         rooms.ignoreKick.insert("sam")
-        #expect(await model.setGuestChannels([], for: sam, in: group) == [second.name])
-        #expect(model.notice?.contains("#\(second.name)") == true)
+        #expect(await model.setGuestChannels([], for: sam, in: group)?.stillIn == [second.name])
+        #expect(model.unfinishedRemovals[room]?["sam"] == [second.name])
     }
 
     @Test func onlyGuestsGetChannelChoicesAndOnlyFromManagers() async throws {
@@ -650,22 +650,34 @@ struct GroupsTests {
         #expect(model.notice?.contains("isn't a Guest") == true)
     }
 
-    @Test func becomingAGuestKeepsOnlyTheChannelsTheyreIn() async throws {
+    @Test func becomingAGuestLeavesEveryChannel() async throws {
         let rooms = FakeRooms()
         let model = GroupsModel(rooms: rooms)
         let room = try #require(await model.create(name: "Studio", template: .club, showStatus: false))
         #expect(try await model.invite("priya", as: .member, to: #require(model.group(room))))
         rooms.rooms[room]?.invited.remove("priya")
         rooms.rooms[room]?.joined.insert("priya")
-        let group0 = try #require(model.group(room))
-        let kept = try #require(group0.channels.first { $0.kind == .text })
-        for channel in group0.channels where channel.room != kept.room { rooms.rooms[channel.room]?.invited.remove("priya") }
         await model.load()
         let group = try #require(model.group(room))
         let priya = try #require(group.members.first { $0.username == "priya" })
         #expect(await model.setRole(.guest, for: priya, in: group))
-        #expect(rooms.rooms[kept.room]?.levels["priya"] == GroupRole.guest.rawValue)
-        for channel in group.channels where channel.room != kept.room { #expect(rooms.rooms[channel.room]?.invited.contains("priya") != true) }
+        #expect(rooms.rooms[room]?.levels["priya"] == GroupRole.guest.rawValue)
+        for channel in group.channels { #expect(rooms.rooms[channel.room]?.invited.contains("priya") != true) }
+    }
+
+    @Test func aGuestInviteDoesntWaitOnChannels() async throws {
+        let rooms = FakeRooms()
+        let model = GroupsModel(rooms: rooms)
+        let room = try #require(await model.create(name: "Studio", template: .club, showStatus: false))
+        let group = try #require(model.group(room))
+        let channel = try #require(group.channels.first { $0.kind == .text })
+        rooms.rooms[channel.room] = nil
+        let fresh = GroupsModel(rooms: rooms)
+        await fresh.load()
+        let loaded = try #require(fresh.group(room))
+        #expect(fresh.unchecked(in: loaded).map(\.room) == [channel.room])
+        #expect(await fresh.invite("sam", as: .guest, to: loaded))
+        #expect(await fresh.invite("priya", as: .member, to: try #require(fresh.group(room))) == false)
     }
 
     @Test func aFailedInviteCanBeFinished() async throws {

@@ -21,11 +21,23 @@ extension GroupsModel {
         return inside
     }
 
-    /// Adds a Guest to `allowed` channels and removes them from the rest. Returns the names of channels where
-    /// the change didn't take, so the screen can say where they may still be; empty when every change was checked.
+    /// What a save of a Guest's channels didn't finish. `stillIn` lists where they may still be reading.
+    public struct GuestChannelResult: Equatable, Sendable {
+        public var notAdded: [String] = []
+        public var stillIn: [String] = []
+        public var isDone: Bool { notAdded.isEmpty && stillIn.isEmpty }
+    }
+
+    /// Adds a Guest to `allowed` channels and removes them from every other channel, retired ones included.
+    /// A channel this phone hasn't checked counts as one they may still be in, so a save never reads as done
+    /// while they might still be reading. Returns nil when nothing was tried.
     @discardableResult
-    public func setGuestChannels(_ allowed: Set<String>, for shown: GroupMember, in shownGroup: Group) async -> [String]? {
+    public func setGuestChannels(_ allowed: Set<String>, for shown: GroupMember, in shownGroup: Group) async -> GuestChannelResult? {
         guard let group = await current(shownGroup) else { return nil }
+        guard !stale.contains(group.room) else {
+            notice = "\(group.name) didn't load just now. Try again in a moment."
+            return nil
+        }
         guard let member = group.members.first(where: { $0.username.lowercased() == shown.username.lowercased() }),
               member.role == .guest, !member.isInvited else {
             notice = "@\(shown.username) isn't a Guest in \(group.name) any more."
@@ -39,32 +51,38 @@ extension GroupsModel {
         isWorking = true
         defer { isWorking = false }
         let handle = member.username.lowercased()
-        var missed: [String] = []
-        for channel in guestChannelChoices(in: group) {
+        var result = GuestChannelResult()
+        result.stillIn = (unchecked(in: group) + uncheckedRetired(in: group)).map(\.name)
+        if group.hasUnreadable { result.stillIn.append("channels this phone can't read yet") }
+        let choices = guestChannelChoices(in: group)
+        for channel in choices where allowed.contains(channel.room) {
             do {
-                let people = try await rooms.freshMembers(of: channel.room)
-                let present = people.contains { $0.username.lowercased() == handle }
-                if allowed.contains(channel.room) {
-                    guard !present else { continue }
-                    try await rooms.invite(member.username, level: GroupRole.guest.rawValue, to: channel.room)
-                    try await rooms.post(GroupPost.binding(to: group.room, kind: channel.kind).encoded(), to: channel.room)
-                } else if present, !(await removeAndCheck(handle, from: channel.room)) {
-                    missed.append(channel.name)
-                }
+                let present = try await rooms.freshMembers(of: channel.room).contains { $0.username.lowercased() == handle }
+                guard !present else { continue }
+                try await rooms.invite(member.username, level: GroupRole.guest.rawValue, to: channel.room)
+                try await rooms.post(GroupPost.binding(to: group.room, kind: channel.kind).encoded(), to: channel.room)
             } catch {
-                missed.append(channel.name)
+                result.notAdded.append(channel.name)
             }
+        }
+        let others = channels(of: group).filter { !allowed.contains($0.room) || $0.kind == .adminWiki } + retiredChannels(of: group)
+        for channel in others where !(await removeAndCheck(handle, from: channel.room)) {
+            result.stillIn.append(channel.name)
         }
         // If they left or were removed meanwhile, the new channel invites are taken back.
         if let now = try? await rooms.freshMembers(of: group.room),
            !now.contains(where: { $0.username.lowercased() == handle }) {
-            for channel in guestChannelChoices(in: group) { _ = await removeAndCheck(handle, from: channel.room) }
+            for channel in choices { _ = await removeAndCheck(handle, from: channel.room) }
             notice = "@\(handle) isn't in \(group.name) any more."
+            await load()
             return nil
         }
-        if !missed.isEmpty {
-            notice = "Couldn't change @\(handle)'s access to " + missed.map { "#\($0)" }.joined(separator: ", ") + ". Try again."
+        var unfinished = unfinishedRemovals[group.room] ?? [:]
+        unfinished[handle] = result.stillIn.isEmpty ? nil : result.stillIn
+        unfinishedRemovals[group.room] = unfinished.isEmpty ? nil : unfinished
+        if !result.notAdded.isEmpty {
+            notice = "Couldn't add @\(handle) to " + result.notAdded.map { "#\($0)" }.joined(separator: ", ") + ". Try again."
         }
-        return missed
+        return result
     }
 }

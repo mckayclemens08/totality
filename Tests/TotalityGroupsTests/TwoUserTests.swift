@@ -394,7 +394,7 @@ private struct ExportTwoUserMissing: Error {}
         let mia = try #require(group.members.first { $0.username == "mia" })
         let choices = owner.guestChannelChoices(in: group)
         let proofs = try #require(choices.first), launch = try #require(choices.dropFirst().first)
-        #expect(await owner.setGuestChannels([proofs.room, launch.room], for: mia, in: group) == [])
+        #expect(await owner.setGuestChannels([proofs.room, launch.room], for: mia, in: group)?.isDone == true)
 
         rooms.me = "mia"
         await guest.load()
@@ -402,7 +402,7 @@ private struct ExportTwoUserMissing: Error {}
         #expect(guest.ownRole(in: try g(guest, room)) == .guest)
 
         rooms.me = "mckay"
-        #expect(await owner.setGuestChannels([proofs.room], for: mia, in: group) == [])
+        #expect(await owner.setGuestChannels([proofs.room], for: mia, in: group)?.isDone == true)
         rooms.me = "mia"
         await guest.load()
         #expect(guest.channels(of: try g(guest, room)).map(\.room) == [proofs.room])
