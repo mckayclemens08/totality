@@ -10,6 +10,7 @@ import { showMail, stopMail } from "./mail/view";
 import { showMessages, showGroups, stopMessages, endMessages } from "./messages/view";
 import { showWeather, stopWeather } from "./weather/view";
 import { showClock, stopClock } from "./clock/view";
+import { closeCommandBar, forgetCommandBar, showCommandBar } from "./commandbar";
 
 interface Module { id: string; name: string; icon: string[]; ready: boolean; blurb: string }
 const MODULES: Module[] = [
@@ -30,9 +31,14 @@ const icon = (paths: string[]) =>
     ...paths.map((d) => svg("path", { d })));
 
 let listener: (() => void) | null = null;
+let keys: ((e: KeyboardEvent) => void) | null = null;
 export function teardownShell(): void {
   if (listener) removeEventListener("hashchange", listener);
   listener = null;
+  if (keys) removeEventListener("keydown", keys);
+  keys = null;
+  closeCommandBar();
+  forgetCommandBar();
   stopReader();
   stopCalendar();
   stopTasks();
@@ -48,6 +54,14 @@ export function renderShell(into: HTMLElement, ctx: Ctx & { ownComputer: boolean
   const main = h("main", { class: "module", id: "module" });
   const nav = h("nav", { class: "side", "aria-label": "Modules" });
 
+  const openBar = () => showCommandBar(ctx, [{ title: "Home", detail: "Open", href: "#/home" },
+    ...MODULES.filter((m) => m.ready).map((m) => ({ title: m.name, detail: "Open", href: `#/${m.id}` }))]);
+  keys = (e: KeyboardEvent) => {
+    // An editor that uses ⌘K itself (the Reader's link prompt) has already handled it.
+    if (e.defaultPrevented) return;
+    if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "k") { e.preventDefault(); openBar(); }
+  };
+  addEventListener("keydown", keys);
   const route = () => {
     const [, mod = "home", id = null] = location.hash.split("/");
     const current = mod === "reader" || mod === "calendar" || mod === "tasks" || mod === "photos" || mod === "mail" || mod === "messages" || mod === "groups" || mod === "weather" || mod === "clock" ? mod : "home";
@@ -58,8 +72,11 @@ export function renderShell(into: HTMLElement, ctx: Ctx & { ownComputer: boolean
       ...MODULES.map((m) => m.ready
         ? h("a", { href: `#/${m.id}`, class: "nav-item" + (current === m.id ? " on" : ""), ...(current === m.id ? { "aria-current": "page" } : {}) }, icon(m.icon), h("span", {}, m.name))
         : h("span", { class: "nav-item soon", "aria-disabled": "true" }, icon(m.icon), h("span", {}, m.name), h("span", { class: "soon-tag" }, "Soon"))),
+      h("button", { type: "button", class: "nav-item cmd-open", onclick: openBar, "aria-keyshortcuts": "Meta+K Control+K" },
+        icon(["M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14z", "m20 20-4-4"]), h("span", {}, "Search"), h("kbd", { class: "cmd-kbd" }, "⌘K")),
       h("div", { class: "who" }, h("div", { class: "who-name" }, `@${username}`),
         h("button", { type: "button", class: "quiet small-btn", onclick: onSignOut }, "Sign out")));
+    closeCommandBar();
     stopCalendar(); stopReader(); stopTasks(); stopPhotos(); stopWeather(); stopMail(); stopMessages(); stopClock();
     if (current === "clock") { void showClock(main, ctx); return; }
     if (current === "reader") { void showReader(main, ctx, id && /^[0-9a-f-]{36}$/.test(id) ? id : null); return; }
