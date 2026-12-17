@@ -59,6 +59,10 @@ public enum NotCounted: String, Codable, Hashable, Sendable {
     case trimmedAway
     /// The hike never reached the top.
     case unfinished
+    /// Shorter or lower than the climb other hikers timed on this trail.
+    case wrongClimb
+    /// The board didn't take it, for a reason that won't change by trying again.
+    case rejected
 
     public var detail: String {
         switch self {
@@ -66,6 +70,8 @@ public enum NotCounted: String, Codable, Hashable, Sendable {
         case .unlikelySpeed: "That time is faster than a person walks uphill, so it isn't counted."
         case .trimmedAway: "Your trim covers the whole hike, so it stays off boards."
         case .unfinished: "The hike didn't reach the top of the timed climb."
+        case .wrongClimb: "Its length or climb doesn't match this trail's timed climb."
+        case .rejected: "The board didn't accept this time."
         }
     }
 }
@@ -110,13 +116,21 @@ public struct ClimbTimer: Sendable, Equatable {
     private var lastFix: Date?
 
     public static let longestGap: TimeInterval = 60
+    /// A silence counts as a gap only if the hiker moved this far in it. Standing still for a rest sends no
+    /// fixes, because the phone only reports a move of 5 m or more.
+    public static let gapDistance = 75.0
+    private var lastPoint: GeoPoint?
 
     public init(climb: TimedClimb) { self.climb = climb }
 
     public mutating func take(_ point: GeoPoint, at time: Date) {
         guard reachedTopAt == nil else { return }
-        if leftStartAt != nil, let lastFix, time.timeIntervalSince(lastFix) > Self.longestGap { hadGap = true }
+        if leftStartAt != nil, let lastFix, let lastPoint, time.timeIntervalSince(lastFix) > Self.longestGap,
+           point.distance(to: lastPoint) > Self.gapDistance {
+            hadGap = true
+        }
         lastFix = time
+        lastPoint = point
         if point.distance(to: climb.start) <= TimedClimb.reach {
             // Still at (or back at) the start: the climb begins from here.
             leftStartAt = time
@@ -130,6 +144,7 @@ public struct ClimbTimer: Sendable, Equatable {
     public mutating func paused() {
         if leftStartAt != nil, reachedTopAt == nil { hadGap = true }
         lastFix = nil
+        lastPoint = nil
     }
 
     /// The result when the hike finishes, or nil if it never started the climb.
@@ -217,14 +232,14 @@ public enum FlagReason: String, CaseIterable, Sendable, Identifiable {
 }
 
 public enum BoardError: Error, Equatable, Sendable {
-    case offline, notSignedIn, rankedOff, unlikelySpeed, tooMany, failed
+    case offline, notSignedIn, rankedOff, unlikelySpeed, wrongClimb, rejected, tooMany, failed
 }
 
 /// Totality's board server. Times are plain on the server, which the screens say.
 public protocol HikeBoardService: Sendable {
     func settings() async throws -> RankedSettings
     func save(_ settings: RankedSettings) async throws
-    func submit(trailRef: String, seconds: Int, metres: Int, gain: Int) async throws
+    func submit(trailRef: String, season: String, seconds: Int, metres: Int, gain: Int) async throws
     func board(trailRef: String, season: String?, scope: BoardScope) async throws -> [BoardEntry]
     func flag(_ time: UUID, reason: FlagReason) async throws
 }

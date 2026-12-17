@@ -78,6 +78,9 @@ public final class HikingModel {
     @ObservationIgnored public var boards: (any HikeBoardService)?
     /// Ranked settings as last read from the server; nil until read.
     public internal(set) var ranked: RankedSettings?
+    /// Where ranked settings are kept on this iPhone (per account), so they hold offline.
+    @ObservationIgnored public var rankedDefaults: UserDefaults?
+    @ObservationIgnored var sendingTimes = false
 
     @ObservationIgnored var log: HikeLog?
     @ObservationIgnored private let trails: OverpassTrails
@@ -119,12 +122,14 @@ public final class HikingModel {
         saved = await log.savedTrails()
         groups = await log.groups()
         unreadableHikes = await log.unreadableHikeCount()
+        restoreRanked()
         if let cached = await log.nearby() {
             nearby = cached.trails
             here = cached.around
             nearbyState = .ready
         }
         phase = .ready
+        if boards != nil { Task { _ = await loadRanked() } }
     }
 
     /// Trails near where the person is: the sealed list if it's fresh and near, else a new one from

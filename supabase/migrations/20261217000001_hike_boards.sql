@@ -1,7 +1,7 @@
 -- Ranked hiking: "Fastest up" trail boards (step 6 mockup, Ranked hiking; owner 2026-12-16: "include fastest up
 -- times and public boards"). A board row holds a climb time, its length and gain, an OpenStreetMap trail ID and
--- a season. Routes never leave the phone unencrypted. Board results are not encrypted, which the app says.
--- Times show one day after they're sent, and boards never show a hike's date.
+-- a season. Routes never leave the phone. Board results are not encrypted, which the app says. The server keeps
+-- only the day a time was sent (to the day, not the hour), times show from the next day, and boards never show a date.
 
 -- Who sees my times, and how much of each end of a route is trimmed before it's shared. Off by default.
 create table public.hike_ranked_settings (
@@ -33,15 +33,14 @@ create table public.hike_board_times (
   season        text not null check (season ~ '^[0-9]{4}-Q[1-4]$'),
   climb_seconds integer not null check (climb_seconds between 60 and 86400),
   climb_meters  integer not null check (climb_meters between 100 and 50000),
-  gain_meters   integer not null check (gain_meters between 50 and 9000),
-  visible_after timestamptz not null default now() + interval '1 day',
-  created_at    timestamptz not null default now(),
-  updated_at    timestamptz not null default now()
+  gain_meters   integer not null check (gain_meters between 100 and 9000),
+  -- Kept to the day: the next midnight UTC at the earliest, and never the hour a hike ended.
+  visible_after timestamptz not null default date_trunc('day', now()) + interval '1 day',
+  created_at    timestamptz not null default date_trunc('day', now()),
+  updated_at    timestamptz not null default date_trunc('day', now())
 );
 create index hike_board_times_board on public.hike_board_times (trail_ref, season, climb_seconds);
 create index hike_board_times_owner on public.hike_board_times (owner_id, created_at desc);
-create trigger touch_hike_board_times before update on public.hike_board_times
-  for each row execute function public.touch_updated_at();
 alter table public.hike_board_times enable row level security;
 create policy hike_times_select on public.hike_board_times for select to authenticated using (owner_id = auth.uid());
 create policy hike_times_delete on public.hike_board_times for delete to authenticated using (owner_id = auth.uid());
@@ -59,6 +58,14 @@ end;
 $$;
 create trigger hike_settings_follow after insert or update of visibility on public.hike_ranked_settings
   for each row execute function private.hike_settings_follow();
+
+-- Every send, for the daily limit, so deleting a time doesn't give its place back. Private schema: no API access.
+create table private.hike_board_sends (
+  owner_id uuid not null references auth.users(id) on delete cascade,
+  sent_at  timestamptz not null default now()
+);
+create index hike_board_sends_owner on private.hike_board_sends (owner_id, sent_at desc);
+revoke all on private.hike_board_sends from public, anon, authenticated;
 
 -- A report that a time looks wrong. Private to the reporter; three reports from different people hide a time
 -- from boards until it's reviewed.
@@ -79,29 +86,45 @@ create policy hike_flags_delete on public.hike_board_flags for delete to authent
 -- Inserted only through flag_hike_time, which checks the time can be seen and isn't the reporter's own.
 grant select, delete on public.hike_board_flags to authenticated;
 
--- Sends one climb. The phone checks speed first; this checks it again, plus the daily limit.
-create function public.submit_hike_time(p_trail text, p_seconds integer, p_meters integer, p_gain integer)
+-- Sends one climb. The phone checks speed first; this checks it again, plus the daily limit, the season (this
+-- quarter or the last, as the phone names it from when the hike ended) and that the climb's length and gain
+-- match what others sent for the same trail.
+create function public.submit_hike_time(p_trail text, p_season text, p_seconds integer, p_meters integer, p_gain integer)
 returns uuid language plpgsql security definer set search_path = '' as $$
 declare
   me uuid := auth.uid();
   settings public.hike_ranked_settings;
+  this_q text := to_char(now() at time zone 'utc', 'YYYY') || '-Q' || to_char(now() at time zone 'utc', 'Q');
+  last_q text := to_char((now() - interval '3 months') at time zone 'utc', 'YYYY') || '-Q'
+                 || to_char((now() - interval '3 months') at time zone 'utc', 'Q');
+  others integer;
+  usual_meters numeric;
+  usual_gain numeric;
   made uuid;
 begin
   if me is null then raise exception 'not signed in'; end if;
   select * into settings from public.hike_ranked_settings where owner_id = me;
   if settings is null or not settings.enabled then raise exception 'ranked is off'; end if;
+  if p_season is null or p_season not in (this_q, last_q) then raise exception 'wrong season'; end if;
   if p_seconds is null or p_meters is null or p_gain is null or p_seconds < 60 then raise exception 'unlikely speed'; end if;
   -- About 9 km/h along the trail, or 1,500 m of climbing an hour, is faster than a hike.
   if p_meters::numeric / p_seconds > 2.5 or p_gain::numeric * 3600 / p_seconds > 1500 then
     raise exception 'unlikely speed';
   end if;
-  if (select count(*) from public.hike_board_times where owner_id = me and created_at > now() - interval '1 day') >= 20 then
+  -- Once three other people have timed a trail, a climb more than a quarter shorter or lower than theirs isn't it.
+  select count(distinct owner_id), percentile_cont(0.5) within group (order by climb_meters),
+         percentile_cont(0.5) within group (order by gain_meters)
+    into others, usual_meters, usual_gain
+  from public.hike_board_times where trail_ref = p_trail and owner_id <> me;
+  if others >= 3 and (p_meters < usual_meters * 0.75 or p_gain < usual_gain * 0.75) then
+    raise exception 'wrong climb';
+  end if;
+  if (select count(*) from private.hike_board_sends where owner_id = me and sent_at > now() - interval '1 day') >= 20 then
     raise exception 'too many times';
   end if;
+  insert into private.hike_board_sends (owner_id) values (me);
   insert into public.hike_board_times (owner_id, visibility, trail_ref, season, climb_seconds, climb_meters, gain_meters)
-  values (me, settings.visibility, p_trail,
-          to_char(now() at time zone 'utc', 'YYYY') || '-Q' || to_char(now() at time zone 'utc', 'Q'),
-          p_seconds, p_meters, p_gain)
+  values (me, settings.visibility, p_trail, p_season, p_seconds, p_meters, p_gain)
   returning id into made;
   return made;
 end;
@@ -120,9 +143,11 @@ language sql stable security definer set search_path = '' as $$
         and (select count(*) from public.hike_board_flags f where f.time_id = t.id) < 3
         and (t.visibility = 'public'
              or (t.visibility = 'contacts' and exists (
-               select 1 from public.social_follows s where s.owner_id = t.owner_id and s.followee_id = auth.uid())))))
+               select 1 from public.social_follows s
+               where s.owner_id = t.owner_id and s.followee_id = auth.uid() and s.approved)))
+        and not private.social_hidden(t.owner_id)))
       and (p_scope is distinct from 'following' or t.owner_id = auth.uid() or exists (
-        select 1 from public.social_follows s where s.owner_id = auth.uid() and s.followee_id = t.owner_id))
+        select 1 from public.social_follows s where s.owner_id = auth.uid() and s.followee_id = t.owner_id and s.approved))
   ),
   best as (
     select distinct on (owner_id) * from visible order by owner_id, climb_seconds, id
@@ -161,8 +186,9 @@ begin
   if not exists (
     select 1 from public.hike_board_times t
     where t.id = p_time and t.owner_id <> me and t.visible_after <= now()
+      and not private.social_hidden(t.owner_id)
       and (t.visibility = 'public' or (t.visibility = 'contacts' and exists (
-        select 1 from public.social_follows s where s.owner_id = t.owner_id and s.followee_id = me)))
+        select 1 from public.social_follows s where s.owner_id = t.owner_id and s.followee_id = me and s.approved)))
   ) then raise exception 'no such time'; end if;
   if (select count(*) from public.hike_board_flags where owner_id = me and created_at > now() - interval '1 day') >= 30 then
     raise exception 'too many reports';
@@ -172,12 +198,12 @@ begin
 end;
 $$;
 
-revoke all on function public.submit_hike_time(text, integer, integer, integer) from public;
+revoke all on function public.submit_hike_time(text, text, integer, integer, integer) from public;
 revoke all on function public.hike_board(text, text, text) from public;
 revoke all on function public.public_hike_board(text, text) from public;
 revoke all on function public.flag_hike_time(uuid, text) from public;
 revoke all on function private.hike_settings_follow() from public;
-grant execute on function public.submit_hike_time(text, integer, integer, integer) to authenticated;
+grant execute on function public.submit_hike_time(text, text, integer, integer, integer) to authenticated;
 grant execute on function public.hike_board(text, text, text) to authenticated;
 grant execute on function public.public_hike_board(text, text) to anon, authenticated;
 grant execute on function public.flag_hike_time(uuid, text) to authenticated;

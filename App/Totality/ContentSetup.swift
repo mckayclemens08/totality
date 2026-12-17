@@ -258,6 +258,7 @@ enum ContentSetup {
         if let config = AccountSetup.config, let token = AccountSetup.searchToken {
             hiking.boards = RestHikeBoards(base: config.url, publishableKey: config.publishableKey, token: token)
         }
+        hiking.rankedDefaults = defaults()
         let aiVault = AIVault(store: stores.ai, rootKey: rootKey)
         let modelsDirectory = try base().appendingPathComponent("Models", isDirectory: true)
         let modelStore = LocalOpenModelStore.live(directory: modelsDirectory)

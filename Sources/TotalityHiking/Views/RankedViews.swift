@@ -147,7 +147,7 @@ struct TurnOnRankedSheet: View {
                         .font(Typeface.screenTitle)
                         .foregroundStyle(theme.textPrimary.color)
                         .accessibilityAddTraits(.isHeader)
-                    fact("Board results · Not encrypted", "Totality stores your climb time, its distance and gain, the trail and the season with your account.")
+                    fact("Board results · Not encrypted", "Totality stores your climb time, its distance and gain, the trail, the season and the day it was sent with your account.")
                     fact("Route · Sealed on this iPhone", "Boards never get your route. Shared pictures leave off \(units.distance(Double(settings.trimMetres))) at each end.")
                     fact("One day later", "Boards show times without dates. No one sees your hike live.")
                     fact("Who sees my times", "\(settings.audience.name) until you change it")

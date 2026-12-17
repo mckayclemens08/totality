@@ -1,7 +1,8 @@
 import Foundation
 
-/// Board times and ranked settings on Totality's Supabase, with the signed-in person's own token. A request
-/// holds a climb time, its length and gain, and an OpenStreetMap trail ID: never a route, a place or a date.
+/// Board times and ranked settings on Totality's Supabase, with the signed-in person's own token. A time is sent
+/// as the climb's seconds, length and gain, the OpenStreetMap trail and the season: never the route. The server
+/// keeps the day it arrived.
 public final class RestHikeBoards: HikeBoardService {
     private let base: URL
     private let key: String
@@ -37,8 +38,8 @@ public final class RestHikeBoards: HikeBoardService {
         )
     }
 
-    public func submit(trailRef: String, seconds: Int, metres: Int, gain: Int) async throws {
-        _ = try await rpc("submit_hike_time", ["p_trail": trailRef, "p_seconds": seconds, "p_meters": metres, "p_gain": gain])
+    public func submit(trailRef: String, season: String, seconds: Int, metres: Int, gain: Int) async throws {
+        _ = try await rpc("submit_hike_time", ["p_trail": trailRef, "p_season": season, "p_seconds": seconds, "p_meters": metres, "p_gain": gain])
     }
 
     public func board(trailRef: String, season: String?, scope: BoardScope) async throws -> [BoardEntry] {
@@ -83,8 +84,12 @@ public final class RestHikeBoards: HikeBoardService {
 
     /// The server's refusal, matched but never shown.
     static func error(status: Int, data: Data) -> BoardError {
-        let message = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["message"] as? String ?? ""
-        if status == 401 { return .notSignedIn }
+        let answer = (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
+        let message = answer["message"] as? String ?? ""
+        if status == 401 || message.contains("not signed in") { return .notSignedIn }
+        if message.contains("wrong climb") { return .wrongClimb }
+        // A check the row failed, or a season that's passed, won't change by sending again.
+        if message.contains("wrong season") || answer["code"] as? String == "23514" || answer["code"] as? String == "22P02" { return .rejected }
         if message.contains("ranked is off") { return .rankedOff }
         if message.contains("unlikely speed") { return .unlikelySpeed }
         if message.contains("too many") { return .tooMany }

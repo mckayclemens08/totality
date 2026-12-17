@@ -2,7 +2,7 @@ import Foundation
 
 /// Ranked hiking (step 6 mockup): settings, sending counted times and reading boards.
 extension HikingModel {
-    public enum RankedError: Equatable { case offline, notSignedIn, failed }
+    public enum RankedError: Equatable, Sendable { case offline, notSignedIn, failed }
 
     /// Reads ranked settings from the server. Returns what went wrong, if anything.
     @discardableResult
@@ -10,6 +10,7 @@ extension HikingModel {
         guard let boards else { return .notSignedIn }
         do {
             ranked = try await boards.settings()
+            keepRanked()
             await sendWaitingTimes()
             return nil
         } catch {
@@ -24,6 +25,7 @@ extension HikingModel {
         do {
             try await boards.save(settings)
             ranked = settings
+            keepRanked()
             if settings.enabled { await sendWaitingTimes() }
             return nil
         } catch {
@@ -33,16 +35,25 @@ extension HikingModel {
 
     /// Sends every counted time still waiting. One that fails stays waiting for next time.
     public func sendWaitingTimes() async {
-        guard let boards, ranked?.enabled == true else { return }
+        guard let boards, ranked?.enabled == true, !sendingTimes else { return }
+        sendingTimes = true
+        defer { sendingTimes = false }
         for hike in hikes where hike.boardTime?.status == .waiting {
             guard let time = hike.boardTime, let trailID = hike.trailID,
                   let ref = TimedClimb.boardRef(id: trailID) else { continue }
             var status: BoardTime.Status?
             do {
-                try await boards.submit(trailRef: ref, seconds: Int(time.seconds), metres: Int(time.metres), gain: Int(time.gain))
+                try await boards.submit(
+                    trailRef: ref, season: Season.current(hike.endedAt), seconds: Int(time.seconds),
+                    metres: Int(time.metres), gain: Int(time.gain)
+                )
                 status = .sent
             } catch BoardError.unlikelySpeed {
                 status = .notCounted(.unlikelySpeed)
+            } catch BoardError.wrongClimb {
+                status = .notCounted(.wrongClimb)
+            } catch BoardError.rejected {
+                status = .notCounted(.rejected)
             } catch BoardError.rankedOff {
                 status = .keptOff
             } catch {
@@ -64,7 +75,8 @@ extension HikingModel {
     public func personalBest(on trail: Trail) -> TimeInterval? {
         hikes.filter { $0.trailID == trail.id }.compactMap { hike -> TimeInterval? in
             guard let time = hike.boardTime, time.seconds > 0 else { return nil }
-            if case .notCounted = time.status { return nil }
+            // A trimmed-away hike's climb was still timed properly; only its board entry was left off.
+            if case .notCounted(let reason) = time.status, reason != .trimmedAway { return nil }
             return time.seconds
         }.min()
     }
@@ -86,6 +98,20 @@ extension HikingModel {
             return false
         }
     }
+
+    /// Keeps ranked settings on this iPhone, so the trim and "Include on boards" hold offline and after a relaunch.
+    func keepRanked() {
+        guard let rankedDefaults, let ranked, let data = try? JSONEncoder().encode(ranked) else { return }
+        rankedDefaults.set(data, forKey: Self.rankedKey)
+    }
+
+    func restoreRanked() {
+        guard ranked == nil, let data = rankedDefaults?.data(forKey: Self.rankedKey),
+              let kept = try? JSONDecoder().decode(RankedSettings.self, from: data) else { return }
+        ranked = kept
+    }
+
+    static let rankedKey = "hiking.ranked"
 
     static func rankedError(_ error: any Error) -> RankedError {
         switch error as? BoardError {

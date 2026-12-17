@@ -20,7 +20,7 @@ import TotalityCore
         var flags: [(UUID, FlagReason)] = []
         func settings() async throws -> RankedSettings { if let refuse { throw refuse }; return stored }
         func save(_ settings: RankedSettings) async throws { if let refuse { throw refuse }; stored = settings }
-        func submit(trailRef: String, seconds: Int, metres: Int, gain: Int) async throws {
+        func submit(trailRef: String, season: String, seconds: Int, metres: Int, gain: Int) async throws {
             if let refuse { throw refuse }
             sent.append((trailRef, seconds, metres, gain))
         }
@@ -67,12 +67,22 @@ import TotalityCore
             var clock = start
             for (index, point) in line.enumerated() {
                 if index == pauseAt { timer.paused() }
-                clock += index == gapAt ? 120 : step
+                // Signal lost while walking: ten fixes (100 m) never arrive.
+                if let gapAt, (gapAt..<gapAt + 10).contains(index) { clock += step; continue }
+                clock += step
                 timer.take(point, at: clock)
             }
             return timer.result(hikeMetres: hike, trimMetres: 402, include: include)
         }
         #expect(run(step: 20, gapAt: 50)?.status == .notCounted(.gap))
+        // A rest: no fixes for three minutes, but the hiker didn't move, so it still counts.
+        var rest = ClimbTimer(climb: climb)
+        var clock = start
+        for (index, point) in line.enumerated() {
+            clock += index == 50 ? 180 : 20
+            rest.take(point, at: clock)
+        }
+        #expect(rest.result(hikeMetres: 1000, trimMetres: 402, include: true)?.status == .waiting)
         #expect(run(step: 20, pauseAt: 50)?.status == .notCounted(.gap))
         #expect(run(step: 1)?.status == .notCounted(.unlikelySpeed))
         #expect(run(step: 20, hike: 700)?.status == .notCounted(.trimmedAway))
@@ -183,6 +193,10 @@ import TotalityCore
         #expect(RestHikeBoards.error(status: 400, data: body("ranked is off")) == .rankedOff)
         #expect(RestHikeBoards.error(status: 400, data: body("too many times")) == .tooMany)
         #expect(RestHikeBoards.error(status: 401, data: Data()) == .notSignedIn)
+        #expect(RestHikeBoards.error(status: 400, data: body("not signed in")) == .notSignedIn)
+        #expect(RestHikeBoards.error(status: 400, data: body("wrong climb")) == .wrongClimb)
+        #expect(RestHikeBoards.error(status: 400, data: body("wrong season")) == .rejected)
+        #expect(RestHikeBoards.error(status: 400, data: Data(#"{"code":"23514","message":"violates check"}"#.utf8)) == .rejected)
     }
 }
 
@@ -224,7 +238,7 @@ import TotalityCore
         let me: String
         func settings() async throws -> RankedSettings { server.settings[me] ?? RankedSettings() }
         func save(_ settings: RankedSettings) async throws { server.settings[me] = settings }
-        func submit(trailRef: String, seconds: Int, metres: Int, gain: Int) async throws {
+        func submit(trailRef: String, season: String, seconds: Int, metres: Int, gain: Int) async throws {
             guard server.settings[me]?.enabled == true else { throw BoardError.rankedOff }
             server.rows.append(.init(owner: me, trail: trailRef, seconds: seconds, visibleAt: server.now.addingTimeInterval(86_400)))
         }
@@ -286,4 +300,34 @@ import TotalityCore
 
     @Test("Two-user live: ranked boards", .disabled("Waits for the second account and the server migration."))
     func live() {}
+}
+
+@MainActor
+@Suite struct RankedSettingsCacheTests {
+    @Test func settingsAreKeptOnThePhoneAndHoldOffline() async throws {
+        let defaults = try #require(UserDefaults(suiteName: "ranked-test-\(UUID().uuidString)"))
+        let boards = RankedHikingTests.FakeBoards()
+        boards.stored = RankedSettings(enabled: true, audience: .everyone, trimMetres: 1609)
+        let first = HikingModel(log: HikeLog(store: MemoryBlobStore(), rootKey: try ContentRootKey.generate()), location: nil)
+        first.boards = boards
+        first.rankedDefaults = defaults
+        #expect(await first.loadRanked() == nil)
+
+        let offline = RankedHikingTests.FakeBoards()
+        offline.refuse = .offline
+        let second = HikingModel(log: HikeLog(store: MemoryBlobStore(), rootKey: try ContentRootKey.generate()), location: nil)
+        second.boards = offline
+        second.rankedDefaults = defaults
+        await second.load()
+        #expect(second.ranked?.trimMetres == 1609)
+        #expect(second.shareTrim == 1609)
+    }
+
+    @Test func aTrimmedAwayClimbStillCountsAsAPersonalBest() async throws {
+        let model = HikingModel(log: nil, location: nil)
+        var hike = Hike(title: "Short", startedAt: Date(), endedAt: Date(), seconds: 900, segments: [], trailID: "way/123")
+        hike.boardTime = BoardTime(seconds: 600, metres: 450, gain: 120, status: .notCounted(.trimmedAway))
+        model.hikes = [hike]
+        #expect(model.personalBest(on: Trail(id: "way/123", name: "x", lines: [])) == 600)
+    }
 }
