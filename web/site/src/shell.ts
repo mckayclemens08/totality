@@ -7,7 +7,7 @@ import { showCalendar, stopCalendar } from "./calendar/view";
 import { showTasks, stopTasks } from "./tasks/view";
 import { showPhotos, stopPhotos } from "./photos/view";
 import { showMail, stopMail } from "./mail/view";
-import { showMessages, stopMessages, endMessages } from "./messages/view";
+import { showMessages, showGroups, stopMessages, endMessages } from "./messages/view";
 import { showWeather, stopWeather } from "./weather/view";
 import { showClock, stopClock } from "./clock/view";
 
@@ -17,6 +17,7 @@ const MODULES: Module[] = [
   { id: "mail", name: "Mail", icon: ["M3 5h18v14H3z", "m3 7 9 6 9-6"], ready: true, blurb: "Your inbox, read in this browser." },
   { id: "calendar", name: "Calendar", icon: ["M3 5h18v16H3z", "M3 10h18M8 3v4M16 3v4"], ready: true, blurb: "Your events by day, week and month." },
   { id: "messages", name: "Messages", icon: ["M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"], ready: true, blurb: "Your chats, end-to-end encrypted." },
+  { id: "groups", name: "Groups", icon: ["M15 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0", "M3 21v-2a6 5 0 0 1 6-5h4a6 5 0 0 1 6 5v2", "M18 4q5 3 0 6M20 14q3 2 2 6"], ready: true, blurb: "Your groups' channels, end-to-end encrypted." },
   { id: "tasks", name: "Tasks", icon: ["M4 4h16v16H4z", "m8 12 3 3 5-6"], ready: true, blurb: "Today, Upcoming, lists and steps." },
   { id: "photos", name: "Photos", icon: ["M3 5h18v15H3z", "m21 17-5-5-9 8"], ready: true, blurb: "Your library, newest first." },
   { id: "weather", name: "Weather", icon: ["M7 18h10a4 4 0 0 0 .4-8A6 6 0 0 0 6 11.5 3.3 3.3 0 0 0 7 18z"], ready: true, blurb: "The forecast in your saved places." },
@@ -49,7 +50,7 @@ export function renderShell(into: HTMLElement, ctx: Ctx & { ownComputer: boolean
 
   const route = () => {
     const [, mod = "home", id = null] = location.hash.split("/");
-    const current = mod === "reader" || mod === "calendar" || mod === "tasks" || mod === "photos" || mod === "mail" || mod === "messages" || mod === "weather" || mod === "clock" ? mod : "home";
+    const current = mod === "reader" || mod === "calendar" || mod === "tasks" || mod === "photos" || mod === "mail" || mod === "messages" || mod === "groups" || mod === "weather" || mod === "clock" ? mod : "home";
     nav.replaceChildren(
       h("div", { class: "brand" }, h("span", { class: "badge small" }, svg("svg", { width: "18", height: "18", viewBox: "0 0 24 24", "aria-hidden": "true" },
         ...[[12, 6], [6.5, 10], [17.5, 10], [8.5, 16.5], [15.5, 16.5]].map(([x, y]) => svg("circle", { cx: String(x), cy: String(y), r: "3.2" })), svg("circle", { cx: "12", cy: "12", r: "3" }))), h("span", { class: "brand-name" }, "Totality")),
@@ -65,6 +66,11 @@ export function renderShell(into: HTMLElement, ctx: Ctx & { ownComputer: boolean
     if (current === "calendar") { void showCalendar(main, ctx); return; }
     if (current === "mail") { const [, , m = null] = location.hash.split("/"); void showMail(main, ctx, m && /^[0-9a-f-]{36}$/.test(m) ? m : null); return; }
     if (current === "messages") { let room: string | null = null; try { room = id ? decodeURIComponent(id) : null; } catch { /* ignored */ } void showMessages(main, ctx, room && /^![A-Za-z0-9._~-]+:usetotality\.com$/.test(room) ? room : null); return; }
+    if (current === "groups") {
+      const [, , g = null, c = null] = location.hash.split("/");
+      const room = (x: string | null) => { try { const r = x ? decodeURIComponent(x) : null; return r && /^![A-Za-z0-9._~-]+:usetotality\.com$/.test(r) ? r : null; } catch { return null; } };
+      void showGroups(main, ctx, room(g), room(c)); return;
+    }
     if (current === "photos") { void showPhotos(main, ctx); return; }
     if (current === "weather") { void showWeather(main, ctx); return; }
     if (current === "tasks") { const [, , v = null, t = null] = location.hash.split("/"); void showTasks(main, ctx, v && /^[a-z0-9-]+$/.test(v) ? v : null, t && /^[0-9a-f-]{36}$/.test(t) ? t : null); return; }

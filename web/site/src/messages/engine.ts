@@ -4,6 +4,8 @@
 //  - The crypto store is IndexedDB, encrypted by the SDK under a key derived from the non-extractable root key.
 //  - Chats, names and messages stay in memory. Nothing is logged.
 //  - The browser verifies itself from the root key and NEVER resets cross-signing, secret storage or backup.
+import { Direction } from "matrix-js-sdk/lib/models/event-timeline.js";
+import { buildHistory, binding, handle, ownerOf, readGroup, GROUP_ROOM, GROUP_CHANNEL, type Group, type History, type HistoryEvent } from "../groups/rules";
 import { createClient, ClientEvent, RoomEvent, RoomMemberEvent, MatrixEventEvent, RoomStateEvent, EventStatus, ReceiptType, Preset, Visibility, NotificationCountType, PendingEventOrdering, SyncState, KnownMembership, EventType, type MatrixClient, type MatrixEvent, type Room } from "matrix-js-sdk";
 import { deriveRecoveryKeyFromPassphrase } from "matrix-js-sdk/lib/crypto-api/key-passphrase.js";
 import { logger as sdkLogger } from "matrix-js-sdk/lib/logger.js";
@@ -672,6 +674,125 @@ export class Engine {
       const up = await this.client.uploadContent(new Blob([photo.data as Uint8Array<ArrayBuffer>], { type: "image/jpeg" }), { type: "image/jpeg", includeFilename: false });
       await this.client.sendStateEvent(roomId, "m.room.avatar" as never, { url: up.content_uri, info: { mimetype: "image/jpeg", w: photo.width, h: photo.height, size: photo.data.length } } as never, "");
     });
+  }
+
+  // ---------- groups (Batch 16) ----------
+  // Read the way the iPhone reads them (Sources/TotalityGroups): a group room's listing is replayed from its
+  // history, and a channel shows only when it's joined and its own history names the group (Group.binding).
+
+  private static matches(room: Room, m: { name: string; topic: string }): boolean {
+    return Engine.rawName(room) === m.name && Engine.topic(room) === m.topic;
+  }
+  /** Joined, encrypted group rooms. */
+  groupRoomIds(): string[] {
+    return this.client.getRooms().filter((r) => r.getMyMembership() === KnownMembership.Join && this.encrypted(r) && Engine.matches(r, GROUP_ROOM)).map((r) => r.roomId);
+  }
+  /** Bindings already checked in this browser, by group and channel. A binding never goes away. */
+  private bound = new Set<string>();
+  private groupCache = new Map<string, Group>();
+
+  /** A room's history for the groups rules, oldest first. Throws when it can't be read. */
+  async groupHistory(roomId: string): Promise<History> {
+    const r = this.room(roomId);
+    if (!r) fail(MessagesErrors.refused);
+    const room = r!;
+    const create = room.currentState.getStateEvents("m.room.create", "");
+    const creatorIds = new Set<string>();
+    if (create?.getSender()) creatorIds.add(create.getSender()!);
+    const extra = create?.getContent().additional_creators;
+    if (Array.isArray(extra)) for (const c of extra) if (typeof c === "string") creatorIds.add(c);
+    const creators = [...creatorIds].map(handle).filter((x): x is string => !!x);
+    const levelsNow = room.currentState.getStateEvents("m.room.power_levels", "")?.getContent() ?? {};
+    const usersDefault = typeof levelsNow.users_default === "number" ? levelsNow.users_default : 0;
+    const users = (levelsNow.users ?? {}) as Record<string, unknown>;
+    const members: History["members"] = [];
+    for (const m of room.getMembers()) {
+      if (m.membership !== KnownMembership.Join && m.membership !== KnownMembership.Invite) continue;
+      const name = handle(m.userId);
+      if (!name) continue;
+      const level = creatorIds.has(m.userId) ? 100 : typeof users[m.userId] === "number" ? (users[m.userId] as number) : usersDefault;
+      members.push({ username: name, level, invited: m.membership === KnownMembership.Invite });
+    }
+    const mapper = this.client.getEventMapper();
+    const seen = new Set<string>();
+    const newestFirst: HistoryEvent[] = [];
+    let from: string | null = null;
+    let reachedStart = false;
+    const tokens = new Set<string>();
+    for (let page = 0; page < 40; page++) {
+      const res = await guard(() => this.client.createMessagesRequest(roomId, from, 200, Direction.Backward));
+      const events = res.chunk.map(mapper);
+      await Promise.all(events.map((ev) => (ev.isEncrypted() ? this.client.decryptEventIfNeeded(ev).catch(() => {}) : Promise.resolve())));
+      for (const ev of events) {
+        const id = ev.getId();
+        if (!id || seen.has(id) || ev.isRedacted()) continue;
+        seen.add(id);
+        const sender = handle(ev.getSender() ?? "");
+        if (!sender) continue;
+        if (ev.getType() === "m.room.power_levels" && ev.getStateKey() === "") {
+          const u = (ev.getContent().users ?? {}) as Record<string, unknown>;
+          const levels: Record<string, number> = {};
+          for (const [k, v] of Object.entries(u)) { const n = handle(k); if (n && typeof v === "number") levels[n] = v; }
+          newestFirst.push({ type: "roles", levels });
+        } else if (ev.getWireType() === "m.room.encrypted" && !ev.getWireContent()["m.relates_to"] && ev.getWireContent().ciphertext) {
+          if (ev.isDecryptionFailure() || ev.getType() === "m.room.encrypted") { newestFirst.push({ type: "unreadable", sender }); continue; }
+          const c = ev.getContent();
+          if (ev.getType() === "m.room.message" && c.msgtype === GROUP_ROOM.msgtype && typeof c.body === "string" && !c["m.relates_to"]) {
+            newestFirst.push({ type: "post", sender, body: c.body });
+          }
+        }
+      }
+      if (!res.end || res.chunk.length === 0) { reachedStart = true; break; }
+      if (tokens.has(res.end)) break;
+      tokens.add(res.end);
+      from = res.end;
+    }
+    return buildHistory(newestFirst.reverse(), creators, members, reachedStart, this.encrypted(room));
+  }
+
+  /** Every joined group, read from its history. A group that doesn't read this time keeps what it showed. */
+  async groups(): Promise<{ groups: Group[]; trouble: boolean }> {
+    const out: Group[] = [];
+    let trouble = false;
+    for (const id of this.groupRoomIds()) {
+      try {
+        const g = readGroup(await this.groupHistory(id), id);
+        if (g) { this.groupCache.set(id, g); out.push(g); }
+      } catch {
+        trouble = true;
+        const earlier = this.groupCache.get(id);
+        if (earlier) out.push(earlier);
+      }
+    }
+    return { groups: out.sort((a, b) => a.name.localeCompare(b.name)), trouble };
+  }
+
+  /** The group's text channels you've joined whose own history names the group. */
+  async textChannels(g: Group): Promise<{ channels: Group["channels"]; trouble: boolean }> {
+    const owner = ownerOf(g);
+    const out: Group["channels"] = [];
+    let trouble = false;
+    for (const c of g.channels) {
+      if (c.kind !== "text") continue;
+      const r = this.room(c.room);
+      if (!r || !Engine.matches(r, GROUP_CHANNEL)) continue;
+      const key = `${g.room}|${c.room}`;
+      if (!this.bound.has(key)) {
+        try {
+          const result = binding(await this.groupHistory(c.room), g.room, owner, "channel");
+          if (result === "unknown") { trouble = true; continue; }
+          if (result === "notBound") continue;
+          this.bound.add(key);
+        } catch { trouble = true; continue; }
+      }
+      out.push(c);
+    }
+    return { channels: out, trouble };
+  }
+
+  /** Unread count in a channel room. */
+  unread(roomId: string): number {
+    return this.room(roomId)?.getUnreadNotificationCount(NotificationCountType.Total) ?? 0;
   }
 }
 

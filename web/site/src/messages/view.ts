@@ -3,6 +3,7 @@
 import { h, svg } from "../dom";
 import type { Ctx } from "../reader/view";
 import type { Engine, ChatSummary, KeysState } from "./engine";
+import type { Group } from "../groups/rules";
 import { blobUrl, revoke, revokeAll, preparePhoto, prepareVideo, prepareGroupPhoto } from "./media";
 import { cancelConnecting } from "./session";
 import {
@@ -25,6 +26,8 @@ export function stopMessages(): void {
   unsubscribe?.(); unsubscribe = null;
   if (clock) clearInterval(clock);
   clock = null;
+  if (groupTimer) clearInterval(groupTimer);
+  groupTimer = null;
   revokeAll();
   thumbs.clear(); groupPhotos.clear();
 }
@@ -99,7 +102,18 @@ export async function showMessages(into: HTMLElement, ctx: MessagesCtx, chatId: 
   // Shared computers don't get Messages (owner, 2026-11-18): nothing is left signed in after you walk away.
   if (ctx.ownComputer === false) { body.replaceChildren(sharedScreen()); return; }
 
-  body.replaceChildren(status("Opening Messages…"));
+  const e = await openEngine(body, ctx, "Messages", () => void showMessages(into, ctx, chatId), mine);
+  if (!e) return;
+  head.append(
+    h("a", { class: "chip-link", href: "#/messages", onclick: (ev: Event) => { ev.preventDefault(); verifiedInfo(); } }, icon(ICONS.shield, 16), "This browser is verified"),
+    h("button", { type: "button", class: "quiet icon-btn", "aria-label": "More", onclick: () => moreMenu(e) }, icon(ICONS.more)),
+    h("button", { type: "button", onclick: () => newChat(e) }, icon(ICONS.pen, 16), "New chat"));
+  mainScreen(body, e, chatId, mine);
+}
+
+/** Connects (once per unlock) and settles the keys, drawing setup and problems into body. Null if it can't. */
+async function openEngine(body: HTMLElement, ctx: MessagesCtx, what: "Messages" | "Groups", retry: () => void, mine: number): Promise<Engine | null> {
+  body.replaceChildren(status(`Opening ${what}…`));
   try {
     if (!engine) {
       connecting ??= import("./engine").then(({ Engine: E }) => E.connect(ctx.token, ctx.userId));
@@ -107,34 +121,30 @@ export async function showMessages(into: HTMLElement, ctx: MessagesCtx, chatId: 
     }
   } catch (e) {
     connecting = null;
-    if (mine !== run) return;
+    if (mine !== run) return null;
     const kind = (e as { kind?: string }).kind;
-    body.replaceChildren(h("section", { class: "panel msg-card setup" }, h("h2", {}, "Messages couldn't open"),
+    body.replaceChildren(h("section", { class: "panel msg-card setup" }, h("h2", {}, `${what} couldn't open`),
       h("p", { class: "lede small" }, kind === "offline" ? "Couldn't reach Totality. Check your connection." : errorText(e)),
-      h("button", { type: "button", onclick: () => void showMessages(into, ctx, chatId) }, "Try again")));
-    return;
+      h("button", { type: "button", onclick: retry }, "Try again")));
+    return null;
   }
-  if (mine !== run) return;
+  if (mine !== run) return null;
   const e = engine;
   if (e.keys.kind !== "ready") {
     const setup = setupScreen();
     body.replaceChildren(setup.node);
     const result = await e.settleKeys((s) => { if (mine === run) setup.update(s); });
-    if (mine !== run) return;
+    if (mine !== run) return null;
     if (result.kind === "noBackup" || result.kind === "doesntOpen" || result.kind === "failed") {
-      body.replaceChildren(problemScreen(result, () => void showMessages(into, ctx, chatId)));
-      return;
+      body.replaceChildren(problemScreen(result, retry));
+      return null;
     }
     if (result.kind === "ready" && result.restoredJustNow) {
       await new Promise<void>((done) => setup.finish(done));
-      if (mine !== run) return;
+      if (mine !== run) return null;
     }
   }
-  head.append(
-    h("a", { class: "chip-link", href: "#/messages", onclick: (ev: Event) => { ev.preventDefault(); verifiedInfo(); } }, icon(ICONS.shield, 16), "This browser is verified"),
-    h("button", { type: "button", class: "quiet icon-btn", "aria-label": "More", onclick: () => moreMenu(e) }, icon(ICONS.more)),
-    h("button", { type: "button", onclick: () => newChat(e) }, icon(ICONS.pen, 16), "New chat"));
-  mainScreen(body, e, chatId, mine);
+  return e;
 }
 
 // ---- setup and problems ----
@@ -276,7 +286,8 @@ function mainScreen(body: HTMLElement, e: Engine, startChat: string | null, mine
   open(current);
 }
 
-function chatView(pane: HTMLElement, e: Engine, roomId: string, back: () => void): { draw: () => void; leave: () => void } {
+interface ChatOptions { title: string; backLabel: string }
+function chatView(pane: HTMLElement, e: Engine, roomId: string, back: () => void, channel?: ChatOptions): { draw: () => void; leave: () => void } {
   let replyingTo: ChatMessage | null = null;
   let selected: string | null = null;
   let lastCount = 0;
@@ -288,9 +299,9 @@ function chatView(pane: HTMLElement, e: Engine, roomId: string, back: () => void
   const title = h("div", { class: "chat-head-title" });
   const sub = h("div", { class: "chat-head-sub" });
   const head = h("div", { class: "chat-head" },
-    h("button", { type: "button", class: "quiet icon-btn back-btn", "aria-label": "Back to chats", onclick: back }, icon(ICONS.back)),
+    h("button", { type: "button", class: "quiet icon-btn back-btn", "aria-label": channel?.backLabel ?? "Back to chats", onclick: back }, icon(ICONS.back)),
     h("span", { class: "grow" }, title, sub),
-    h("button", { type: "button", class: "quiet icon-btn", "aria-label": "Chat settings", onclick: () => settings(e, roomId) }, icon(ICONS.more)));
+    channel ? null : h("button", { type: "button", class: "quiet icon-btn", "aria-label": "Chat settings", onclick: () => settings(e, roomId) }, icon(ICONS.more)));
   const earlier = h("button", { type: "button", class: "quiet small-btn earlier" }, "Load earlier messages");
   earlier.onclick = async () => { earlier.disabled = true; await e.loadEarlier(roomId); earlier.disabled = false; };
   const stream = h("div", { class: "msg-stream", role: "log", "aria-live": "polite" });
@@ -298,7 +309,7 @@ function chatView(pane: HTMLElement, e: Engine, roomId: string, back: () => void
   const typing = h("p", { class: "typing", "aria-live": "polite" });
   const notice = h("p", { class: "status", role: "status" });
   const replyBar = h("div", { class: "reply-bar" });
-  const field = h("input", { type: "text", class: "composer-field", autocomplete: "off", "aria-label": "Message" });
+  const field = h("input", { type: "text", class: "composer-field", autocomplete: "off", "aria-label": "Message", ...(channel ? { placeholder: `Message ${channel.title}` } : {}) });
   const picker = h("input", { type: "file", accept: "image/jpeg,image/png,image/gif,image/webp,image/heic,video/mp4", class: "hidden-file", tabindex: "-1", "aria-hidden": "true" });
   const attach = h("button", { type: "button", class: "quiet icon-btn", "aria-label": "Add a photo or video", onclick: () => picker.click() }, icon(ICONS.plus));
   const sendBtn = h("button", { type: "submit", class: "icon-btn", "aria-label": "Send" }, icon(ICONS.send));
@@ -411,7 +422,7 @@ function chatView(pane: HTMLElement, e: Engine, roomId: string, back: () => void
   const draw = () => {
     const info = e.chatInfo(roomId);
     if (!info) { pane.replaceChildren(h("p", { class: "status" }, "This chat isn't here any more.")); return; }
-    title.textContent = info.title;
+    title.textContent = channel?.title ?? info.title;
     const dis = e.disappearing(roomId);
     sub.replaceChildren(icon(ICONS.lock, 12), info.isGroup ? `End-to-end encrypted · ${info.people} people` : "End-to-end encrypted",
       dis.setting !== "off" ? ` · Disappearing: ${disappearingLabel[dis.setting]}` : "");
@@ -423,7 +434,7 @@ function chatView(pane: HTMLElement, e: Engine, roomId: string, back: () => void
     const nearBottom = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 80;
     const lastOwnId = [...shown].reverse().find((m) => m.isOwn && m.state === "sent")?.id;
     const extra = info.extraPeople.length ? h("p", { class: "fineprint" }, `Also in this chat: ${info.extraPeople.map(displayName).join(", ")}. Anything you send reaches them too.`) : null;
-    stream.replaceChildren(...(extra ? [extra] : []), ...(shown.length ? shown.map((m) => bubble(m, info.isGroup, m.id === lastOwnId)) : [h("p", { class: "status" }, "No messages yet. Say hello.")]));
+    stream.replaceChildren(...(extra ? [extra] : []), ...(shown.length ? shown.map((m) => bubble(m, info.isGroup, m.id === lastOwnId)) : [h("p", { class: "status" }, channel ? "No messages yet" : "No messages yet. Say hello.")]));
     newest = Math.max(newest, ...all.filter((m) => !m.isOwn).map((m) => m.time), 0);
     if (all.length !== lastCount) { if (all.length > lastCount) markRead(); lastCount = all.length; if (nearBottom) scroller.scrollTop = scroller.scrollHeight; }
     const who = e.typing(roomId);
@@ -567,4 +578,142 @@ function settings(e: Engine, roomId: string): void {
     } }, `Block ${displayName(other)}`));
   }
   const d = dialog(info.title, ...parts, msg, h("div", { class: "row end" }, h("button", { type: "button", onclick: () => d.close() }, "Done")));
+}
+
+// ---- Groups (Batch 16; mockup "Group rail and channel pane", step6 groups-rest) ----
+// A rail of your groups, the group's text channels beside it, and the channel's conversation in the chat pane.
+// It shares Messages' connection, so the keys settle once per unlock. Only channels the group lists, that you've
+// joined, and whose own history names the group show (the iPhone's rule).
+
+const GROUP_ICONS = { hash: ["M5 9h15M4 15h15M10 4 7 20M17 4l-3 16"], people: ["M15 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0", "M3 21v-2a6 5 0 0 1 6-5h4a6 5 0 0 1 6 5v2"] };
+const initials = (name: string): string => {
+  const words = name.trim().split(/\s+/u).filter(Boolean);
+  const letters = words.length > 1 ? words.slice(0, 2).map((w) => [...w][0] ?? "") : [...(words[0] ?? "?")].slice(0, 2);
+  return letters.join("").toUpperCase();
+};
+let groupTimer: ReturnType<typeof setInterval> | null = null;
+
+export async function showGroups(into: HTMLElement, ctx: MessagesCtx, groupId: string | null, channelId: string | null): Promise<void> {
+  stopMessages();
+  const mine = run;
+  const head = h("div", { class: "page-head msg-head" }, h("h1", {}, "Groups"));
+  const body = h("div", { class: "msg-body grp-body" });
+  into.replaceChildren(head, body);
+  if (ctx.ownComputer === false) { body.replaceChildren(sharedScreen()); return; }
+  const e = await openEngine(body, ctx, "Groups", () => void showGroups(into, ctx, groupId, channelId), mine);
+  if (!e || mine !== run) return;
+  groupsScreen(body, e, groupId, channelId, mine);
+}
+
+type Loaded<T> = { kind: "loading" } | { kind: "failed" } | { kind: "ready"; value: T; trouble: boolean };
+
+function groupsScreen(body: HTMLElement, e: Engine, startGroup: string | null, startChannel: string | null, mine: number): void {
+  const rail = h("nav", { class: "grp-rail", "aria-label": "Groups" });
+  const pane = h("section", { class: "panel grp-pane", "aria-label": "Channels" });
+  const chatPane = h("section", { class: "panel msg-chat" });
+  const offline = h("p", { class: "status msg-offline", role: "status" });
+  body.replaceChildren(offline, h("div", { class: "grp-split" }, rail, pane, chatPane));
+
+  let groups: Loaded<Group[]> = { kind: "loading" };
+  let channels: Loaded<Group["channels"]> = { kind: "loading" };
+  let current: string | null = startGroup;
+  let channel: string | null = startChannel;
+  let chat: ReturnType<typeof chatView> | null = null;
+  let loadNumber = 0;
+
+  const place = () => history.replaceState(null, "", current ? `#/groups/${encodeURIComponent(current)}${channel ? `/${encodeURIComponent(channel)}` : ""}` : "#/groups");
+  const group = (): Group | null => (groups.kind === "ready" ? groups.value.find((g) => g.room === current) ?? null : null);
+
+  const openChannel = (id: string | null) => {
+    leaveChat?.(); leaveChat = null; chat = null;
+    channel = id;
+    place();
+    body.classList.toggle("in-chat", !!id);
+    const c = channels.kind === "ready" ? channels.value.find((x) => x.room === id) : undefined;
+    if (!id || !c) {
+      channel = null; place(); body.classList.remove("in-chat");
+      chatPane.replaceChildren(h("p", { class: "status" }, channels.kind === "ready" && channels.value.length ? "Pick a channel." : ""));
+    } else {
+      chat = chatView(chatPane, e, id, () => openChannel(null), { title: `#${c.name}`, backLabel: "Back to channels" });
+      leaveChat = chat.leave;
+    }
+    draw();
+  };
+
+  const loadChannels = async () => {
+    const g = group();
+    const number = ++loadNumber;
+    if (!g) { channels = { kind: "ready", value: [], trouble: false }; openChannel(null); return; }
+    if (channels.kind !== "ready") { channels = { kind: "loading" }; draw(); }
+    try {
+      const read = await e.textChannels(g);
+      if (mine !== run || number !== loadNumber) return;
+      channels = { kind: "ready", value: read.channels, trouble: read.trouble };
+    } catch {
+      if (mine !== run || number !== loadNumber) return;
+      channels = { kind: "failed" };
+    }
+    const keep = channel && channels.kind === "ready" && channels.value.some((c) => c.room === channel) ? channel : null;
+    const first = channels.kind === "ready" ? channels.value[0]?.room ?? null : null;
+    if (keep !== channel || !chat) openChannel(keep ?? first); else draw();
+  };
+
+  const loadGroups = async () => {
+    try {
+      const read = await e.groups();
+      if (mine !== run) return;
+      groups = { kind: "ready", value: read.groups, trouble: read.trouble };
+    } catch {
+      if (mine !== run) return;
+      if (groups.kind !== "ready") groups = { kind: "failed" };
+    }
+    if (groups.kind === "ready" && !groups.value.some((g) => g.room === current)) { current = groups.value[0]?.room ?? null; channel = null; channels = { kind: "loading" }; }
+    draw();
+    await loadChannels();
+  };
+
+  const pick = (id: string) => {
+    if (id === current) return;
+    current = id; channel = null; channels = { kind: "loading" };
+    openChannel(null);
+    void loadChannels();
+  };
+
+  const retry = (label: string, work: () => void) => h("div", { class: "card grp-problem" }, h("p", { class: "status" }, label), h("button", { type: "button", class: "quiet", onclick: work }, "Try again"));
+
+  const draw = () => {
+    if (mine !== run) return;
+    offline.textContent = e.online ? "" : "You're offline. Messages will send when you're back.";
+    if (e.keys.kind === "failed") { body.replaceChildren(problemScreen(e.keys, () => location.reload())); return; }
+    if (groups.kind === "loading") { rail.replaceChildren(); pane.replaceChildren(status("Opening groups…")); chatPane.replaceChildren(); return; }
+    if (groups.kind === "failed") { rail.replaceChildren(); pane.replaceChildren(retry("Couldn't load groups.", () => { groups = { kind: "loading" }; draw(); void loadGroups(); })); chatPane.replaceChildren(); return; }
+    const list = groups.value;
+    rail.replaceChildren(...list.map((g) => h("button", {
+      type: "button", class: "grp-mark" + (g.room === current ? " on" : ""), "aria-label": g.name, title: g.name,
+      ...(g.room === current ? { "aria-current": "true" } : {}), onclick: () => pick(g.room),
+    }, initials(g.name))));
+    const g = group();
+    if (!g) { pane.replaceChildren(h("div", { class: "card empty" }, icon(GROUP_ICONS.people, 22), h("p", { class: "status" }, "No groups yet"))); chatPane.replaceChildren(); return; }
+    const top = [h("h2", { class: "grp-name" }, g.name), h("p", { class: "chat-head-sub" }, icon(ICONS.lock, 12), "Encrypted · opened on this browser")];
+    const behind = groups.trouble || (channels.kind === "ready" && channels.trouble) || g.hasUnreadable
+      ? h("p", { class: "status small" }, "Some of this group couldn't be read yet.") : null;
+    let rows: Node[];
+    if (channels.kind === "loading") rows = [status("Opening channels…")];
+    else if (channels.kind === "failed") rows = [retry("Couldn't load channels.", () => { channels = { kind: "loading" }; void loadChannels(); })];
+    else if (!channels.value.length) rows = [h("div", { class: "card empty" }, icon(GROUP_ICONS.hash, 22), h("p", { class: "status" }, "No channels yet"))];
+    else rows = [h("div", { class: "panel-title" }, "Text"), ...channels.value.map((c) => {
+      const unread = e.unread(c.room);
+      return h("button", { type: "button", class: "chat-row grp-channel" + (c.room === channel ? " on" : "") + (unread ? " unread" : ""), onclick: () => openChannel(c.room), ...(c.room === channel ? { "aria-current": "true" } : {}) },
+        icon(GROUP_ICONS.hash, 16), h("span", { class: "grow chat-title" }, c.name), unread ? h("span", { class: "grp-count", "aria-label": `${unread} unread` }, String(unread)) : null);
+    })];
+    pane.replaceChildren(...top, ...(behind ? [behind] : []), ...rows);
+    if (channel && !e.room(channel)) { openChannel(null); return; }
+    chat?.draw();
+  };
+
+  unsubscribe = e.subscribe(draw);
+  clock = setInterval(draw, 30_000);
+  groupTimer = setInterval(() => { if (mine === run) void loadGroups(); }, 120_000);
+  draw();
+  void loadGroups();
 }

@@ -34,7 +34,17 @@ export const MessagesErrors = {
 
 /** Shared task-list rooms belong to Tasks, never to chats or requests (SharedRoomMarker). */
 export const SHARED_ROOM = { name: "Totality shared list", topic: "app.totality.tasks.v1" };
-export const isSharedRoom = (name?: string | null, topic?: string | null): boolean => name === SHARED_ROOM.name || topic === SHARED_ROOM.topic;
+/** Every room Totality makes for something other than a chat: shared lists, posts, shared docs, groups, channels, group docs. */
+export const APP_ROOMS: ReadonlyArray<{ name: string; topic: string }> = [
+  SHARED_ROOM,
+  { name: "Totality posts", topic: "app.totality.social.v1" },
+  { name: "Totality shared doc", topic: "app.totality.reader.v1" },
+  { name: "Totality group", topic: "app.totality.groups.v1" },
+  { name: "Totality group channel", topic: "app.totality.groups.channel.v1" },
+  { name: "Totality group doc", topic: "app.totality.groups.doc.v1" },
+];
+export const isSharedRoom = (name?: string | null, topic?: string | null): boolean =>
+  APP_ROOMS.some((m) => name === m.name || topic === m.topic);
 
 /** What a message that won't open says. */
 export const LockedMessage = {
