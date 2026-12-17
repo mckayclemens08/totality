@@ -5,6 +5,7 @@
 //  - Chats, names and messages stay in memory. Nothing is logged.
 //  - The browser verifies itself from the root key and NEVER resets cross-signing, secret storage or backup.
 import { Direction } from "matrix-js-sdk/lib/models/event-timeline.js";
+import { PIN_ANCHOR, PIN_TYPE, MANAGE, latestEdits, mentionedHandles, pinBody, pinTargets, type Edit, type PinEvent } from "../groups/channel";
 import { buildHistory, binding, handle, ownerOf, readGroup, GROUP_ROOM, GROUP_CHANNEL, type Group, type History, type HistoryEvent } from "../groups/rules";
 import { createClient, ClientEvent, RoomEvent, RoomMemberEvent, MatrixEventEvent, RoomStateEvent, EventStatus, ReceiptType, Preset, Visibility, NotificationCountType, PendingEventOrdering, SyncState, KnownMembership, EventType, type MatrixClient, type MatrixEvent, type Room } from "matrix-js-sdk";
 import { deriveRecoveryKeyFromPassphrase } from "matrix-js-sdk/lib/crypto-api/key-passphrase.js";
@@ -476,12 +477,35 @@ export class Engine {
       byKey.set(rel.key, (byKey.get(rel.key) ?? new Set()).add(ev.getSender() ?? ""));
       reactions.set(rel.event_id, byKey);
     }
+    // Edits (by their own sender only) and thread replies, read the iPhone's way.
+    const edits: Edit[] = [];
+    events.forEach((ev, order) => {
+      if (ev.getType() !== "m.room.message" || ev.isRedacted() || ev.status === EventStatus.NOT_SENT) return;
+      const c = ev.getOriginalContent?.() ?? ev.getContent();
+      const rel = c["m.relates_to"], next = c["m.new_content"];
+      if (rel?.rel_type !== "m.replace" || typeof rel.event_id !== "string" || rel.event_id === PIN_ANCHOR) return;
+      if (next?.msgtype !== "m.text" || typeof next.body !== "string") return;
+      edits.push({ target: rel.event_id, sender: ev.getSender() ?? "", body: next.body, ts: ev.getTs(), order });
+    });
+    const edited = latestEdits(edits, (id) => {
+      const t = r.findEventById(id);
+      return t && t.getType() === "m.room.message" && (t.getOriginalContent?.() ?? t.getContent()).msgtype === "m.text" ? t.getSender() ?? null : null;
+    });
     const out: ChatMessage[] = [];
     const ids: string[] = [];
+    const replies = new Map<string, number>();
     for (const ev of events) {
       const m = this.message(r, ev, reactions);
-      if (m) { out.push(m); ids.push(ev.getId() ?? ""); }
+      if (!m) continue;
+      const rel = ev.getType() === "m.room.message" ? (ev.getOriginalContent?.() ?? ev.getContent())["m.relates_to"] : null;
+      const thread = rel?.rel_type === "m.thread" && typeof rel.event_id === "string" ? rel.event_id : null;
+      if (thread) replies.set(thread, (replies.get(thread) ?? 0) + 1);
+      const change = edited.get(ev.getId() ?? "");
+      const isText = m.kind.type === "text" && m.decrypted;
+      out.push({ ...m, thread, ...(change !== undefined && isText ? { body: change, edited: true } : {}), canEdit: m.isOwn && isText && m.state === "sent" });
+      ids.push(ev.getId() ?? "");
     }
+    for (const m of out) m.replies = replies.get(m.id) ?? 0;
     // Seen: the newest message someone else has read.
     let readUpTo: number | null = null;
     for (const member of this.activeMembers(r)) {
@@ -557,9 +581,103 @@ export class Engine {
     return eventId && !eventId.startsWith("~") ? { "m.relates_to": { "m.in_reply_to": { event_id: eventId } } } : {};
   }
 
-  async send(roomId: string, text: string, replyingTo: string | null): Promise<void> {
+  async send(roomId: string, text: string, replyingTo: string | null, thread: string | null = null): Promise<void> {
+    const room = this.sendable(roomId);
+    const mentioned = mentionedHandles(text).map((h) => toUserId(h));
+    const mentions = mentioned.length ? { "m.mentions": { user_ids: mentioned } } : {};
+    let relation: Record<string, unknown> = this.replyTo(roomId, replyingTo);
+    if (thread) {
+      const root = this.findEvent(room, thread)?.getId();
+      if (!root || root.startsWith("~")) fail("Couldn't reply in this thread.");
+      const last = [...room.getLiveTimeline().getEvents()].reverse()
+        .find((ev) => ev.getContent()["m.relates_to"]?.rel_type === "m.thread" && ev.getContent()["m.relates_to"]?.event_id === root)?.getId() ?? root!;
+      relation = { "m.relates_to": { rel_type: "m.thread", event_id: root, is_falling_back: true, "m.in_reply_to": { event_id: last } } };
+    }
+    await guard(() => this.client.sendEvent(roomId, EventType.RoomMessage, { msgtype: "m.text", body: text, ...relation, ...mentions } as never));
+  }
+
+  /** Changes one of your own sent text messages. */
+  async edit(roomId: string, messageId: string, text: string): Promise<void> {
+    const room = this.sendable(roomId);
+    const m = this.messages(roomId).find((x) => x.id === messageId);
+    const target = this.findEvent(room, messageId)?.getId();
+    if (!m?.canEdit || !target || target.startsWith("~")) fail("That message can't be edited.");
+    const mentioned = mentionedHandles(text).map((h) => toUserId(h));
+    const fresh = { msgtype: "m.text", body: text, ...(mentioned.length ? { "m.mentions": { user_ids: mentioned } } : {}) };
+    await guard(() => this.client.sendEvent(roomId, EventType.RoomMessage, { msgtype: "m.text", body: `* ${text}`, "m.new_content": fresh, "m.relates_to": { rel_type: "m.replace", event_id: target } } as never));
+  }
+
+  // ---------- channel pins (Sources/TotalityMessages/ChannelPins.swift) ----------
+
+  private creators(room: Room): Set<string> {
+    const create = room.currentState.getStateEvents("m.room.create", "");
+    const out = new Set<string>();
+    if (create?.getSender()) out.add(create.getSender()!);
+    const extra = create?.getContent().additional_creators;
+    if (Array.isArray(extra)) for (const c of extra) if (typeof c === "string") out.add(c);
+    return out;
+  }
+  /** Whether you can pin in this channel: its creator, or Admin and up. */
+  canManagePins(roomId: string): boolean {
+    const room = this.room(roomId);
+    if (!room) return false;
+    const users = (room.currentState.getStateEvents("m.room.power_levels", "")?.getContent().users ?? {}) as Record<string, unknown>;
+    const mine = users[this.me];
+    return this.creators(room).has(this.me) || (typeof mine === "number" && mine >= MANAGE);
+  }
+  /** Pinned message IDs and who pinned them, newest first, read from the whole history (up to 40 pages of 200). */
+  async pins(roomId: string): Promise<{ id: string; by: string }[]> {
+    const room = this.room(roomId);
+    if (!room) fail(MessagesErrors.refused);
+    const mapper = this.client.getEventMapper();
+    const newestFirst: PinEvent[] = [];
+    const seen = new Set<string>(), tokens = new Set<string>();
+    let from: string | null = null;
+    for (let page = 0; page < 40; page++) {
+      const res = await guard(() => this.client.createMessagesRequest(roomId, from, 200, Direction.Backward));
+      for (const raw of res.chunk) {
+        if (!raw.event_id || seen.has(raw.event_id)) continue;
+        seen.add(raw.event_id);
+        const redacted = !!(raw.unsigned as { redacted_because?: unknown } | undefined)?.redacted_because;
+        if (raw.type === "m.room.power_levels" && (raw as { state_key?: string }).state_key === "") {
+          newestFirst.push({ type: "levels", levels: redacted ? {} : Object.fromEntries(Object.entries((raw.content?.users ?? {}) as Record<string, unknown>).filter(([, v]) => typeof v === "number")) as Record<string, number> });
+          continue;
+        }
+        const rel = (raw.content as Record<string, unknown> | undefined)?.["m.relates_to"] as { rel_type?: string; event_id?: string } | undefined;
+        if (redacted || raw.type !== "m.room.encrypted" || rel?.rel_type !== "m.replace" || rel.event_id !== PIN_ANCHOR) continue;
+        const ev = mapper(raw);
+        await this.client.decryptEventIfNeeded(ev).catch(() => {});
+        // One unreadable control, from anyone, is skipped rather than breaking every pin.
+        if (ev.isDecryptionFailure() || ev.getType() !== "m.room.message" || ev.getSender() !== raw.sender) continue;
+        const c = ev.getContent();
+        if (c.msgtype !== PIN_TYPE || typeof c.body !== "string") continue;
+        newestFirst.push({ type: "change", sender: raw.sender, body: c.body });
+      }
+      if (!res.end || res.chunk.length === 0) break;
+      if (tokens.has(res.end)) break;
+      tokens.add(res.end);
+      from = res.end;
+    }
+    return pinTargets(newestFirst.reverse(), this.creators(room!));
+  }
+  async setPin(roomId: string, target: string, pinned: boolean): Promise<void> {
     this.sendable(roomId);
-    await guard(() => this.client.sendEvent(roomId, EventType.RoomMessage, { msgtype: "m.text", body: text, ...this.replyTo(roomId, replyingTo) } as never));
+    if (!this.canManagePins(roomId) || !target.startsWith("$")) fail("Couldn't update pins.");
+    const change = { msgtype: PIN_TYPE, body: pinBody(target, pinned) };
+    await guard(() => this.client.sendEvent(roomId, EventType.RoomMessage, { ...change, "m.new_content": change, "m.relates_to": { rel_type: "m.replace", event_id: PIN_ANCHOR } } as never));
+  }
+  /** A pinned message that isn't loaded yet: fetched and decrypted on its own, for its words. */
+  async pinnedMessage(roomId: string, id: string): Promise<{ sender: string; text: string; time: number } | null> {
+    const loaded = this.messages(roomId).find((m) => m.id === id);
+    if (loaded) return loaded.decrypted && loaded.kind.type !== "deleted" ? { sender: loaded.sender, text: loaded.body, time: loaded.time } : null;
+    try {
+      const raw = await this.client.fetchRoomEvent(roomId, id);
+      const ev = this.client.getEventMapper()(raw);
+      await this.client.decryptEventIfNeeded(ev).catch(() => {});
+      if (ev.isRedacted() || ev.isDecryptionFailure() || ev.getType() !== "m.room.message") return null;
+      const text = previewText(ev.getContent().msgtype, ev.getContent().body);
+      return text === null ? null : { sender: ev.getSender() ?? "", text, time: ev.getTs() };
+    } catch { return null; }
   }
 
   private async uploadSealed(bytes: Uint8Array): Promise<Record<string, unknown>> {

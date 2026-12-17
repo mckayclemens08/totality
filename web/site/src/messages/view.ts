@@ -6,6 +6,7 @@ import type { Engine, ChatSummary, KeysState } from "./engine";
 import type { Group } from "../groups/rules";
 import { blobUrl, revoke, revokeAll, preparePhoto, prepareVideo, prepareGroupPhoto } from "./media";
 import { cancelConnecting } from "./session";
+import { searchMessages } from "../groups/channel";
 import {
   DISAPPEARING, GroupLabels, LockedMessage, QUICK_REACTIONS, SHARE_READ_KEY, cleanGroupName, disappearingExplanation, disappearingLabel,
   displayName, dueMessages, parseGroupMembers, visibleMessages, type ChatMessage,
@@ -47,6 +48,7 @@ const ICONS = {
   pen: ["M4 20h4L19 9l-4-4L4 16z"], plus: ["M12 5v14M5 12h14"], send: ["M22 2 11 13M22 2l-7 20-4-9-9-4z"],
   lock: ["M5 11h14v10H5z", "M8 11V7a4 4 0 0 1 8 0v4"], more: ["M5 12h.01M12 12h.01M19 12h.01"], phone: ["M7 2h10v20H7z", "M11 18h2"],
   back: ["M15 18l-6-6 6-6"], check: ["m5 12 5 5 9-10"], play: ["M8 5v14l11-7z"],
+  pin: ["M8 3h8l-1 8 4 4H5l4-4zM12 15v7"], thread: ["M3 4h18v13H9l-6 4zM8 9h8M8 13h5"], search: ["M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0M15 15l6 6"],
 };
 const icon = (paths: string[], size = 18) =>
   svg("svg", { width: String(size), height: String(size), viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", "stroke-width": "2.2", "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true" }, ...paths.map((d) => svg("path", { d })));
@@ -297,11 +299,20 @@ function chatView(pane: HTMLElement, e: Engine, roomId: string, back: () => void
   let newest = 0;
 
   const title = h("div", { class: "chat-head-title" });
+  const pinsLabel = h("span", {}, "Pins");
+  let pins: { id: string; by: string }[] | null = null;
+  let pinsFailed = false;
+  let pinTimer: ReturnType<typeof setInterval> | null = null;
   const sub = h("div", { class: "chat-head-sub" });
   const head = h("div", { class: "chat-head" },
     h("button", { type: "button", class: "quiet icon-btn back-btn", "aria-label": channel?.backLabel ?? "Back to chats", onclick: back }, icon(ICONS.back)),
     h("span", { class: "grow" }, title, sub),
-    channel ? null : h("button", { type: "button", class: "quiet icon-btn", "aria-label": "Chat settings", onclick: () => settings(e, roomId) }, icon(ICONS.more)));
+    ...(channel ? [
+      h("button", { type: "button", class: "quiet small-btn", onclick: () => browse("pins") }, icon(ICONS.pin, 14), pinsLabel),
+      h("button", { type: "button", class: "quiet small-btn", onclick: () => browse("threads") }, icon(ICONS.thread, 14), "Threads"),
+      h("button", { type: "button", class: "quiet icon-btn", "aria-label": "Search this channel", onclick: () => search() }, icon(ICONS.search)),
+    ] : [h("button", { type: "button", class: "quiet icon-btn", "aria-label": "Chat settings", onclick: () => settings(e, roomId) }, icon(ICONS.more))]));
+  const pinBanner = h("div", { class: "pin-banner" });
   const earlier = h("button", { type: "button", class: "quiet small-btn earlier" }, "Load earlier messages");
   earlier.onclick = async () => { earlier.disabled = true; await e.loadEarlier(roomId); earlier.disabled = false; };
   const stream = h("div", { class: "msg-stream", role: "log", "aria-live": "polite" });
@@ -314,7 +325,7 @@ function chatView(pane: HTMLElement, e: Engine, roomId: string, back: () => void
   const attach = h("button", { type: "button", class: "quiet icon-btn", "aria-label": "Add a photo or video", onclick: () => picker.click() }, icon(ICONS.plus));
   const sendBtn = h("button", { type: "submit", class: "icon-btn", "aria-label": "Send" }, icon(ICONS.send));
   const form = h("form", { class: "composer" }, attach, field, sendBtn, picker);
-  pane.replaceChildren(head, notice, scroller, typing, replyBar, form);
+  pane.replaceChildren(head, pinBanner, notice, scroller, typing, replyBar, form);
 
   const share = shareRead();
   const markRead = () => { if (document.visibilityState === "visible") void e.markRead(roomId, share); };
@@ -385,7 +396,7 @@ function chatView(pane: HTMLElement, e: Engine, roomId: string, back: () => void
 
   const bubble = (m: ChatMessage, group: boolean, lastOwn: boolean) => {
     const isSel = selected === m.id;
-    const wrap = h("div", { class: "msg" + (m.isOwn ? " own" : "") + (isSel ? " sel" : "") });
+    const wrap = h("div", { class: "msg" + (m.isOwn ? " own" : "") + (isSel ? " sel" : ""), "data-id": m.id });
     if (group && !m.isOwn) wrap.append(h("span", { class: "msg-who" }, displayName(m.sender)));
     const content: (Node | string)[] = [];
     if (m.replyTo) content.push(h("span", { class: "msg-quote" }, `${m.replyTo.sender ? (m.replyTo.sender === e.me ? "You" : displayName(m.replyTo.sender)) + ": " : ""}${m.replyTo.text}`));
@@ -395,6 +406,8 @@ function chatView(pane: HTMLElement, e: Engine, roomId: string, back: () => void
     if (m.kind.type === "photo" || m.kind.type === "video") b.classList.add("media");
     wrap.append(b);
     if (!m.decrypted) wrap.append(h("span", { class: "msg-meta" }, LockedMessage.note(m.isOwn)));
+    if (m.edited) wrap.append(h("span", { class: "msg-meta" }, "Edited"));
+    if (channel && m.replies) wrap.append(h("button", { type: "button", class: "quiet small-btn thread-pill", onclick: () => openThread(m.id) }, icon(ICONS.thread, 14), `${m.replies} ${m.replies === 1 ? "reply" : "replies"}`));
     if (m.reactions.length) wrap.append(h("div", { class: "reactions" }, ...m.reactions.map((r) =>
       h("button", { type: "button", class: "reaction" + (r.mine ? " mine" : ""), "aria-label": `${r.key} ${r.count}${r.mine ? ", including you" : ""}`, onclick: () => void act(() => e.toggleReaction(roomId, r.key, m.id)) }, `${r.key} ${r.count}`))));
     if (m.state === "failed") wrap.append(h("div", { class: "row" }, h("span", { class: "msg-meta danger-text" }, "Not sent"),
@@ -406,9 +419,18 @@ function chatView(pane: HTMLElement, e: Engine, roomId: string, back: () => void
       const acts = h("div", { class: "msg-actions" });
       if (m.decrypted && m.state === "sent") for (const q of QUICK_REACTIONS) acts.append(h("button", { type: "button", class: "quiet small-btn", "aria-label": `React ${q}`, onclick: () => void act(() => e.toggleReaction(roomId, q, m.id)) }, q));
       if (m.canReply) acts.append(h("button", { type: "button", class: "quiet small-btn", onclick: () => { replyingTo = m; selected = null; drawReply(); draw(); } }, "Reply"));
+      if (channel && m.canReply && !m.thread) acts.append(h("button", { type: "button", class: "quiet small-btn", onclick: () => { selected = null; draw(); openThread(m.id); } }, "Reply in thread"));
+      if (channel && canPin && m.decrypted && m.state === "sent" && m.id.startsWith("$")) {
+        const isPinned = !!pins?.some((p) => p.id === m.id);
+        acts.append(h("button", { type: "button", class: "quiet small-btn", onclick: () => { selected = null; void act(async () => { try { await e.setPin(roomId, m.id, !isPinned); } catch { throw new Error(isPinned ? "Couldn't unpin this message." : "Couldn't pin this message."); } await loadPins(); }); } }, isPinned ? "Unpin" : "Pin message"));
+      }
+      if (channel && m.canEdit) acts.append(h("button", { type: "button", class: "quiet small-btn", onclick: () => { selected = null; draw(); editMessage(m); } }, "Edit"));
       if (m.kind.type === "text" && m.decrypted) acts.append(h("button", { type: "button", class: "quiet small-btn", onclick: () => { void navigator.clipboard?.writeText(m.body); selected = null; draw(); } }, "Copy"));
       if (m.isOwn && m.state === "sent") acts.append(h("button", { type: "button", class: "quiet small-btn danger-text", onclick: async () => {
-        if (await confirmDialog("Delete this message?", "It's removed for everyone in this chat.", "Delete")) await act(() => e.delete(roomId, m.id));
+        const ok = channel
+          ? await confirmDialog("Delete message?", `Remove “${m.body.length > 80 ? m.body.slice(0, 79) + "…" : m.body}” from ${channel.title} for everyone?`, "Delete message")
+          : await confirmDialog("Delete this message?", "It's removed for everyone in this chat.", "Delete");
+        if (ok) await act(() => e.delete(roomId, m.id));
       } }, "Delete"));
       wrap.append(acts);
     }
@@ -430,7 +452,8 @@ function chatView(pane: HTMLElement, e: Engine, roomId: string, back: () => void
     const now = Date.now();
     // Your own messages a disappearing setting says are due leave the server, once each.
     for (const m of dueMessages(all, dis, now)) if (!removing.has(m.id)) { removing.add(m.id); void e.delete(roomId, m.id).catch(() => {}); }
-    const shown = visibleMessages(all, dis, now, viewed);
+    const shown = visibleMessages(channel ? all.filter((m) => !m.thread) : all, dis, now, viewed);
+    if (channel) drawPins(all);
     const nearBottom = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 80;
     const lastOwnId = [...shown].reverse().find((m) => m.isOwn && m.state === "sent")?.id;
     const extra = info.extraPeople.length ? h("p", { class: "fineprint" }, `Also in this chat: ${info.extraPeople.map(displayName).join(", ")}. Anything you send reaches them too.`) : null;
@@ -441,6 +464,109 @@ function chatView(pane: HTMLElement, e: Engine, roomId: string, back: () => void
     typing.textContent = who.length ? `${who.join(", ")} ${who.length === 1 ? "is" : "are"} typing…` : "";
   };
 
+  // ---- channel tools (Batch 17): pins, threads, edits and search ----
+  const canPin = channel ? e.canManagePins(roomId) : false;
+  const preview = (t: string) => (t.length > 90 ? t.slice(0, 89) + "…" : t);
+  const jump = (id: string) => {
+    const el = stream.querySelector(`[data-id="${CSS.escape(id)}"]`);
+    if (el) { selected = id; draw(); el.scrollIntoView({ block: "center" }); return true; }
+    return false;
+  };
+  const loadPins = async () => {
+    try { pins = await e.pins(roomId); pinsFailed = false; } catch { pinsFailed = true; }
+    draw();
+  };
+  const drawPins = (all: ChatMessage[]) => {
+    pinsLabel.textContent = pins?.length ? `Pins · ${pins.length}` : "Pins";
+    const top = pins?.[0];
+    const m = top ? all.find((x) => x.id === top.id) : undefined;
+    pinBanner.replaceChildren(...(top && m && m.decrypted && m.kind.type !== "deleted" ? [h("button", { type: "button", class: "card pin-card", onclick: () => jump(top.id) },
+      icon(ICONS.pin, 16), h("span", { class: "grow" }, h("span", { class: "chat-title" }, preview(m.body)), h("span", { class: "chat-sub" }, `Pinned by ${displayName(top.by)}`)))] : []));
+  };
+  const browse = (tab: "pins" | "threads") => {
+    const list = h("div", { class: "stack" });
+    const seg = h("div", { class: "seg", role: "tablist" });
+    const d = dialog(channel!.title, seg, list, h("div", { class: "row end" }, h("button", { type: "button", class: "quiet", onclick: () => d.close() }, "Close")));
+    const show = async (which: "pins" | "threads") => {
+      seg.replaceChildren(...(["pins", "threads"] as const).map((t) => h("button", { type: "button", role: "tab", class: "quiet small-btn" + (t === which ? " on" : ""), "aria-selected": t === which ? "true" : "false", onclick: () => void show(t) }, t === "pins" ? "All pins" : "All threads")));
+      if (which === "threads") {
+        const roots = e.messages(roomId).filter((m) => !m.thread && m.replies).sort((a, b) => b.time - a.time);
+        list.replaceChildren(...(roots.length ? roots.map((m) => h("button", { type: "button", class: "chat-row", onclick: () => { d.close(); openThread(m.id); } },
+          icon(ICONS.thread, 16), h("span", { class: "grow" }, h("span", { class: "chat-title" }, preview(m.body)), h("span", { class: "chat-sub" }, `${m.replies} ${m.replies === 1 ? "reply" : "replies"} · ${m.isOwn ? "You" : displayName(m.sender)} · ${when(m.time)}`))))
+          : [h("p", { class: "status" }, "No threads yet")]));
+        return;
+      }
+      list.replaceChildren(status("Finding pins…"));
+      await loadPins();
+      if (pinsFailed) { list.replaceChildren(h("p", { class: "status" }, "Couldn't load pins."), h("button", { type: "button", class: "quiet", onclick: () => void show("pins") }, "Try again")); return; }
+      if (!pins?.length) { list.replaceChildren(h("p", { class: "status" }, "No pins yet")); return; }
+      const rows = await Promise.all(pins.map(async (p) => ({ p, m: await e.pinnedMessage(roomId, p.id) })));
+      list.replaceChildren(...rows.filter((r) => r.m).map(({ p, m }) => h("button", { type: "button", class: "chat-row", onclick: () => { d.close(); if (!jump(p.id)) notice.textContent = "That message is further back. Load earlier messages to see it."; } },
+        icon(ICONS.pin, 16), h("span", { class: "grow" }, h("span", { class: "chat-title" }, preview(m!.text)), h("span", { class: "chat-sub" }, `${displayName(m!.sender)} · ${when(m!.time)}`)))));
+      if (!list.childElementCount) list.replaceChildren(h("p", { class: "status" }, "No pins yet"));
+    };
+    void show(tab);
+  };
+  const openThread = (root: string) => {
+    const items = h("div", { class: "msg-stream thread-stream" });
+    const input = h("input", { type: "text", class: "composer-field", autocomplete: "off", "aria-label": "Reply in thread", placeholder: "Reply in thread" });
+    const say = h("p", { class: "status", role: "status" });
+    const send = h("button", { type: "submit", class: "icon-btn", "aria-label": "Send" }, icon(ICONS.send));
+    const f = h("form", { class: "composer" }, input, send);
+    const fill = () => {
+      const all = e.messages(roomId);
+      const r = all.find((m) => m.id === root);
+      const replies = all.filter((m) => m.thread === root);
+      items.replaceChildren(...[r, ...replies].filter((m): m is ChatMessage => !!m).map((m) => h("div", { class: "msg" + (m.isOwn ? " own" : "") },
+        h("span", { class: "msg-who" }, m.isOwn ? "You" : displayName(m.sender)),
+        h("span", { class: "bubble static" }, h("span", { class: "msg-text" + (m.decrypted ? "" : " faded") }, m.body)),
+        m.edited ? h("span", { class: "msg-meta" }, "Edited") : null)));
+    };
+    const d = dialog("Thread", items, say, f, h("div", { class: "row end" }, h("button", { type: "button", class: "quiet", onclick: () => d.close() }, "Close")));
+    const off = e.subscribe(fill);
+    d.addEventListener("close", off);
+    f.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const text = input.value.trim();
+      if (!text) return;
+      input.value = ""; send.disabled = true;
+      try { say.textContent = ""; await e.send(roomId, text, null, root); } catch (err) { say.textContent = errorText(err); input.value = text; }
+      send.disabled = false;
+    });
+    fill();
+    input.focus();
+  };
+  const editMessage = (m: ChatMessage) => {
+    const input = h("textarea", { class: "composer-field edit-field", rows: "3", "aria-label": "Edit message" });
+    input.value = m.body;
+    const say = h("p", { class: "status", role: "status" });
+    const save = h("button", { type: "button" }, "Save changes");
+    const d = dialog("Edit message", input, say, h("div", { class: "row end" }, h("button", { type: "button", class: "quiet", onclick: () => d.close() }, "Cancel"), save));
+    save.onclick = async () => {
+      const text = input.value.trim();
+      if (!text || text === m.body) { d.close(); return; }
+      save.disabled = true; say.textContent = "Saving changes…";
+      try { await e.edit(roomId, m.id, text); d.close(); } catch (err) { save.disabled = false; say.textContent = errorText(err); }
+    };
+    input.focus();
+  };
+  const search = () => {
+    const input = h("input", { type: "search", class: "composer-field", autocomplete: "off", "aria-label": "Search this channel", placeholder: "Search this channel" });
+    const results = h("div", { class: "stack" });
+    const d = dialog("Search", input, results, h("p", { class: "fineprint" }, "Search runs in this browser over messages it has loaded."),
+      h("div", { class: "row end" }, h("button", { type: "button", class: "quiet", onclick: () => d.close() }, "Close")));
+    input.addEventListener("input", () => {
+      const q = input.value;
+      if (!q.trim()) { results.replaceChildren(); return; }
+      const found = searchMessages(e.messages(roomId).filter((m) => m.decrypted && m.kind.type === "text"), q).slice(0, 50);
+      results.replaceChildren(...(found.length ? found.map((m) => h("button", { type: "button", class: "chat-row", onclick: () => { d.close(); if (m.thread) openThread(m.thread); else jump(m.id); } },
+        h("span", { class: "grow" }, h("span", { class: "chat-title" }, preview(m.body)), h("span", { class: "chat-sub" }, `${m.isOwn ? "You" : displayName(m.sender)} · ${when(m.time)}${m.thread ? " · in a thread" : ""}`))))
+        : [h("p", { class: "status" }, "No results")]));
+    });
+    input.focus();
+  };
+  if (channel) { void loadPins(); pinTimer = setInterval(() => void loadPins(), 120_000); }
+
   draw();
   scroller.scrollTop = scroller.scrollHeight;
   if (e.messages(roomId).length < 20) void e.loadEarlier(roomId);
@@ -448,6 +574,8 @@ function chatView(pane: HTMLElement, e: Engine, roomId: string, back: () => void
   return {
     draw,
     leave: () => {
+      if (pinTimer) clearInterval(pinTimer);
+      pinTimer = null;
       if (typingSent) void e.setTyping(roomId, false);
       if (newest) store(viewedKey(roomId), String(newest));
       // Thumbnails belong to the chat that showed them.

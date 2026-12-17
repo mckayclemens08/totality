@@ -266,6 +266,17 @@ dialog.msg-dialog h3 { margin: 8px 0 0; font-size: 14px; color: var(--text-secon
 button.link-btn { align-self: flex-start; }
 .send-preview { max-width: 100%; max-height: 320px; border-radius: 14px; align-self: center; }
 .media-view img, .media-view video { display: block; max-width: 100%; max-height: 70vh; margin: 0 auto; border-radius: 14px; }
+/* Channel tools (Batch 17). */
+.pin-banner:empty { display: none; }
+button.pin-card { display: flex; align-items: center; gap: 10px; width: 100%; text-align: left; padding: 10px 14px; color: var(--text-primary); font-weight: 400; }
+button.thread-pill { align-self: flex-start; gap: 6px; display: inline-flex; align-items: center; }
+.msg.own button.thread-pill { align-self: flex-end; }
+dialog.msg-dialog .seg { display: flex; gap: 6px; }
+dialog.msg-dialog .seg button.on { background: var(--accent); color: var(--accent-on); }
+.thread-stream { max-height: 50vh; overflow-y: auto; }
+span.bubble.static { display: inline-block; max-width: 85%; padding: 10px 14px; border-radius: 18px; font-size: 15px; line-height: 1.4; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--surface); color: var(--text-primary); }
+.msg.own span.bubble.static { background: var(--accent); color: var(--accent-on); }
+textarea.edit-field { width: 100%; resize: vertical; font: inherit; }
 /* Groups (Batch 16): a rail of groups, the channel list, then the conversation. */
 .grp-split { display: flex; gap: 18px; align-items: stretch; }
 .grp-rail { flex: none; display: flex; flex-direction: column; gap: 10px; padding: 4px 0; }
