@@ -13,6 +13,7 @@ public struct GroupView: View {
     @State private var addingChannel = false
     @State private var editingChannel: GroupChannel?
     @State private var confirmingLeave = false
+    @State private var linkOpens: String?
 
     enum Sheet: String, Identifiable {
         case members, settings, ownerLeave, search
@@ -124,13 +125,19 @@ public struct GroupView: View {
         .sheet(item: Binding(
             get: { model.linkedDoc?.group == group.room ? model.linkedDoc : nil },
             set: { if $0 == nil { model.linkedDoc = nil } }
-        )) { link in
+        ), onDismiss: {
+            // The doc opens only once the link sheet has gone, so the two sheets never overlap.
+            if let linkOpens {
+                self.linkOpens = nil
+                model.openingDoc = linkOpens
+            }
+        }) { link in
             RestrictedDocumentView(model: model, link: link, onOpen: { doc in
                 model.showingForum = nil
                 wikiRoom = nil
                 calendarRoom = nil
                 docsRoom = group.room
-                model.openingDoc = doc.room
+                linkOpens = doc.room
                 model.linkedDoc = nil
             }, onDone: { model.linkedDoc = nil })
         }

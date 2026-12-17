@@ -21,6 +21,8 @@ struct DocLinkTests {
         #expect(!body.contains("title"))
         #expect(GroupDocAccessPost.decode(#"{"v":1,"kind":"docAccessRequest","id":"\#(UUID().uuidString)","room":"!d:x","level":"noAccess"}"#) == nil)
         #expect(GroupDocAccessPost.decode(#"{"v":1,"kind":"docAccessAnswer","id":"\#(UUID().uuidString)","room":"!d:x"}"#) == nil)
+        // Links ask for view only, so a request for edit is dropped.
+        #expect(GroupDocAccessPost.decode(#"{"v":1,"kind":"docAccessRequest","id":"\#(UUID().uuidString)","room":"!d:x","level":"edit"}"#) == nil)
     }
 
     @Test func ledgerCountsMembersRequestsAndAdminAnswersOnly() throws {
@@ -44,6 +46,15 @@ struct DocLinkTests {
             .post(id: "5", sender: "mckay", date: .now, body: try GroupDocAccessPost.answer(request, approved: false).encoded()),
         ], members: [], isEncrypted: true)
         #expect(GroupDocAccessLedger.reading(answered, own: "priya", members: ["mckay", "priya", "sam"]).open.isEmpty)
+        // An admin who doesn't manage the doc can't close it for those who do.
+        #expect(GroupDocAccessLedger.reading(answered, own: nil, members: ["mckay", "priya", "sam"], managers: ["!d:x": ["ana"]]).open.count == 1)
+        // An answer naming another doc doesn't close this one.
+        var otherRoom = GroupDocAccessPost.answer(request, approved: true)
+        otherRoom.room = "!other:x"
+        let misdirected = SharedRoomHistory(events: history.events + [
+            .post(id: "6", sender: "mckay", date: .now, body: try otherRoom.encoded()),
+        ], members: [], isEncrypted: true)
+        #expect(GroupDocAccessLedger.reading(misdirected, own: "priya", members: ["mckay", "priya", "sam"]).open.count == 1)
     }
 
     @Test func requestApproveAndDecline() async throws {
@@ -54,7 +65,7 @@ struct DocLinkTests {
         let member = GroupsModel(rooms: rooms)
         member.docHosts = owner.docHosts
         await member.load()
-        #expect(member.openDocLink(link.url) == room)
+        #expect(await member.openDocLink(link.url) == room)
         #expect(await member.docLinkState(link) == .noAccess)
         #expect(await member.requestDocAccess(link))
         #expect(await member.docLinkState(link) == .pending)
@@ -101,7 +112,7 @@ struct DocLinkTests {
         let outsider = GroupsModel(rooms: rooms)
         await outsider.load()
         let link = try #require(GroupDocLink(group: room, doc: docRoom))
-        #expect(outsider.openDocLink(link.url) == nil)
+        #expect(await outsider.openDocLink(link.url) == nil)
         #expect(await outsider.docLinkState(link) == .noAccess)
         #expect(await outsider.requestDocAccess(link) == false)
     }

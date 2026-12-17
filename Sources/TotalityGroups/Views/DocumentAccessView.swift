@@ -148,7 +148,7 @@ struct DocumentAccessView: View {
                     Text("@\(request.username)")
                         .font(Typeface.body)
                         .foregroundStyle(theme.textPrimary.color)
-                    Text("Asks for \(request.level.label.lowercased())")
+                    Text("Asks to view")
                         .font(Typeface.caption)
                         .foregroundStyle(theme.textSecondary.color)
                 }
