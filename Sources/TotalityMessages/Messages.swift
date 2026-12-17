@@ -127,6 +127,8 @@ public struct ChatMessage: Identifiable, Sendable, Equatable {
     public let id: String
     /// The Matrix event ID survives reopening the room and loading a different timeline.
     public let matrixEventID: String?
+    public var attachmentName: String?
+    public var encryptionFailed = false
     public var threadRoot: String?
     public var threadActivity: ThreadActivity?
     public let sender: String
@@ -285,6 +287,7 @@ public enum MessagesError: Error, Equatable, Sendable {
     case ownUsername
     case noSuchPerson
     case notEncrypted
+    case missingKeys
     case offline
     case deliveryUnknown
     case failed(String)
@@ -295,6 +298,7 @@ public enum MessagesError: Error, Equatable, Sendable {
         case .notAUsername: "That isn't a Totality username."
         case .ownUsername: "That's your own username."
         case .noSuchPerson: "There's no one with that username."
+        case .missingKeys: "Couldn’t encrypt the message. Check this device’s keys."
         case .notEncrypted: "That chat isn't end-to-end encrypted, so nothing was sent."
         case .offline: "You're offline. Try again when you're connected."
         case .deliveryUnknown: "Delivery couldn’t be confirmed. Check the chat."
@@ -365,6 +369,7 @@ extension ChatMessage {
 
 /// What a signed-in Messages connection can do. The Matrix one is the real thing; tests use a fake.
 public protocol MessagesService: AnyObject, Sendable {
+    var composerStore: ComposerStore? { get }
     /// The account this connection belongs to, so a different sign-in gets a different connection.
     var account: String { get }
     var userID: String { get }
@@ -406,6 +411,7 @@ public protocol MessagesService: AnyObject, Sendable {
 }
 
 public extension MessagesService {
+    var composerStore: ComposerStore? { nil }
     func observeSharedRoomMembership(_ onChange: @escaping @Sendable () -> Void) {}
     func wakeSync() async {}
     func setMuted(_ chat: String, muted: Bool, isOneToOne: Bool) async throws {}
@@ -421,6 +427,10 @@ public enum AppointmentMessageLookup: Sendable, Equatable {
 
 /// One open conversation.
 public protocol ChatChannel: AnyObject, Sendable {
+    var composerStore: ComposerStore? { get }
+    func downloadFile(_ message: String) async throws -> Data
+    func upload(_ attachment: ComposerUpload, replyingTo: String?,
+                progress: @escaping @Sendable (Double) -> Void) async throws
     var title: String { get }
     func observe(
         messages: @escaping @Sendable ([ChatMessage]) -> Void,
@@ -500,6 +510,12 @@ public protocol ChatChannel: AnyObject, Sendable {
 }
 
 public extension ChatChannel {
+    var composerStore: ComposerStore? { nil }
+    func downloadFile(_ message: String) async throws -> Data { throw MessagesError.offline }
+    func upload(_ attachment: ComposerUpload, replyingTo: String?,
+                progress: @escaping @Sendable (Double) -> Void) async throws {
+        throw MessagesError.failed("Attachments aren’t available in this chat.")
+    }
     func discardExpiredText(_ event: String, own: Bool) -> Bool { false }
     var isManaged: Bool { false }
     func openThread(root: String) async throws -> any ChatChannel { throw MessagesError.failed("Couldn’t open thread.") }

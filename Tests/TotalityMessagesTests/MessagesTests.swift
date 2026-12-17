@@ -16,7 +16,8 @@ private final class MemoryKeys: KeyStore, @unchecked Sendable {
 }
 
 /// A Messages connection that keeps everything in memory, so the model can be tested without a server.
-private final class FakeService: MessagesService, @unchecked Sendable {
+final class FakeService: MessagesService, @unchecked Sendable {
+    var composerStore: ComposerStore?
     let account: String
     let userID: String
     private let lock = NSLock()
@@ -76,6 +77,7 @@ private final class FakeService: MessagesService, @unchecked Sendable {
     private(set) var openedChannels: [FakeChannel] = []
     func openChat(_ chat: String) async throws -> any ChatChannel {
         let channel = FakeChannel()
+        channel.composerStore = composerStore
         lock.withLock { openedChannels.append(channel) }
         return channel
     }
@@ -137,6 +139,14 @@ private final class FakeService: MessagesService, @unchecked Sendable {
 }
 
 final class FakeChannel: ChatChannel, @unchecked Sendable {
+    var composerStore: ComposerStore?
+    var uploadAction: (@Sendable (ComposerUpload) async throws -> Void)?
+    var sendError: MessagesError?
+    func upload(_ attachment: ComposerUpload, replyingTo: String?,
+                progress: @escaping @Sendable (Double) -> Void) async throws {
+        progress(0.5)
+        try await uploadAction?(attachment)
+    }
     let title = "mckay_test"
     private let lock = NSLock()
     private(set) var sent: [String] = []
@@ -197,6 +207,7 @@ final class FakeChannel: ChatChannel, @unchecked Sendable {
         }
     }
     func send(_ text: String, replyingTo: String?) async throws {
+        if let sendError { throw sendError }
         if failSending { throw MessagesError.offline }
         lock.withLock {
             sent.append(text)

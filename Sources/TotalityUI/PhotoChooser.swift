@@ -35,9 +35,10 @@ extension View {
         isPresented: Binding<Bool>,
         kinds: ChooserKinds = .photos,
         limit: Int = 1,
+        oneAtATime: Bool = false,
         onChoose: @escaping @MainActor ([ChosenMedia]) async -> Void
     ) -> some View {
-        modifier(PhotoChooserModifier(isPresented: isPresented, kinds: kinds, limit: max(1, limit), onChoose: onChoose))
+        modifier(PhotoChooserModifier(isPresented: isPresented, kinds: kinds, limit: max(1, limit), oneAtATime: oneAtATime, onChoose: onChoose))
     }
 }
 
@@ -50,6 +51,7 @@ private struct PhotoChooserModifier: ViewModifier {
     @Binding var isPresented: Bool
     let kinds: ChooserKinds
     let limit: Int
+    let oneAtATime: Bool
     let onChoose: @MainActor ([ChosenMedia]) async -> Void
     @Environment(\.photoChooser) private var chooser
     @State private var direct = false
@@ -71,8 +73,8 @@ private struct PhotoChooserModifier: ViewModifier {
             }
             .sheet(isPresented: $isPresented) {
                 if let library {
-                    PhotoChooserSheet(library: library, kinds: kinds, limit: limit) { media in
-                        isPresented = false
+                    PhotoChooserSheet(library: library, kinds: kinds, limit: limit, oneAtATime: oneAtATime) { media in
+                        if !oneAtATime { isPresented = false }
                         await onChoose(media)
                     } onCancel: { isPresented = false }
                 }
@@ -84,7 +86,13 @@ private struct PhotoChooserModifier: ViewModifier {
             .onChange(of: directItems) { _, items in
                 guard !items.isEmpty else { return }
                 directItems = []
-                Task { await onChoose(await ChooserLoading.load(items)) }
+                Task {
+                    if oneAtATime {
+                        for item in items { await onChoose(await ChooserLoading.load([item])) }
+                    } else {
+                        await onChoose(await ChooserLoading.load(items))
+                    }
+                }
             }
     }
 }
@@ -126,7 +134,7 @@ struct ChosenMovie: Transferable {
     static var transferRepresentation: some TransferRepresentation {
         FileRepresentation(importedContentType: .movie) { received in
             let copy = FileManager.default.temporaryDirectory
-                .appendingPathComponent(UUID().uuidString).appendingPathExtension(received.file.pathExtension)
+                .appendingPathComponent("chooser-movie-" + UUID().uuidString).appendingPathExtension(received.file.pathExtension)
             try FileManager.default.copyItem(at: received.file, to: copy)
             try? FileManager.default.setAttributes([.protectionKey: FileProtectionType.complete], ofItemAtPath: copy.path)
             return ChosenMovie(url: copy)
@@ -139,6 +147,7 @@ struct PhotoChooserSheet: View {
     let library: any PhotoChoosing
     let kinds: ChooserKinds
     let limit: Int
+    let oneAtATime: Bool
     let onChoose: @MainActor ([ChosenMedia]) async -> Void
     let onCancel: () -> Void
 
@@ -238,6 +247,7 @@ struct PhotoChooserSheet: View {
         problem = nil
         var media: [ChosenMedia] = []
         var failed = 0
+        var delivered = false
         for id in ids {
             guard let photo = shown.first(where: { $0.id == id }) else { continue }
             do {
@@ -247,11 +257,17 @@ struct PhotoChooserSheet: View {
                     let data = try await library.photo(id)
                     media.append(.photo(data, type: ChooserLoading.sniff(data)))
                 }
+                if oneAtATime {
+                    await onChoose(media)
+                    media.removeAll()
+                    delivered = true
+                }
             } catch {
                 failed += 1
             }
         }
         working = false
+        if delivered { onCancel(); return }
         if media.isEmpty {
             problem = failed == 1 ? "That one couldn't be opened. Try another." : "Those couldn't be opened. Try others."
             selected = []
@@ -262,6 +278,16 @@ struct PhotoChooserSheet: View {
 
     private func fromPhone(_ items: [PhotosPickerItem]) async {
         working = true
+        if oneAtATime {
+            for item in items {
+                let media = await ChooserLoading.load([item])
+                if saveCopies { await library.keep(media) }
+                await onChoose(media)
+            }
+            working = false
+            onCancel()
+            return
+        }
         let media = await ChooserLoading.load(items)
         working = false
         guard !media.isEmpty else {
@@ -320,6 +346,7 @@ private struct PhotoChooserModifier: ViewModifier {
     @Binding var isPresented: Bool
     let kinds: ChooserKinds
     let limit: Int
+    let oneAtATime: Bool
     let onChoose: @MainActor ([ChosenMedia]) async -> Void
     func body(content: Content) -> some View { content }
 }

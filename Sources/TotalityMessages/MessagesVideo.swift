@@ -35,7 +35,7 @@ public enum VideoPrep {
 
     /// Re-exports the video as an MP4 with no metadata, so where and when it was filmed and the
     /// camera's details stay on the device, and takes a still for the chat.
-    public static func prepare(_ original: URL, maxSeconds: Double = longest, trimToLimit: Bool = false) async throws -> OutgoingVideo {
+    public static func prepare(_ original: URL, maxSeconds: Double = longest, trimToLimit: Bool = false, outputDirectory: URL? = nil) async throws -> OutgoingVideo {
         let asset = AVURLAsset(url: original)
         let rawSeconds: Double
         let size: CGSize
@@ -61,7 +61,7 @@ public enum VideoPrep {
         guard let still = try? await generator.image(at: .zero).image else { throw MessagesError.failed("That video couldn't be opened.") }
         let (thumbnail, tw, th) = try PhotoPrep.thumbnail(of: still)
 
-        let out = VideoFiles.folder.appendingPathComponent(UUID().uuidString).appendingPathExtension("mp4")
+        let out = (outputDirectory ?? VideoFiles.folder).appendingPathComponent(UUID().uuidString).appendingPathExtension("mp4")
         guard let export = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetMediumQuality) else {
             throw MessagesError.failed("That video couldn't be prepared.")
         }
@@ -124,8 +124,8 @@ public enum VideoFiles {
     }
 
     /// Writes opened video bytes where the player can read them.
-    static func playable(_ data: Data) throws -> URL {
-        let url = folder.appendingPathComponent(UUID().uuidString).appendingPathExtension("mp4")
+    static func playable(_ data: Data, in directory: URL = folder) throws -> URL {
+        let url = directory.appendingPathComponent(UUID().uuidString).appendingPathExtension("mp4")
         #if os(iOS)
         try data.write(to: url, options: [.atomic, .completeFileProtection])
         #else

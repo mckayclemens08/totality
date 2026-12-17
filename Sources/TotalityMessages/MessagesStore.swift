@@ -7,6 +7,19 @@ public struct MessagesStorePaths: Sendable {
     public let data: URL
     public let cache: URL
 
+    /// Before any account connects, clean up interrupted exports, including signed-out accounts.
+    public static func sweepVideoStaging() {
+        VideoFiles.emptyFolder()
+        let files = FileManager.default
+        let support = SharedContainer.url?.appendingPathComponent("Library/Application Support")
+            ?? files.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+        guard let root = support?.appendingPathComponent("Messages"),
+              let accounts = try? files.contentsOfDirectory(at: root, includingPropertiesForKeys: nil) else { return }
+        for account in accounts where UUID(uuidString: account.lastPathComponent) != nil {
+            try? files.removeItem(at: account.appendingPathComponent("drafts/staging"))
+        }
+    }
+
     /// In the app group's folder, so the notification extension can open the same store to read a new
     /// message. A store from before is moved there once, whole, before anything opens it.
     public init(account: String, fileManager: FileManager = .default) throws {

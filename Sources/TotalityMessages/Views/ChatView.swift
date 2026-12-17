@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 import TotalityCore
 import TotalityUI
 
@@ -53,7 +54,9 @@ struct ChatScreen: View {
             appointmentMessageID = messages.takeAppointmentMessage(in: chatID)
             do {
                 let opened = try await messages.open(chatID)
-                if let copy = await messages.takeContactDraft(in: chatID) { opened.draft = copy }
+                if let copy = await messages.takeContactDraft(in: chatID) {
+                    opened.draft = opened.draft.isEmpty ? copy : opened.draft + "\n" + copy
+                }
                 guard !Task.isCancelled else {
                     opened.close()
                     return
@@ -83,7 +86,7 @@ struct ChatView: View {
     @Environment(\.openMention) private var openMention
     /// Things and dates picked from the @ list in this draft, turned into full mentions on send.
     @State private var picked: [PickedMention] = []
-    /// While a message is on its way, the draft is empty for a moment; its picks wait here.
+    /// Freeze the selected mentions through sharing and delivery.
     @State private var sendingPicks: [PickedMention]?
     /// Your docs or lists mentioned in the message being sent, while the "can't open" sheet asks about them.
     @State private var askingAccess: [PickedMention] = []
@@ -116,6 +119,10 @@ struct ChatView: View {
     @State private var showingCamera = false
     @State private var showingCameraForCompose = false
     @State private var showingPhotos = false
+    @State private var showingFiles = false
+    @State private var importing = false
+    @State private var reviewing = false
+    @State private var approved = false
     /// The newest message is on screen. New ones scroll into view only then, so reading back isn't interrupted.
     @State private var atBottom = true
     /// The chat has been shown at its newest message once, after it first loaded.
@@ -301,7 +308,12 @@ struct ChatView: View {
             }
             // Older messages soften out as they reach the header, rather than being cut off.
             .topEdgeFade()
-            if let notice = model.notice {
+            if let failure = model.sendFailure {
+                HStack(spacing: Space.s2) {
+                    Banner(text: "Not sent. " + failure)
+                    HeaderPill("Retry") { requestSend() }
+                }.padding(.horizontal, Space.s4)
+            } else if let notice = model.notice {
                 Banner(text: notice).padding(.horizontal, Space.s4)
             }
             ForEach(unsentCards.sorted(by: { $0.value.title < $1.value.title }), id: \.key) { id, unsent in
@@ -338,7 +350,7 @@ struct ChatView: View {
                         .padding(.horizontal, Space.s4)
                         .transition(.opacity)
                 }
-                composer
+                composerControls
             }
         }
         .environment(\.openURL, OpenURLAction { url in
@@ -373,11 +385,15 @@ struct ChatView: View {
         }
         .sheet(isPresented: $showingPins) { pinsSheet }
         .sheet(item: $showingPerson) { personSheet($0) }
-        .photoChooser(isPresented: $showingPhotos, kinds: .photosAndVideos) { media in
-            switch media.first {
-            case .video(let url)?: await model.sendVideo(url)
-            case .photo(let data, _)?: await model.sendPhoto(data)
-            case nil: model.notice = "That photo couldn't be opened."
+        .photoChooser(isPresented: $showingPhotos, kinds: .photosAndVideos, limit: 10, oneAtATime: true) { media in
+            importing = true
+            defer { importing = false }
+            if media.isEmpty { model.notice = "Couldn’t open the selection." }
+            for choice in media {
+                switch choice {
+                case .video(let url): await model.attachFile(url, video: true)
+                case .photo(let data, let type): model.attachPhoto(data, type: type)
+                }
             }
         }
         .sheet(item: $viewing) { message in
@@ -609,13 +625,13 @@ struct ChatView: View {
                     if routeToCompose {
                         composeOnce = .photo(data: data)
                     } else {
-                        Task { await model.sendPhoto(data) }
+                        model.attachPhoto(data)
                     }
                 case .video(let url):
                     if routeToCompose {
                         composeOnce = .video(url: url)
                     } else {
-                        Task { await model.sendVideo(url) }
+                        Task { await model.attachFile(url, video: true) }
                     }
                 case nil: break
                 }
@@ -896,59 +912,110 @@ struct ChatView: View {
         .padding(Space.s4)
     }
 
+    @ViewBuilder private var composerControls: some View {
+        if model.isManaged, writing, !ChannelCommand.suggestions(model.draft).isEmpty {
+            HStack(spacing: Space.s2) {
+                ForEach(ChannelCommand.suggestions(model.draft), id: \.rawValue) { command in
+                    HeaderPill(command.rawValue) { model.draft = command.rawValue }
+                }
+            }
+        }
+        ComposerStrip(model: model, busy: composerBusy)
+        composer
+    }
+
+    private var composerBusy: Bool {
+        importing || sendingPicks != nil || askingDraft != nil || model.delivery.active != nil
+    }
+
+    private func requestSend() {
+        guard !composerBusy else { return }
+        if let command = ChannelCommand.parse(model.draft) {
+            guard model.isManaged else { return }
+            model.draft = ""
+            let room = model.chatID
+            Task { await messages.setRoomMuted(room, muted: command == .mute) }
+        } else if model.delivery.sendableItems.isEmpty {
+            confirmSend()
+        } else {
+            reviewing = true
+        }
+    }
+
+    private func confirmSend() {
+        guard sendingPicks == nil else { return }
+        // Your own notes can't be opened by anyone else until they're shared, so ask first. Only
+        // Reader notes can be shared; a task or a file is mentioned as it is. Each note is asked about once.
+        var seen = Set<UUID>()
+        let things = picked.filter { pick in
+            guard case .item(.reader, .note, let id, _) = pick.mention, model.draft.contains(pick.shown),
+                  pendingShares[id] == nil else { return false }
+            return seen.insert(id).inserted
+        }
+        if !things.isEmpty, mentionSharing != nil, model.channelAccess == nil {
+            guard askingDraft == nil else { return }
+            let draft = model.draft
+            let picksAtSend = picked
+            askingDraft = draft
+            askingPicks = picksAtSend
+            Task {
+                guard let people = await model.joinedUsernames() else {
+                    askingDraft = nil
+                    model.notice = "Couldn't tell who's in this chat. Nothing was shared or sent."
+                    return
+                }
+                guard model.draft == draft, picked == picksAtSend else {
+                    askingDraft = nil
+                    return
+                }
+                guard !people.isEmpty else {
+                    // Nobody has joined yet, so there's no one to share with: the mention goes as it is.
+                    askingDraft = nil
+                    sendDraft(sharing: nil)
+                    return
+                }
+                askingPeople = people
+                askingAccess = things
+            }
+        } else {
+            sendDraft(sharing: nil)
+        }
+    }
+
     private var composer: some View {
         ChatComposer(
             draft: $model.draft, writing: $writing,
             busy: model.sendingPhoto || model.sendingVideo, canUseCamera: camera,
             onCamera: { showingCameraForCompose = false; showingCamera = true },
             onPhotos: { showingPhotos = true },
+            onFiles: { showingFiles = true },
+            hasAttachments: !model.delivery.sendableItems.isEmpty && !(model.isManaged && ChannelCommand.parse(model.draft) != nil),
             onOnce: model.threadRoot == nil && model.channelAccess == nil ? { showingOncePhotos = true } : nil,
             onQuickCamera: model.threadRoot == nil && model.channelAccess == nil ? { startOnceCapture() } : nil,
-            onSend: {
-                guard sendingPicks == nil else { return }
-                // Your own notes can't be opened by anyone else until they're shared, so ask first. Only
-                // Reader notes can be shared; a task or a file is mentioned as it is. Each note is asked about once.
-                var seen = Set<UUID>()
-                let things = picked.filter { pick in
-                    guard case .item(.reader, .note, let id, _) = pick.mention, model.draft.contains(pick.shown),
-                          pendingShares[id] == nil else { return false }
-                    return seen.insert(id).inserted
-                }
-                if !things.isEmpty, mentionSharing != nil, model.channelAccess == nil {
-                    guard askingDraft == nil else { return }
-                    let draft = model.draft
-                    let picksAtSend = picked
-                    askingDraft = draft
-                    askingPicks = picksAtSend
-                    Task {
-                        guard let people = await model.joinedUsernames() else {
-                            askingDraft = nil
-                            model.notice = "Couldn't tell who's in this chat. Nothing was shared or sent."
-                            return
-                        }
-                        guard model.draft == draft, picked == picksAtSend else {
-                            askingDraft = nil
-                            return
-                        }
-                        guard !people.isEmpty else {
-                            // Nobody has joined yet, so there's no one to share with: the mention goes as it is.
-                            askingDraft = nil
-                            sendDraft(sharing: nil)
-                            return
-                        }
-                        askingPeople = people
-                        askingAccess = things
-                    }
-                } else {
-                    sendDraft(sharing: nil)
-                }
-            },
+            onSend: requestSend,
             onDraftChanged: {
                 // A pick whose words were deleted is forgotten, so typing them again by hand sends plain text.
                 if sendingPicks == nil { picked.removeAll { !model.draft.contains($0.shown) } }
                 Task { await model.draftChanged() }
             }
         )
+        .disabled(composerBusy)
+        .fileImporter(isPresented: $showingFiles, allowedContentTypes: [.data], allowsMultipleSelection: true) { result in
+            switch result {
+            case .success(let urls):
+                importing = true
+                Task {
+                    defer { importing = false }
+                    for url in urls { await model.attachFile(url) }
+                }
+            case .failure: model.notice = "Couldn’t open the selected files."
+            }
+        }
+        .sheet(isPresented: $reviewing, onDismiss: {
+            if approved { approved = false; confirmSend() }
+        }) {
+            ComposerReview(title: chatTitle, text: model.draft, items: model.delivery.sendableItems) { approved = true }
+        }
         .sheet(isPresented: accessQuestion) {
             MentionAccessSheet(
                 who: askingPeople.map { "@\($0)" }.formatted(.list(type: .and)),
@@ -988,6 +1055,8 @@ extension ChatView {
             model.notice = "The message changed after you pressed Send, so nothing was shared or sent."
             return
         }
+        let files = model.delivery.sendableItems.map(\.id)
+        let reply = model.replyingTo?.id
         sendingPicks = picks
         Task {
             defer {
@@ -1035,6 +1104,10 @@ extension ChatView {
                 return false
             }
             let linked = picks.filter { pick in !shared.contains(where: { $0.shown == pick.shown }) }
+            if draftAtStart.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                await model.sendAttachments(files, reply: reply)
+                return
+            }
             let sent = await model.send(prepare: { text in
                 var words = text
                 for pick in shared { words = words.replacingOccurrences(of: pick.shown, with: "“\(pick.mention.shown)”") }
@@ -1056,6 +1129,7 @@ extension ChatView {
                 }
                 pendingShares[id] = nil
             }
+            await model.sendAttachments(files, reply: reply)
         }
     }
 
@@ -1072,6 +1146,8 @@ struct ChatComposer: View {
     let canUseCamera: Bool
     let onCamera: () -> Void
     let onPhotos: () -> Void
+    let onFiles: () -> Void
+    let hasAttachments: Bool
     var onOnce: (() -> Void)? = nil
     var onQuickCamera: (() -> Void)? = nil
     let onSend: () -> Void
@@ -1081,12 +1157,13 @@ struct ChatComposer: View {
 
     var body: some View {
         let theme = Theme.current
-        ComposerBar(canSend: !empty, onSend: onSend, onCamera: onQuickCamera) {
+        ComposerBar(canSend: hasAttachments || !empty, onSend: onSend, onCamera: onQuickCamera, review: hasAttachments) {
             Menu {
                 if canUseCamera {
                     Button("Take a photo or video", systemImage: "camera", action: onCamera)
                 }
                 Button("Choose from your library", systemImage: "photo.on.rectangle", action: onPhotos)
+                Button("Choose files", systemImage: "folder", action: onFiles)
                 if let onOnce {
                     Button("Open-once photo or video", systemImage: "1.circle", action: onOnce)
                 }
@@ -1096,7 +1173,7 @@ struct ChatComposer: View {
             .menuIndicator(.hidden)
             .buttonStyle(.plain)
             .disabled(busy)
-            .accessibilityLabel(busy ? "Sending a photo or video" : "Add a photo or video")
+            .accessibilityLabel(busy ? "Sending a photo or video" : "Add photos, videos or files")
         } field: {
             TextField("Message", text: $draft, prompt: placeholder("Message"), axis: .vertical)
                 .textFieldStyle(.plain)
@@ -1115,6 +1192,7 @@ struct ComposerBar<Attach: View, Field: View>: View {
     let canSend: Bool
     let onSend: () -> Void
     var onCamera: (() -> Void)? = nil
+    var review = false
     @ViewBuilder let attach: Attach
     @ViewBuilder let field: Field
 
@@ -1125,7 +1203,9 @@ struct ComposerBar<Attach: View, Field: View>: View {
             field
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .raisedField()
-            if !canSend, let onCamera {
+            if review {
+                HeaderPill("Review", isProminent: true, action: onSend)
+            } else if !canSend, let onCamera {
                 Button(action: onCamera) {
                     Image(systemName: "camera.fill")
                         .font(Typeface.callout.weight(.semibold))
@@ -1440,6 +1520,8 @@ struct Bubble: View {
                 .padding(.horizontal, Space.s3)
                 .padding(.vertical, Space.s2)
                 .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.card))
+        case .text where message.attachmentName != nil:
+            ReceivedFile(model: model, message: message)
         case .text where message.decrypted && SharedContentLink.parse(message.body) != nil:
             if let shared = SharedContentLink.parse(message.body) {
                 SharedContentBubble(shared: shared, hooks: model.sharedContent)
@@ -1528,7 +1610,7 @@ struct Bubble: View {
                 .foregroundStyle(theme.textSecondary.color)
         case .failed(let canRetry):
             if canRetry {
-                Button("Didn't send. Tap to try again", action: onRetry)
+                Button(message.encryptionFailed ? "Couldn’t encrypt. Retry" : "Didn't send. Tap to try again", action: onRetry)
                     .font(Typeface.micro)
                     .foregroundStyle(theme.danger.color)
                     .buttonStyle(.plain)

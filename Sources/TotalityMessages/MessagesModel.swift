@@ -153,7 +153,10 @@ public final class MessagesModel {
         VideoFiles.emptyFolder()
         do {
             let service = try await connector(current)
-            guard !Task.isCancelled, mine == generation else { return await service.stop() }
+            guard !Task.isCancelled, mine == generation else {
+                if await account() != current { try? service.composerStore?.revoke() }
+                return await service.stop()
+            }
             self.service = service
             muteStore = MutedChats(account: service.account, defaults: defaults)
             mutedChats = muteStore?.all ?? []
@@ -232,7 +235,7 @@ public final class MessagesModel {
         if await account() != service.account { await disconnect() }
     }
 
-    /// Stops syncing and forgets the lists. The stores stay on the device for next time.
+    /// Stops syncing and forgets the lists. Revoke all draft writers before waiting for sync to stop.
     public func disconnect() async {
         connectingTask?.cancel()
         connectingTask = nil
@@ -260,6 +263,8 @@ public final class MessagesModel {
         clearContactDraft()
         if let service {
             self.service = nil
+            do { try service.composerStore?.revoke() }
+            catch { notice = "Couldn’t remove saved message drafts." }
             await service.stop()
         }
         phase = .idle
@@ -543,6 +548,11 @@ public final class MessagesModel {
             throw MessagesError.notSignedIn
         }
         let model = ChatModel(channel: channel, ownUserID: service.userID)
+        model.settleBeforeRetry = { [weak self] in
+            guard let self, self.generation == generation else { return false }
+            await self.settleKeys()
+            return self.generation == generation
+        }
         model.connectionGeneration = generation
         if let name = managedChats[chat] { model.manage(title: name) }
         if let hooks = sharedContent {
@@ -823,6 +833,7 @@ public final class ChatModel {
         let focused = try await channel.openThread(root: root)
         let model = ChatModel(channel: focused, ownUserID: ownUserID, defaults: defaults, threadRoot: root)
         model.sharedContent = sharedContent
+        model.settleBeforeRetry = settleBeforeRetry
         model.connectionGeneration = connectionGeneration
         return model
     }
@@ -901,7 +912,38 @@ public final class ChatModel {
     private var clock: Task<Void, Never>?
     public private(set) var typing: [String] = []
     public private(set) var loaded = false
-    public var draft = ""
+    let delivery: ComposerDelivery
+    private let draftStore: ComposerStore?
+    private(set) var sendFailure: String?
+    private var needsKeys = false
+    private var sendingText = false
+    public var draft = "" {
+        didSet {
+            guard draft != oldValue else { return }
+            if let sendFailure, notice == sendFailure { notice = nil }
+            sendFailure = nil
+            needsKeys = false
+            do { try draftStore?.write(draft.isEmpty ? nil : Data(draft.utf8), as: "text") }
+            catch { notice = "Couldn’t save the draft on this device." }
+        }
+    }
+
+    fileprivate var settleBeforeRetry: @MainActor () async -> Bool = { true }
+
+    func sendAttachments(_ ids: [UUID], reply: String?) async {
+        let batch = delivery.cancellation
+        for id in ids {
+            guard !Task.isCancelled, !chatClosed, batch == delivery.cancellation,
+                  let item = delivery.sendableItems.first(where: { $0.id == id }) else { return }
+            if item.needsKeys {
+                guard await settleBeforeRetry() else { return }
+            }
+            guard !Task.isCancelled, !chatClosed, batch == delivery.cancellation, channel.channelAccess?.canPost != false,
+                  await delivery.deliver(id, channel: channel, reply: reply, disappearing: disappearing != .off)
+            else { return }
+            if replyingTo?.id == reply { replyingTo = nil }
+        }
+    }
     public var notice: String?
     /// The message the next one answers, shown above the box until it's sent or cancelled.
     public var replyingTo: ChatMessage?
@@ -996,6 +1038,9 @@ public final class ChatModel {
     private let defaults: UserDefaults
 
     init(channel: any ChatChannel, ownUserID: String? = nil, defaults: UserDefaults = .standard, threadRoot: String? = nil) {
+        let storage = channel.composerStore?.scoped(room: channel.id, thread: threadRoot)
+        draftStore = storage
+        delivery = ComposerDelivery(store: storage)
         self.threadRoot = threadRoot
         self.channel = channel
         self.ownUserID = ownUserID
@@ -1003,6 +1048,9 @@ public final class ChatModel {
         self.groupPhotoLocation = channel.photo
         self.isManaged = channel.isManaged
         self.defaults = defaults
+        do {
+            if let bytes = try storage?.read("text") { draft = String(decoding: bytes, as: UTF8.self) }
+        } catch { notice = "Couldn’t reopen the message draft." }
     }
 
     private var share: Bool { MessagesPreferences.shareReadAndTyping(defaults) }
@@ -1261,6 +1309,12 @@ public final class ChatModel {
         return try? VideoFiles.playable(data)
     }
 
+    func downloadFile(_ message: ChatMessage) async -> Data? {
+        guard message.attachmentName != nil, message.decrypted, message.state == .sent else { return nil }
+        do { return try await channel.downloadFile(message.id) }
+        catch { notice = MessagesModel.describe(error); return nil }
+    }
+
     public enum CardDelivery: Sendable { case sent, failed, unknown }
 
     /// Sends a share card (a shared doc or list's link) in this chat. `unknown` when it may have gone.
@@ -1297,17 +1351,28 @@ public final class ChatModel {
             notice = ChannelLabels.followerNote
             return false
         }
+        guard !sendingText, !chatClosed, ChannelCommand.parse(draft) == nil else { return false }
+        sendingText = true
+        defer { sendingText = false }
+        let original = draft
         let reply = replyingTo
-        draft = ""
-        replyingTo = nil
-        await draftChanged()
         do {
             notice = nil
-            try await channel.send(prepare(text), replyingTo: reply?.id)
+            if needsKeys {
+                guard await settleBeforeRetry(), !chatClosed, draft == original, !Task.isCancelled else { return false }
+            }
+            let prepared = prepare(text)
+            guard ChannelCommand.parse(prepared) == nil else { return false }
+            try await channel.send(prepared, replyingTo: reply?.id)
+            if draft == original { draft = "" }
+            if replyingTo?.id == reply?.id { replyingTo = nil }
+            await draftChanged()
             return true
         } catch {
-            draft = text
-            replyingTo = reply
+            if draft == original {
+                needsKeys = error as? MessagesError == .missingKeys
+                sendFailure = MessagesModel.describe(error)
+            }
             notice = MessagesModel.describe(error)
             return false
         }
@@ -1554,6 +1619,9 @@ public final class ChatModel {
     public func retry(_ message: ChatMessage) async {
         do {
             notice = nil
+            if message.encryptionFailed {
+                guard await settleBeforeRetry(), !chatClosed, !Task.isCancelled else { return }
+            }
             try await channel.retry(message.id)
         } catch {
             notice = MessagesModel.describe(error)
@@ -1570,6 +1638,7 @@ public final class ChatModel {
 
     public func close() {
         guard !chatClosed else { return }
+        delivery.cancel()
         pinTask?.cancel()
         chatClosed = true
         clock?.cancel()
