@@ -10,7 +10,18 @@ extension HikingModel {
             return
         }
         templates = await log.templates()
+        unreadableTemplates = await log.unreadableTemplateCount()
         templatesState = .ready
+    }
+
+    /// Whether a task's Hiking link still points at something here: a trip template, a hike or a saved trail.
+    public func hasItem(_ itemID: String) -> Bool {
+        if itemID.hasPrefix(TripTemplate.itemPrefix) {
+            let id = UUID(uuidString: String(itemID.dropFirst(TripTemplate.itemPrefix.count)))
+            return templates.contains { $0.id == id }
+        }
+        if let id = UUID(uuidString: itemID) { return hikes.contains { $0.id == id } }
+        return trail(itemID) != nil
     }
 
     @discardableResult
@@ -64,7 +75,7 @@ extension HikingModel {
         }
         if progress.packed.count < template.packing.count {
             if let taskMaker {
-                let source = TaskSource(module: .hiking, itemID: template.trailID ?? "", title: template.displayName)
+                let source = TaskSource(module: .hiking, itemID: TripTemplate.itemPrefix + template.id.uuidString, title: template.displayName)
                 for (index, item) in template.packing.enumerated() where !progress.packed.contains(index) {
                     do {
                         _ = try await taskMaker.makeTask(TaskDraft(title: item, source: source, due: plan.packingDue))

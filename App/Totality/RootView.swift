@@ -2476,6 +2476,9 @@ struct RootView: View {
         case .social:
             guard let id = UUID(uuidString: source.itemID) else { return .missing }
             return social?.taskSourceAvailability(id) ?? .unavailable
+        case .hiking:
+            guard let hiking, hiking.phase == .ready else { return .unavailable }
+            present = hiking.hasItem(source.itemID)
         default: return .unavailable
         }
         if present == false, account?.sync?.status == .syncing { return .unavailable }

@@ -55,6 +55,11 @@ extension CalendarModel: EventMaker {
         draft.title = plan.title
         draft.location = plan.location
         draft.notes = plan.notes
-        guard await create(draft) else { throw EventMakingError.notSaved }
+        let earlier = notice
+        guard await create(draft) else {
+            // Hiking says what failed; the Calendar shouldn't show it later out of context.
+            notice = earlier
+            throw EventMakingError.notSaved
+        }
     }
 }

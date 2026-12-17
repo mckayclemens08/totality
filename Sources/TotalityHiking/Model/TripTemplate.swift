@@ -17,6 +17,9 @@ public struct TripTemplate: Codable, Hashable, Sendable, Identifiable {
 
     public static let nameLimit = 80
     public static let packingLimit = 40
+    /// How a task made from a trip points back at its template.
+    public static let itemPrefix = "template:"
+    public static let hoursRange: ClosedRange<Double> = 0.5...24
 
     public init(
         id: UUID = UUID(), name: String = "", trailID: String? = nil, trailName: String? = nil, trailMetres: Double? = nil,
@@ -49,7 +52,7 @@ public struct TripTemplate: Codable, Hashable, Sendable, Identifiable {
             .map { $0 }
         copy.startHour = min(max(startHour, 0), 23)
         copy.startMinute = min(max(startMinute, 0), 59)
-        copy.hours = min(max(hours, 0.5), 24)
+        copy.hours = min(max(hours, Self.hoursRange.lowerBound), Self.hoursRange.upperBound)
         return copy
     }
 }
@@ -59,17 +62,21 @@ public struct TripPlan: Sendable, Hashable {
     public let template: TripTemplate
     public let start: Date
     public let end: Date
-    /// Packing items are due the evening before, at 6 PM.
+    /// Packing items are due the evening before, at 6 PM, or at the start when that evening has passed.
     public let packingDue: Date
+    /// Whether the start is still ahead; a trip that has started can't be made.
+    public let isAhead: Bool
 
-    public init(template: TripTemplate, day: Date, calendar: Calendar) {
+    public init(template: TripTemplate, day: Date, calendar: Calendar, now: Date = Date()) {
         self.template = template
         let midnight = calendar.startOfDay(for: day)
         let start = calendar.date(bySettingHour: template.startHour, minute: template.startMinute, second: 0, of: midnight) ?? midnight
         self.start = start
         end = start.addingTimeInterval(template.hours * 3600)
         let before = calendar.date(byAdding: .day, value: -1, to: midnight) ?? midnight
-        packingDue = calendar.date(bySettingHour: 18, minute: 0, second: 0, of: before) ?? before
+        let evening = calendar.date(bySettingHour: 18, minute: 0, second: 0, of: before) ?? before
+        packingDue = evening > now ? evening : start
+        isAhead = start > now
     }
 }
 

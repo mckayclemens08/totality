@@ -190,7 +190,10 @@ public struct HikingHomeView: View {
         }
         guard model.phase == .ready, let item = model.requestedItem else { return }
         model.requestedItem = nil
-        if let id = UUID(uuidString: item), let hike = model.hikes.first(where: { $0.id == id }) {
+        if item.hasPrefix(TripTemplate.itemPrefix) {
+            model.requestedTemplate = UUID(uuidString: String(item.dropFirst(TripTemplate.itemPrefix.count)))
+            showsTemplates = true
+        } else if let id = UUID(uuidString: item), let hike = model.hikes.first(where: { $0.id == id }) {
             section = .hikes
             openHike = hike
         } else if model.trail(item) != nil {

@@ -121,3 +121,42 @@ final class FakeTasks: TaskMaker, @unchecked Sendable {
         #expect(model.templates.isEmpty)
     }
 }
+
+@Suite @MainActor struct TripTemplateReviewTests {
+    let denver: Calendar = {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "America/Denver")!
+        return calendar
+    }()
+
+    @Test("A trip whose start has passed can't be made, and packing after 6 PM the evening before is due at the start")
+    func pastTimes() throws {
+        let template = TripTemplate(name: "Dawn patrol", startHour: 8, packing: ["Headlamp"])
+        let saturday = try #require(denver.date(from: DateComponents(year: 2026, month: 12, day: 19)))
+        let nineAM = try #require(denver.date(from: DateComponents(year: 2026, month: 12, day: 19, hour: 9)))
+        #expect(!TripPlan(template: template, day: saturday, calendar: denver, now: nineAM).isAhead)
+        let fridayNight = try #require(denver.date(from: DateComponents(year: 2026, month: 12, day: 18, hour: 21)))
+        let late = TripPlan(template: template, day: saturday, calendar: denver, now: fridayNight)
+        #expect(late.isAhead)
+        #expect(late.packingDue == late.start)
+    }
+
+    @Test("Tasks from a trip point back at its template, which Hiking can still find")
+    func sourcePointsAtTemplate() async throws {
+        let model = HikingModel(log: HikeLog(store: MemoryBlobStore(), rootKey: try .generate()), location: nil,
+                                units: HikeUnits(metric: false))
+        await model.load()
+        let template = TripTemplate(name: "No route", packing: ["Map"])
+        #expect(await model.saveTemplate(template))
+        let tasks = FakeTasks()
+        model.taskMaker = tasks
+        model.eventMaker = FakeEvents()
+        let day = Date().addingTimeInterval(3 * 86400)
+        _ = await model.createTrip(TripPlan(template: template, day: day, calendar: denver))
+        let itemID = try #require(tasks.made.first?.source.itemID)
+        #expect(itemID == TripTemplate.itemPrefix + template.id.uuidString)
+        #expect(model.hasItem(itemID))
+        await model.deleteTemplate(try #require(model.templates.first))
+        #expect(!model.hasItem(itemID))
+    }
+}

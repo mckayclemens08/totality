@@ -35,6 +35,9 @@ public final class HikingModel {
     public internal(set) var groups: [HikeGroup] = []
     public internal(set) var templates: [TripTemplate] = []
     public internal(set) var templatesState = Phase.loading
+    public internal(set) var unreadableTemplates = 0
+    /// Set when a task asks to open its trip's template.
+    var requestedTemplate: UUID?
     /// The Calendar and Tasks, handed over by the app for trips made from templates.
     @ObservationIgnored public var eventMaker: (any EventMaker)?
     @ObservationIgnored public var taskMaker: (any TaskMaker)?
@@ -126,6 +129,9 @@ public final class HikingModel {
         hikes = loaded.filter { $0.id != recentlyDeleted?.id }
         saved = await log.savedTrails()
         groups = await log.groups()
+        templates = await log.templates()
+        unreadableTemplates = await log.unreadableTemplateCount()
+        templatesState = .ready
         unreadableHikes = await log.unreadableHikeCount()
         restoreRanked()
         if let cached = await log.nearby() {

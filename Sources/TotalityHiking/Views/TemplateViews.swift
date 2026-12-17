@@ -8,6 +8,9 @@ struct TemplatesView: View {
     let onClose: () -> Void
     @State private var editing: TripTemplate?
     @State private var reviewing: TripTemplate?
+    /// Edit details waits for the review sheet to go before the editor opens.
+    @State private var editAfterReview: TripTemplate?
+    @State private var pendingDelete: TripTemplate?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -21,15 +24,45 @@ struct TemplatesView: View {
             content
         }
         .background(Backdrop())
-        .task { await model.loadTemplates() }
+        .task {
+            await model.loadTemplates()
+            openRequested()
+        }
+        .onChange(of: model.requestedTemplate) { openRequested() }
         .sheet(item: $editing) { template in
             TripTemplateEditor(model: model, template: template) { editing = nil }
         }
-        .sheet(item: $reviewing) { template in
-            ReviewTripView(model: model, template: template) { reviewing = nil } onEdit: {
-                reviewing = nil
-                editing = template
+        .sheet(item: $reviewing, onDismiss: {
+            if let next = editAfterReview {
+                editAfterReview = nil
+                editing = next
             }
+        }) { template in
+            ReviewTripView(model: model, template: template) { reviewing = nil } onEdit: {
+                editAfterReview = template
+                reviewing = nil
+            }
+        }
+        .confirmationDialog(
+            pendingDelete.map { "Delete “\($0.displayName)”?" } ?? "Delete this template?",
+            isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }),
+            titleVisibility: .visible,
+            presenting: pendingDelete
+        ) { template in
+            Button("Delete template", role: .destructive) { Task { await model.deleteTemplate(template) } }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text("Trips already made from it stay in the Calendar and Tasks.")
+        }
+    }
+
+    private func openRequested() {
+        guard model.templatesState == .ready, let id = model.requestedTemplate else { return }
+        model.requestedTemplate = nil
+        if let template = model.templates.first(where: { $0.id == id }) {
+            reviewing = template
+        } else {
+            model.notice = "This template is no longer here."
         }
     }
 
@@ -46,7 +79,7 @@ struct TemplatesView: View {
             }
             .padding(Space.s4)
             Spacer()
-        case .ready where model.templates.isEmpty:
+        case .ready where model.templates.isEmpty && model.unreadableTemplates == 0:
             EmptyCard("No templates yet", systemImage: "square.on.square") {
                 HeaderPill("New trip template", systemImage: "plus", isProminent: true) { editing = TripTemplate() }
             }
@@ -55,6 +88,10 @@ struct TemplatesView: View {
         case .ready:
             ScrollView {
                 VStack(spacing: Space.s3) {
+                    if model.unreadableTemplates > 0 {
+                        StateBanner(model.unreadableTemplates == 1 ? "1 template couldn’t be opened" : "\(model.unreadableTemplates) templates couldn’t be opened",
+                                    systemImage: "lock.trianglebadge.exclamationmark")
+                    }
                     ForEach(model.templates) { template in
                         row(template)
                     }
@@ -82,7 +119,7 @@ struct TemplatesView: View {
             .buttonStyle(SoftPress())
             HeaderMenu("More", systemImage: "ellipsis") {
                 Button("Edit", systemImage: "pencil") { editing = template }
-                Button("Delete", systemImage: "trash", role: .destructive) { Task { await model.deleteTemplate(template) } }
+                Button("Delete", systemImage: "trash", role: .destructive) { pendingDelete = template }
             }
         }
         .itemCard()
@@ -111,15 +148,29 @@ struct TemplatesView: View {
 struct TripTemplateEditor: View {
     @Bindable var model: HikingModel
     @State var template: TripTemplate
+    /// Packing items with their own IDs, so removing one never leaves a field bound to a stale place.
+    @State private var items: [PackingRow]
     let onDone: () -> Void
     @State private var choosingRoute = false
     @State private var saving = false
-    @FocusState private var focusedItem: Int?
+    @FocusState private var focusedItem: UUID?
+
+    struct PackingRow: Identifiable, Hashable {
+        let id = UUID()
+        var text: String
+    }
 
     init(model: HikingModel, template: TripTemplate, onDone: @escaping () -> Void) {
         self.model = model
         _template = State(initialValue: template)
+        _items = State(initialValue: template.packing.map { PackingRow(text: $0) })
         self.onDone = onDone
+    }
+
+    private var edited: TripTemplate {
+        var copy = template
+        copy.packing = items.map(\.text)
+        return copy
     }
 
     private var isNew: Bool { !model.templates.contains { $0.id == template.id } }
@@ -142,7 +193,7 @@ struct TripTemplateEditor: View {
                 HeaderPill("Save", isProminent: true) {
                     saving = true
                     Task {
-                        if await model.saveTemplate(template) { onDone() }
+                        if await model.saveTemplate(edited) { onDone() }
                         saving = false
                     }
                 }
@@ -177,7 +228,7 @@ struct TripTemplateEditor: View {
                     VStack(alignment: .leading, spacing: Space.s2) {
                         label("Start time")
                         DatePicker("Start time", selection: startTime, displayedComponents: [.hourAndMinute])
-                        Stepper(value: $template.hours, in: 0.5...12, step: 0.5) {
+                        Stepper(value: $template.hours, in: TripTemplate.hoursRange, step: 0.5) {
                             Text("Takes about \(Self.hoursText(template.hours))")
                         }
                     }
@@ -186,21 +237,23 @@ struct TripTemplateEditor: View {
                     .itemCard()
                     VStack(alignment: .leading, spacing: Space.s2) {
                         label("Packing list")
-                        ForEach(template.packing.indices, id: \.self) { index in
+                        ForEach($items) { $row in
                             HStack(spacing: Space.s2) {
-                                TextField("", text: $template.packing[index], prompt: placeholder("Item"))
+                                TextField("", text: $row.text, prompt: placeholder("Item"))
                                     .font(Typeface.body)
-                                    .focused($focusedItem, equals: index)
+                                    .focused($focusedItem, equals: row.id)
                                     .raisedField()
                                 HeaderPill("Remove", systemImage: "minus.circle", iconOnly: true) {
-                                    template.packing.remove(at: index)
+                                    let id = row.id
+                                    items.removeAll { $0.id == id }
                                 }
                             }
                         }
-                        if template.packing.count < TripTemplate.packingLimit {
+                        if items.count < TripTemplate.packingLimit {
                             HeaderPill("Packing item", systemImage: "plus") {
-                                template.packing.append("")
-                                focusedItem = template.packing.count - 1
+                                let row = PackingRow(text: "")
+                                items.append(row)
+                                focusedItem = row.id
                             }
                         }
                     }
@@ -229,6 +282,7 @@ struct TripTemplateEditor: View {
     }
 
     static func hoursText(_ hours: Double) -> String {
+        if hours >= 24 { return "a day" }
         let whole = Int(hours)
         let half = hours - Double(whole) >= 0.5
         if whole == 0 { return "30 minutes" }
@@ -306,7 +360,7 @@ struct ReviewTripView: View {
         return calendar.date(byAdding: .day, value: ahead == 0 ? 7 : ahead, to: today) ?? today
     }
 
-    private var plan: TripPlan { TripPlan(template: template, day: day, calendar: .current) }
+    private var plan: TripPlan { TripPlan(template: template, day: day, calendar: .current, now: Date()) }
 
     var body: some View {
         VStack(spacing: Space.s3) {
@@ -362,9 +416,12 @@ struct ReviewTripView: View {
                 }
             }
             .itemCard()
+            if !plan.isAhead {
+                StateBanner("That start time has passed. Choose another day.", systemImage: "clock")
+            }
             HStack(spacing: Space.s3) {
                 HeaderPill("Create trip", isProminent: true, expands: true) { create(after: TripProgress()) }
-                    .disabled(working)
+                    .disabled(working || !plan.isAhead)
                 HeaderPill("Edit details", expands: true) { onEdit() }
             }
         }

@@ -106,6 +106,11 @@ public actor HikeLog {
         .sorted { $0.displayName.localizedStandardCompare($1.displayName) == .orderedAscending }
     }
 
+    public func unreadableTemplateCount() -> Int {
+        let names = (try? store.names()) ?? []
+        return max(0, names.filter { $0.hasSuffix(Self.templateSuffix) }.count - templates().count)
+    }
+
     public func save(_ template: TripTemplate) throws {
         try write(template, id: template.id, purpose: .hikeTemplate, suffix: Self.templateSuffix)
     }
