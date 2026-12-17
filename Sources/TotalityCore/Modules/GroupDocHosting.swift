@@ -237,7 +237,7 @@ public struct GroupDocReplay: Equatable, Sendable {
         }
 
         var levels: [String: Int] = [:]
-        var hasUncoveredGap = false
+        var hasUncoveredGap = !history.reachedStart
         var hasUnreadable = false
         var docID = expectedDocID
         var isComplete = false
@@ -336,11 +336,14 @@ public struct GroupDocReplay: Equatable, Sendable {
 
                 case "snapshot":
                     let requiredLevel = hasUncoveredGap ? 75 : 50
-                    let payloadID = envelope.docID ?? envelope.list?.id
-                    guard senderLevel >= requiredLevel else { refused += 1; continue }
+                    guard senderLevel >= requiredLevel,
+                          let payloadID = envelope.docID ?? envelope.list?.id else {
+                        refused += 1
+                        continue
+                    }
                     if let existing = docID {
-                        if let payloadID, payloadID != existing { refused += 1; continue }
-                    } else if senderLevel >= 75, let payloadID {
+                        guard payloadID == existing else { refused += 1; continue }
+                    } else if senderLevel >= 75 {
                         docID = payloadID
                     } else {
                         refused += 1
@@ -437,9 +440,13 @@ public struct GroupDocReplay: Equatable, Sendable {
               settings.events["m.room.join_rules"] == 100,
               settings.events["m.room.history_visibility"] == 100,
               settings.events["m.room.name"] == 100,
-              settings.events["m.room.topic"] == 100 else { return false }
+              settings.events["m.room.topic"] == 100,
+              settings.events["m.room.encryption"] == 100,
+              settings.events["m.room.tombstone"] == 100,
+              settings.events["m.room.guest_access"] == 100,
+              settings.events["m.room.server_acl"] == 100,
+              settings.events["m.room.power_levels"] == 100 else { return false }
         if let encrypted = settings.events["m.room.encrypted"], encrypted != 25 { return false }
-        if let power = settings.events["m.room.power_levels"], power < 75 { return false }
         for (user, level) in settings.users {
             if let owner, user.lowercased() == owner.lowercased() {
                 if level < 100 { return false }

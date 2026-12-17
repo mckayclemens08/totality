@@ -188,7 +188,7 @@ public struct Group: Hashable, Sendable, Identifiable {
                         if let existing = docsByRoom[docRoom], !existing.pool {
                             // First claim in timeline order wins; only restricted toggles with matching identity count.
                             guard existing.docKind == docKind,
-                                  existing.docID == nil || post.docID == nil || existing.docID == post.docID else { continue }
+                                  (existing.docID == nil && post.docID == nil) || existing.docID == post.docID else { continue }
                             docsByRoom[docRoom] = GroupDoc(
                                 room: docRoom, docKind: docKind, restricted: restricted, pool: false,
                                 order: order, docID: existing.docID ?? post.docID

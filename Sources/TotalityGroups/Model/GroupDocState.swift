@@ -136,7 +136,7 @@ public struct GroupDocRoomState: Equatable, Sendable {
                 if touchesAdmin && senderLevel < GroupRole.owner.rawValue { continue }
                 replayedGrants = post.grants
             case .unreadable:
-                break
+                replayedGrants = nil
             }
         }
         let effectiveGrants = explicitGrants ?? replayedGrants
@@ -156,29 +156,41 @@ public struct GroupDocRoomState: Equatable, Sendable {
 
         let activeMemberHandles = Set(history.members.map { $0.username.lowercased() })
 
+        func isAllowed(handle: String, level: Int) -> Bool {
+            if handle == owner { return true }
+            guard let member = currentMembers[handle] else { return false }
+            if !doc.restricted {
+                switch member.role {
+                case .owner:
+                    return true
+                case .admin:
+                    return level <= GroupRole.admin.rawValue
+                case .member:
+                    guard let cap = group.docDefault.powerLevel else { return false }
+                    return level <= cap
+                case .guest:
+                    return false
+                }
+            } else if let effectiveGrants {
+                guard let cap = effectiveGrants.expectedLevel(for: member) else { return false }
+                return level <= cap
+            } else {
+                // Restricted doc with no verified gap-free grants: void if any non-admin occupant exists
+                // or any non-owner/admin holds > 0; never default to 50.
+                return member.role == .admin && level <= GroupRole.admin.rawValue
+            }
+        }
+
         func allowedCurrent(_ levels: [String: Int]) -> Bool {
             for (user, level) in levels {
                 let handle = user.lowercased()
                 if !activeMemberHandles.isEmpty && !activeMemberHandles.contains(handle) { continue }
-                if handle == owner { continue }
-                guard let member = currentMembers[handle] else { return false }
-                if !doc.restricted {
-                    switch member.role {
-                    case .owner:
-                        break
-                    case .admin:
-                        if level > GroupRole.admin.rawValue { return false }
-                    case .member:
-                        guard let cap = group.docDefault.powerLevel, level <= cap else { return false }
-                    case .guest:
-                        return false
-                    }
-                } else if let effectiveGrants {
-                    guard let cap = effectiveGrants.expectedLevel(for: member), level <= cap else { return false }
-                } else {
-                    let cap = member.role == .admin ? GroupRole.admin.rawValue : GroupRole.member.rawValue
-                    if level > cap { return false }
-                }
+                guard isAllowed(handle: handle, level: level) else { return false }
+            }
+            for occupant in history.members {
+                let handle = occupant.username.lowercased()
+                let explicit = levels.first(where: { $0.key.lowercased() == handle })?.value ?? 0
+                guard isAllowed(handle: handle, level: max(occupant.level, explicit)) else { return false }
             }
             return true
         }
@@ -188,7 +200,7 @@ public struct GroupDocRoomState: Equatable, Sendable {
             expectedDocID: doc.docID,
             owner: group.owner,
             validatePowerSettings: { settingsList in
-                guard !settingsList.isEmpty else { return true }
+                guard !settingsList.isEmpty else { return false }
                 for (index, settings) in settingsList.enumerated() {
                     guard GroupDocReplay.isPinned(settings, owner: group.owner) else { return false }
                     guard allowedHistorical(settings.users) else { return false }

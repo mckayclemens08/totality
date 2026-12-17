@@ -44,6 +44,9 @@ final class FakeRooms: GroupRooms {
     var failLeave: Set<String> = []
     var failInvite: Set<String> = []
     var failLevel: Set<String> = []
+    var failRotate: Set<String> = []
+    var rotatedRooms: [String] = []
+    var beforeFreshMembers: (@MainActor (String) async -> Void)?
     var failCreateAfter: Int?
     var onCreate: (() -> Void)?
     var beforePost: (() -> Void)?
@@ -90,6 +93,11 @@ final class FakeRooms: GroupRooms {
                     "m.room.history_visibility": 100,
                     "m.room.name": 100,
                     "m.room.topic": 100,
+                    "m.room.encryption": 100,
+                    "m.room.tombstone": 100,
+                    "m.room.guest_access": 100,
+                    "m.room.server_acl": 100,
+                    "m.room.power_levels": 100,
                     "m.room.encrypted": 25,
                 ],
                 sender: me
@@ -217,6 +225,12 @@ final class FakeRooms: GroupRooms {
         return (joined + invited).sorted { $0.username < $1.username }
     }
 
+    func freshMembers(of room: String) async throws -> [SharedRoomMember] {
+        if offline { throw SharedRoomError.unavailable("Offline") }
+        await beforeFreshMembers?(room)
+        return try await members(of: room)
+    }
+
     func history(of room: String) async throws -> SharedRoomHistory {
         historyReads.append(room)
         guard let r = rooms[room] else { throw SharedRoomError.failed("No room.") }
@@ -270,7 +284,9 @@ final class FakeRooms: GroupRooms {
         rooms[room]!.timeline.append(.post(id: eid, sender: me, date: .now, body: body))
     }
 
-    func rotateSession(in room: String) async {
+    func rotateSession(in room: String) async throws {
+        if failRotate.contains(room) { throw SharedRoomError.failed("Rotation failed.") }
+        rotatedRooms.append(room)
         rooms[room]?.sessionRotations += 1
     }
 

@@ -1114,7 +1114,7 @@ public final class GroupsModel {
                     guard let docLevel = level >= GroupRole.manageLevel
                         ? GroupRole.admin.rawValue
                         : latestGroup.docDefault.powerLevel else { continue }
-                    let present = try await rooms.members(of: doc.room).contains { $0.username.lowercased() == handle }
+                    let present = try await rooms.freshMembers(of: doc.room).contains { $0.username.lowercased() == handle }
                     if !present {
                         try await rooms.invite(handle, level: docLevel, to: doc.room)
                         added = true
@@ -1129,23 +1129,45 @@ public final class GroupsModel {
                 failure = failure ?? SharedRoomError.failed("Some channels haven't loaded on this phone.")
             }
             // If they were removed or left on another phone meanwhile, the channel invites are taken back.
-            let now = try await rooms.members(of: group.room)
+            let now = try await rooms.freshMembers(of: group.room)
             if let person = now.first(where: { $0.username.lowercased() == handle }) {
                 if level >= GroupRole.manageLevel && person.level < GroupRole.manageLevel {
                     for channel in channels(of: group) where channel.kind == .adminWiki {
                         _ = await removeAndCheck(handle, from: channel.room)
                     }
                     for pool in poolDocs(of: group) {
-                        _ = await removeAndCheck(handle, from: pool.room)
+                        _ = await removeAndRotate(handle, from: pool.room)
                     }
                     failure = failure ?? SharedRoomError.notAllowed
                 }
+                if person.level < GroupRole.member.rawValue, level >= GroupRole.member.rawValue {
+                    for doc in docs(of: group) where !doc.restricted {
+                        _ = await removeAndRotate(handle, from: doc.room)
+                    }
+                    failure = failure ?? SharedRoomError.notAllowed
+                } else if level >= GroupRole.manageLevel && person.level < GroupRole.manageLevel {
+                    let latestGroup = (try? await rooms.historyForAccessCheck(of: group.room))
+                        .flatMap { readGroup($0, room: group.room) } ?? group
+                    for doc in docs(of: group) where !doc.restricted {
+                        guard let latestDoc = latestGroup.docs.first(where: { $0.room == doc.room }),
+                              !latestDoc.pool, !latestDoc.restricted else { continue }
+                        if let docLevel = latestGroup.docDefault.powerLevel {
+                            if let members = try? await rooms.freshMembers(of: doc.room),
+                               members.contains(where: { $0.username.lowercased() == handle }) {
+                                try? await rooms.setLevel(docLevel, for: handle, in: doc.room)
+                            }
+                        } else {
+                            _ = await removeAndRotate(handle, from: doc.room)
+                        }
+                    }
+                }
             } else {
                 for channel in channels(of: group) { _ = await removeAndCheck(handle, from: channel.room) }
-                for doc in docs(of: group) + poolDocs(of: group) { _ = await removeAndCheck(handle, from: doc.room) }
+                for doc in docs(of: group) + poolDocs(of: group) { _ = await removeAndRotate(handle, from: doc.room) }
                 failure = failure ?? SharedRoomError.failed("@\(handle) isn't in the group any more.")
             }
-            try await repostDetails(of: group, includeAdmins: level >= GroupRole.manageLevel)
+            let stillManages = (now.first { $0.username.lowercased() == handle }?.level ?? 0) >= GroupRole.manageLevel
+            try await repostDetails(of: group, includeAdmins: stillManages)
         } catch {
             failure = failure ?? error
         }
@@ -1245,7 +1267,9 @@ public final class GroupsModel {
         if !role.manages {
             missed += await revokeAdminWikis(handle, in: group)
             missed += await revokePoolRooms(handle, in: group)
-            missed += await capRestrictedAdminDocs(handle, to: role, in: group)
+            if member.role == .admin {
+                missed += await capRestrictedAdminDocs(handle, to: role, in: group)
+            }
         }
         for channel in channels(of: group) where channel.kind != .adminWiki {
             do {
@@ -1268,19 +1292,27 @@ public final class GroupsModel {
                 guard let latestGroup = readGroup(freshHistory, room: group.room),
                       let latestDoc = latestGroup.docs.first(where: { $0.room == doc.room }),
                       !latestDoc.pool, !latestDoc.restricted else { continue }
-                let docMembers = try await rooms.members(of: doc.room)
+                let docMembers = try await rooms.freshMembers(of: doc.room)
                 let inIt = docMembers.contains { $0.username.lowercased() == handle }
                 if role == .guest {
-                    if inIt, !(await removeAndCheck(handle, from: doc.room)) {
-                        missed.append("doc \(doc.room)")
+                    if inIt {
+                        if await removeAndCheck(handle, from: doc.room) {
+                            try await rooms.rotateSession(in: doc.room)
+                        } else {
+                            missed.append("doc \(doc.room)")
+                        }
                     }
                     continue
                 }
                 guard let docLevel = role.manages
                     ? GroupRole.admin.rawValue
                     : latestGroup.docDefault.powerLevel else {
-                    if inIt, !(await removeAndCheck(handle, from: doc.room)) {
-                        missed.append("doc \(doc.room)")
+                    if inIt {
+                        if await removeAndCheck(handle, from: doc.room) {
+                            try await rooms.rotateSession(in: doc.room)
+                        } else {
+                            missed.append("doc \(doc.room)")
+                        }
                     }
                     continue
                 }
@@ -1298,9 +1330,9 @@ public final class GroupsModel {
             }
         }
         // If they were removed on another phone meanwhile, any channel invite just sent is taken back.
-        if let now = try? await rooms.members(of: group.room), !now.contains(where: { $0.username.lowercased() == handle }) {
+        if let now = try? await rooms.freshMembers(of: group.room), !now.contains(where: { $0.username.lowercased() == handle }) {
             for channel in channels(of: group) { _ = await removeAndCheck(handle, from: channel.room) }
-            for doc in docs(of: group) + poolDocs(of: group) { _ = await removeAndCheck(handle, from: doc.room) }
+            for doc in docs(of: group) + poolDocs(of: group) { _ = await removeAndRotate(handle, from: doc.room) }
             notice = "@\(handle) isn't in \(group.name) any more."
             await load()
             return false
@@ -1328,7 +1360,7 @@ public final class GroupsModel {
             }
             for pool in poolDocs(of: group) {
                 do {
-                    let members = try await rooms.members(of: pool.room)
+                    let members = try await rooms.freshMembers(of: pool.room)
                     if !members.contains(where: { $0.username.lowercased() == handle }) {
                         try await rooms.invite(handle, level: role.rawValue, to: pool.room)
                     }
@@ -1346,10 +1378,18 @@ public final class GroupsModel {
             // Keep the promotion in place until restricted membership is confirmed gone.
             rollbackBlocked = !retained.isEmpty && raised.contains(group.room)
             for room in raised where !rollbackBlocked {
-                let rollbackLevel = (docs(of: group).contains { $0.room == room } && !member.role.manages)
-                    ? (group.docDefault.powerLevel ?? member.role.rawValue)
-                    : member.role.rawValue
-                guard (try? await rooms.setLevel(rollbackLevel, for: member.username, in: room)) == nil else { continue }
+                if docs(of: group).contains(where: { $0.room == room }) {
+                    if member.role == .guest || group.docDefault.powerLevel == nil {
+                        if !(await removeAndRotate(handle, from: room)) {
+                            missed.append("doc (still raised)")
+                        }
+                    } else if let rollbackLevel = group.docDefault.powerLevel {
+                        guard (try? await rooms.setLevel(rollbackLevel, for: member.username, in: room)) == nil else { continue }
+                        missed.append("doc (still raised)")
+                    }
+                    continue
+                }
+                guard (try? await rooms.setLevel(member.role.rawValue, for: member.username, in: room)) == nil else { continue }
                 let name = group.channels.first(where: { $0.room == room })?.name ?? group.name
                 missed.append("\(name) (still raised)")
             }
@@ -1389,7 +1429,7 @@ public final class GroupsModel {
             if !(await removeAndCheck(handle, from: channel.room)) { stillIn.append(channel.name) }
         }
         for doc in docs(of: group) + poolDocs(of: group) + retiredDocs(of: group) {
-            if !(await removeAndCheck(handle, from: doc.room)) { stillIn.append(doc.pool ? "doc pool" : "doc") }
+            if !(await removeAndRotate(handle, from: doc.room)) { stillIn.append(doc.pool ? "doc pool" : "doc") }
         }
         if stillIn.isEmpty, !(await removeAndCheck(handle, from: group.room)) { stillIn.append(group.name) }
         var unfinished = unfinishedRemovals[group.room] ?? [:]
@@ -1418,11 +1458,25 @@ public final class GroupsModel {
 
     func removeAndCheck(_ handle: String, from room: String) async -> Bool {
         let present = { (members: [SharedRoomMember]) in members.contains { $0.username.lowercased() == handle } }
-        guard let before = try? await rooms.members(of: room) else { return false }
+        guard let before = try? await rooms.freshMembers(of: room) else { return false }
         if !present(before) { return true }
         try? await rooms.remove(handle, from: room)
-        guard let after = try? await rooms.members(of: room) else { return false }
+        guard let after = try? await rooms.freshMembers(of: room) else { return false }
         return !present(after)
+    }
+
+    func removeAndRotate(_ handle: String, from room: String) async -> Bool {
+        let present = { (members: [SharedRoomMember]) in members.contains { $0.username.lowercased() == handle } }
+        guard let before = try? await rooms.freshMembers(of: room) else { return false }
+        if !present(before) { return true }
+        try? await rooms.remove(handle, from: room)
+        guard let after = try? await rooms.freshMembers(of: room), !present(after) else { return false }
+        do {
+            try await rooms.rotateSession(in: room)
+            return true
+        } catch {
+            return false
+        }
     }
 
     /// Leaves every channel and the group. The owner can't leave while they own it.

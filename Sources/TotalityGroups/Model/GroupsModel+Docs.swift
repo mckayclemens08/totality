@@ -51,26 +51,59 @@ extension GroupsModel {
     func revokePoolRooms(_ handle: String, in group: Group) async -> [String] {
         var missed = uncheckedRetiredDocs(in: group).filter(\.pool).map { _ in "doc pool" }
         for pool in poolDocs(of: group) + retiredDocs(of: group).filter(\.pool) {
-            if !(await removeAndCheck(handle, from: pool.room)) {
+            if !(await removeAndRotate(handle, from: pool.room)) {
                 missed.append("doc pool (access not revoked)")
             }
         }
         return missed
     }
 
-    /// Ensures a demoted admin never retains `>= 75` inside a restricted doc room.
+    /// Ensures a demoted admin never retains `>= 75` (or exceeds their new grant) inside any restricted doc room.
     func capRestrictedAdminDocs(_ handle: String, to role: GroupRole, in group: Group) async -> [String] {
         var missed: [String] = []
-        for doc in docs(of: group) where doc.restricted {
-            guard let docMembers = try? await rooms.members(of: doc.room) else {
+        for doc in group.docs where doc.restricted {
+            switch await rooms.isDocRoom(doc.room) {
+            case false?:
+                continue
+            case nil:
+                missed.append("doc \(doc.room)")
+                continue
+            case true?:
+                break
+            }
+            let history: SharedRoomHistory
+            do {
+                history = try await rooms.historyForAccessCheck(of: doc.room)
+            } catch {
                 missed.append("doc \(doc.room)")
                 continue
             }
-            guard let existing = docMembers.first(where: { $0.username.lowercased() == handle }),
-                  existing.level >= GroupRole.manageLevel else { continue }
-            do {
-                try await rooms.setLevel(GroupDocAccess.edit.powerLevel ?? 50, for: existing.username, in: doc.room)
-            } catch {
+            let state = GroupDocRoomState.reading(room: doc.room, history: history, in: group, doc: doc)
+            switch state.binding {
+            case .notBound:
+                continue
+            case .unknown:
+                missed.append("doc \(doc.room)")
+                continue
+            case .bound:
+                break
+            }
+            guard !state.isVoided, let grants = state.grants,
+                  let docMembers = try? await rooms.freshMembers(of: doc.room) else {
+                missed.append("doc \(doc.room)")
+                continue
+            }
+            guard let existing = docMembers.first(where: { $0.username.lowercased() == handle }) else { continue }
+            let targetMember = GroupMember(username: existing.username, role: role)
+            if let targetLevel = grants.expectedLevel(for: targetMember) {
+                if existing.level > targetLevel {
+                    do {
+                        try await rooms.setLevel(targetLevel, for: existing.username, in: doc.room)
+                    } catch {
+                        missed.append("doc \(doc.room)")
+                    }
+                }
+            } else if !(await removeAndRotate(handle, from: doc.room)) {
                 missed.append("doc \(doc.room)")
             }
         }
@@ -114,7 +147,7 @@ extension GroupsModel {
             }
             var nextOrder = (group.docPool.map(\.order).max() ?? group.docs.map(\.order).max() ?? -1) + 1
             while livePoolCount < 2 {
-                let currentMembers = try await rooms.members(of: group.room)
+                let currentMembers = try await rooms.freshMembers(of: group.room)
                 let admins = Dictionary(
                     currentMembers
                         .filter { $0.level >= GroupRole.manageLevel && $0.username.lowercased() != own.lowercased() }
@@ -123,10 +156,13 @@ extension GroupsModel {
                 )
                 let room = try await rooms.create(.doc, inviting: admins)
                 // Verify no admin lost admin role while room creation was in flight.
-                let latestMembers = try await rooms.members(of: group.room)
+                let latestMembers = try await rooms.freshMembers(of: group.room)
                 let stillAdmins = Set(latestMembers.filter { $0.level >= GroupRole.manageLevel }.map { $0.username.lowercased() })
                 for admin in admins.keys where !stillAdmins.contains(admin.lowercased()) {
-                    _ = await removeAndCheck(admin.lowercased(), from: room)
+                    guard await removeAndRotate(admin.lowercased(), from: room) else {
+                        notice = "Couldn’t remove a demoted admin from a new doc room. Try again."
+                        return false
+                    }
                 }
                 try await rooms.post(GroupPost.docBinding(to: group.room).encoded(), msgtype: SharedRoomMarker.group.messageType, to: room)
                 try await rooms.post(GroupPost.docPool(room, order: nextOrder).encoded(), to: group.room)
@@ -162,12 +198,13 @@ extension GroupsModel {
                 notice = "Only admins and the owner can create docs."
                 return nil
             }
-            let groupMembers = try await rooms.members(of: group.room)
+            let groupMembers = try await rooms.freshMembers(of: group.room)
             let roster = groupMembers.map {
                 GroupMember(username: $0.username, role: GroupRole(level: $0.level) ?? .guest, isInvited: $0.isInvited)
             }
-            if restricted, let grants {
-                guard validateGrants(grants, roster: roster, callerRole: ownRole, currentOccupants: [], currentDocMembers: [], includesAllAdmins: true) != nil else {
+            let effectiveGrants = restricted ? (grants ?? GroupDocGrants()) : nil
+            if let effectiveGrants {
+                guard validateGrants(effectiveGrants, roster: roster, callerRole: ownRole, currentOccupants: [], currentDocMembers: [], includesAllAdmins: true) != nil else {
                     return nil
                 }
             }
@@ -183,6 +220,16 @@ extension GroupsModel {
                 candidates.removeFirst()
                 guard attempted.insert(pool.room).inserted else { continue }
                 guard await docBinding(pool, in: latestGroup) == .bound else { continue }
+                if let effectiveGrants {
+                    let poolOccupants = try await rooms.channelOccupants(pool.room)
+                    let poolMembers = try await rooms.freshMembers(of: pool.room)
+                    guard validateGrants(
+                        effectiveGrants, roster: roster, callerRole: ownRole,
+                        currentOccupants: poolOccupants, currentDocMembers: poolMembers
+                    ) != nil else {
+                        return nil
+                    }
+                }
                 let docID = UUID()
                 let order = (latestGroup.docs.map(\.order).max() ?? -1) + 1
                 let listing = GroupPost.doc(pool.room, docKind: kind, restricted: restricted, order: order, docID: docID)
@@ -210,26 +257,37 @@ extension GroupsModel {
                 return nil
             }
 
-            let freshRoster = try await rooms.members(of: group.room).map {
+            let freshRoster = try await rooms.freshMembers(of: group.room).map {
                 GroupMember(username: $0.username, role: GroupRole(level: $0.level) ?? .guest, isInvited: $0.isInvited)
             }
-            let expected = expectedDocLevels(for: freshRoster, restricted: restricted, grants: grants, docDefault: latestGroup.docDefault)
             let beforeOccupants = try await rooms.channelOccupants(room)
-            let beforeMembers = try await rooms.members(of: room)
+            let beforeMembers = try await rooms.freshMembers(of: room)
+            let expected: [String: Int]
+            if let effectiveGrants {
+                guard let validated = validateGrants(
+                    effectiveGrants, roster: freshRoster, callerRole: ownRole,
+                    currentOccupants: beforeOccupants, currentDocMembers: beforeMembers
+                ) else {
+                    return nil
+                }
+                expected = validated
+            } else {
+                expected = expectedDocLevels(for: freshRoster, restricted: false, grants: nil, docDefault: latestGroup.docDefault)
+            }
             try await applyDocAudience(
                 room: room, groupRoom: group.room, expected: expected,
                 occupants: beforeOccupants, docMembers: beforeMembers, owner: latestGroup.owner
             )
             // Verify fresh occupants before forcing Megolm rotation and writing the first content.
             let afterOccupants = try await rooms.channelOccupants(room)
-            let afterMembers = try await rooms.members(of: room)
+            let afterMembers = try await rooms.freshMembers(of: room)
             guard verifyDocAudience(occupants: afterOccupants, docMembers: afterMembers, expected: expected) else {
                 notice = "Couldn’t verify who is in this doc. Try again."
                 return nil
             }
-            await rooms.rotateSession(in: room)
-            if restricted, let grants {
-                try await rooms.post(GroupDocGrantsPost(grants: grants).encoded(), msgtype: SharedRoomMarker.groupDoc.messageType, to: room)
+            try await rooms.rotateSession(in: room)
+            if let effectiveGrants {
+                try await rooms.post(GroupDocGrantsPost(grants: effectiveGrants).encoded(), msgtype: SharedRoomMarker.groupDoc.messageType, to: room)
             }
             if let initialPayloads {
                 for payload in try await initialPayloads(docID) {
@@ -274,11 +332,11 @@ extension GroupsModel {
                 return false
             }
 
-            let roster = try await rooms.members(of: group.room).map {
+            let roster = try await rooms.freshMembers(of: group.room).map {
                 GroupMember(username: $0.username, role: GroupRole(level: $0.level) ?? .guest, isInvited: $0.isInvited)
             }
             let beforeOccupants = try await rooms.channelOccupants(liveDoc.room)
-            let beforeMembers = try await rooms.members(of: liveDoc.room)
+            let beforeMembers = try await rooms.freshMembers(of: liveDoc.room)
 
             guard let expected = validateGrants(
                 grants, roster: roster, callerRole: ownRole,
@@ -294,13 +352,13 @@ extension GroupsModel {
 
             // Fail closed BEFORE posting `restricted: true` if any excluded user/admin remains.
             let afterOccupants = try await rooms.channelOccupants(liveDoc.room)
-            let afterMembers = try await rooms.members(of: liveDoc.room)
+            let afterMembers = try await rooms.freshMembers(of: liveDoc.room)
             guard verifyDocAudience(occupants: afterOccupants, docMembers: afterMembers, expected: expected) else {
                 notice = "Couldn’t remove excluded members from this doc yet. Try again."
                 return false
             }
 
-            await rooms.rotateSession(in: liveDoc.room)
+            try await rooms.rotateSession(in: liveDoc.room)
             try await rooms.post(GroupDocGrantsPost(grants: grants).encoded(), msgtype: SharedRoomMarker.groupDoc.messageType, to: liveDoc.room)
 
             if let docKind = liveDoc.docKind {
@@ -310,19 +368,19 @@ extension GroupsModel {
 
             // Re-verify occupants after `restricted: true` lands to catch concurrent invites, and rotate Megolm.
             let finalOccupants = try await rooms.channelOccupants(liveDoc.room)
-            let finalMembers = try await rooms.members(of: liveDoc.room)
+            let finalMembers = try await rooms.freshMembers(of: liveDoc.room)
             if !verifyDocAudience(occupants: finalOccupants, docMembers: finalMembers, expected: expected) {
                 try await applyDocAudience(
                     room: liveDoc.room, groupRoom: group.room, expected: expected,
                     occupants: finalOccupants, docMembers: finalMembers, owner: group.owner
                 )
                 let recheckOccupants = try await rooms.channelOccupants(liveDoc.room)
-                let recheckMembers = try await rooms.members(of: liveDoc.room)
+                let recheckMembers = try await rooms.freshMembers(of: liveDoc.room)
                 guard verifyDocAudience(occupants: recheckOccupants, docMembers: recheckMembers, expected: expected) else {
                     notice = "Someone joined while restricting this doc. Try again."
                     return false
                 }
-                await rooms.rotateSession(in: liveDoc.room)
+                try await rooms.rotateSession(in: liveDoc.room)
             }
 
             await load()
@@ -362,11 +420,11 @@ extension GroupsModel {
                 return false
             }
 
-            let roster = try await rooms.members(of: group.room).map {
+            let roster = try await rooms.freshMembers(of: group.room).map {
                 GroupMember(username: $0.username, role: GroupRole(level: $0.level) ?? .guest, isInvited: $0.isInvited)
             }
             let beforeOccupants = try await rooms.channelOccupants(liveDoc.room)
-            let beforeMembers = try await rooms.members(of: liveDoc.room)
+            let beforeMembers = try await rooms.freshMembers(of: liveDoc.room)
 
             guard let expected = validateGrants(
                 grants, roster: roster, callerRole: ownRole,
@@ -381,7 +439,7 @@ extension GroupsModel {
             )
 
             let afterOccupants = try await rooms.channelOccupants(liveDoc.room)
-            let afterMembers = try await rooms.members(of: liveDoc.room)
+            let afterMembers = try await rooms.freshMembers(of: liveDoc.room)
             guard verifyDocAudience(occupants: afterOccupants, docMembers: afterMembers, expected: expected) else {
                 notice = "Couldn’t confirm access changes for everyone. Try again."
                 return false
@@ -389,7 +447,7 @@ extension GroupsModel {
 
             let hadKick = !beforeOccupants.subtracting(afterOccupants).isEmpty
             if hadKick {
-                await rooms.rotateSession(in: liveDoc.room)
+                try await rooms.rotateSession(in: liveDoc.room)
             }
             try await rooms.post(GroupDocGrantsPost(grants: grants).encoded(), msgtype: SharedRoomMarker.groupDoc.messageType, to: liveDoc.room)
             await load()
@@ -433,7 +491,7 @@ extension GroupsModel {
                 return false
             }
 
-            let roster = try await rooms.members(of: group.room).map {
+            let roster = try await rooms.freshMembers(of: group.room).map {
                 GroupMember(username: $0.username, role: GroupRole(level: $0.level) ?? .guest, isInvited: $0.isInvited)
             }
             let expected = expectedDocLevels(for: roster, restricted: false, grants: nil, docDefault: group.docDefault)
@@ -450,17 +508,17 @@ extension GroupsModel {
                 return false
             }
             if !ineligible.isEmpty {
-                await rooms.rotateSession(in: liveDoc.room)
+                try await rooms.rotateSession(in: liveDoc.room)
             }
 
             // 2. Update levels and invite missing eligible Members/Admins.
-            let currentDocMembers = try await rooms.members(of: liveDoc.room)
+            let currentDocMembers = try await rooms.freshMembers(of: liveDoc.room)
             try await applyDocAudience(
                 room: liveDoc.room, groupRoom: group.room, expected: expected,
                 occupants: afterKickOccupants, docMembers: currentDocMembers, owner: group.owner
             )
             let afterUpdateOccupants = try await rooms.channelOccupants(liveDoc.room)
-            let afterUpdateMembers = try await rooms.members(of: liveDoc.room)
+            let afterUpdateMembers = try await rooms.freshMembers(of: liveDoc.room)
             guard verifyDocAudience(occupants: afterUpdateOccupants, docMembers: afterUpdateMembers, expected: expected) else {
                 notice = "Couldn’t update everyone’s access. Try again."
                 return false
@@ -472,12 +530,16 @@ extension GroupsModel {
                 try await rooms.post(listing.encoded(), to: group.room)
             }
             try await rooms.post(GroupPost.docBinding(to: group.room).encoded(), msgtype: SharedRoomMarker.group.messageType, to: liveDoc.room)
+            let afterHistory = try await rooms.historyForAccessCheck(of: group.room)
+            let updatedGroup = readGroup(afterHistory, room: group.room) ?? group
+            var updatedDoc = updatedGroup.docs.first(where: { $0.room == liveDoc.room }) ?? liveDoc
+            updatedDoc.restricted = false
             if let snapshotPayloads {
                 for payload in try snapshotPayloads(state.sanitizedHistory) {
                     try await rooms.post(payload, msgtype: SharedRoomMarker.groupDoc.messageType, to: liveDoc.room)
                 }
             } else {
-                try await postDocSnapshotIfPossible(liveDoc, in: group)
+                try await postDocSnapshotIfPossible(updatedDoc, in: updatedGroup)
             }
             await load()
             return true
@@ -515,36 +577,84 @@ extension GroupsModel {
                 to: group.room
             )
 
-            let groupMembers = try await rooms.members(of: group.room)
-            let regularMembers = groupMembers.filter {
-                $0.level >= GroupRole.member.rawValue && $0.level < GroupRole.manageLevel
-            }
             var missed = false
             for doc in docs(of: group) where !doc.restricted {
                 // Re-read fresh group history before touching each doc and skip if restricted concurrently.
                 let freshHistory = try await rooms.historyForAccessCheck(of: group.room)
-                guard let latestGroup = readGroup(freshHistory, room: group.room),
-                      let latestDoc = latestGroup.docs.first(where: { $0.room == doc.room }),
+                guard let latestGroup = readGroup(freshHistory, room: group.room), !latestGroup.listingIncomplete else {
+                    missed = true
+                    continue
+                }
+                guard let latestDoc = latestGroup.docs.first(where: { $0.room == doc.room }),
                       !latestDoc.pool, !latestDoc.restricted else { continue }
 
                 do {
-                    let docMembers = try await rooms.members(of: doc.room)
+                    let groupMembers = try await rooms.freshMembers(of: group.room)
+                    let regularMembers = groupMembers.filter {
+                        $0.level >= GroupRole.member.rawValue && $0.level < GroupRole.manageLevel
+                    }
+                    let docMembers = try await rooms.freshMembers(of: doc.room)
                     let present = Set(docMembers.map { $0.username.lowercased() })
                     if let targetLevel = access.powerLevel {
+                        var touchedHandles: [String] = []
+                        var invitedAny = false
                         for member in regularMembers {
                             let handle = member.username.lowercased()
                             if present.contains(handle) {
                                 try await rooms.setLevel(targetLevel, for: member.username, in: doc.room)
                             } else {
                                 try await rooms.invite(member.username, level: targetLevel, to: doc.room)
-                                try await rooms.post(GroupPost.docBinding(to: group.room).encoded(), msgtype: SharedRoomMarker.group.messageType, to: doc.room)
+                                invitedAny = true
+                            }
+                            touchedHandles.append(handle)
+                        }
+                        if invitedAny {
+                            try await rooms.post(GroupPost.docBinding(to: group.room).encoded(), msgtype: SharedRoomMarker.group.messageType, to: doc.room)
+                        }
+                        // Re-read fresh group membership and restricted state after invites/updates.
+                        let afterMembers = try await rooms.freshMembers(of: group.room)
+                        let afterRosterByHandle = Dictionary(
+                            afterMembers.map {
+                                ($0.username.lowercased(), GroupMember(username: $0.username, role: GroupRole(level: $0.level) ?? .guest, isInvited: $0.isInvited))
+                            },
+                            uniquingKeysWith: { first, _ in first }
+                        )
+                        for handle in touchedHandles {
+                            guard let currentMember = afterRosterByHandle[handle], currentMember.role >= .member else {
+                                if !(await removeAndRotate(handle, from: doc.room)) { missed = true }
+                                continue
+                            }
+                        }
+                        let afterHistory = try await rooms.historyForAccessCheck(of: group.room)
+                        guard let afterGroup = readGroup(afterHistory, room: group.room), !afterGroup.listingIncomplete else {
+                            missed = true
+                            continue
+                        }
+                        if let afterDoc = afterGroup.docs.first(where: { $0.room == doc.room }), afterDoc.restricted {
+                            let docHistory = try await rooms.historyForAccessCheck(of: doc.room)
+                            let docState = GroupDocRoomState.reading(room: doc.room, history: docHistory, in: afterGroup, doc: afterDoc)
+                            for handle in touchedHandles {
+                                guard let currentMember = afterRosterByHandle[handle] else { continue }
+                                if let grants = docState.grants, let cap = grants.expectedLevel(for: currentMember) {
+                                    if targetLevel > cap {
+                                        try await rooms.setLevel(cap, for: currentMember.username, in: doc.room)
+                                    }
+                                } else if !(await removeAndRotate(handle, from: doc.room)) {
+                                    missed = true
+                                }
                             }
                         }
                     } else {
+                        var kickedAny = false
                         for member in regularMembers where present.contains(member.username.lowercased()) {
-                            if !(await removeAndCheck(member.username.lowercased(), from: doc.room)) {
+                            if await removeAndCheck(member.username.lowercased(), from: doc.room) {
+                                kickedAny = true
+                            } else {
                                 missed = true
                             }
+                        }
+                        if kickedAny {
+                            try await rooms.rotateSession(in: doc.room)
                         }
                     }
                 } catch {
@@ -570,6 +680,7 @@ extension GroupsModel {
         guard !closed else { throw SharedRoomError.notAllowed }
         let groupHistory = try await rooms.historyForAccessCheck(of: shown.room)
         guard let group = readGroup(groupHistory, room: shown.room),
+              !group.listingIncomplete,
               let liveDoc = group.docs.first(where: { $0.room == doc.room }), !liveDoc.pool else {
             throw SharedRoomError.notAllowed
         }
@@ -720,7 +831,14 @@ extension GroupsModel {
         for occupant in occupants {
             let handle = occupant.lowercased()
             guard let maxLevel = expected[handle] else { return false }
-            if let actual = memberLevels[handle], actual > maxLevel {
+            let actual = memberLevels[handle] ?? 0
+            if actual > maxLevel {
+                return false
+            }
+        }
+        for member in docMembers {
+            let handle = member.username.lowercased()
+            guard let maxLevel = expected[handle], member.level <= maxLevel else {
                 return false
             }
         }

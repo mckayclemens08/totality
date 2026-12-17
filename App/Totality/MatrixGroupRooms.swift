@@ -86,6 +86,11 @@ final class MatrixGroupRooms: GroupRooms, GroupTranscript {
                         "m.room.history_visibility": owner,
                         "m.room.name": owner,
                         "m.room.topic": owner,
+                        "m.room.encryption": owner,
+                        "m.room.tombstone": owner,
+                        "m.room.guest_access": owner,
+                        "m.room.server_acl": owner,
+                        "m.room.power_levels": owner,
                         "m.room.encrypted": 25,
                     ]
                 )
@@ -187,32 +192,100 @@ final class MatrixGroupRooms: GroupRooms, GroupTranscript {
 
     // The SDK member cache may lag a kick or omit a recent invite.
     func channelOccupants(_ id: String) async throws -> Set<String> {
-        struct Response: Decodable {
-            struct Event: Decodable {
-                struct Content: Decodable { let membership: String }
-                let state_key: String
-                let content: Content
-            }
-            let chunk: [Event]
-        }
         let service = try await groupRooms.service()
+        do {
+            return Set(try await fetchMembersChunk(id, service: service).map(\.handle))
+        } catch let error as SharedRoomError {
+            throw error
+        } catch {
+            throw MatrixTaskRooms.translate(error)
+        }
+    }
+
+    private struct RawMemberEvent: Decodable {
+        struct Content: Decodable { let membership: String }
+        let state_key: String
+        let content: Content
+    }
+
+    private struct RawMembersResponse: Decodable {
+        let chunk: [RawMemberEvent]
+    }
+
+    private struct RawStateEvent: Decodable {
+        var event_id: String?
+        var type: String
+        var sender: String
+        var state_key: String?
+        var content: DocHistoryPage.Event.Content
+    }
+
+    private func fetchMembersChunk(_ id: String, service: MatrixMessagesService) async throws -> [(handle: String, userID: String, isInvited: Bool)] {
         guard let url = MatrixMessagesService.clientURL(path: "/rooms/\(id)/members") else {
             throw SharedRoomError.notAllowed
         }
         let request = try MatrixMessagesService.freshRead(url, client: service.client)
         let (data, response) = try await URLSession.shared.data(for: request)
         guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw SharedRoomError.notAllowed }
-        var names = Set<String>()
-        for event in try JSONDecoder().decode(Response.self, from: data).chunk {
+        var members: [(handle: String, userID: String, isInvited: Bool)] = []
+        for event in try JSONDecoder().decode(RawMembersResponse.self, from: data).chunk {
             switch event.content.membership {
             case "leave", "ban", "knock": continue
             case "join", "invite":
                 guard let name = MatrixTaskRooms.handle(event.state_key) else { throw SharedRoomError.notAllowed }
-                names.insert(name)
+                members.append((handle: name, userID: event.state_key, isInvited: event.content.membership == "invite"))
             default: throw SharedRoomError.notAllowed
             }
         }
-        return names
+        return members
+    }
+
+    private func fetchRoomState(_ id: String, service: MatrixMessagesService) async throws -> [RawStateEvent] {
+        guard let url = MatrixMessagesService.clientURL(path: "/rooms/\(id)/state") else {
+            throw SharedRoomError.notAllowed
+        }
+        let request = try MatrixMessagesService.freshRead(url, client: service.client)
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+        if [401, 403, 404].contains(http.statusCode) { throw SharedRoomError.notAllowed }
+        guard http.statusCode == 200 else { throw SharedRoomError.failed("This doc couldn't load. Try again.") }
+        return try JSONDecoder().decode([RawStateEvent].self, from: data)
+    }
+
+    private func freshMembers(
+        of id: String,
+        service: MatrixMessagesService,
+        state: [RawStateEvent]? = nil,
+        info: RoomInfo? = nil
+    ) async throws -> ([SharedRoomMember], [String]) {
+        let rawMembers = try await fetchMembersChunk(id, service: service)
+        let roomState: [RawStateEvent]
+        if let state {
+            roomState = state
+        } else {
+            roomState = try await fetchRoomState(id, service: service)
+        }
+        let roomInfo: RoomInfo? = if let info { info } else { try? await room(id).roomInfo() }
+        guard let powerEvent = roomState.first(where: { $0.type == "m.room.power_levels" && ($0.state_key ?? "") == "" }) else {
+            throw SharedRoomError.notAllowed
+        }
+        let powerUsers = powerEvent.content.users ?? [:]
+        let usersDefault = powerEvent.content.users_default ?? 0
+        var creatorIDs = Set(roomInfo?.creators ?? [])
+        if let createEvent = roomState.first(where: { $0.type == "m.room.create" && ($0.state_key ?? "") == "" }),
+           createEvent.content.room_version == "12" {
+            creatorIDs.insert(createEvent.sender)
+            creatorIDs.formUnion(createEvent.content.additional_creators ?? [])
+        }
+        var result: [SharedRoomMember] = []
+        var creators: [String] = []
+        for entry in rawMembers {
+            let isCreator = creatorIDs.contains(entry.userID)
+            if isCreator { creators.append(entry.handle) }
+            let level = isCreator ? GroupRole.owner.rawValue : (powerUsers[entry.userID] ?? usersDefault)
+            result.append(SharedRoomMember(username: entry.handle, level: level, isInvited: entry.isInvited))
+        }
+        return (result.sorted { $0.username < $1.username }, creators)
     }
 
     func membership(in id: String) -> GroupMembership? {
@@ -275,6 +348,17 @@ final class MatrixGroupRooms: GroupRooms, GroupTranscript {
         do { return try await MatrixTaskRooms.members(of: room(id)).0 } catch { throw MatrixTaskRooms.translate(error) }
     }
 
+    func freshMembers(of id: String) async throws -> [SharedRoomMember] {
+        let service = try await groupRooms.service()
+        do {
+            return try await freshMembers(of: id, service: service).0
+        } catch let error as SharedRoomError {
+            throw error
+        } catch {
+            throw MatrixTaskRooms.translate(error)
+        }
+    }
+
     func history(of id: String) async throws -> SharedRoomHistory {
         if await isDocRoom(id) == true {
             return try await docHistory(of: id, requireFresh: false)
@@ -317,9 +401,15 @@ final class MatrixGroupRooms: GroupRooms, GroupTranscript {
         }
     }
 
-    func rotateSession(in id: String) async {
-        guard let service = try? await groupRooms.service() else { return }
-        await service.client.encryption().waitForE2eeInitializationTasks()
+    func rotateSession(in id: String) async throws {
+        do {
+            let service = try await groupRooms.service()
+            await service.client.encryption().waitForE2eeInitializationTasks()
+            let room = try await room(id)
+            try await room.discardRoomKey()
+        } catch {
+            throw MatrixTaskRooms.translate(error)
+        }
     }
 
     private struct DocHistoryPage: Decodable {
@@ -354,6 +444,10 @@ final class MatrixGroupRooms: GroupRooms, GroupTranscript {
                 var history_visibility: String?
                 var name: String?
                 var topic: String?
+                var algorithm: String?
+                var guest_access: String?
+                var room_version: String?
+                var additional_creators: [String]?
                 var ciphertext: String?
                 var relation: Relation?
 
@@ -362,11 +456,31 @@ final class MatrixGroupRooms: GroupRooms, GroupTranscript {
                 enum CodingKeys: String, CodingKey {
                     case users, users_default, events_default, state_default
                     case invite, kick, ban, redact, events
-                    case join_rule, history_visibility, name, topic, ciphertext
+                    case join_rule, history_visibility, name, topic
+                    case algorithm, guest_access, room_version, additional_creators
+                    case ciphertext
                     case relation = "m.relates_to"
                 }
             }
         }
+    }
+
+    private func makePowerSettings(from content: DocHistoryPage.Event.Content, sender: String) -> RoomPowerSettings {
+        let users = (content.users ?? [:]).reduce(into: [String: Int]()) { acc, entry in
+            if let handle = MatrixTaskRooms.handle(entry.key) { acc[handle] = entry.value }
+        }
+        return RoomPowerSettings(
+            usersDefault: content.users_default ?? 0,
+            eventsDefault: content.events_default ?? 0,
+            stateDefault: content.state_default ?? 0,
+            invite: content.invite ?? 0,
+            kick: content.kick ?? 0,
+            ban: content.ban ?? 0,
+            redact: content.redact ?? 0,
+            users: users,
+            events: content.events ?? [:],
+            sender: sender
+        )
     }
 
     private func docHistory(of id: String, requireFresh: Bool) async throws -> SharedRoomHistory {
@@ -385,9 +499,10 @@ final class MatrixGroupRooms: GroupRooms, GroupTranscript {
             if requireFresh, !SharedRoomMarker.groupDoc.matches(name: info.rawName, topic: info.topic) {
                 throw SharedRoomError.notAllowed
             }
-            let (members, unlimited) = try await MatrixTaskRooms.members(of: room)
+            let roomState = try await fetchRoomState(id, service: service)
+            let (members, freshCreators) = try await freshMembers(of: id, service: service, state: roomState, info: info)
             let listed = (info.creators ?? []).compactMap { MatrixTaskRooms.handle($0) }
-            let creators = listed.isEmpty ? unlimited : listed
+            let creators = listed.isEmpty ? freshCreators : listed
 
             var url = URLComponents(string: MatrixMessagesService.homeserver)
             url?.path = "/_matrix/client/v3/rooms/\(id)/messages"
@@ -401,6 +516,8 @@ final class MatrixGroupRooms: GroupRooms, GroupTranscript {
             var historyVisibilityCount = 0
             var nameCount = 0
             var topicCount = 0
+            var encryptionCount = 0
+            var guestAccessCount = 0
             var touchedPinnedState = false
             var reachedStart = false
             let acceptedMsgTypes: Set<String> = [
@@ -409,12 +526,51 @@ final class MatrixGroupRooms: GroupRooms, GroupTranscript {
                 SharedRoomMarker.groupDocComment,
             ]
 
+            var statePowerEventID: String?
+            var statePowerSettings: RoomPowerSettings?
+            var hasJoinRules = false
+            var hasName = false
+            var hasEncryption = false
+            for stateEvent in roomState {
+                switch (stateEvent.type, stateEvent.state_key ?? "") {
+                case ("m.room.power_levels", ""):
+                    if let sender = MatrixTaskRooms.handle(stateEvent.sender) {
+                        statePowerEventID = stateEvent.event_id
+                        statePowerSettings = makePowerSettings(from: stateEvent.content, sender: sender)
+                    } else {
+                        touchedPinnedState = true
+                    }
+                case ("m.room.join_rules", ""):
+                    hasJoinRules = true
+                    if stateEvent.content.join_rule != "invite" { touchedPinnedState = true }
+                case ("m.room.history_visibility", ""):
+                    if stateEvent.content.history_visibility != "shared" && stateEvent.content.history_visibility != "invited" {
+                        touchedPinnedState = true
+                    }
+                case ("m.room.name", ""):
+                    hasName = true
+                    if stateEvent.content.name != SharedRoomMarker.groupDoc.name { touchedPinnedState = true }
+                case ("m.room.topic", ""):
+                    if stateEvent.content.topic != SharedRoomMarker.groupDoc.topic { touchedPinnedState = true }
+                case ("m.room.encryption", ""):
+                    hasEncryption = true
+                    if stateEvent.content.algorithm != "m.megolm.v1.aes-sha2" { touchedPinnedState = true }
+                case ("m.room.tombstone", _), ("m.room.server_acl", _):
+                    touchedPinnedState = true
+                default:
+                    break
+                }
+            }
+            if !hasJoinRules || !hasName || !hasEncryption || statePowerSettings == nil {
+                touchedPinnedState = true
+            }
+
             for _ in 0..<40 {
                 try Task.checkCancellation()
                 var query = [
                     URLQueryItem(name: "dir", value: "b"),
                     URLQueryItem(name: "limit", value: "200"),
-                    URLQueryItem(name: "filter", value: #"{"types":["m.room.encrypted","m.room.power_levels","m.room.join_rules","m.room.history_visibility","m.room.name","m.room.topic"]}"#),
+                    URLQueryItem(name: "filter", value: #"{"types":["m.room.encrypted","m.room.power_levels","m.room.join_rules","m.room.history_visibility","m.room.name","m.room.topic","m.room.encryption","m.room.tombstone","m.room.guest_access","m.room.server_acl"]}"#),
                 ]
                 if let cursor { query.append(URLQueryItem(name: "from", value: cursor)) }
                 url?.queryItems = query
@@ -428,34 +584,30 @@ final class MatrixGroupRooms: GroupRooms, GroupTranscript {
                     guard item.unsigned?.redacted_because == nil, let sender = MatrixTaskRooms.handle(item.sender) else { continue }
                     switch (item.type, item.state_key) {
                     case ("m.room.power_levels", ""):
-                        let users = (item.content.users ?? [:]).reduce(into: [String: Int]()) { acc, entry in
-                            if let handle = MatrixTaskRooms.handle(entry.key) { acc[handle] = entry.value }
-                        }
-                        events.append(.roles(users))
-                        powerSettingsHistory.append(RoomPowerSettings(
-                            usersDefault: item.content.users_default ?? 0,
-                            eventsDefault: item.content.events_default ?? 0,
-                            stateDefault: item.content.state_default ?? 0,
-                            invite: item.content.invite ?? 0,
-                            kick: item.content.kick ?? 0,
-                            ban: item.content.ban ?? 0,
-                            redact: item.content.redact ?? 0,
-                            users: users,
-                            events: item.content.events ?? [:],
-                            sender: sender
-                        ))
+                        let settings = makePowerSettings(from: item.content, sender: sender)
+                        events.append(.roles(settings.users))
+                        powerSettingsHistory.append(settings)
                     case ("m.room.join_rules", ""):
                         joinRulesCount += 1
                         if item.content.join_rule != "invite" { touchedPinnedState = true }
                     case ("m.room.history_visibility", ""):
                         historyVisibilityCount += 1
-                        if item.content.history_visibility == "world_readable" { touchedPinnedState = true }
+                        if item.content.history_visibility != "shared" && item.content.history_visibility != "invited" {
+                            touchedPinnedState = true
+                        }
                     case ("m.room.name", ""):
                         nameCount += 1
                         if item.content.name != SharedRoomMarker.groupDoc.name { touchedPinnedState = true }
                     case ("m.room.topic", ""):
                         topicCount += 1
                         if item.content.topic != SharedRoomMarker.groupDoc.topic { touchedPinnedState = true }
+                    case ("m.room.encryption", ""):
+                        encryptionCount += 1
+                        if item.content.algorithm != "m.megolm.v1.aes-sha2" { touchedPinnedState = true }
+                    case ("m.room.guest_access", ""):
+                        guestAccessCount += 1
+                    case ("m.room.tombstone", _), ("m.room.server_acl", _):
+                        touchedPinnedState = true
                     case ("m.room.encrypted", nil) where item.content.ciphertext?.isEmpty == false && item.content.relation == nil:
                         try Task.checkCancellation()
                         let date = Date(timeIntervalSince1970: Double(item.origin_server_ts) / 1000)
@@ -486,11 +638,16 @@ final class MatrixGroupRooms: GroupRooms, GroupTranscript {
                 cursor = next
             }
 
-            if joinRulesCount > 1 || historyVisibilityCount > 1 || nameCount > 1 || topicCount > 1 {
+            if joinRulesCount > 1 || historyVisibilityCount > 1 || nameCount > 1 || topicCount > 1 || encryptionCount > 1 || guestAccessCount > 1 {
                 touchedPinnedState = true
             }
             if info.rawName != SharedRoomMarker.groupDoc.name || info.topic != SharedRoomMarker.groupDoc.topic {
                 touchedPinnedState = true
+            }
+            var orderedPowerSettings = Array(powerSettingsHistory.reversed())
+            if let statePowerSettings,
+               orderedPowerSettings.isEmpty || (statePowerEventID.map { !seenEvents.contains($0) } ?? true) {
+                orderedPowerSettings.append(statePowerSettings)
             }
             if requireFresh {
                 guard room.membership() == .joined,
@@ -500,7 +657,7 @@ final class MatrixGroupRooms: GroupRooms, GroupTranscript {
             }
             return SharedRoomHistory.reading(
                 timeline: events.reversed(), creators: creators, members: members, reachedStart: reachedStart,
-                messageTypes: messageTypes, powerSettingsHistory: powerSettingsHistory.reversed(),
+                messageTypes: messageTypes, powerSettingsHistory: orderedPowerSettings,
                 touchedPinnedState: touchedPinnedState
             )
         } catch let error as SharedRoomError {
