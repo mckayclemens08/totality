@@ -7,6 +7,7 @@ public struct AIAccessView: View {
     @Bindable private var model: AIModel
     private let onDone: () -> Void
     @State private var showingSensitiveAccess = false
+    @State private var revokingSharing: AIGroupSharing?
 
     public init(model: AIModel, onDone: @escaping () -> Void) {
         self.model = model
@@ -52,13 +53,23 @@ public struct AIAccessView: View {
         }
         .background(Backdrop())
         .tint(theme.accent.color)
+        .confirmationDialog("Stop sharing free/busy?", isPresented: Binding(
+            get: { revokingSharing != nil }, set: { if !$0 { revokingSharing = nil } }
+        ), titleVisibility: .visible, presenting: revokingSharing) { sharing in
+            Button("Revoke access", role: .destructive) { model.revokeGroupSharing(sharing.id) }
+            Button("Keep sharing", role: .cancel) {}
+        } message: { sharing in
+            Text("\(sharing.name) will need your permission for each new request.")
+        }
     }
 
     @ViewBuilder private func moduleAccess(theme: Theme) -> some View {
         Text("Everything starts Off. Read lets Ask use allowed items. Act adds permission to propose changes. You can revoke access anytime.")
             .font(Typeface.body)
             .foregroundStyle(theme.textSecondary.color)
-        Text("Send, post, pay, delete and share require individual approval. Account settings, passwords, keys and tokens are outside Ask’s access.")
+        Text(model.groupSharing.isEmpty
+             ? "Send, post, pay, delete and share require individual approval. Account settings, passwords, keys and tokens are outside Ask’s access."
+             : "Send, post, pay, delete and share require individual approval, except free/busy for the groups below. Account settings, passwords, keys and tokens are outside Ask’s access.")
             .font(Typeface.caption)
             .foregroundStyle(theme.textSecondary.color)
 
@@ -69,6 +80,28 @@ public struct AIAccessView: View {
 
         ForEach(model.orderedGrants) { grant in
             grantRow(grant) {}
+        }
+
+        if !model.groupSharing.isEmpty {
+            Text("Always share free/busy")
+                .font(Typeface.headline)
+                .foregroundStyle(theme.textPrimary.color)
+                .accessibilityAddTraits(.isHeader)
+            ForEach(model.groupSharing) { sharing in
+                HStack(spacing: Space.s3) {
+                    VStack(alignment: .leading, spacing: Space.s1) {
+                        Text(sharing.name).font(Typeface.callout).foregroundStyle(theme.textPrimary.color)
+                        Text("Free/busy · Since \(sharing.since.formatted(.dateTime.month(.abbreviated).day()))")
+                            .font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
+                    }
+                    Spacer(minLength: 0)
+                    HeaderPill("Revoke") { revokingSharing = sharing }
+                }
+                .itemCard()
+            }
+            Text("Only free and busy times. No event names, locations, notes or guests.")
+                .font(Typeface.caption)
+                .foregroundStyle(theme.textSecondary.color)
         }
     }
 
@@ -104,7 +137,7 @@ public struct AIAccessView: View {
         HeaderPill("Turn everything off") {
             Task { await model.turnEverythingOff() }
         }
-        .disabled(model.isSavingAccess || model.canRetryGrantChange || (!model.hasAnyGrant && !model.accessSaveFailed))
+        .disabled(model.isSavingAccess || model.canRetryGrantChange || (!model.hasAnyAccess && !model.accessSaveFailed))
     }
 
     private func grantRow<Extra: View>(_ grant: AIAccessGrant, @ViewBuilder extra: () -> Extra) -> some View {

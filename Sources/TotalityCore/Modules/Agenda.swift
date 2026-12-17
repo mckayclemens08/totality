@@ -34,6 +34,12 @@ public struct AgendaItem: Identifiable, Sendable, Hashable {
 
 /// A module that can say what's on the person's calendar, so another can show it beside its own content,
 /// like Tasks showing each day's events faintly above that day's tasks.
+/// A module that can say when the person is busy, without saying what they're doing.
+public protocol BusyTimeSource: ContentHandler {
+    /// Timed busy intervals from `start` up to `end`, or nil when a calendar that should be read couldn't be.
+    func busyTimes(from start: Date, to end: Date) async -> [DateInterval]?
+}
+
 public protocol AgendaProvider: ContentHandler {
     /// Everything that touches the time from `start` up to `end`, in no particular order.
     func agenda(from start: Date, to end: Date) async -> [AgendaItem]

@@ -47,7 +47,11 @@ These fail review, full stop. There is no "just for now" version of any of them.
    "encrypted in transit." PSTN calls and outbound email are neither — label them honestly.
 6. **The AI starts with access to nothing.** Access comes from revocable per-module grants.
    Outward-facing actions (send, post, pay, delete) always stop for explicit approval regardless
-   of grant scope.
+   of grant scope. There is one exception, which the owner approved on 2026-12-15 (Groups decision D7,
+   "Standing grants are OK"): a person may choose "Always share free/busy with this group". Their phone
+   then answers that group's free/busy requests without asking each time. A reply holds only busy
+   times inside the requested window. The grant is listed in Ask's Access screen, where it can be
+   revoked, and "Turn everything off" revokes it too. Anything else still asks.
 7. **Modules never import each other.** Cross-module anything goes through `ContentRef` and
    `ModuleRegistry` in `TotalityCore`.
 8. **Plaid is read-only. Google scopes are minimal.** Gmail read is not Gmail send. There is one

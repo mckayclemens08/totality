@@ -555,4 +555,24 @@ import TotalityCore
         #expect(devices.askedFor.last == ["school"])
         #expect(await module.agenda(from: Dates.date(2026, 11, 16), to: Dates.date(2026, 11, 16)).isEmpty)
     }
+    @Test("Busy times carry only start and end, skip all-day items, and are nil when nothing can be read")
+    func busyTimes() async throws {
+        let vault = CalendarVault(store: MemoryBlobs(), rootKey: try ContentRootKey.generate())
+        try await vault.save(Dates.event(Dates.date(2026, 11, 18, 9), title: "Phonology lecture"))
+        try await vault.save(Dates.allDay(2026, 11, 18, through: 18))
+        let devices = FakeDevices()
+        devices.state = .allowed
+        devices.available = [DeviceCalendar(id: "school", title: "School", account: "iCloud")]
+        devices.stored = [
+            DeviceEvent(id: "d1", title: "MUN committee", location: "Room 4", notes: "", start: Dates.date(2026, 11, 18, 14),
+                        end: Dates.date(2026, 11, 18, 16), isAllDay: false, calendarTitle: "School"),
+        ]
+        let module = CalendarModule(vault: vault, devices: devices, display: Dates.calendar())
+        let busy = try #require(await module.busyTimes(from: Dates.date(2026, 11, 18), to: Dates.date(2026, 11, 19)))
+        #expect(busy.map(\.start).sorted() == [Dates.date(2026, 11, 18, 9), Dates.date(2026, 11, 18, 14)])
+        #expect(busy.allSatisfy { $0.duration < 86_400 })
+        devices.state = .denied
+        #expect(await CalendarModule(devices: devices, display: Dates.calendar())
+            .busyTimes(from: Dates.date(2026, 11, 18), to: Dates.date(2026, 11, 19)) == nil)
+    }
 }

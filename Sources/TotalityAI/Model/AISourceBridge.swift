@@ -6,6 +6,9 @@ import TotalityCore
 @MainActor
 public protocol AISourceBridge: AnyObject {
     var outsideMailboxes: [AIOutsideMailbox] { get }
+    /// Groups this phone always shares free/busy with, set from a group's Agents tab.
+    var groupSharing: [AIGroupSharing] { get }
+    func revokeGroupSharing(_ id: String)
     func fetchItems(for module: ModuleID, limit: Int, access: AIReadAccess) async throws -> [AIContextItem]
     func fetchItem(_ selection: AIAskContext, access: AIReadAccess) async throws -> AIContextItem?
     func execute(_ action: AIProposedAction, editedBody: String?) async throws -> String
@@ -30,8 +33,23 @@ public struct AIExecution: Sendable, Equatable {
     }
 }
 
+/// A group that gets this phone's free/busy without asking each time.
+public struct AIGroupSharing: Identifiable, Sendable, Equatable {
+    public let id: String
+    public let name: String
+    public let since: Date
+
+    public init(id: String, name: String, since: Date) {
+        self.id = id
+        self.name = name
+        self.since = since
+    }
+}
+
 public extension AISourceBridge {
     var outsideMailboxes: [AIOutsideMailbox] { [] }
+    var groupSharing: [AIGroupSharing] { [] }
+    func revokeGroupSharing(_ id: String) {}
 
     func perform(_ action: AIProposedAction, editedBody: String?) async throws -> AIExecution {
         AIExecution(result: try await execute(action, editedBody: editedBody))

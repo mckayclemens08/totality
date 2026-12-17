@@ -102,6 +102,10 @@ public struct ModuleRegistry: Sendable {
     }
 
     /// Every module that can say what's on the person's calendar.
+    public var busySources: [any BusyTimeSource] {
+        handlers.compactMap { $0 as? any BusyTimeSource }
+    }
+
     public var agendas: [any AgendaProvider] {
         handlers.compactMap { $0 as? any AgendaProvider }
     }

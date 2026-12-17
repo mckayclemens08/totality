@@ -1,0 +1,298 @@
+import Foundation
+import TotalityCore
+
+/// One encrypted post about a group agent job, in the group's Calendar room. Older builds read these as calendar
+/// posts they don't know and skip them.
+struct AgentPost: Codable, Equatable, Sendable {
+    enum Kind: String, Codable, Sendable {
+        /// Someone turned on Ask in this group, which adds the Agents tab for everyone.
+        case agentsOn
+        /// Asks the people in `to` for their free and busy times between `start` and `end`.
+        case fbRequest
+        /// Busy times inside the request's window, and nothing else.
+        case fbReply
+        case fbDecline
+        /// The person who asked stopped the search.
+        case fbCancel
+        /// The person who asked sent an invite for `slot`.
+        case fbDone
+    }
+
+    struct Span: Codable, Equatable, Hashable, Sendable {
+        var start: Date
+        var end: Date
+    }
+
+    static let maxBytes = 16_000
+    static let maxPeople = 20
+    static let maxSpans = 200
+    static let maxWindow: TimeInterval = 14 * 86_400
+
+    var v = 1
+    var kind: Kind
+    var id: UUID?
+    var title: String?
+    var start: Date?
+    var end: Date?
+    var minutes: Int?
+    var to: [String]?
+    var busy: [Span]?
+    var slot: Date?
+
+    static func request(id: UUID = UUID(), title: String, start: Date, end: Date, minutes: Int, to: [String]) -> AgentPost {
+        AgentPost(kind: .fbRequest, id: id, title: title, start: start, end: end, minutes: minutes, to: to)
+    }
+
+    var isValid: Bool {
+        guard v == 1 else { return false }
+        switch kind {
+        case .agentsOn:
+            return id == nil && title == nil && to == nil && busy == nil
+        case .fbRequest:
+            guard id != nil, let title, !title.isEmpty, title.count <= 120,
+                  let start, let end, end > start, end.timeIntervalSince(start) <= Self.maxWindow,
+                  let minutes, (5...480).contains(minutes), TimeInterval(minutes * 60) <= end.timeIntervalSince(start),
+                  let to, !to.isEmpty, to.count <= Self.maxPeople, Set(to).count == to.count,
+                  to.allSatisfy({ !$0.isEmpty && $0.count <= 64 }), busy == nil else { return false }
+            return true
+        case .fbReply:
+            guard id != nil, let busy, busy.count <= Self.maxSpans else { return false }
+            return busy.allSatisfy { $0.end > $0.start }
+        case .fbDecline, .fbCancel:
+            return id != nil && busy == nil
+        case .fbDone:
+            return id != nil && slot != nil && busy == nil
+        }
+    }
+
+    func encoded() throws -> String {
+        guard isValid else { throw SharedRoomError.failed("That request can't be sent.") }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        let data = try encoder.encode(self)
+        guard data.count <= Self.maxBytes else { throw SharedRoomError.failed("That request is too large to send.") }
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    static func decode(_ body: String) -> AgentPost? {
+        guard body.utf8.count <= maxBytes, let post = try? JSONDecoder().decode(AgentPost.self, from: Data(body.utf8)),
+              post.isValid else { return nil }
+        return post
+    }
+}
+
+/// A free/busy search someone in the group started.
+public struct AgentJob: Identifiable, Equatable, Sendable {
+    public let id: UUID
+    public let author: String
+    public let created: Date
+    public let title: String
+    public let start: Date
+    public let end: Date
+    public let minutes: Int
+    public let to: [String]
+    /// Busy times each person shared, inside the window. The author's own, when they included it, is here too.
+    public internal(set) var replies: [String: [DateInterval]] = [:]
+    public internal(set) var declined: Set<String> = []
+    public internal(set) var cancelled = false
+    /// When the invite the author sent starts.
+    public internal(set) var invited: Date?
+
+    public var window: DateInterval { DateInterval(start: start, end: end) }
+
+    /// Still collecting replies: not stopped, no invite yet, and the window hasn't begun.
+    public func isOpen(at now: Date) -> Bool { !cancelled && invited == nil && now < start }
+
+    public func hasAnswered(_ username: String) -> Bool { replies[username] != nil || declined.contains(username) }
+
+    public var waiting: [String] { to.filter { !hasAnswered($0) } }
+}
+
+/// Agent jobs in one group, read from its Calendar room.
+public struct AgentBoard: Equatable, Sendable {
+    /// Someone has turned on Ask here, so the group shows an Agents tab.
+    public var enabled = false
+    public var jobs: [UUID: AgentJob] = [:]
+
+    static func reading(_ history: SharedRoomHistory) -> AgentBoard {
+        var board = AgentBoard()
+        guard history.isEncrypted else { return board }
+        var levels: [String: Int] = [:]
+        for event in history.events {
+            switch event {
+            case .roles(let current): levels = current
+            case .unreadable: continue
+            case .post(_, let sender, let date, let body):
+                guard let role = GroupRole(level: levels[sender] ?? 0), role >= .member,
+                      let post = AgentPost.decode(body) else { continue }
+                board.apply(post, from: sender, at: date)
+            }
+        }
+        return board
+    }
+
+    mutating func apply(_ post: AgentPost, from sender: String, at date: Date) {
+        switch post.kind {
+        case .agentsOn:
+            enabled = true
+        case .fbRequest:
+            guard let id = post.id, jobs[id] == nil, let title = post.title, let start = post.start, let end = post.end,
+                  let minutes = post.minutes, let to = post.to, !to.contains(sender) else { return }
+            enabled = true
+            jobs[id] = AgentJob(id: id, author: sender, created: date, title: title, start: start, end: end,
+                                minutes: minutes, to: to)
+        case .fbReply, .fbDecline:
+            guard let id = post.id, var job = jobs[id], job.isOpen(at: date),
+                  sender == job.author || job.to.contains(sender), !job.hasAnswered(sender) else { return }
+            if post.kind == .fbReply {
+                // Only what falls inside the window counts; anything else in a reply is dropped.
+                job.replies[sender] = FreeBusy.merged((post.busy ?? []).map { DateInterval(start: $0.start, end: $0.end) },
+                                                      within: job.window)
+            } else {
+                guard sender != job.author else { return }
+                job.declined.insert(sender)
+            }
+            jobs[id] = job
+        case .fbCancel:
+            guard let id = post.id, var job = jobs[id], job.author == sender, job.invited == nil else { return }
+            job.cancelled = true
+            jobs[id] = job
+        case .fbDone:
+            guard let id = post.id, var job = jobs[id], job.author == sender, !job.cancelled, job.invited == nil,
+                  let slot = post.slot, job.window.contains(slot) else { return }
+            job.invited = slot
+            jobs[id] = job
+        }
+    }
+}
+
+public enum FreeBusy {
+    /// Busy times clipped to `window`, joined where they touch or overlap, earliest first.
+    public static func merged(_ spans: [DateInterval], within window: DateInterval) -> [DateInterval] {
+        let clipped = spans.compactMap { span -> DateInterval? in
+            let start = max(span.start, window.start), end = min(span.end, window.end)
+            return end > start ? DateInterval(start: start, end: end) : nil
+        }.sorted { $0.start < $1.start }
+        var result: [DateInterval] = []
+        for span in clipped {
+            if let last = result.last, span.start <= last.end {
+                result[result.count - 1] = DateInterval(start: last.start, end: max(last.end, span.end))
+            } else {
+                result.append(span)
+            }
+        }
+        return result
+    }
+
+    /// The first `minutes` inside `window` that miss every busy time, on a quarter hour.
+    public static func firstOpening(in window: DateInterval, minutes: Int, busy: [DateInterval]) -> DateInterval? {
+        let length = TimeInterval(minutes * 60)
+        let blocked = merged(busy, within: window)
+        var cursor = quarterHour(atOrAfter: window.start)
+        while cursor.addingTimeInterval(length) <= window.end {
+            let slot = DateInterval(start: cursor, duration: length)
+            if let clash = blocked.first(where: { $0.start < slot.end && $0.end > slot.start }) {
+                cursor = quarterHour(atOrAfter: clash.end)
+            } else {
+                return slot
+            }
+        }
+        return nil
+    }
+
+    /// Rounds up to the next quarter hour. Every time zone's offset is a multiple of 15 minutes, so this lines up
+    /// with the local clock everywhere.
+    static func quarterHour(atOrAfter date: Date) -> Date {
+        Date(timeIntervalSinceReferenceDate: (date.timeIntervalSinceReferenceDate / 900).rounded(.up) * 900)
+    }
+
+    /// "Free from 2:30 to 4 PM. Busy for the rest." in the phone's own time.
+    public static func describe(free: [DateInterval], window: DateInterval) -> String {
+        guard !free.isEmpty else { return "Busy for all of the requested time." }
+        if free == [window] { return "Free for all of the requested time." }
+        let style = Date.FormatStyle(date: .omitted, time: .shortened)
+        let parts = free.prefix(4).map { "\($0.start.formatted(style)) to \($0.end.formatted(style))" }
+        let more = free.count > 4 ? " and \(free.count - 4) more" : ""
+        return "Free from \(parts.joined(separator: ", "))\(more). Busy for the rest of the requested time."
+    }
+
+    /// Free times inside `window`, for the reply shown on the phone that sent it.
+    public static func free(in window: DateInterval, busy: [DateInterval]) -> [DateInterval] {
+        var result: [DateInterval] = []
+        var cursor = window.start
+        for span in merged(busy, within: window) {
+            if span.start > cursor { result.append(DateInterval(start: cursor, end: span.start)) }
+            cursor = max(cursor, span.end)
+        }
+        if cursor < window.end { result.append(DateInterval(start: cursor, end: window.end)) }
+        return result
+    }
+}
+
+/// Something Ask did, or was allowed to do, for a group request on this phone.
+public struct AgentActivity: Codable, Identifiable, Equatable, Sendable {
+    public enum Kind: String, Codable, Sendable { case shared, allowedFuture, declined, revoked, requested, invited }
+    public var id = UUID()
+    public var date: Date
+    public var kind: Kind
+    public var group: String
+    public var groupName: String
+    /// Who asked, or who was asked.
+    public var person: String?
+    public var title: String?
+    public var window: DateInterval?
+    /// What left the phone, in words, when something did.
+    public var sent: String?
+
+    public var summary: String {
+        switch kind {
+        case .shared: "Shared free/busy"
+        case .allowedFuture: "Allowed future requests"
+        case .declined: "Declined a request"
+        case .revoked: "Stopped sharing free/busy"
+        case .requested: "Asked for availability"
+        case .invited: "Sent an invite"
+        }
+    }
+}
+
+/// A group this phone shares free/busy with without asking each time.
+public struct AgentGrant: Codable, Identifiable, Equatable, Sendable {
+    public var group: String
+    public var groupName: String
+    public var since: Date
+    public var id: String { group }
+}
+
+/// Grants and activity, kept on this phone only.
+struct AgentLocalStore {
+    let defaults: UserDefaults?
+    let account: String
+
+    private var grantsKey: String { "groups.agents.grants.\(account)" }
+    private var activityKey: String { "groups.agents.activity.\(account)" }
+    private var askKey: String { "groups.agents.askOn.\(account)" }
+    static let activityLimit = 200
+
+    func grants() -> [AgentGrant] {
+        guard let data = defaults?.data(forKey: grantsKey) else { return [] }
+        return (try? JSONDecoder().decode([AgentGrant].self, from: data)) ?? []
+    }
+
+    func saveGrants(_ grants: [AgentGrant]) {
+        defaults?.set(try? JSONEncoder().encode(grants), forKey: grantsKey)
+    }
+
+    func activity() -> [AgentActivity] {
+        guard let data = defaults?.data(forKey: activityKey) else { return [] }
+        return (try? JSONDecoder().decode([AgentActivity].self, from: data)) ?? []
+    }
+
+    func saveActivity(_ entries: [AgentActivity]) {
+        defaults?.set(try? JSONEncoder().encode(Array(entries.prefix(Self.activityLimit))), forKey: activityKey)
+    }
+
+    func askOn() -> Set<String> { Set(defaults?.stringArray(forKey: askKey) ?? []) }
+
+    func setAskOn(_ rooms: Set<String>) { defaults?.set(Array(rooms).sorted(), forKey: askKey) }
+}
