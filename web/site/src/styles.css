@@ -277,6 +277,15 @@ dialog.msg-dialog .seg button.on { background: var(--accent); color: var(--accen
 span.bubble.static { display: inline-block; max-width: 85%; padding: 10px 14px; border-radius: 18px; font-size: 15px; line-height: 1.4; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--surface); color: var(--text-primary); }
 .msg.own span.bubble.static { background: var(--accent); color: var(--accent-on); }
 textarea.edit-field { width: 100%; resize: vertical; font: inherit; }
+/* Group docs (Batch 18). */
+.grp-seg { display: flex; gap: 6px; padding: 4px 10px 6px; }
+.grp-seg button.on { background: var(--accent); color: var(--accent-on); }
+.doc-read { display: flex; flex-direction: column; gap: 10px; overflow-y: auto; padding: 4px 6px; }
+.doc-block { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5; }
+.task-box { width: 20px; height: 20px; border-radius: 6px; flex: none; display: inline-flex; align-items: center; justify-content: center; border: 1.5px solid var(--text-secondary); }
+.task-box.on { background: var(--accent); color: var(--accent-on); border-color: var(--accent); }
+.chat-row.done .chat-title { text-decoration: line-through; color: var(--text-secondary); }
+.msg-chat .card.empty { display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 28px 16px; text-align: center; }
 /* Groups (Batch 16): a rail of groups, the channel list, then the conversation. */
 .grp-split { display: flex; gap: 18px; align-items: stretch; }
 .grp-rail { flex: none; display: flex; flex-direction: column; gap: 10px; padding: 4px 0; }

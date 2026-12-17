@@ -6,7 +6,8 @@
 //  - The browser verifies itself from the root key and NEVER resets cross-signing, secret storage or backup.
 import { Direction } from "matrix-js-sdk/lib/models/event-timeline.js";
 import { PIN_ANCHOR, PIN_TYPE, MANAGE, latestEdits, mentionedHandles, pinBody, pinTargets, type Edit, type PinEvent } from "../groups/channel";
-import { buildHistory, binding, handle, ownerOf, readGroup, GROUP_ROOM, GROUP_CHANNEL, type Group, type History, type HistoryEvent } from "../groups/rules";
+import { buildHistory, binding, handle, ownerOf, readGroup, GROUP_ROOM, GROUP_CHANNEL, GROUP_DOC, type Group, type History, type HistoryEvent, type PowerSettings } from "../groups/rules";
+import { GROUP_DOC_COMMENT } from "../groups/docs";
 import { createClient, ClientEvent, RoomEvent, RoomMemberEvent, MatrixEventEvent, RoomStateEvent, EventStatus, ReceiptType, Preset, Visibility, NotificationCountType, PendingEventOrdering, SyncState, KnownMembership, EventType, type MatrixClient, type MatrixEvent, type Room } from "matrix-js-sdk";
 import { deriveRecoveryKeyFromPassphrase } from "matrix-js-sdk/lib/crypto-api/key-passphrase.js";
 import { logger as sdkLogger } from "matrix-js-sdk/lib/logger.js";
@@ -842,9 +843,11 @@ export class Engine {
   /** Bindings already checked in this browser, by group and channel. A binding never goes away. */
   private bound = new Set<string>();
   private groupCache = new Map<string, Group>();
+  /** The group rooms' histories as last read, for requests and access. */
+  readonly groupHistories = new Map<string, History>();
 
   /** A room's history for the groups rules, oldest first. Throws when it can't be read. */
-  async groupHistory(roomId: string): Promise<History> {
+  async groupHistory(roomId: string, doc = false): Promise<History> {
     const r = this.room(roomId);
     if (!r) fail(MessagesErrors.refused);
     const room = r!;
@@ -868,6 +871,39 @@ export class Engine {
     const mapper = this.client.getEventMapper();
     const seen = new Set<string>();
     const newestFirst: HistoryEvent[] = [];
+    // Doc rooms (Batch 18): the settings Totality pins, checked the way the iPhone's docHistory does.
+    const accepted = doc ? [GROUP_ROOM.msgtype, GROUP_DOC.msgtype, GROUP_DOC_COMMENT] : [GROUP_ROOM.msgtype];
+    const settingsNewestFirst: PowerSettings[] = [];
+    let touched = false;
+    const counts: Record<string, number> = {};
+    const settingsOf = (c: Record<string, unknown>): PowerSettings => {
+      const num = (v: unknown) => (typeof v === "number" ? v : 0);
+      const users: Record<string, number> = {};
+      for (const [k, v] of Object.entries((c.users ?? {}) as Record<string, unknown>)) { const n = handle(k); if (n && typeof v === "number") users[n] = v; }
+      const events: Record<string, number> = {};
+      for (const [k, v] of Object.entries((c.events ?? {}) as Record<string, unknown>)) if (typeof v === "number") events[k] = v;
+      return { usersDefault: num(c.users_default), eventsDefault: num(c.events_default), stateDefault: num(c.state_default), invite: num(c.invite), kick: num(c.kick), ban: num(c.ban), redact: num(c.redact), users, events };
+    };
+    const pinnedState = (type: string, c: Record<string, unknown>): void => {
+      if (type === "m.room.join_rules" && c.join_rule !== "invite") touched = true;
+      if (type === "m.room.history_visibility" && c.history_visibility !== "shared" && c.history_visibility !== "invited") touched = true;
+      if (type === "m.room.name" && c.name !== GROUP_DOC.name) touched = true;
+      if (type === "m.room.topic" && c.topic !== GROUP_DOC.topic) touched = true;
+      if (type === "m.room.encryption" && c.algorithm !== "m.megolm.v1.aes-sha2") touched = true;
+      if (type === "m.room.tombstone" || type === "m.room.server_acl") touched = true;
+    };
+    let stateSettings: PowerSettings | null = null, statePowerId: string | null = null;
+    if (doc) {
+      const st = room.currentState;
+      const pl = st.getStateEvents("m.room.power_levels", "");
+      if (pl && handle(pl.getSender() ?? "")) { stateSettings = settingsOf(pl.getContent()); statePowerId = pl.getId() ?? null; } else touched = true;
+      for (const t of ["m.room.join_rules", "m.room.history_visibility", "m.room.name", "m.room.topic", "m.room.encryption"]) {
+        const e = st.getStateEvents(t, "");
+        if (e) pinnedState(t, e.getContent());
+        else if (t === "m.room.join_rules" || t === "m.room.name" || t === "m.room.encryption") touched = true;
+      }
+      if (st.getStateEvents("m.room.tombstone").length || st.getStateEvents("m.room.server_acl").length) touched = true;
+    }
     let from: string | null = null;
     let reachedStart = false;
     const tokens = new Set<string>();
@@ -881,16 +917,23 @@ export class Engine {
         seen.add(id);
         const sender = handle(ev.getSender() ?? "");
         if (!sender) continue;
-        if (ev.getType() === "m.room.power_levels" && ev.getStateKey() === "") {
+        const type = ev.getType();
+        if (doc && ev.getStateKey() !== undefined && type !== "m.room.power_levels") {
+          if (["m.room.join_rules", "m.room.history_visibility", "m.room.name", "m.room.topic", "m.room.encryption", "m.room.guest_access"].includes(type) && ev.getStateKey() === "") counts[type] = (counts[type] ?? 0) + 1;
+          pinnedState(type, ev.getContent());
+          continue;
+        }
+        if (type === "m.room.power_levels" && ev.getStateKey() === "") {
           const u = (ev.getContent().users ?? {}) as Record<string, unknown>;
           const levels: Record<string, number> = {};
           for (const [k, v] of Object.entries(u)) { const n = handle(k); if (n && typeof v === "number") levels[n] = v; }
           newestFirst.push({ type: "roles", levels });
+          if (doc) settingsNewestFirst.push(settingsOf(ev.getContent()));
         } else if (ev.getWireType() === "m.room.encrypted" && !ev.getWireContent()["m.relates_to"] && ev.getWireContent().ciphertext) {
-          if (ev.isDecryptionFailure() || ev.getType() === "m.room.encrypted") { newestFirst.push({ type: "unreadable", sender }); continue; }
+          if (ev.isDecryptionFailure() || type === "m.room.encrypted") { newestFirst.push({ type: "unreadable", sender }); continue; }
           const c = ev.getContent();
-          if (ev.getType() === "m.room.message" && c.msgtype === GROUP_ROOM.msgtype && typeof c.body === "string" && !c["m.relates_to"]) {
-            newestFirst.push({ type: "post", sender, body: c.body });
+          if (type === "m.room.message" && typeof c.msgtype === "string" && accepted.includes(c.msgtype) && typeof c.body === "string" && !c["m.relates_to"]) {
+            newestFirst.push({ type: "post", sender, body: c.body, id, time: ev.getTs(), msgtype: c.msgtype });
           }
         }
       }
@@ -899,7 +942,33 @@ export class Engine {
       tokens.add(res.end);
       from = res.end;
     }
-    return buildHistory(newestFirst.reverse(), creators, members, reachedStart, this.encrypted(room));
+    const h = buildHistory(newestFirst.reverse(), creators, members, reachedStart, this.encrypted(room));
+    if (!doc) return h;
+    if (Object.values(counts).some((n) => n > 1)) touched = true;
+    if (Engine.rawName(room) !== GROUP_DOC.name || Engine.topic(room) !== GROUP_DOC.topic) touched = true;
+    const settings = settingsNewestFirst.reverse();
+    if (stateSettings && (settings.length === 0 || !statePowerId || !seen.has(statePowerId))) settings.push(stateSettings);
+    return { ...h, powerSettings: settings, touchedPinnedState: touched };
+  }
+
+  /** Whether you've joined a room, been invited, or neither. */
+  membership(roomId: string): "join" | "invite" | null {
+    const m = this.client.getRoom(roomId)?.getMyMembership();
+    return m === KnownMembership.Join ? "join" : m === KnownMembership.Invite ? "invite" : null;
+  }
+  /** Your power level in a room you've joined (its creators hold the owner's). Null if not joined. */
+  ownLevel(roomId: string): number | null {
+    const room = this.room(roomId);
+    if (!room) return null;
+    if (this.creators(room).has(this.me)) return 100;
+    const c = room.currentState.getStateEvents("m.room.power_levels", "")?.getContent() ?? {};
+    const mine = (c.users ?? {})[this.me];
+    return typeof mine === "number" ? mine : typeof c.users_default === "number" ? c.users_default : 0;
+  }
+  /** One plain-body post into a group room, as the iPhone sends them. */
+  async postToGroup(groupRoom: string, body: string): Promise<void> {
+    this.sendable(groupRoom);
+    await guard(() => this.client.sendEvent(groupRoom, EventType.RoomMessage, { msgtype: GROUP_ROOM.msgtype, body } as never));
   }
 
   /** Every joined group, read from its history. A group that doesn't read this time keeps what it showed. */
@@ -908,7 +977,9 @@ export class Engine {
     let trouble = false;
     for (const id of this.groupRoomIds()) {
       try {
-        const g = readGroup(await this.groupHistory(id), id);
+        const h = await this.groupHistory(id);
+        this.groupHistories.set(id, h);
+        const g = readGroup(h, id);
         if (g) { this.groupCache.set(id, g); out.push(g); }
         else {
           // Not readable yet (a header whose keys haven't arrived): a group already shown stays.
@@ -946,6 +1017,22 @@ export class Engine {
     }
     return { channels: out, trouble };
   }
+
+  /** Who invited you to a room, if you're invited. */
+  invitedBy(roomId: string): string | null {
+    const room = this.client.getRoom(roomId);
+    if (!room || room.getMyMembership() !== KnownMembership.Invite) return null;
+    return handle(Engine.inviter(room, this.me) ?? "");
+  }
+  /** Whether a room you're invited to says it's a group doc. */
+  isDocInvite(roomId: string): boolean {
+    const room = this.client.getRoom(roomId);
+    if (!room) return false;
+    const name = room.currentState.getStateEvents("m.room.name", "")?.getContent().name;
+    const topic = room.currentState.getStateEvents("m.room.topic", "")?.getContent().topic;
+    return name === GROUP_DOC.name || topic === GROUP_DOC.topic;
+  }
+  async joinRoom(roomId: string): Promise<void> { await guard(() => this.client.joinRoom(roomId)); }
 
   /** Unread count in a channel room. */
   unread(roomId: string): number {

@@ -67,8 +67,9 @@ export function renderShell(into: HTMLElement, ctx: Ctx & { ownComputer: boolean
     if (current === "mail") { const [, , m = null] = location.hash.split("/"); void showMail(main, ctx, m && /^[0-9a-f-]{36}$/.test(m) ? m : null); return; }
     if (current === "messages") { let room: string | null = null; try { room = id ? decodeURIComponent(id) : null; } catch { /* ignored */ } void showMessages(main, ctx, room && /^![A-Za-z0-9._~-]+:usetotality\.com$/.test(room) ? room : null); return; }
     if (current === "groups") {
-      const [, , g = null, c = null] = location.hash.split("/");
+      const [, , g = null, c = null, d = null] = location.hash.split("/");
       const room = (x: string | null) => { try { const r = x ? decodeURIComponent(x) : null; return r && /^![A-Za-z0-9._~-]+:usetotality\.com$/.test(r) ? r : null; } catch { return null; } };
+      if (c === "doc") { void showGroups(main, ctx, room(g), null, room(d) ?? ""); return; }
       void showGroups(main, ctx, room(g), room(c)); return;
     }
     if (current === "photos") { void showPhotos(main, ctx); return; }
