@@ -17,3 +17,7 @@ verify_jwt = false
 # Called only by Totality's Matrix guard, which proves itself with a shared secret, not a sign-in.
 [functions.message-gate]
 verify_jwt = false
+
+# Checks the caller's session token itself (for asymmetric JWT signing keys) and runs with service_role.
+[functions.group-invites]
+verify_jwt = false
