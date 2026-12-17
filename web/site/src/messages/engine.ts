@@ -879,7 +879,12 @@ export class Engine {
     const settingsOf = (c: Record<string, unknown>): PowerSettings => {
       const num = (v: unknown) => (typeof v === "number" ? v : 0);
       const users: Record<string, number> = {};
-      for (const [k, v] of Object.entries((c.users ?? {}) as Record<string, unknown>)) { const n = handle(k); if (n && typeof v === "number") users[n] = v; }
+      for (const [k, v] of Object.entries((c.users ?? {}) as Record<string, unknown>)) {
+        const n = handle(k);
+        if (n && typeof v === "number") users[n] = v;
+        // Anyone outside Totality holding a level in a doc room is a change Totality never makes.
+        else if (typeof v === "number" && v > 0) touched = true;
+      }
       const events: Record<string, number> = {};
       for (const [k, v] of Object.entries((c.events ?? {}) as Record<string, unknown>)) if (typeof v === "number") events[k] = v;
       return { usersDefault: num(c.users_default), eventsDefault: num(c.events_default), stateDefault: num(c.state_default), invite: num(c.invite), kick: num(c.kick), ban: num(c.ban), redact: num(c.redact), users, events };
@@ -900,7 +905,7 @@ export class Engine {
       for (const t of ["m.room.join_rules", "m.room.history_visibility", "m.room.name", "m.room.topic", "m.room.encryption"]) {
         const e = st.getStateEvents(t, "");
         if (e) pinnedState(t, e.getContent());
-        else if (t === "m.room.join_rules" || t === "m.room.name" || t === "m.room.encryption") touched = true;
+        else if (t === "m.room.join_rules" || t === "m.room.name" || t === "m.room.topic" || t === "m.room.encryption") touched = true;
       }
       if (st.getStateEvents("m.room.tombstone").length || st.getStateEvents("m.room.server_acl").length) touched = true;
     }
@@ -1033,6 +1038,11 @@ export class Engine {
     return name === GROUP_DOC.name || topic === GROUP_DOC.topic;
   }
   async joinRoom(roomId: string): Promise<void> { await guard(() => this.client.joinRoom(roomId)); }
+  /** Waits (up to 10 s) for a room just joined to arrive through sync with its encryption state. */
+  async settled(roomId: string): Promise<void> {
+    if (this.room(roomId)) return;
+    await this.waitForRoom(roomId, (r) => r.getMyMembership() === KnownMembership.Join && r.hasEncryptionStateEvent()).catch(() => {});
+  }
 
   /** Unread count in a channel room. */
   unread(roomId: string): number {

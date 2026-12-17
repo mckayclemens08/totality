@@ -757,10 +757,13 @@ function attachmentOf(text: string): { name: string; size: number | null } | nul
   const pre = "```totality-attachment\n", post = "\n```";
   if (!t.startsWith(pre) || !t.endsWith(post)) return null;
   try {
-    const j = JSON.parse(atob(t.slice(pre.length, -post.length).trim()));
+    const bytes = Uint8Array.from(atob(t.slice(pre.length, -post.length).trim()), (c) => c.charCodeAt(0));
+    const j = JSON.parse(new TextDecoder().decode(bytes));
     return typeof j?.filename === "string" ? { name: j.filename, size: typeof j.size === "number" ? j.size : typeof j.byteCount === "number" ? j.byteCount : null } : null;
   } catch { return null; }
 }
+
+const sizeText = (n: number): string => (n < 1024 ? `${n} bytes` : n < 1_048_576 ? `${Math.round(n / 1024)} KB` : `${(n / 1_048_576).toFixed(1)} MB`);
 
 function groupsScreen(body: HTMLElement, e: Engine, startGroup: string | null, startChannel: string | null, mine: number, startDoc: string | null = null): void {
   const rail = h("nav", { class: "grp-rail", "aria-label": "Groups" });
@@ -783,6 +786,8 @@ function groupsScreen(body: HTMLElement, e: Engine, startGroup: string | null, s
   let docs: Loaded<DocRow[]> = { kind: "loading" };
   let openDoc: string | null = startDoc || null;
   let docsNumber = 0;
+  let docAutoOpen = true;
+  let shownDocKey = "";
   const asking = new Map<string, "sending" | "failed">();
 
   const place = () => history.replaceState(null, "", !current ? "#/groups"
@@ -851,7 +856,7 @@ function groupsScreen(body: HTMLElement, e: Engine, startGroup: string | null, s
   const pick = (id: string) => {
     if (id === current) return;
     current = id; channel = null; channels = { kind: "loading" }; autoOpen = true;
-    docs = { kind: "loading" }; openDoc = null;
+    docs = { kind: "loading" }; openDoc = null; docAutoOpen = true;
     if (mode === "docs") { place(); showDoc(); draw(); void loadDocs(); }
     else openChannel(null);
     void loadChannels();
@@ -880,15 +885,18 @@ function groupsScreen(body: HTMLElement, e: Engine, startGroup: string | null, s
           const manager = g.members.some((m) => m.username.toLowerCase() === by && (m.role === "admin" || m.role === "owner"));
           if (manager && e.isDocInvite(d.room)) { try { await e.joinRoom(d.room); joinedNow = true; } catch { trouble = true; } }
         }
+        if (joinedNow) await e.settled(d.room);
         if (!e.room(d.room)) {
+          if (joinedNow) { trouble = true; continue; }
           // Only a restricted doc can be asked for; others come to everyone in the group.
-          if (d.restricted) rows.push({ doc: d, kind: d.docKind, status: requests.pending.has(d.room) || e.membership(d.room) === "invite" ? "pending" : "noAccess", title: "", access: "noAccess", comments: [] });
+          const waiting = requests.pending.has(d.room) || requests.approved.has(d.room) || e.membership(d.room) === "invite";
+          if (d.restricted) rows.push({ doc: d, kind: d.docKind, status: waiting ? "pending" : "noAccess", title: "", access: "noAccess", comments: [] });
           continue;
         }
         let st;
-        try { st = docRoomState(await e.groupHistory(d.room, true), g, d, owner); } catch { trouble = true; continue; }
-        if (st.binding === "unknown") { trouble = true; continue; }
-        if (st.binding === "notBound") { if (joinedNow) void e.leave(d.room).catch(() => {}); continue; }
+        // A doc joined just now that can't be confirmed as this group's is left again.
+        try { st = docRoomState(await e.groupHistory(d.room, true), g, d, owner); } catch { trouble = true; if (joinedNow) void e.leave(d.room).catch(() => {}); continue; }
+        if (st.binding !== "bound") { if (st.binding === "unknown") trouble = true; if (joinedNow) void e.leave(d.room).catch(() => {}); continue; }
         const comments = st.replay.comments.map((c) => ({ author: c.author, text: c.text }));
         if (st.replay.voided) { rows.push({ doc: d, kind: d.docKind, status: "voided", title: "", access: "noAccess", comments: [] }); continue; }
         const access = ownAccess(st, e.ownLevel(d.room));
@@ -896,11 +904,17 @@ function groupsScreen(body: HTMLElement, e: Engine, startGroup: string | null, s
         else { const l = readList(st.replay.events); rows.push({ doc: d, kind: "list", status: "open", title: l.name, access, list: l, comments }); }
         if (st.replay.unreadable) trouble = true;
       }
-    } catch { if (mine === run && number === docsNumber && docs.kind !== "ready") docs = { kind: "failed" }; draw(); showDoc(); return; }
+    } catch {
+      if (mine !== run || number !== docsNumber) return;
+      if (docs.kind !== "ready") docs = { kind: "failed" };
+      draw(); showDoc(); return;
+    }
     if (mine !== run || number !== docsNumber) return;
     docs = { kind: "ready", value: rows, trouble };
     if (openDoc && !rows.some((r) => r.doc.room === openDoc)) openDoc = null;
-    openDoc ??= rows.find((r) => r.status === "open")?.doc.room ?? null;
+    // The first doc opens by itself only on arriving or switching groups, never after Back.
+    if (docAutoOpen) openDoc ??= rows.find((r) => r.status === "open")?.doc.room ?? null;
+    docAutoOpen = false;
     place(); draw(); showDoc();
   };
 
@@ -918,8 +932,13 @@ function groupsScreen(body: HTMLElement, e: Engine, startGroup: string | null, s
     draw(); showDoc();
   };
 
-  const showDoc = () => {
+  const showDoc = (force = false) => {
     if (mode !== "docs" || mine !== run) return;
+    // A refresh that changed nothing leaves the open doc (and where it's scrolled to) alone.
+    const shownRow = docs.kind === "ready" ? docs.value.find((r) => r.doc.room === openDoc) : undefined;
+    const key = JSON.stringify([docs.kind, openDoc, asking.get(openDoc ?? ""), shownRow ? [shownRow.status, shownRow.title, shownRow.access, shownRow.reader, shownRow.list, shownRow.comments] : null]);
+    if (!force && key === shownDocKey) return;
+    shownDocKey = key;
     body.classList.toggle("in-chat", !!openDoc);
     const back = h("button", { type: "button", class: "quiet icon-btn back-btn", "aria-label": "Back to documents", onclick: () => { openDoc = null; place(); showDoc(); draw(); } }, icon(ICONS.back));
     if (docs.kind === "loading") { chatPane.replaceChildren(status("Opening documents…")); return; }
@@ -944,7 +963,7 @@ function groupsScreen(body: HTMLElement, e: Engine, startGroup: string | null, s
       if (!row.reader.complete) content.append(h("p", { class: "status" }, "Waiting for a copy"));
       for (const b of row.reader.blocks) {
         const file = attachmentOf(b.text);
-        content.append(file ? h("div", { class: "chat-row static" }, icon(GROUP_ICONS.doc, 16), h("span", { class: "grow" }, h("span", { class: "chat-title" }, file.name), file.size !== null ? h("span", { class: "chat-sub" }, `${(file.size / 1_048_576).toFixed(1)} MB`) : null))
+        content.append(file ? h("div", { class: "chat-row static" }, icon(GROUP_ICONS.doc, 16), h("span", { class: "grow" }, h("span", { class: "chat-title" }, file.name), file.size !== null ? h("span", { class: "chat-sub" }, sizeText(file.size)) : null))
           : h("p", { class: "doc-block" }, b.text));
       }
       if (row.reader.complete && !row.reader.blocks.length) content.append(h("p", { class: "status" }, "Empty document"));

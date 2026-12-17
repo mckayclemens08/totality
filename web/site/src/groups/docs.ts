@@ -21,6 +21,8 @@ const ROLE_LEVEL: Record<Role, number> = { guest: 10, member: 50, admin: 75, own
 export interface Grants { roleGrants: Partial<Record<Role, Access>>; userGrants: Record<string, Access> }
 
 const lowerHandle = (h: string) => h.replace(/^@+/u, "").toLowerCase();
+/** A number held under a key of its own (never an inherited one such as `constructor`). */
+const at = (o: Record<string, number>, k: string): number | undefined => (Object.hasOwn(o, k) && typeof o[k] === "number" ? o[k] : undefined);
 
 /** A `docGrants` post, or null. Role keys are the role's level as text; unknown keys are dropped. */
 export function decodeGrants(body: string): Grants | null {
@@ -46,7 +48,8 @@ export function decodeGrants(body: string): Grants | null {
 
 export function grantFor(g: Grants, m: Member): Access {
   if (m.role === "owner") return "edit";
-  const explicit = g.userGrants[m.username.toLowerCase()];
+  const key = m.username.toLowerCase();
+  const explicit = Object.hasOwn(g.userGrants, key) ? g.userGrants[key] : undefined;
   if (explicit) return explicit;
   return g.roleGrants[m.role] ?? (m.role === "admin" ? "edit" : "noAccess");
 }
@@ -116,7 +119,7 @@ export function replay(h: History, expectedDocID: string | null, owner: string |
   let docID = expectedDocID;
   const comments: Comment[] = [];
   const out: HistoryEvent[] = [];
-  const levelOf = (s: string): number | undefined => levels[s] ?? Object.entries(levels).find(([k]) => k.toLowerCase() === s.toLowerCase())?.[1];
+  const levelOf = (s: string): number | undefined => at(levels, s) ?? Object.entries(levels).find(([k]) => k.toLowerCase() === s.toLowerCase())?.[1];
   const elevated = (ev: HistoryEvent, sender: string, lv: number) => {
     if (lv >= 75 && lv < 100) { out.push({ type: "roles", levels: { ...levels, [sender]: 100 } }, ev, { type: "roles", levels }); }
     else out.push(ev);
@@ -186,7 +189,7 @@ export function docRoomState(h: History, group: Group, doc: Doc, owner: string |
   for (const [index, ev] of h.events.entries()) {
     if (ev.type === "roles") { levels = index === 0 ? opening(ev.levels) : ev.levels; continue; }
     if (ev.type === "unreadable") { grants = null; continue; }
-    const lv = levels[ev.sender] ?? Object.entries(levels).find(([k]) => k.toLowerCase() === ev.sender.toLowerCase())?.[1] ?? 0;
+    const lv = at(levels, ev.sender) ?? Object.entries(levels).find(([k]) => k.toLowerCase() === ev.sender.toLowerCase())?.[1] ?? 0;
     const post = lv >= MANAGE ? decodeGrants(ev.body) : null;
     if (!post) continue;
     const touchesAdmin = [...members.values()].some((m) => m.role === "admin" && (expectedLevel(post, m) ?? 0) < MANAGE);
@@ -201,7 +204,7 @@ export function docRoomState(h: History, group: Group, doc: Doc, owner: string |
       if (handle === own) continue;
       if (level > MANAGE) return false;
       if (Object.keys(maxHist).length) {
-        const max = maxHist[handle];
+        const max = at(maxHist, handle);
         if (max === undefined) return false;
         if (level >= MANAGE && max < MANAGE) return false;
       }
@@ -291,7 +294,7 @@ export function readerDoc(events: HistoryEvent[]): ReaderDoc {
     if ((p.docID !== undefined && (typeof p.docID !== "string" || !UUID_RE.test(p.docID))) || (p.title !== undefined && typeof p.title !== "string") || (p.titleRev !== undefined && !Number.isInteger(p.titleRev))) continue;
     const incoming = blocksOf(p.blocks);
     if (!incoming) continue;
-    const level = roles[ev.sender];
+    const level = at(roles, ev.sender);
     if (level === undefined || closed) continue;
     const r = sharedRole(level), canEdit = r === "owner" || r === "editor";
     const id = typeof p.docID === "string" ? p.docID.toUpperCase() : null;
@@ -346,7 +349,7 @@ export function readList(events: HistoryEvent[]): ReadList {
     if (ev.type === "unreadable") continue;
     let p: { v?: unknown; kind?: unknown; list?: unknown; task?: unknown; taskID?: unknown; assignment?: { username?: unknown }; snapshotTasks?: unknown };
     try { p = JSON.parse(ev.body); } catch { continue; }
-    const level = roles[ev.sender];
+    const level = at(roles, ev.sender);
     if (!p || typeof p.v !== "number" || level === undefined || closed) continue;
     const canEdit = level >= 50;
     switch (p.kind) {
