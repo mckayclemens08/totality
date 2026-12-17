@@ -893,8 +893,6 @@ export function guard({
         path !== '/group-invites/revoke') {
       return jsonReply(res, 404, { error: 'not_found' })
     }
-    if (typeof resolveMxid !== 'function') return jsonReply(res, 503, { error: 'unavailable' })
-
     let body
     try {
       body = await readJsonObject(req)
@@ -902,6 +900,22 @@ export function guard({
       if (error instanceof Refusal) return jsonReply(res, error.status, { error: 'invalid_request' })
       throw error
     }
+
+    // Edge (trusted through the shared secret) sends the Matrix IDs it derived from each profile, so this
+    // server needs no Supabase service key. A configured resolver, used in tests, takes precedence.
+    const given = new Map()
+    for (const [idKey, mxidKey] of [['userId', 'userMxid'], ['creatorId', 'creatorMxid'], ['applicantId', 'applicantMxid'], ['actorId', 'actorMxid'], ['callerId', 'callerMxid']]) {
+      const id = body[idKey]
+      const mxid = body[mxidKey]
+      if (typeof id === 'string' && typeof mxid === 'string' && localpart(mxid, serverName)) given.set(id.toLowerCase(), mxid)
+    }
+    const resolve = typeof resolveMxid === 'function'
+      ? resolveMxid
+      : async (id) => {
+          const mxid = typeof id === 'string' ? given.get(id.toLowerCase()) : undefined
+          if (!mxid) throw new Refusal(503)
+          return mxid
+        }
 
     if (path === '/group-invites/authority') {
       const { userId, groupRoomId, expectedAuthorityGeneration, matrixToken } = body
@@ -914,7 +928,7 @@ export function guard({
         return jsonReply(res, 400, { error: 'invalid_request' })
       }
       try {
-        const mxid = await resolveMxid(userId)
+        const mxid = await resolve(userId)
         if (!localpart(mxid, serverName)) return jsonReply(res, 200, { allowed: false })
         if (!(await verifyTokenIdentity(matrixToken, mxid))) return jsonReply(res, 200, { allowed: false })
         const check = await checkGroupAdmin(groupRoomId, mxid, matrixToken, null, { invalidateOwnOnInaccessible: true })
@@ -937,9 +951,9 @@ export function guard({
         return jsonReply(res, 400, { error: 'invalid_request' })
       }
       try {
-        const creatorMxid = await resolveMxid(creatorId)
+        const creatorMxid = await resolve(creatorId)
         if (!localpart(creatorMxid, serverName)) return jsonReply(res, 200, { valid: false })
-        const callerMxid = callerId !== undefined ? await resolveMxid(callerId) : creatorMxid
+        const callerMxid = callerId !== undefined ? await resolve(callerId) : creatorMxid
         if (!localpart(callerMxid, serverName)) return jsonReply(res, 200, { valid: false })
         if (!(await verifyTokenIdentity(matrixToken, callerMxid))) return jsonReply(res, 200, { valid: false })
         const roomInfo = await fetchClientRoomState(groupRoomId, matrixToken)
@@ -973,7 +987,7 @@ export function guard({
         return jsonReply(res, 400, { error: 'invalid_request' })
       }
       try {
-        const creatorMxid = await resolveMxid(creatorId)
+        const creatorMxid = await resolve(creatorId)
         if (!localpart(creatorMxid, serverName)) return jsonReply(res, 200, { usable: false })
         const usable = await store.isLinkUsable({
           linkId: linkId.toLowerCase(),
@@ -1029,12 +1043,12 @@ export function guard({
       }
 
       try {
-        const applicantMxid = await resolveMxid(applicantId)
+        const applicantMxid = await resolve(applicantId)
         if (!localpart(applicantMxid, serverName)) return jsonReply(res, 200, { ok: false })
 
         let creatorMxid = null
         if (creatorId !== undefined) {
-          creatorMxid = await resolveMxid(creatorId)
+          creatorMxid = await resolve(creatorId)
           if (!localpart(creatorMxid, serverName)) return jsonReply(res, 200, { ok: false })
         }
 
@@ -1065,7 +1079,7 @@ export function guard({
       return jsonReply(res, 400, { error: 'invalid_request' })
     }
     try {
-      const actorMxid = await resolveMxid(actorId)
+      const actorMxid = await resolve(actorId)
       if (!localpart(actorMxid, serverName)) return jsonReply(res, 200, { acknowledged: false })
       if (!(await verifyTokenIdentity(matrixToken, actorMxid))) return jsonReply(res, 200, { acknowledged: false })
       const check = await checkGroupAdmin(groupRoomId, actorMxid, matrixToken, null, { invalidateOwnOnInaccessible: true })
