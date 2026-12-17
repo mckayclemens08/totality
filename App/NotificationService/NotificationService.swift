@@ -22,14 +22,13 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
         let event = info["event_id"] as? String
         // The push itself is silent; the words and the sound are decided here, with the person's choices.
         let original = ContentBox(Self.fallback(from: request.content))
-        let task = Task {
-            let filled = await Self.fill(room: room, event: event)
-            self.finish(filled ?? original.content)
-        }
         lock.withLock {
             self.original = original.content
             deliver = handler
-            work = task
+            work = Task {
+                let filled = await Self.fill(room: room, event: event)
+                self.finish(filled ?? original.content)
+            }
         }
     }
 
@@ -69,6 +68,12 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
               !Task.isCancelled,
               // Signed out or switched account while this was being fetched: show nothing of theirs.
               SharedContainer.account == account else { return nil }
+        if item.replacement {
+            // Never fall through to the audible fallback for an edit.
+            let quiet = UNMutableNotificationContent()
+            quiet.interruptionLevel = .passive
+            return quiet
+        }
         let preferences = NotificationSettingsStore.shared.current
         // A mention is a kind of message: with New messages off, it doesn't alert either.
         let note = MessagesPushWords.note(
@@ -106,6 +111,7 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
         let isDirect: Bool
         let ownUserID: String?
         let date: Date
+        var replacement = false
     }
 
     /// Opens the store the app made, without creating, moving or wiping anything, and fetches one event.
@@ -125,6 +131,18 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
                 .setSessionDelegate(sessionDelegate: SessionDelegate(keys: keys, name: secrets.sessionName))
                 .build()
             try await client.restoreSession(session: session.sdk)
+            // The SDK's notification message type omits replacement relations.
+            // Read the encrypted envelope before asking it to format anything.
+            var components = URLComponents(string: session.homeserverUrl)
+            components?.path = "/_matrix/client/v3/rooms/\(room)/event/\(event)"
+            guard let url = components?.url else { return nil }
+            var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 6)
+            request.setValue("Bearer \(session.accessToken)", forHTTPHeaderField: "Authorization")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            if (response as? HTTPURLResponse)?.statusCode == 200, MatrixTextEdit.isReplacement(data) {
+                return Found(message: .unknown, sender: "", senderName: nil, roomName: "", isDirect: false,
+                             ownUserID: nil, date: Date(), replacement: true)
+            }
             let notifications = try await client.notificationClient(processSetup: .multipleProcesses)
             guard case .event(let item) = try await notifications.getNotification(roomId: room, eventId: event) else { return nil }
             let own = try? client.userId()
@@ -135,6 +153,7 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
                 return Found(message: .invite, sender: sender, senderName: item.senderInfo.displayName, roomName: roomName,
                              isDirect: isDirect, ownUserID: own, date: Date())
             case .timeline(let timeline):
+                guard (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
                 let date = Date(timeIntervalSince1970: TimeInterval(timeline.timestamp()) / 1000)
                 return Found(message: message(try? timeline.content()), sender: timeline.senderId(),
                              senderName: item.senderInfo.displayName, roomName: roomName, isDirect: isDirect,

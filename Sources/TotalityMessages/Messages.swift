@@ -139,7 +139,13 @@ public struct ChatMessage: Identifiable, Sendable, Equatable {
     public var seen: Bool
     public let kind: Kind
     public let reactions: [ChatReaction]
-    public let replyTo: ReplyPreview?
+    public internal(set) var replyTo: ReplyPreview?
+    public let isEdited: Bool
+    public let isPlainText: Bool
+    public var canEdit: Bool {
+        isOwn && isPlainText && decrypted && kind == .text && state == .sent && !viewOnce
+            && !onceGone && matrixEventID != nil && SharedContentLink.parse(body) == nil
+    }
     /// The server has it, so it can be replied to.
     public let canReply: Bool
     /// A photo or video sent to be opened once.
@@ -181,10 +187,13 @@ public struct ChatMessage: Identifiable, Sendable, Equatable {
         onceSeconds: Int = ViewOnce.defaultDurationSeconds, caption: String? = nil,
         openedBy: [String: Date] = [:], replayedBy: [String: Date] = [:], savedBy: String? = nil,
         onceGone: Bool = false, onceRemovedFromChat: Bool = false, matrixEventID: String? = nil,
-        eventID: String? = nil, sentWithoutPhotoRestriction: Bool = false
+        eventID: String? = nil, sentWithoutPhotoRestriction: Bool = false,
+        isEdited: Bool = false, isPlainText: Bool = true
     ) {
         self.id = id
         self.matrixEventID = matrixEventID
+        self.isEdited = isEdited
+        self.isPlainText = isPlainText
         self.sender = sender
         self.body = body
         self.isOwn = isOwn
@@ -247,7 +256,10 @@ public struct ReplyPreview: Sendable, Equatable {
     public let sender: String
     public let text: String
 
-    public init(sender: String, text: String) {
+    public let eventID: String?
+
+    public init(sender: String, text: String, eventID: String? = nil) {
+        self.eventID = eventID
         self.sender = sender
         self.text = text
     }
@@ -414,6 +426,8 @@ public protocol ChatChannel: AnyObject, Sendable {
     ) async
     func loadEarlier() async
     func appointmentMessage(eventID: String) async -> AppointmentMessageLookup
+    /// Replaces the original event in this room.
+    func edit(eventID: String, text: String) async throws
     /// Sends text, as a reply when `replyingTo` names a message.
     func send(_ text: String, replyingTo: String?) async throws
     /// Queues one part of a share. If submission may have succeeded, throws deliveryUnknown.
@@ -427,6 +441,7 @@ public protocol ChatChannel: AnyObject, Sendable {
     /// Adds your reaction, or takes it away if it's already there.
     func toggleReaction(_ key: String, on message: String) async throws
     /// Removes your message for everyone in the chat.
+    func discardExpiredText(_ event: String, own: Bool) -> Bool
     func delete(_ message: String) async throws
     /// A photo's bytes, opened on this device. `thumbnail` asks for the small version.
     func photo(_ message: String, thumbnail: Bool) async throws -> Data
@@ -478,8 +493,10 @@ public protocol ChatChannel: AnyObject, Sendable {
 }
 
 public extension ChatChannel {
+    func discardExpiredText(_ event: String, own: Bool) -> Bool { false }
     var isManaged: Bool { false }
 
+    func edit(eventID: String, text: String) async throws { throw MessagesError.failed("Couldn’t edit message.") }
     func appointmentMessage(eventID: String) async -> AppointmentMessageLookup { .unavailable }
 
     func photoForLibraryCopy(_ message: String) async throws -> Data {
@@ -895,6 +912,7 @@ public enum DisappearingRule {
         return messages.filter { message in
             guard message.kind != .deleted, !message.viewOnce, !message.isOnceNotice, state.covers(message) else { return true }
             if let lifetime = setting.lifetime { return message.time.addingTimeInterval(lifetime) > now }
+            if setting == .afterViewing, message.isOwn, message.seen, message.kind == .text { return false }
             if setting == .afterViewing, !message.isOwn, let viewedUpTo { return message.time > viewedUpTo }
             return true
         }

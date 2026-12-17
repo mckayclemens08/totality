@@ -275,11 +275,13 @@ struct ChatView: View {
                 .foregroundStyle(Theme.current.textPrimary.color)
                 .padding(.horizontal, Space.s4)
             }
-            if let reply = model.replyingTo {
+            if model.editingEvent == nil, let reply = model.replyingTo {
                 ReplyBar(message: reply) { model.replyingTo = nil }
             }
             if let access = model.channelAccess, !access.canPost {
                 ChannelFollowerBar(owner: model.channelOwner) { messageOwner() }
+            } else if model.editingEvent != nil {
+                editComposer
             } else {
                 if writing, let typed = MentionText.typing(model.draft) {
                     MentionPicker(query: typed) { mention in
@@ -738,6 +740,37 @@ struct ChatView: View {
         }
         #endif
         showingOncePhotos = true
+    }
+
+    private var editComposer: some View {
+        VStack(alignment: .leading, spacing: Space.s2) {
+            Text("Edit message").font(Typeface.caption)
+            TextField("Message", text: $model.editDraft, axis: .vertical)
+                .font(Typeface.body)
+                .lineLimit(1...6)
+                .textFieldStyle(.plain)
+                .padding(Space.s3)
+                .raisedField()
+                .focused($writing)
+                .onAppear { writing = true }
+            HStack(spacing: Space.s3) {
+                Button("Cancel") { model.cancelEdit() }
+                Spacer()
+                if model.savingEdit {
+                    ProgressView("Saving changes…")
+                } else {
+                    if model.editFailed { Text("Couldn’t save changes.").font(Typeface.caption) }
+                    Button(model.editFailed ? "Retry" : "Save changes") {
+                        Task { await model.saveEdit() }
+                    }
+                    .disabled(model.editDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+            .font(Typeface.callout)
+        }
+        .disabled(model.savingEdit)
+        .foregroundStyle(Theme.current.textPrimary.color)
+        .padding(Space.s4)
     }
 
     private var composer: some View {
@@ -1222,6 +1255,9 @@ struct Bubble: View {
                         .buttonStyle(.plain)
                 }
             }
+            if message.isEdited {
+                Text("edited").font(Typeface.micro).foregroundStyle(theme.textSecondary.color)
+            }
             if let marker = model.marker(for: message) {
                 Label(marker, systemImage: "timer")
                     .font(Typeface.micro)
@@ -1325,7 +1361,7 @@ struct Bubble: View {
         if let onAddToCalendar {
             Button("Add to Calendar", systemImage: "calendar.badge.plus", action: onAddToCalendar)
         }
-        if message.canReply && message.kind != .deleted {
+        if model.editingEvent == nil && message.canReply && message.kind != .deleted {
             Button("Reply", systemImage: "arrowshape.turn.up.left", action: onReply)
         }
         if let text = message.copyableText {
@@ -1337,6 +1373,9 @@ struct Bubble: View {
                 Task { await model.savePhotoCopy(message, using: photoCopySaver, report: true) }
             }
             .disabled(state == .saving || state == .saved)
+        }
+        if model.editingEvent == nil && model.canEdit(message) {
+            Button("Edit", systemImage: "pencil") { model.beginEdit(message) }
         }
         if message.canDelete {
             Button("Delete", systemImage: "trash", role: .destructive, action: onDelete)

@@ -778,7 +778,8 @@ public enum OnceOpenedMedia: Sendable, Equatable {
 public final class ChatModel {
     /// What the chat shows: everything, minus anything a disappearing setting has expired.
     public var messages: [ChatMessage] {
-        let shown = DisappearingRule.visible(all, state: disappearingState, now: now, viewedUpTo: viewedUpTo)
+        let visible = DisappearingRule.visible(all, state: disappearingState, now: now, viewedUpTo: viewedUpTo)
+        let shown = ChatTranscript.refreshQuotes(visible, all: all)
         guard !openedCountsHere.isEmpty || !savedHere.isEmpty else { return shown }
         return shown.map { message in
             var copy = message
@@ -832,6 +833,49 @@ public final class ChatModel {
     public var notice: String?
     /// The message the next one answers, shown above the box until it's sent or cancelled.
     public var replyingTo: ChatMessage?
+    private(set) var editingEvent: String?
+    var editDraft = ""
+    private var editMentions: [PickedMention] = []
+    private(set) var savingEdit = false
+    private(set) var editFailed = false
+
+    func canEdit(_ message: ChatMessage) -> Bool {
+        message.canEdit && channel.channelAccess?.canPost != false
+            && !removing.contains(message.id)
+            && DisappearingRule.due([message], state: disappearingState, now: Date()).isEmpty
+    }
+
+    func beginEdit(_ message: ChatMessage) {
+        guard editingEvent == nil, let current = messages.first(where: { $0.id == message.id }),
+              canEdit(current) else { return }
+        editingEvent = current.matrixEventID
+        (editDraft, editMentions) = MentionText.collapse(current.body)
+    }
+
+    func cancelEdit() {
+        guard !savingEdit else { return }
+        editingEvent = nil
+        editDraft = ""
+        editMentions = []
+        editFailed = false
+    }
+
+    func saveEdit() async {
+        let text = editDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !savingEdit, let event = editingEvent, !text.isEmpty else { return }
+        guard let current = messages.first(where: { $0.matrixEventID == event }), canEdit(current)
+        else { cancelEdit(); return }
+        savingEdit = true
+        do {
+            try await channel.edit(eventID: event, text: MentionText.expand(text, picked: editMentions))
+            savingEdit = false
+            cancelEdit()
+        } catch {
+            savingEdit = false
+            editFailed = true
+        }
+    }
+
     /// A photo is being prepared and queued.
     public private(set) var sendingPhoto = false
     private let photos = PhotoMemory()
@@ -964,10 +1008,27 @@ public final class ChatModel {
 
     /// Redacts your own messages when their disappearing or open-once rule is due.
     func removeDue() async {
+        if let event = editingEvent, !messages.contains(where: { $0.matrixEventID == event && canEdit($0) }) {
+            cancelEdit()
+        }
+        if let reply = replyingTo {
+            replyingTo = messages.first { $0.id == reply.id && $0.kind != .deleted }
+        }
         let due = DisappearingRule.due(
             all, state: disappearingState, now: now, isGroup: channel.isGroup, ownUserID: ownUserID
         )
-        for message in due where !removing.contains(message.id) {
+        let visible = Set(DisappearingRule.visible(all, state: disappearingState, now: now,
+                                                  viewedUpTo: viewedUpTo).map(\.id))
+        var queued = Set<String>()
+        all.removeAll { message in
+            guard message.kind == .text, !visible.contains(message.id) else { return false }
+            if let event = message.matrixEventID, channel.discardExpiredText(event, own: message.isOwn) {
+                queued.insert(message.id)
+                return true
+            }
+            return !message.isOwn
+        }
+        for message in due where !queued.contains(message.id) && !removing.contains(message.id) {
             if message.viewOnce {
                 guard marksRead, let latest = all.first(where: { $0.id == message.id }),
                       latest.savedBy == nil, !latest.onceGone, latest.kind != .deleted else { continue }
@@ -983,8 +1044,9 @@ public final class ChatModel {
             removing.insert(message.id)
             do {
                 try await channel.delete(message.id)
+                if message.kind == .text { all.removeAll { $0.id == message.id } }
             } catch {
-                if message.viewOnce { removing.remove(message.id) }
+                removing.remove(message.id)
             }
         }
     }
@@ -1207,6 +1269,7 @@ public final class ChatModel {
             notice = nil
             if replyingTo?.id == message.id { replyingTo = nil }
             try await channel.delete(message.id)
+            if message.kind == .text { all.removeAll { $0.id == message.id && $0.kind == .text } }
         } catch {
             notice = MessagesModel.describe(error)
         }
@@ -1422,6 +1485,11 @@ public final class ChatModel {
         // home tile isn't a viewing.
         if marksRead, disappearing == .afterViewing, let newest = all.filter({ !$0.isOwn && disappearingState.covers($0) }).map(\.time).max() {
             defaults.set(newest, forKey: viewedKey)
+            viewedUpTo = newest
+            for message in all where !message.isOwn && message.kind == .text && disappearingState.covers(message) {
+                if let event = message.matrixEventID { _ = channel.discardExpiredText(event, own: false) }
+            }
+            all.removeAll { !$0.isOwn && $0.kind == .text && disappearingState.covers($0) }
         }
         photos.removeAll()
         let wasTyping = typingSent

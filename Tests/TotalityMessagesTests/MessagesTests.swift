@@ -140,6 +140,11 @@ final class FakeChannel: ChatChannel, @unchecked Sendable {
     let title = "mckay_test"
     private let lock = NSLock()
     private(set) var sent: [String] = []
+    private(set) var edits: [String: String] = [:]
+    func edit(eventID: String, text: String) async throws {
+        if failSending { throw MessagesError.offline }
+        lock.withLock { edits[eventID] = text }
+    }
     private(set) var typing: [Bool] = []
     private(set) var receipts: [Bool] = []
     private(set) var replies: [String?] = []
@@ -2037,3 +2042,34 @@ import UniformTypeIdentifiers
     }
 }
 #endif
+
+@MainActor @Test func editingKeepsOrdinaryDraftAndRetriesAgainstOriginalEvent() async {
+    let channel = FakeChannel()
+    let original = ChatMessage(id: "local", sender: "@ana:home", body: "Meet at 11", isOwn: true,
+                               time: .now, matrixEventID: "$print")
+    channel.startingMessages = [original]
+    let chat = ChatModel(channel: channel)
+    await chat.start()
+    defer { chat.close() }
+    await settle()
+    chat.draft = "Bring the proofs"
+    chat.replyingTo = original
+    chat.beginEdit(original)
+    #expect(chat.editDraft == original.body)
+    chat.editDraft = "Meet at noon"
+    chat.cancelEdit()
+    #expect(channel.edits.isEmpty && chat.editingEvent == nil)
+    chat.beginEdit(original)
+    chat.editDraft = "   "
+    await chat.saveEdit()
+    #expect(channel.edits.isEmpty && chat.editingEvent == "$print")
+    chat.editDraft = "Meet at 11:30"
+    channel.failSending = true
+    await chat.saveEdit()
+    #expect(chat.editFailed && chat.editDraft == "Meet at 11:30")
+    channel.failSending = false
+    await chat.saveEdit()
+    #expect(channel.edits == ["$print": "Meet at 11:30"])
+    #expect(chat.editingEvent == nil && !chat.editFailed && channel.sent.isEmpty)
+    #expect(chat.draft == "Bring the proofs" && chat.replyingTo == original)
+}
