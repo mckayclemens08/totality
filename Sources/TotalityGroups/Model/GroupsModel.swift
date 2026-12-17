@@ -57,7 +57,7 @@ public final class GroupsModel {
     public private(set) var unread: [String: Int] = [:]
     public private(set) var ownUsername: String?
     /// People whose removal didn't finish, by group, with the channels they're still in.
-    public private(set) var unfinishedRemovals: [String: [String: [String]]] = [:]
+    public internal(set) var unfinishedRemovals: [String: [String: [String]]] = [:]
     /// People whose role change didn't reach every channel, by group, with those channels.
     public private(set) var unfinishedRoles: [String: [String: [String]]] = [:]
     public var notice: String?
@@ -243,7 +243,7 @@ public final class GroupsModel {
     }
 
     /// Retired channels this device couldn't check, so a removal can't be said to have reached them.
-    private func uncheckedRetired(in group: Group) -> [GroupChannel] {
+    func uncheckedRetired(in group: Group) -> [GroupChannel] {
         group.retired.filter {
             !($0.kind == .text && group.emptiedRooms.contains($0.room)) &&
             !verified.contains(Self.pair(group.room, $0)) && !mismatched.contains(Self.pair(group.room, $0))
@@ -251,7 +251,7 @@ public final class GroupsModel {
     }
 
     /// Channels the group took away whose rooms this device checked; people are still taken out of them.
-    private func retiredChannels(of group: Group) -> [GroupChannel] {
+    func retiredChannels(of group: Group) -> [GroupChannel] {
         group.retired.filter { verified.contains(Self.pair(group.room, $0)) }
     }
 
@@ -1115,7 +1115,8 @@ public final class GroupsModel {
         var added = existing == nil
         do {
             if existing == nil { try await rooms.invite(handle, level: level, to: group.room) }
-            for channel in channels(of: group) {
+            // A Guest is added to channels one at a time, from their member page, never all at once.
+            for channel in channels(of: group) where level >= GroupRole.member.rawValue {
                 if channel.kind == .adminWiki && level < GroupRole.manageLevel { continue }
                 do {
                     let present = try await rooms.members(of: channel.room).contains { $0.username.lowercased() == handle }
@@ -1164,7 +1165,7 @@ public final class GroupsModel {
                     failure = failure ?? error
                 }
             }
-            if !unchecked(in: group).isEmpty || !uncheckedInheritedOrPoolDocs(in: group, forLevel: level).isEmpty {
+            if (level >= GroupRole.member.rawValue && !unchecked(in: group).isEmpty) || !uncheckedInheritedOrPoolDocs(in: group, forLevel: level).isEmpty {
                 failure = failure ?? SharedRoomError.failed("Some channels haven't loaded on this phone.")
             }
             // If they were removed or left on another phone meanwhile, the channel invites are taken back.
@@ -1313,6 +1314,11 @@ public final class GroupsModel {
         for channel in channels(of: group) where channel.kind != .adminWiki {
             do {
                 let inIt = try await rooms.members(of: channel.room).contains { $0.username.lowercased() == handle }
+                if role == .guest {
+                    // A Guest is in only the channels an admin chooses afterwards, so they leave every one now.
+                    if inIt, !(await removeAndCheck(handle, from: channel.room)) { missed.append(channel.name) }
+                    continue
+                }
                 if inIt {
                     try await rooms.setLevel(role.rawValue, for: member.username, in: channel.room)
                     if role > member.role { raised.append(channel.room) }

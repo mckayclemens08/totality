@@ -371,3 +371,43 @@ private struct DocAccessNoGroup: Error {}
 }
 
 private struct ExportTwoUserMissing: Error {}
+
+/// Guest access: an admin chooses a Guest's channels, and the Guest sees exactly those.
+@MainActor
+@Suite struct GuestAccessTwoUserTests {
+    @Test("A Guest sees only the channels an admin allows, and loses one when it's turned off")
+    func guestSeesOnlyAllowedChannels() async throws {
+        let rooms = FakeRooms()
+        let owner = GroupsModel(rooms: rooms)
+        let room = try #require(await owner.create(name: "Studio North", template: .club, showStatus: false))
+        #expect(await owner.invite("mia", as: .guest, to: try g(owner, room)))
+
+        rooms.me = "mia"
+        try await rooms.accept(room)
+        let guest = GroupsModel(rooms: rooms)
+        await guest.load()
+        #expect(guest.channels(of: try g(guest, room)).isEmpty)
+
+        rooms.me = "mckay"
+        await owner.load()
+        let group = try g(owner, room)
+        let mia = try #require(group.members.first { $0.username == "mia" })
+        let choices = owner.guestChannelChoices(in: group)
+        let proofs = try #require(choices.first), launch = try #require(choices.dropFirst().first)
+        #expect(await owner.setGuestChannels([proofs.room, launch.room], for: mia, in: group)?.isDone == true)
+
+        rooms.me = "mia"
+        await guest.load()
+        #expect(Set(guest.channels(of: try g(guest, room)).map(\.room)) == [proofs.room, launch.room])
+        #expect(guest.ownRole(in: try g(guest, room)) == .guest)
+
+        rooms.me = "mckay"
+        #expect(await owner.setGuestChannels([proofs.room], for: mia, in: group)?.isDone == true)
+        rooms.me = "mia"
+        await guest.load()
+        #expect(guest.channels(of: try g(guest, room)).map(\.room) == [proofs.room])
+    }
+
+    @Test("Two-user live: guest channel access", .disabled("Waits for the second account on another iPhone."))
+    func live() {}
+}
