@@ -110,6 +110,10 @@ public struct SearchView: View {
                     }
                     .padding(.vertical, Space.s2)
                     .neumorphic(.subtle, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
+                    Text("Linked Drive folders are searched at Google.")
+                        .font(Typeface.caption)
+                        .foregroundStyle(Theme.current.textSecondary.color)
+                        .padding(.top, Space.s2)
                 }
                 .padding(.horizontal, Space.s4)
                 .padding(.bottom, Space.s6)
@@ -213,7 +217,7 @@ public struct SearchView: View {
                     .foregroundStyle(theme.textSecondary.color)
                     .frame(width: Space.s5)
                     .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: Space.s1) {
                     Text(item.hit.title)
                         .font(Typeface.body)
                         .foregroundStyle(theme.textPrimary.color)

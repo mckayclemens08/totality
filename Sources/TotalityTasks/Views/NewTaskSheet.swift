@@ -30,7 +30,7 @@ public struct NewTaskSheet: View {
     public var body: some View {
         let theme = Theme.current
         VStack(spacing: Space.s3) {
-            ModuleHeader("New task", backTitle: "Cancel", onBack: { onDone(nil) }) { EmptyView() }
+            ModuleHeader("New task", backTitle: "Cancel", onBack: { if !saving { onDone(nil) } }) { EmptyView() }
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.s4) {
                     VStack(alignment: .leading, spacing: Space.s2) {
@@ -64,6 +64,7 @@ public struct NewTaskSheet: View {
                     HeaderPill(saving ? "Creating…" : "Create task", isProminent: true, expands: true) { create() }
                         .disabled(!canCreate)
                     HeaderPill("Cancel", expands: true) { onDone(nil) }
+                        .disabled(saving)
                 }
             }
             .scrollClipDisabled()
@@ -73,6 +74,7 @@ public struct NewTaskSheet: View {
         .tint(theme.accent.color)
         .background(Backdrop().ignoresSafeArea())
         .onAppear { focused = title.isEmpty }
+        .interactiveDismissDisabled(saving)
     }
 
     private func create() {

@@ -15,7 +15,7 @@ public struct SearchRecent: Identifiable, Codable, Sendable, Hashable {
 }
 
 /// The last few things opened from Search, per account. They stay on this iPhone: a file with complete
-/// protection, left out of backups, and gone when the account is erased from the device.
+/// protection, left out of backups, and deleted when the account signs out or another one signs in.
 @MainActor
 @Observable
 public final class SearchRecents {
@@ -46,7 +46,7 @@ public final class SearchRecents {
         }
     }
 
-    /// Signs out: the list leaves memory and stays on disk for the next sign-in.
+    /// Lets go of the list in memory. The app erases the file when the account leaves.
     public func close() {
         owner = nil
         items = []

@@ -1294,7 +1294,7 @@ struct RootView: View {
         }
     }
 
-    /// Opens what search asked for, now its sheet is down. A cover can't come up while a sheet leaves.
+    /// Search's + Task, + Note and Ask, each done once the search sheet has gone.
     private var searchCreate: SearchCreate {
         SearchCreate(
             task: { words in finishSearch(with: .task(words)) },
@@ -1317,8 +1317,10 @@ struct RootView: View {
             guard let reader else { return }
             let session = contentSession
             Task {
-                guard let item = await reader.newNote(title: words), contentSession == session, open == nil else { return }
-                reader.requestedItem = item.id
+                let item = await reader.newNote(title: words)
+                guard contentSession == session, open == nil else { return }
+                // A note that couldn't be made opens Reader anyway, where its notice says so.
+                if let item { reader.requestedItem = item.id }
                 bringUp(.reader)
             }
         case .ask(let words):
@@ -1326,6 +1328,7 @@ struct RootView: View {
         }
     }
 
+    /// Opens what search asked for, now its sheet is down. A cover can't come up while a sheet leaves.
     private func openPending() {
         if let request = pendingCreate {
             pendingCreate = nil
@@ -2067,6 +2070,8 @@ struct RootView: View {
         }
         if let previous = followedAccount, previous != now, let id = UUID(uuidString: previous) {
             clearGroupSearch(for: previous)
+            // Recent goes with the account, like group search.
+            SearchRecents.shared.erase(owner: previous)
             GroupsModel.discardNames(for: id)
         }
         ContentSetup.follow(account: now)
@@ -2872,7 +2877,6 @@ struct RootView: View {
         // After bringUp, which waits for the sheet to go when it's still up.
         defer { showingSearch = false }
         guard contentSession != nil else { return }
-        SearchRecents.shared.record(hit)
         switch hit.module {
         case .reader:
             if DriveSearcher.parse(hit.itemID) != nil {
@@ -2897,6 +2901,7 @@ struct RootView: View {
         case .player: music?.requestedItemID = hit.itemID
         case .news:
             guard let id = UUID(uuidString: hit.itemID) else { return }
+            SearchRecents.shared.record(hit)
             show(ContentRef(module: .news, kind: .newsArticle, id: id, keyRef: .plain, preview: .init(title: hit.title)))
             return
         case .social:
@@ -2907,6 +2912,8 @@ struct RootView: View {
             web?.open(url)
         default: return
         }
+        // Only what really opened goes under Recent.
+        SearchRecents.shared.record(hit)
         bringUp(hit.module)
     }
 }
