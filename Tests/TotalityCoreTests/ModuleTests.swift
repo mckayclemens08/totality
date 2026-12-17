@@ -136,12 +136,16 @@ struct ModuleTests {
     private struct FakeDocHost: GroupDocHosting {
         let docKind: GroupDocKind
 
-        func preview(room: String, history: SharedRoomHistory) -> GroupDocPreview {
+        func preview(room: String, replay: GroupDocReplay) -> GroupDocPreview {
             GroupDocPreview(docID: nil, title: docKind == .reader ? "Studio handbook" : "Launch checklist",
                             isComplete: true, isClosed: false, hasUnreadable: false)
         }
 
-        func snapshotPayloads(room: String, history: SharedRoomHistory) throws -> [String] { [] }
+        func snapshotPayloads(room: String, replay: GroupDocReplay) throws -> [String] { [] }
+
+        func initialPayloads(for attachment: GroupDocAttachment) async throws -> (docID: UUID, payloads: [String]) {
+            (UUID(), [])
+        }
 
         func initialPayloads(title: String, from ref: ContentRef?) async throws -> (docID: UUID, payloads: [String]) {
             (UUID(), [])
@@ -149,7 +153,7 @@ struct ModuleTests {
 
         @MainActor
         func view(
-            room: String, accessLevel: Int, history: SharedRoomHistory,
+            room: String, accessLevel: Int, replay: GroupDocReplay,
             postMutation: @escaping GroupDocEventPoster, postComment: @escaping GroupDocCommentPoster
         ) -> AnyView {
             AnyView(EmptyView())

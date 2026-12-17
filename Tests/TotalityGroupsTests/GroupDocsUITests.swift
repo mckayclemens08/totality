@@ -1,0 +1,709 @@
+import Foundation
+import SwiftUI
+import Testing
+import TotalityCore
+@testable import TotalityGroups
+
+@MainActor
+@Suite("Group docs UI & uploads")
+struct GroupDocsUITests {
+
+    @Test func membersDontSeeNewAndCannotCreateHostedDocs() async throws {
+        let rooms = FakeRooms(me: "mckay")
+        let owner = GroupsModel(rooms: rooms)
+        let groupRoomOpt = await owner.create(name: "Studio North", template: .empty, showStatus: false)
+        let groupRoom = try #require(groupRoomOpt)
+        let ownerGroupForInvite1 = try #require(owner.group(groupRoom))
+        let invitedAdmin = await owner.invite("ana", as: .admin, to: ownerGroupForInvite1)
+        #expect(invitedAdmin)
+        let ownerGroupForInvite2 = try #require(owner.group(groupRoom))
+        let invitedMember = await owner.invite("priya", as: .member, to: ownerGroupForInvite2)
+        #expect(invitedMember)
+
+        let ownerGroupAfterInvites = try #require(owner.group(groupRoom))
+        let ownerCanCreate = owner.canCreateDocs(in: ownerGroupAfterInvites)
+        #expect(ownerCanCreate)
+
+        rooms.me = "ana"
+        try await rooms.accept(groupRoom)
+        let admin = GroupsModel(rooms: rooms)
+        admin.docHosts = [
+            .reader: StubGroupDocHost(docKind: .reader),
+            .list: StubGroupDocHost(docKind: .list),
+        ]
+        await admin.load()
+        let adminGroup = try #require(admin.group(groupRoom))
+        let adminCanCreate = admin.canCreateDocs(in: adminGroup)
+        #expect(adminCanCreate)
+
+        rooms.me = "priya"
+        try await rooms.accept(groupRoom)
+        let member = GroupsModel(rooms: rooms)
+        member.docHosts = admin.docHosts
+        await member.load()
+        let memberGroup = try #require(member.group(groupRoom))
+        let memberCanCreate = member.canCreateDocs(in: memberGroup)
+        #expect(!memberCanCreate)
+
+        let memberAttempt = await member.createHostedDoc(kind: .reader, title: "Member Attempt", in: memberGroup)
+        #expect(memberAttempt == nil)
+    }
+
+    @Test func restrictedDocsAreHiddenWhenUnreadableAndShownOnceGranted() async throws {
+        let rooms = FakeRooms(me: "mckay")
+        let owner = GroupsModel(rooms: rooms)
+        let hosts: [GroupDocKind: any GroupDocHosting] = [
+            .reader: StubGroupDocHost(docKind: .reader),
+            .list: StubGroupDocHost(docKind: .list),
+        ]
+        owner.docHosts = hosts
+
+        let groupRoomOpt = await owner.create(name: "Field Team", template: .empty, showStatus: false)
+        let groupRoom = try #require(groupRoomOpt)
+        let group0 = try #require(owner.group(groupRoom))
+        let invitedPriya = await owner.invite("priya", as: .member, to: group0)
+        #expect(invitedPriya)
+        let group1 = try #require(owner.group(groupRoom))
+        let topped = await owner.topUpDocPool(in: group1)
+        #expect(topped)
+
+        let group2 = try #require(owner.group(groupRoom))
+        let publicRoomOpt = await owner.createHostedDoc(
+            kind: .reader,
+            title: "Shared Handbook",
+            restricted: false,
+            in: group2
+        )
+        let publicRoom = try #require(publicRoomOpt)
+
+        let group3 = try #require(owner.group(groupRoom))
+        let restrictedRoomOpt = await owner.createHostedDoc(
+            kind: .reader,
+            title: "Board Confidential",
+            restricted: true,
+            grants: GroupDocGrants(userGrants: [:]),
+            in: group3
+        )
+        let restrictedRoom = try #require(restrictedRoomOpt)
+
+        rooms.me = "priya"
+        try await rooms.accept(groupRoom)
+        let member = GroupsModel(rooms: rooms)
+        member.docHosts = hosts
+        await member.load()
+        let memberGroup = try #require(member.group(groupRoom))
+        await member.loadDocs(in: memberGroup)
+
+        let initialState = member.docsLoadState[groupRoom]
+        var initialRooms: [String] = []
+        if case .ready(let rows) = initialState {
+            initialRooms = rows.map(\.doc.room)
+        }
+        #expect(initialRooms == [publicRoom])
+
+        // Owner grants Priya View access on the restricted doc.
+        rooms.me = "mckay"
+        await owner.load()
+        let ownerGroupNow = try #require(owner.group(groupRoom))
+        let restrictedListingOpt = ownerGroupNow.docs.first { $0.room == restrictedRoom }
+        let restrictedListing = try #require(restrictedListingOpt)
+        let granted = await owner.setDocAccess(
+            restrictedListing,
+            grants: GroupDocGrants(userGrants: ["priya": .view]),
+            in: ownerGroupNow
+        )
+        #expect(granted)
+
+        rooms.me = "priya"
+        await member.load()
+        let memberGroupAfter = try #require(member.group(groupRoom))
+        await member.loadDocs(in: memberGroupAfter)
+
+        let refreshedState = member.docsLoadState[groupRoom]
+        var refreshedRooms: [String] = []
+        var restrictedRow: GroupDocRowItem?
+        if case .ready(let rows) = refreshedState {
+            refreshedRooms = rows.map(\.doc.room)
+            restrictedRow = rows.first { $0.doc.room == restrictedRoom }
+        }
+        #expect(refreshedRooms == [publicRoom, restrictedRoom])
+        let row = try #require(restrictedRow)
+        #expect(row.restricted)
+        #expect(row.title == "Board Confidential")
+        #expect(row.accessLevel == 0)
+    }
+
+    @Test func titlesNeverAppearInAnyGroupRoomPost() async throws {
+        let rooms = FakeRooms(me: "mckay")
+        let owner = GroupsModel(rooms: rooms)
+        owner.docHosts = [
+            .reader: StubGroupDocHost(docKind: .reader),
+            .list: StubGroupDocHost(docKind: .list),
+        ]
+
+        let groupRoomOpt = await owner.create(name: "Audit", template: .empty, showStatus: false)
+        let groupRoom = try #require(groupRoomOpt)
+        let group0 = try #require(owner.group(groupRoom))
+        let topped = await owner.topUpDocPool(in: group0)
+        #expect(topped)
+
+        let readerTitle = "Q4 Payroll Plan"
+        let listTitle = "Board Prep Checklist"
+        let uploadName = "confidential-audit.pdf"
+        let uploadCaption = "Private salary schedule"
+
+        let group1 = try #require(owner.group(groupRoom))
+        let r1 = await owner.createHostedDoc(kind: .reader, title: readerTitle, in: group1)
+        #expect(r1 != nil)
+
+        let group2 = try #require(owner.group(groupRoom))
+        let r2 = await owner.createHostedDoc(kind: .list, title: listTitle, in: group2)
+        #expect(r2 != nil)
+
+        let groupForRefill = try #require(owner.group(groupRoom))
+        let refilled = await owner.topUpDocPool(in: groupForRefill)
+        #expect(refilled)
+
+        let tempFile = FileManager.default.temporaryDirectory.appendingPathComponent(uploadName)
+        try Data("Encrypted attachment content".utf8).write(to: tempFile, options: .atomic)
+        defer { try? FileManager.default.removeItem(at: tempFile) }
+
+        let group3 = try #require(owner.group(groupRoom))
+        let r3 = await owner.uploadFile(tempFile, caption: uploadCaption, in: group3)
+        #expect(r3 != nil)
+
+        let timeline = rooms.rooms[groupRoom]?.timeline ?? []
+        var leakedSecret = false
+        var nonNilPostName = false
+        for event in timeline {
+            if case .post(_, _, _, let body) = event {
+                if body.contains(readerTitle) || body.contains(listTitle)
+                    || body.contains(uploadName) || body.contains(uploadCaption) {
+                    leakedSecret = true
+                }
+                if let post = GroupPost.decode(body), post.kind == .doc, post.name != nil {
+                    nonNilPostName = true
+                }
+            }
+        }
+        #expect(!leakedSecret)
+        #expect(!nonNilPostName)
+
+        let finalGroup = try #require(owner.group(groupRoom))
+        await owner.loadDocs(in: finalGroup)
+        var loadedTitles: [String] = []
+        if case .ready(let rows) = owner.docsLoadState[groupRoom] {
+            loadedTitles = rows.map(\.title)
+        }
+        let expectedTitles = [readerTitle, listTitle, uploadName]
+        #expect(loadedTitles == expectedTitles)
+    }
+
+    @Test func uploadCancelClaimsNoPoolRoom() async throws {
+        let rooms = FakeRooms(me: "mckay")
+        let owner = GroupsModel(rooms: rooms)
+        owner.docHosts = [.reader: StubGroupDocHost(docKind: .reader)]
+
+        let groupRoomOpt = await owner.create(name: "Uploads", template: .empty, showStatus: false)
+        let groupRoom = try #require(groupRoomOpt)
+        let group0 = try #require(owner.group(groupRoom))
+        let topped = await owner.topUpDocPool(in: group0)
+        #expect(topped)
+        let initialPoolCount = owner.group(groupRoom)?.docPool.count ?? 0
+        #expect(initialPoolCount == 2)
+
+        let tempFile = FileManager.default.temporaryDirectory
+            .appendingPathComponent("cancel-\(UUID().uuidString.lowercased()).txt")
+        try Data("Local file to cancel".utf8).write(to: tempFile, options: .atomic)
+        defer { try? FileManager.default.removeItem(at: tempFile) }
+
+        let startedContinuationBox = SendableBox<CheckedContinuation<Void, Never>?>(nil)
+        rooms.uploadBlobHandler = { _, progress in
+            progress(0.25)
+            await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+                let waiter = startedContinuationBox.take()
+                waiter?.resume()
+                Task {
+                    try? await Task.sleep(for: .seconds(5))
+                    cont.resume()
+                }
+            }
+            try Task.checkCancellation()
+            return "mxc://usetotality.com/never"
+        }
+
+        let startedWaiter = Task { @MainActor in
+            await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+                startedContinuationBox.set(cont)
+            }
+        }
+
+        let group1 = try #require(owner.group(groupRoom))
+        owner.startFileUpload(tempFile, caption: nil, in: group1)
+        await startedWaiter.value
+
+        let stateWhileUploading = owner.docUploadState[groupRoom]
+        var isUploading = false
+        if case .uploading = stateWhileUploading {
+            isUploading = true
+        }
+        #expect(isUploading)
+
+        owner.cancelUpload(in: group1)
+        try await Task.sleep(for: .milliseconds(50))
+
+        await owner.load()
+        let groupAfter = try #require(owner.group(groupRoom))
+        let docsAfterCancel = groupAfter.docs.count
+        let poolAfterCancel = groupAfter.docPool.count
+        let uploadStateAfterCancel = owner.docUploadState[groupRoom]
+        #expect(docsAfterCancel == 0)
+        #expect(poolAfterCancel == initialPoolCount)
+        #expect(uploadStateAfterCancel == nil)
+    }
+
+    @Test func failedUploadKeepsOriginalAndRetryEncryptsAndCreatesDoc() async throws {
+        let rooms = FakeRooms(me: "mckay")
+        let owner = GroupsModel(rooms: rooms)
+        owner.docHosts = [.reader: StubGroupDocHost(docKind: .reader)]
+
+        let groupRoomOpt = await owner.create(name: "Receipts", template: .empty, showStatus: false)
+        let groupRoom = try #require(groupRoomOpt)
+        let group0 = try #require(owner.group(groupRoom))
+        let topped = await owner.topUpDocPool(in: group0)
+        #expect(topped)
+
+        let originalText = "Top secret invoice payload 12345"
+        let originalData = Data(originalText.utf8)
+        let tempFile = FileManager.default.temporaryDirectory
+            .appendingPathComponent("receipt-\(UUID().uuidString.lowercased()).txt")
+        try originalData.write(to: tempFile, options: .atomic)
+        defer { try? FileManager.default.removeItem(at: tempFile) }
+
+        rooms.uploadBlobHandler = { _, _ in
+            throw SharedRoomError.unavailable("Try again when you’re online.")
+        }
+
+        let group1 = try #require(owner.group(groupRoom))
+        let firstAttempt = await owner.uploadFile(tempFile, caption: "Parking receipt", in: group1)
+        #expect(firstAttempt == nil)
+
+        let failedState = owner.docUploadState[groupRoom]
+        var failedName = ""
+        var failedHeadline: String?
+        if case .failed(_, let filename, _, _, _) = failedState {
+            failedName = filename
+            failedHeadline = failedState?.failureHeadline
+        }
+        #expect(failedName == tempFile.lastPathComponent)
+        let expectedHeadline = "\(tempFile.lastPathComponent) couldn’t upload. The original is still on your phone."
+        #expect(failedHeadline == expectedHeadline)
+
+        let originalStillExists = FileManager.default.fileExists(atPath: tempFile.path)
+        #expect(originalStillExists)
+        await owner.load()
+        let poolCountAfterFailure = owner.group(groupRoom)?.docPool.count ?? 0
+        #expect(poolCountAfterFailure == 2)
+
+        // Allow upload on retry and verify ciphertext differs from plaintext and decrypts cleanly.
+        let ciphertextBox = SendableBox<Data?>(nil)
+        let locationBox = SendableBox<String?>(nil)
+        rooms.uploadBlobHandler = { sealedURL, progress in
+            let bytes = try Data(contentsOf: sealedURL)
+            ciphertextBox.set(bytes)
+            progress(1)
+            let location = "mxc://usetotality.com/retry-\(UUID().uuidString.lowercased())"
+            locationBox.set(location)
+            return location
+        }
+
+        let retryRoomOpt = await owner.retryUpload(in: group1)
+        let retryRoom = try #require(retryRoomOpt)
+        #expect(owner.docUploadState[groupRoom] == nil)
+
+        await owner.load()
+        let groupAfterRetry = try #require(owner.group(groupRoom))
+        #expect(groupAfterRetry.docPool.count == 1)
+        #expect(groupAfterRetry.docs.count == 1)
+
+        let ciphertext = try #require(ciphertextBox.get())
+        let uploadedLocation = locationBox.get()
+        let plaintextDiffersFromCiphertext = ciphertext != originalData
+        #expect(plaintextDiffersFromCiphertext)
+
+        let docListingOpt = groupAfterRetry.docs.first { $0.room == retryRoom }
+        let docListing = try #require(docListingOpt)
+        let docState = try await owner.readDoc(docListing, in: groupAfterRetry)
+        let attachments = docState.replay.sanitizedHistory.events.compactMap { event -> GroupDocAttachment? in
+            guard case .post(_, _, _, let body) = event,
+                  let data = body.data(using: .utf8),
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let blocks = json["blocks"] as? [[String: Any]] else {
+                return nil
+            }
+            for block in blocks {
+                if let text = block["text"] as? String,
+                   let parsed = GroupDocAttachmentCrypto.parseBlock(text) {
+                    return parsed
+                }
+            }
+            return nil
+        }
+        let attachment = try #require(attachments.first)
+        #expect(attachment.filename == tempFile.lastPathComponent)
+        #expect(attachment.caption == "Parking receipt")
+        #expect(attachment.location == uploadedLocation)
+
+        let openedFile = FileManager.default.temporaryDirectory
+            .appendingPathComponent("opened-\(UUID().uuidString.lowercased()).txt")
+        defer { try? FileManager.default.removeItem(at: openedFile) }
+        try GroupDocAttachmentCrypto.open(ciphertext, attachment: attachment, to: openedFile)
+        let decryptedData = try Data(contentsOf: openedFile)
+        #expect(decryptedData == originalData)
+    }
+
+    @Test func hostRegistryDispatchesByDocKind() throws {
+        let readerHost = StubGroupDocHost(docKind: .reader)
+        let listHost = StubGroupDocHost(docKind: .list)
+        let registry = try ModuleRegistry(handlers: [], groupDocHosts: [readerHost, listHost])
+
+        let resolvedReader = try #require(registry.groupDocHost(for: .reader))
+        let resolvedList = try #require(registry.groupDocHost(for: .list))
+        #expect(resolvedReader.docKind == .reader)
+        #expect(resolvedList.docKind == .list)
+
+        var threwDuplicate = false
+        do {
+            _ = try ModuleRegistry(handlers: [], groupDocHosts: [readerHost, StubGroupDocHost(docKind: .reader)])
+        } catch let error as ModuleRegistryError {
+            threwDuplicate = (error == .duplicateGroupDocKind(.reader))
+        }
+        #expect(threwDuplicate)
+    }
+
+    @Test func ownerAndAdminDocsAreNotVoidedByDoubleReplay() async throws {
+        let rooms = FakeRooms(me: "mckay")
+        let hosts: [GroupDocKind: any GroupDocHosting] = [
+            .reader: StubGroupDocHost(docKind: .reader),
+            .list: StubGroupDocHost(docKind: .list),
+        ]
+        let owner = GroupsModel(rooms: rooms)
+        owner.docHosts = hosts
+
+        let groupRoomOpt = await owner.create(name: "Editorial", template: .empty, showStatus: false)
+        let groupRoom = try #require(groupRoomOpt)
+        let group0 = try #require(owner.group(groupRoom))
+        let invitedAna = await owner.invite("ana", as: .admin, to: group0)
+        #expect(invitedAna)
+        let group1 = try #require(owner.group(groupRoom))
+        let topped = await owner.topUpDocPool(in: group1)
+        #expect(topped)
+
+        let group2 = try #require(owner.group(groupRoom))
+        let ownerDocRoomOpt = await owner.createHostedDoc(kind: .reader, title: "Owner Plan", in: group2)
+        let ownerDocRoom = try #require(ownerDocRoomOpt)
+
+        rooms.me = "ana"
+        try await rooms.accept(groupRoom)
+        let admin = GroupsModel(rooms: rooms)
+        admin.docHosts = hosts
+        await admin.load()
+        let adminGroup = try #require(admin.group(groupRoom))
+        let adminDocRoomOpt = await admin.createHostedDoc(kind: .reader, title: "Admin Plan", in: adminGroup)
+        let adminDocRoom = try #require(adminDocRoomOpt)
+
+        rooms.me = "mckay"
+        await owner.load()
+        await owner.poolTopUpTask?.value
+        let reloadedOwnerGroup = try #require(owner.group(groupRoom))
+        await owner.loadDocs(in: reloadedOwnerGroup)
+
+        var loadedRows: [GroupDocRowItem] = []
+        if case .ready(let rows) = owner.docsLoadState[groupRoom] {
+            loadedRows = rows
+        }
+        let ownerRowOpt = loadedRows.first { $0.doc.room == ownerDocRoom }
+        let adminRowOpt = loadedRows.first { $0.doc.room == adminDocRoom }
+        let ownerRow = try #require(ownerRowOpt)
+        let adminRow = try #require(adminRowOpt)
+        #expect(ownerRow.title == "Owner Plan")
+        #expect(ownerRow.preview.isComplete)
+        #expect(adminRow.title == "Admin Plan")
+        #expect(adminRow.preview.isComplete)
+
+        let liveAdminState = try await owner.openDocState(adminRow.doc, in: reloadedOwnerGroup)
+        #expect(!liveAdminState.state.replay.isVoided)
+        #expect(liveAdminState.state.replay.isComplete)
+        #expect(liveAdminState.accessLevel == 100)
+
+        let timelineBeforeSnap = rooms.rooms[adminDocRoom]?.timeline.count ?? 0
+        try await owner.postDocSnapshotIfPossible(adminRow.doc, in: reloadedOwnerGroup)
+        let timelineAfterSnap = rooms.rooms[adminDocRoom]?.timeline.count ?? 0
+        #expect(timelineAfterSnap > timelineBeforeSnap)
+    }
+
+    @Test func ownerLoadAndDocsAppearTopUpPoolAndNonOwnerDoesNot() async throws {
+        let rooms = FakeRooms(me: "mckay")
+        let owner = GroupsModel(rooms: rooms)
+        owner.docHosts = [.reader: StubGroupDocHost(docKind: .reader)]
+
+        let groupRoomOpt = await owner.create(name: "Pool Check", template: .empty, showStatus: false)
+        let groupRoom = try #require(groupRoomOpt)
+        let createdGroup = try #require(owner.group(groupRoom))
+        #expect(createdGroup.docPool.isEmpty)
+        let invitedAna = await owner.invite("ana", as: .admin, to: createdGroup)
+        #expect(invitedAna)
+
+        // Non-owner load never creates pool rooms.
+        rooms.me = "ana"
+        try await rooms.accept(groupRoom)
+        let admin = GroupsModel(rooms: rooms)
+        await admin.load()
+        await admin.poolTopUpTask?.value
+        let adminGroup = try #require(admin.group(groupRoom))
+        #expect(adminGroup.docPool.isEmpty)
+        let adminHasPool = admin.hasAvailablePoolRoom(in: adminGroup)
+        #expect(!adminHasPool)
+
+        // Owner load automatically tops up the pool to two rooms off the main work path.
+        rooms.me = "mckay"
+        await owner.load()
+        await owner.poolTopUpTask?.value
+        let ownerGroup = try #require(owner.group(groupRoom))
+        #expect(ownerGroup.docPool.count == 2)
+        let ownerHasPool = owner.hasAvailablePoolRoom(in: ownerGroup)
+        #expect(ownerHasPool)
+
+        // Claiming one pool room and calling ensureDocPoolTopUp refills back to two.
+        let claimedOpt = await owner.createDoc(kind: .reader, in: ownerGroup)
+        #expect(claimedOpt != nil)
+        let afterCreateGroup = try #require(owner.group(groupRoom))
+        #expect(afterCreateGroup.docPool.count == 1)
+        owner.ensureDocPoolTopUp(in: afterCreateGroup)
+        await owner.poolTopUpTask?.value
+        let refilledGroup = try #require(owner.group(groupRoom))
+        #expect(refilledGroup.docPool.count == 2)
+    }
+
+    @Test func uploadChecksPoolBeforeSealingAndRetryAfterClaimFinishesSameRoom() async throws {
+        let rooms = FakeRooms(me: "mckay")
+        let owner = GroupsModel(rooms: rooms)
+        owner.docHosts = [.reader: StubGroupDocHost(docKind: .reader)]
+
+        let groupRoomOpt = await owner.create(name: "Contracts", template: .empty, showStatus: false)
+        let groupRoom = try #require(groupRoomOpt)
+
+        let tempFile = FileManager.default.temporaryDirectory
+            .appendingPathComponent("contract-\(UUID().uuidString.lowercased()).pdf")
+        try Data("Signed PDF bytes".utf8).write(to: tempFile, options: .atomic)
+        defer { try? FileManager.default.removeItem(at: tempFile) }
+
+        let uploads = UploadCounter()
+        rooms.uploadBlobHandler = { sealedURL, progress in
+            uploads.count()
+            _ = try Data(contentsOf: sealedURL)
+            progress(1)
+            return "mxc://usetotality.com/contract-\(UUID().uuidString.lowercased())"
+        }
+
+        // 1. Empty pool rejects upload before sealing or uploading ciphertext.
+        let emptyGroup = try #require(owner.group(groupRoom))
+        let emptyAttempt = await owner.uploadFile(tempFile, caption: "MSA", in: emptyGroup)
+        #expect(emptyAttempt == nil)
+        #expect(uploads.calls == 0)
+        #expect(owner.docUploadState[groupRoom] == nil)
+
+        // 2. Top up pool, then fail rotation after claiming the first pool room.
+        let topped = await owner.topUpDocPool(in: emptyGroup)
+        #expect(topped)
+        let groupReady = try #require(owner.group(groupRoom))
+        let poolRooms = groupReady.docPool.map(\.room)
+        #expect(poolRooms.count == 2)
+        let firstPool = poolRooms[0]
+        let secondPool = poolRooms[1]
+
+        rooms.failRotate = [firstPool]
+        let failedAfterClaim = await owner.uploadFile(tempFile, caption: "MSA", in: groupReady)
+        #expect(failedAfterClaim == nil)
+        #expect(uploads.calls > 0)
+        #expect(owner.docUploadState[groupRoom] == nil)
+
+        let groupAfterFailure = try #require(owner.group(groupRoom))
+        let claimedDocRooms = groupAfterFailure.docs.map(\.room)
+        let remainingPoolRooms = groupAfterFailure.docPool.map(\.room)
+        #expect(claimedDocRooms == [firstPool])
+        #expect(remainingPoolRooms == [secondPool])
+
+        let firstPoolTimeline = rooms.rooms[firstPool]?.timeline ?? []
+        var wroteDocPayload = false
+        for event in firstPoolTimeline {
+            if case .post(_, _, _, let body) = event, body.contains(tempFile.lastPathComponent) {
+                wroteDocPayload = true
+            }
+        }
+        #expect(!wroteDocPayload)
+
+        var incompleteRows: [GroupDocRowItem] = []
+        if case .ready(let rows) = owner.docsLoadState[groupRoom] {
+            incompleteRows = rows
+        }
+        let incompleteRowOpt = incompleteRows.first { $0.doc.room == firstPool }
+        let incompleteRow = try #require(incompleteRowOpt)
+        #expect(!incompleteRow.preview.isComplete)
+        #expect(incompleteRow.canRetryIncomplete)
+
+        // 3. Retry finishes the SAME claimed room without touching the second pool room.
+        rooms.failRotate = []
+        let retriedRoomOpt = await owner.retryIncompleteDoc(incompleteRow.doc, in: groupAfterFailure)
+        let retriedRoom = try #require(retriedRoomOpt)
+        #expect(retriedRoom == firstPool)
+
+        let groupAfterRetry = try #require(owner.group(groupRoom))
+        #expect(groupAfterRetry.docs.map(\.room) == [firstPool])
+        #expect(groupAfterRetry.docPool.map(\.room) == [secondPool])
+
+        var finishedRows: [GroupDocRowItem] = []
+        if case .ready(let rows) = owner.docsLoadState[groupRoom] {
+            finishedRows = rows
+        }
+        let finishedRowOpt = finishedRows.first { $0.doc.room == firstPool }
+        let finishedRow = try #require(finishedRowOpt)
+        #expect(finishedRow.preview.isComplete)
+        #expect(!finishedRow.canRetryIncomplete)
+        #expect(finishedRow.title == tempFile.lastPathComponent)
+    }
+}
+
+private final class SendableBox<Value>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: Value
+
+    init(_ value: Value) {
+        self.value = value
+    }
+
+    func get() -> Value {
+        lock.withLock { value }
+    }
+
+    func set(_ newValue: Value) {
+        lock.withLock { value = newValue }
+    }
+
+    func take() -> Value where Value == CheckedContinuation<Void, Never>? {
+        lock.withLock {
+            let current = value
+            value = nil
+            return current
+        }
+    }
+}
+
+private struct StubGroupDocHost: GroupDocHosting, Sendable {
+    let docKind: GroupDocKind
+
+    private struct Envelope: Codable {
+        var v: Int = 1
+        var kind: String
+        var docID: UUID?
+        var title: String?
+        var blocks: [Block]?
+        var list: List?
+
+        struct Block: Codable {
+            var id: UUID = UUID()
+            var order: Double
+            var text: String
+            var rev: Int = 1
+            var deleted: Bool = false
+        }
+
+        struct List: Codable {
+            var id: UUID
+            var name: String
+        }
+    }
+
+    func preview(room: String, replay: GroupDocReplay) -> GroupDocPreview {
+        var title = docKind == .reader ? "Untitled" : "Shared list"
+        var itemID = replay.docID
+        for event in replay.sanitizedHistory.events {
+            guard case .post(_, _, _, let body) = event,
+                  let data = body.data(using: .utf8),
+                  let env = try? JSONDecoder().decode(Envelope.self, from: data) else { continue }
+            if let list = env.list {
+                itemID = list.id
+                if !list.name.isEmpty { title = list.name }
+            }
+            if let t = env.title, !t.isEmpty { title = t }
+            if let id = env.docID { itemID = id }
+        }
+        return GroupDocPreview(
+            docID: itemID,
+            title: title,
+            isComplete: replay.isComplete && !replay.isVoided,
+            isClosed: replay.isClosed,
+            hasUnreadable: replay.hasUnreadable
+        )
+    }
+
+    func snapshotPayloads(room: String, replay: GroupDocReplay) throws -> [String] {
+        guard !replay.isVoided, replay.isComplete, !replay.isClosed, let id = replay.docID else {
+            return []
+        }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        if docKind == .reader {
+            let env = Envelope(kind: "snapshot", docID: id, title: preview(room: room, replay: replay).title, blocks: [])
+            return [String(decoding: try encoder.encode(env), as: UTF8.self)]
+        } else {
+            let env = Envelope(kind: "snapshot", docID: id, list: Envelope.List(id: id, name: preview(room: room, replay: replay).title))
+            return [String(decoding: try encoder.encode(env), as: UTF8.self)]
+        }
+    }
+
+    func initialPayloads(title: String, from ref: ContentRef?) async throws -> (docID: UUID, payloads: [String]) {
+        let id = UUID()
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        if docKind == .reader {
+            let env = Envelope(kind: "doc", docID: id, title: title, blocks: [])
+            return (id, [String(decoding: try encoder.encode(env), as: UTF8.self)])
+        } else {
+            let env = Envelope(kind: "list", docID: nil, list: Envelope.List(id: id, name: title))
+            return (id, [String(decoding: try encoder.encode(env), as: UTF8.self)])
+        }
+    }
+
+    func initialPayloads(for attachment: GroupDocAttachment) async throws -> (docID: UUID, payloads: [String]) {
+        let id = UUID()
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        let env = Envelope(
+            kind: "doc",
+            docID: id,
+            title: attachment.filename,
+            blocks: [Envelope.Block(order: 1, text: try GroupDocAttachmentCrypto.blockText(for: attachment))]
+        )
+        return (id, [String(decoding: try encoder.encode(env), as: UTF8.self)])
+    }
+
+    @MainActor
+    func view(
+        room: String,
+        accessLevel: Int,
+        replay: GroupDocReplay,
+        postMutation: @escaping GroupDocEventPoster,
+        postComment: @escaping GroupDocCommentPoster
+    ) -> AnyView {
+        AnyView(EmptyView())
+    }
+}
+
+/// Counts fake uploads from the rooms' background closure.
+private final class UploadCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = 0
+    var calls: Int { lock.withLock { value } }
+    func count() { lock.withLock { value += 1 } }
+}

@@ -86,6 +86,13 @@ extension GroupsModel: GroupEventSource {
     public func closeCalendar() async {
         guard !closed else { return }
         closed = true
+        poolTopUpTask?.cancel()
+        poolTopUpTask = nil
+        for task in docUploadTasks.values { task.cancel() }
+        docUploadTasks.removeAll()
+        docsLoadState.removeAll()
+        docUploadState.removeAll()
+        pendingIncompleteDocs.removeAll()
         clearGroupNames()
         calendars = [:]
         wikis = [:]

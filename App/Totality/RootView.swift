@@ -1603,6 +1603,7 @@ struct RootView: View {
             sharedLists = makeSharedLists(directory: content.registry.profiles)
             groups = groupModel
             groupModel?.documentEditor = content.registry.documentEditor
+            groupModel?.docHosts = content.registry.groupDocHosts
             groupModel?.documents = content.registry.providers(for: .messages).first { $0.module == .reader }
             groupModel?.openReference = { [weak groupModel] ref, room in
                 guard let groupModel, groups === groupModel, let registry else { return false }
@@ -1954,6 +1955,7 @@ struct RootView: View {
         AppRefresh.shared.registry = nil
         syncAreas = []
         contentProblem = nil
+        GroupDocAttachmentCrypto.cleanupDecryptedLaunchDirectory()
     }
 
     /// Opens the signed-in account's own space, after anyone else's has closed. Each account on this
@@ -2015,6 +2017,7 @@ struct RootView: View {
         account?.willSignOut = { await PushSetup.shared.unregister() }
         #endif
         account?.onAccountLeft = { _ in
+            GroupDocAttachmentCrypto.cleanupDecryptedLaunchDirectory()
             if let previous = followedAccount { clearGroupSearch(for: previous) }
             if case .signedOut = account?.phase, let previous = followedAccount, let id = UUID(uuidString: previous) {
                 groups?.signedOut(account: id)

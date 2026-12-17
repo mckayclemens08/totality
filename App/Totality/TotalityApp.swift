@@ -25,6 +25,7 @@ struct TotalityApp: App {
         // Geist and Geist Serif, before the first screen draws.
         BundledFonts.register()
         MessagesStorePaths.sweepVideoStaging()
+        GroupDocAttachmentCrypto.sweepDecryptedStaging()
         let files = FileManager.default
         for name in (try? files.contentsOfDirectory(atPath: files.temporaryDirectory.path)) ?? []
             where name.hasPrefix("chooser-movie-") {
