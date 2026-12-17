@@ -71,7 +71,7 @@ export function decodePost(body: string): Post | null {
       if (channelKind === "doc" || !isRoomId(p.room) || typeof p.name !== "string" || channelName(p.name) !== p.name || !order(p.order)) return null;
       return p;
     case "doc":
-      if (p.name !== undefined || !isRoomId(p.room) || !order(p.order)) return null;
+      if (p.name !== undefined || !isRoomId(p.room) || !order(p.order) || (p.docID !== undefined && typeof p.docID !== "string")) return null;
       if (p.pool === true) { if (p.docKind !== undefined || p.restricted === true) return null; }
       else if (!(p.docKind === "reader" || p.docKind === "list") || typeof p.restricted !== "boolean") return null;
       return p;
@@ -80,6 +80,7 @@ export function decodePost(body: string): Post | null {
     case "snapshot": {
       if (typeof p.name !== "string" || groupName(p.name) !== p.name || typeof p.template !== "string" || !Array.isArray(p.entries) || p.entries.length > 500) return null;
       for (const e of p.entries) {
+        if (!e || typeof e !== "object") return null;
         const k = kindOf(e?.channelKind);
         if (!k || k === "doc" || !isRoomId(e.room) || typeof e.name !== "string" || channelName(e.name) !== e.name || !order(e.order) || typeof e.retired !== "boolean") return null;
         e.channelKind = k;
@@ -87,7 +88,8 @@ export function decodePost(body: string): Post | null {
       if (p.docs !== undefined) {
         if (!Array.isArray(p.docs) || p.docs.length > 500) return null;
         for (const d of p.docs) {
-          if (!isRoomId(d?.room) || !order(d.order) || typeof d.pool !== "boolean" || typeof d.restricted !== "boolean" || typeof d.retired !== "boolean") return null;
+          if (!d || typeof d !== "object" || (d.docID !== undefined && typeof d.docID !== "string")) return null;
+          if (!isRoomId(d.room) || !order(d.order) || typeof d.pool !== "boolean" || typeof d.restricted !== "boolean" || typeof d.retired !== "boolean") return null;
           if (d.pool ? (d.docKind !== undefined || d.restricted) : !(d.docKind === "reader" || d.docKind === "list")) return null;
         }
       }

@@ -758,6 +758,11 @@ export class Engine {
       try {
         const g = readGroup(await this.groupHistory(id), id);
         if (g) { this.groupCache.set(id, g); out.push(g); }
+        else {
+          // Not readable yet (a header whose keys haven't arrived): a group already shown stays.
+          const earlier = this.groupCache.get(id);
+          if (earlier) { out.push(earlier); trouble = true; }
+        }
       } catch {
         trouble = true;
         const earlier = this.groupCache.get(id);

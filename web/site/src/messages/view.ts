@@ -620,6 +620,9 @@ function groupsScreen(body: HTMLElement, e: Engine, startGroup: string | null, s
   let channel: string | null = startChannel;
   let chat: ReturnType<typeof chatView> | null = null;
   let loadNumber = 0;
+  let groupsNumber = 0;
+  let loadingGroups = false;
+  let autoOpen = true;
 
   const place = () => history.replaceState(null, "", current ? `#/groups/${encodeURIComponent(current)}${channel ? `/${encodeURIComponent(channel)}` : ""}` : "#/groups");
   const group = (): Group | null => (groups.kind === "ready" ? groups.value.find((g) => g.room === current) ?? null : null);
@@ -655,26 +658,34 @@ function groupsScreen(body: HTMLElement, e: Engine, startGroup: string | null, s
     }
     const keep = channel && channels.kind === "ready" && channels.value.some((c) => c.room === channel) ? channel : null;
     const first = channels.kind === "ready" ? channels.value[0]?.room ?? null : null;
-    if (keep !== channel || !chat) openChannel(keep ?? first); else draw();
+    // The first channel opens by itself only on arriving or switching groups, never after Back.
+    const pick = keep ?? (autoOpen ? first : null);
+    autoOpen = false;
+    if (pick !== channel || (pick && !chat)) openChannel(pick); else draw();
   };
 
   const loadGroups = async () => {
+    if (loadingGroups) return;
+    loadingGroups = true;
+    const number = ++groupsNumber;
     try {
       const read = await e.groups();
-      if (mine !== run) return;
-      groups = { kind: "ready", value: read.groups, trouble: read.trouble };
+      if (mine !== run || number !== groupsNumber) return;
+      // Nothing read and something failed: that's a load failure, not "no groups".
+      if (!read.groups.length && read.trouble) { if (groups.kind !== "ready" || !groups.value.length) groups = { kind: "failed" }; }
+      else groups = { kind: "ready", value: read.groups, trouble: read.trouble };
     } catch {
-      if (mine !== run) return;
+      if (mine !== run || number !== groupsNumber) return;
       if (groups.kind !== "ready") groups = { kind: "failed" };
-    }
-    if (groups.kind === "ready" && !groups.value.some((g) => g.room === current)) { current = groups.value[0]?.room ?? null; channel = null; channels = { kind: "loading" }; }
+    } finally { loadingGroups = false; }
+    if (groups.kind === "ready" && !groups.value.some((g) => g.room === current)) { current = groups.value[0]?.room ?? null; channel = null; channels = { kind: "loading" }; autoOpen = true; }
     draw();
     await loadChannels();
   };
 
   const pick = (id: string) => {
     if (id === current) return;
-    current = id; channel = null; channels = { kind: "loading" };
+    current = id; channel = null; channels = { kind: "loading" }; autoOpen = true;
     openChannel(null);
     void loadChannels();
   };

@@ -80,3 +80,11 @@ test("a channel belongs to the group its owner-made room first names", () => {
   // Not loaded back to the start: unknown.
   assert.equal(G.binding(G.buildHistory([], ["mckay"], members, false), "!g:x", "mckay", "channel"), "unknown");
 });
+
+test("malformed snapshot entries and non-string doc IDs are dropped, not thrown", () => {
+  const snap = (extra) => JSON.stringify({ v: 1, kind: "snapshot", name: "Studio North", template: "t", entries: [], ...extra });
+  assert.equal(G.decodePost(snap({ entries: [null] })), null);
+  assert.equal(G.decodePost(snap({ docs: [null] })), null);
+  assert.equal(G.decodePost(JSON.stringify({ v: 1, kind: "doc", room: "!a:usetotality.com", order: 0, docKind: "reader", restricted: false, docID: 5 })), null);
+  assert.ok(G.decodePost(JSON.stringify({ v: 1, kind: "doc", room: "!a:usetotality.com", order: 0, docKind: "reader", restricted: false, docID: "x" })));
+});
