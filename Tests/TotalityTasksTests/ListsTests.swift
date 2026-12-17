@@ -286,3 +286,35 @@ import TotalityCore
         #expect(left.tasks.map(\.id) == [kept.id])
     }
 }
+
+@Suite @MainActor struct NewTaskFromSearchTests {
+    private func model() throws -> TasksModel {
+        let vault = TaskVault(store: MemoryBlobs(), rootKey: try .generate())
+        return TasksModel(vault: vault, calendar: denver, now: { agreed })
+    }
+
+    @Test("Search's New task keeps the title as typed and fills in list, due time and note")
+    @MainActor func detailedTask() async throws {
+        let model = try model()
+        await model.load()
+        let project = try #require(await model.addList(name: "Flatirons packing list", kind: .project))
+        _ = await model.addList(name: "Old trip", kind: .area)
+        #expect(model.activeProjects.map(\.name) == ["Flatirons packing list"])
+
+        let due = moment(2026, 12, 18, 18, 0)
+        let task = try #require(await model.addTask(title: "  Pack traction cleats tomorrow #gear ", notes: " Size M ", list: project.id, due: due))
+        #expect(task.title == "Pack traction cleats tomorrow #gear")
+        #expect(task.tags.isEmpty)
+        #expect(task.notes == "Size M")
+        #expect(task.listID == project.id)
+        #expect(task.place == .anytime)
+        #expect(task.deadline == day(2026, 12, 18))
+        #expect(task.deadlineTime == TaskTime(hour: 18))
+        #expect(model.tasks.contains { $0.id == task.id })
+
+        let inbox = try #require(await model.addTask(title: "Call the ranger station"))
+        #expect(inbox.place == .inbox)
+        #expect(inbox.deadline == nil)
+        #expect(await model.addTask(title: "   ") == nil)
+    }
+}

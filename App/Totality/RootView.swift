@@ -98,6 +98,9 @@ struct RootView: View {
     @State private var profileEditor: ProfileEditorSheet.Mode?
     /// Quick add from the Tasks tile, over the home page.
     @State private var quickAddingTask = false
+    /// What Search's + Task, + Note or Ask asked for, done once the search sheet has gone.
+    @State private var pendingCreate: SearchCreateRequest?
+    @State private var newTaskRequest: NewTaskRequest?
     @State private var messages: MessagesModel
     #if os(iOS) && canImport(MatrixRustSDK) && canImport(WebRTC)
     @State private var voiceCalls = VoiceCalls()
@@ -241,6 +244,8 @@ struct RootView: View {
             showingAccount = false
             showingSearch = false
             quickAddingTask = false
+            pendingCreate = nil
+            newTaskRequest = nil
             linkedProfile = nil
             clearContentPresentations()
             open = nil
@@ -1221,6 +1226,13 @@ struct RootView: View {
                     showingActivity = false
                 }) { showingActivity = false }
             }
+            .sheet(item: Binding(get: { isTop ? newTaskRequest : nil }, set: { newTaskRequest = $0 })) { request in
+                if let tasks {
+                    NewTaskSheet(model: tasks, title: request.title) { _ in newTaskRequest = nil }
+                } else {
+                    contentMessage { newTaskRequest = nil }
+                }
+            }
             .sheet(isPresented: gate($quickAddingTask)) {
                 if let tasks {
                     QuickAddView(model: tasks, bucket: .today) { quickAddingTask = false }
@@ -1228,7 +1240,8 @@ struct RootView: View {
             }
             .sheet(isPresented: gate($showingSearch), onDismiss: openPending) {
                 if let registry {
-                    SearchView(search: UniversalSearch(searchers: homeSearchers(registry)), isHitVisible: isHomeSearchHitVisible, onOpen: show) {
+                    SearchView(search: UniversalSearch(searchers: homeSearchers(registry)), isHitVisible: isHomeSearchHitVisible,
+                               create: searchCreate, recents: .shared, onOpen: show) {
                         showingSearch = false
                     }
                 } else {
@@ -1265,6 +1278,7 @@ struct RootView: View {
             AIHomeView(
                 model: ai, about: target.context, autoSummarize: target.summarizes,
                 canUse: { askTarget?.id == target.id && open == presenter && contentRevision == revision && contentSession != nil },
+                prompt: target.prompt,
                 onOpenActivitySource: { source in
                     guard askTarget?.id == target.id, contentRevision == revision else { return }
                     clearAsk()
@@ -1280,9 +1294,47 @@ struct RootView: View {
         }
     }
 
+    /// Search's + Task, + Note and Ask, each done once the search sheet has gone.
+    private var searchCreate: SearchCreate {
+        SearchCreate(
+            task: { words in finishSearch(with: .task(words)) },
+            note: { words in finishSearch(with: .note(words)) },
+            ask: ai == nil ? nil : { words in finishSearch(with: .ask(words)) }
+        )
+    }
+
+    private func finishSearch(with request: SearchCreateRequest) {
+        pendingCreate = request
+        showingSearch = false
+    }
+
+    private func runPendingCreate(_ request: SearchCreateRequest) {
+        guard contentSession != nil, open == nil else { return }
+        switch request {
+        case .task(let words):
+            newTaskRequest = NewTaskRequest(title: words)
+        case .note(let words):
+            guard let reader else { return }
+            let session = contentSession
+            Task {
+                let item = await reader.newNote(title: words)
+                guard contentSession == session, open == nil else { return }
+                // A note that couldn't be made opens Reader anyway, where its notice says so.
+                if let item { reader.requestedItem = item.id }
+                bringUp(.reader)
+            }
+        case .ask(let words):
+            askTarget = AskTotalityTarget(context: nil, summarizes: false, prompt: words)
+        }
+    }
+
     /// Opens what search asked for, now its sheet is down. A cover can't come up while a sheet leaves.
     private func openPending() {
-        if let ref = pendingNewsRef {
+        if let request = pendingCreate {
+            pendingCreate = nil
+            pendingOpen = nil
+            runPendingCreate(request)
+        } else if let ref = pendingNewsRef {
             pendingNewsRef = nil
             pendingOpen = nil
             openNewsArticle(ref)
@@ -1469,6 +1521,8 @@ struct RootView: View {
         pendingGPX = nil
         pendingOpen = nil
         pendingNewsRef = nil
+        pendingCreate = nil
+        newTaskRequest = nil
         newsOpenRequest = UUID()
         taskSourceRequest = UUID()
         messages.clearContactDraft()
@@ -1781,7 +1835,7 @@ struct RootView: View {
 
     private func refreshVisibleHomeFeeds() async {
         guard scenePhase == .active, open == nil, !launching, !showingAccount, !showingSearch,
-              !quickAddingTask, linkedProfile == nil, profileEditor == nil, askTarget == nil,
+              !quickAddingTask, newTaskRequest == nil, linkedProfile == nil, profileEditor == nil, askTarget == nil,
               contentSession != nil else { return }
         #if os(iOS)
         guard UIApplication.shared.applicationState == .active else { return }
@@ -2016,9 +2070,12 @@ struct RootView: View {
         }
         if let previous = followedAccount, previous != now, let id = UUID(uuidString: previous) {
             clearGroupSearch(for: previous)
+            // Recent goes with the account, like group search.
+            SearchRecents.shared.erase(owner: previous)
             GroupsModel.discardNames(for: id)
         }
         ContentSetup.follow(account: now)
+        if let now { SearchRecents.shared.open(owner: now) } else { SearchRecents.shared.close() }
         followedAccount = now
         if now != nil, case .signedIn(let username) = account?.phase {
             followedUsername = username
@@ -2844,6 +2901,7 @@ struct RootView: View {
         case .player: music?.requestedItemID = hit.itemID
         case .news:
             guard let id = UUID(uuidString: hit.itemID) else { return }
+            SearchRecents.shared.record(hit)
             show(ContentRef(module: .news, kind: .newsArticle, id: id, keyRef: .plain, preview: .init(title: hit.title)))
             return
         case .social:
@@ -2854,6 +2912,8 @@ struct RootView: View {
             web?.open(url)
         default: return
         }
+        // Only what really opened goes under Recent.
+        SearchRecents.shared.record(hit)
         bringUp(hit.module)
     }
 }
@@ -2950,6 +3010,17 @@ private struct AskTotalityTarget: Identifiable {
     let context: AIAskContext?
     /// Asks from inside a module start by summarizing what's on screen; Home's Ask opens blank.
     var summarizes = true
+    /// Words from Search, waiting in the field.
+    var prompt = ""
+}
+
+private enum SearchCreateRequest {
+    case task(String), note(String), ask(String)
+}
+
+private struct NewTaskRequest: Identifiable {
+    let id = UUID()
+    let title: String
 }
 
 #if os(iOS) && canImport(MatrixRustSDK) && canImport(WebRTC)

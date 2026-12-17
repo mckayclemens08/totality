@@ -1,6 +1,19 @@
 import SwiftUI
 import TotalityCore
 
+/// What Search can make from the words typed: a task, a note, or a question for Ask.
+public struct SearchCreate {
+    public let task: (String) -> Void
+    public let note: (String) -> Void
+    public let ask: ((String) -> Void)?
+
+    public init(task: @escaping (String) -> Void, note: @escaping (String) -> Void, ask: ((String) -> Void)? = nil) {
+        self.task = task
+        self.note = note
+        self.ask = ask
+    }
+}
+
 /// Search inside Totality. It opens from the home page, finds things in every module, and hands a
 /// tapped result back to the app to open where it lives.
 public struct SearchView: View {
@@ -10,13 +23,18 @@ public struct SearchView: View {
     private let isHitVisible: (SearchHit) -> Bool
     private let onOpen: (SearchHit) -> Void
     private let onClose: () -> Void
+    private let create: SearchCreate?
+    private let recents: SearchRecents?
 
     public init(
         search: UniversalSearch, modules: [ModuleEntry] = ModuleEntry.all,
         isHitVisible: @escaping (SearchHit) -> Bool = { _ in true },
+        create: SearchCreate? = nil, recents: SearchRecents? = nil,
         onOpen: @escaping (SearchHit) -> Void, onClose: @escaping () -> Void
     ) {
         _model = State(initialValue: SearchModel(search: search))
+        self.create = create
+        self.recents = recents
         self.modules = modules
         self.isHitVisible = isHitVisible
         self.onOpen = onOpen
@@ -26,6 +44,7 @@ public struct SearchView: View {
     public var body: some View {
         VStack(spacing: 0) {
             header
+            if let create { createRow(create) }
             content
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -44,7 +63,7 @@ public struct SearchView: View {
                     .font(Typeface.body)
                     .foregroundStyle(theme.textSecondary.color)
                     .accessibilityHidden(true)
-                TextField("Search", text: $model.query)
+                TextField(create == nil ? "Search" : "Search or create", text: $model.query)
                     .font(Typeface.body)
                     .foregroundStyle(theme.textPrimary.color)
                     .textFieldStyle(.plain)
@@ -79,7 +98,28 @@ public struct SearchView: View {
 
     @ViewBuilder private var content: some View {
         let results = model.results.filtering(isHitVisible)
-        if model.phase == .waiting {
+        if model.phase == .waiting, let recent = visibleRecents, !recent.isEmpty {
+            ScrollView {
+                VStack(alignment: .leading, spacing: Space.s2) {
+                    Text("Recent")
+                        .font(Typeface.caption)
+                        .foregroundStyle(Theme.current.textSecondary.color)
+                        .accessibilityAddTraits(.isHeader)
+                    VStack(alignment: .leading, spacing: 0) {
+                        ForEach(recent) { item in recentRow(item) }
+                    }
+                    .padding(.vertical, Space.s2)
+                    .neumorphic(.subtle, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
+                    Text("Linked Drive folders are searched at Google.")
+                        .font(Typeface.caption)
+                        .foregroundStyle(Theme.current.textSecondary.color)
+                        .padding(.top, Space.s2)
+                }
+                .padding(.horizontal, Space.s4)
+                .padding(.bottom, Space.s6)
+            }
+            .scrollDismissesKeyboard(.immediately)
+        } else if model.phase == .waiting {
             EmptyCard(
                 "Search everything", systemImage: "magnifyingglass",
                 detail: "Linked Drive folders are searched at Google."
@@ -91,9 +131,14 @@ public struct SearchView: View {
                     .accessibilityLabel("Searching")
             } else if results.failed.isEmpty {
                 EmptyCard(
-                    "No matches", systemImage: "magnifyingglass",
-                    detail: "Nothing in your notes, files, or events has all of these words."
-                )
+                    "No matching items", systemImage: "magnifyingglass",
+                    detail: create == nil ? "Try fewer words." : "Try fewer words or create a new item."
+                ) {
+                    HeaderPill("Clear search") {
+                        model.query = ""
+                        isTyping = true
+                    }
+                }
                 .padding(.horizontal, Space.s4)
             } else {
                 ProblemCard(
@@ -138,6 +183,68 @@ public struct SearchView: View {
             .padding(.vertical, Space.s2)
             .neumorphic(.subtle, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
         }
+    }
+
+    private var typed: String { model.query.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    private func createRow(_ create: SearchCreate) -> some View {
+        HStack(spacing: Space.s2) {
+            HeaderPill("Task", systemImage: "plus") { create.task(typed) }
+            HeaderPill("Note", systemImage: "plus") { create.note(typed) }
+            if let ask = create.ask {
+                HeaderPill("Ask", systemImage: "sparkles") { ask(typed) }
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, Space.s4)
+        .padding(.bottom, Space.s3)
+    }
+
+    /// Recent items that can still open here.
+    private var visibleRecents: [SearchRecent]? {
+        recents?.items.filter { isHitVisible($0.hit) }
+    }
+
+    private func recentRow(_ item: SearchRecent) -> some View {
+        let theme = Theme.current
+        let entry = modules.first { $0.id == item.hit.module }
+        return Button {
+            if isHitVisible(item.hit) { onOpen(item.hit) }
+        } label: {
+            HStack(spacing: Space.s3) {
+                Image(systemName: entry?.systemImage ?? "clock")
+                    .font(Typeface.body)
+                    .foregroundStyle(theme.textSecondary.color)
+                    .frame(width: Space.s5)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: Space.s1) {
+                    Text(item.hit.title)
+                        .font(Typeface.body)
+                        .foregroundStyle(theme.textPrimary.color)
+                        .lineLimit(1)
+                    Text((entry?.name ?? "Totality") + " · " + Self.when(item.opened))
+                        .font(Typeface.caption)
+                        .foregroundStyle(theme.textSecondary.color)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, Space.s4)
+            .padding(.vertical, Space.s2)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .contextMenu {
+            Button("Remove from Recent", systemImage: "xmark") { recents?.remove(item.id) }
+        }
+    }
+
+    /// "Today", "Yesterday", a weekday within the week, then a short date.
+    static func when(_ date: Date, now: Date = Date(), calendar: Calendar = .current) -> String {
+        let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: date), to: calendar.startOfDay(for: now)).day ?? 99
+        if days <= 0 { return "Today" }
+        if days == 1 { return "Yesterday" }
+        if days < 7 { return date.formatted(.dateTime.weekday(.wide)) }
+        return date.formatted(.dateTime.month(.abbreviated).day())
     }
 
     private func missing(_ failed: [ModuleID]) -> String {

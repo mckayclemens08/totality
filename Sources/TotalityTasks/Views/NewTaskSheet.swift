@@ -1,0 +1,94 @@
+import SwiftUI
+import TotalityUI
+
+/// A task with its details, made from Search: title, list, an optional due time and a note.
+public struct NewTaskSheet: View {
+    let model: TasksModel
+    let onDone: (TaskItem?) -> Void
+    @State private var title: String
+    @State private var list: UUID?
+    @State private var hasDue = false
+    @State private var due: Date
+    @State private var notes = ""
+    @State private var saving = false
+    @State private var problem: String?
+    @FocusState private var focused: Bool
+
+    public init(model: TasksModel, title: String, onDone: @escaping (TaskItem?) -> Void) {
+        self.model = model
+        self.onDone = onDone
+        _title = State(initialValue: String(title.prefix(500)))
+        let calendar = Calendar.current
+        let tomorrow = calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: Date())) ?? Date()
+        _due = State(initialValue: calendar.date(bySettingHour: 18, minute: 0, second: 0, of: tomorrow) ?? tomorrow)
+    }
+
+    private var canCreate: Bool {
+        !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !saving
+    }
+
+    public var body: some View {
+        let theme = Theme.current
+        VStack(spacing: Space.s3) {
+            ModuleHeader("New task", backTitle: "Cancel", onBack: { if !saving { onDone(nil) } }) { EmptyView() }
+            ScrollView {
+                VStack(alignment: .leading, spacing: Space.s4) {
+                    VStack(alignment: .leading, spacing: Space.s2) {
+                        Text("Title").font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
+                        TextField("Title", text: $title, axis: .vertical)
+                            .font(Typeface.body)
+                            .focused($focused)
+                            .raisedField()
+                    }
+                    VStack(alignment: .leading, spacing: Space.s3) {
+                        Picker("List", selection: $list) {
+                            Text("Inbox").tag(UUID?.none)
+                            ForEach(model.activeProjects) { project in
+                                Text(project.name).tag(Optional(project.id))
+                            }
+                        }
+                        .pickerStyle(.menu)
+                        Toggle("Due", isOn: $hasDue.animation())
+                        if hasDue {
+                            DatePicker("Date", selection: $due, displayedComponents: [.date])
+                            DatePicker("Time", selection: $due, displayedComponents: [.hourAndMinute])
+                        }
+                    }
+                    .font(Typeface.body)
+                    .itemCard()
+                    TextField("Add a note", text: $notes, axis: .vertical)
+                        .font(Typeface.body)
+                        .lineLimit(1...6)
+                        .raisedField()
+                    if let problem { StateBanner(problem, systemImage: "exclamationmark.circle") }
+                    HeaderPill(saving ? "Creating…" : "Create task", isProminent: true, expands: true) { create() }
+                        .disabled(!canCreate)
+                    HeaderPill("Cancel", expands: true) { onDone(nil) }
+                        .disabled(saving)
+                }
+            }
+            .scrollClipDisabled()
+        }
+        .padding(Space.s4)
+        .foregroundStyle(theme.textPrimary.color)
+        .tint(theme.accent.color)
+        .background(Backdrop().ignoresSafeArea())
+        .onAppear { focused = title.isEmpty }
+        .interactiveDismissDisabled(saving)
+    }
+
+    private func create() {
+        guard canCreate else { return }
+        saving = true
+        problem = nil
+        Task {
+            let task = await model.addTask(title: title, notes: notes, list: list, due: hasDue ? due : nil)
+            saving = false
+            if let task {
+                onDone(task)
+            } else {
+                problem = model.notice ?? "That task couldn't be saved on this device. Try again."
+            }
+        }
+    }
+}
