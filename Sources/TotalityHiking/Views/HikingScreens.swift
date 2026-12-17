@@ -12,6 +12,7 @@ struct TrailDetailView: View {
     @Environment(\.chatSharePresenter) private var chatSharePresenter
     @State private var chatShare: ShareRequest?
     @State private var confirmsRemoval = false
+    @State private var showsBoard = false
 
     var body: some View {
         let theme = Theme.current
@@ -67,6 +68,25 @@ struct TrailDetailView: View {
                         .font(Typeface.caption)
                         .foregroundStyle(theme.textSecondary.color)
                 }
+            }
+            if let climb = TimedClimb.of(trail), TimedClimb.boardRef(trail) != nil {
+                Button { showsBoard = true } label: {
+                    HStack(spacing: Space.s3) {
+                        VStack(alignment: .leading, spacing: Space.s1) {
+                            Text("Fastest up").font(Typeface.headline).foregroundStyle(theme.textPrimary.color)
+                            Text("Timed climb · \(units.distance(climb.metres)) · \(units.climb(climb.gain))")
+                                .font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
+                        }
+                        Spacer(minLength: Space.s2)
+                        if let best = model.personalBest(on: trail) {
+                            Text(HikeUnits.clock(best)).font(Typeface.callout.monospacedDigit()).foregroundStyle(theme.textPrimary.color)
+                        }
+                        Image(systemName: "chevron.right").font(Typeface.caption.weight(.semibold)).foregroundStyle(theme.textSecondary.color)
+                    }
+                    .itemCard()
+                }
+                .buttonStyle(SoftPress())
+                .sheet(isPresented: $showsBoard) { TrailBoardView(model: model, trail: trail) { showsBoard = false } }
             }
             if model.isSaved(trail) {
                 Label("Saved on this iPhone. The route and details open with no signal.", systemImage: "checkmark.circle.fill")
@@ -144,6 +164,17 @@ struct RecordingView: View {
                     VStack(spacing: Metric.tileGap) {
                         route(recording)
                         stats(recording.track)
+                        if recording.timer != nil, model.ranked?.enabled == true, let trail = recording.trail, TimedClimb.boardRef(trail) != nil {
+                            Toggle(isOn: Binding(get: { model.recording?.includeOnBoards ?? false }, set: { model.setIncludeOnBoards($0) })) {
+                                VStack(alignment: .leading, spacing: Space.s1) {
+                                    Text("Include on boards").font(Typeface.body).foregroundStyle(Theme.current.textPrimary.color)
+                                    Text(recording.includeOnBoards ? "Your time goes on boards. Your route stays sealed on this iPhone." : "Off for this hike. You can still track your personal best.")
+                                        .font(Typeface.caption).foregroundStyle(Theme.current.textSecondary.color)
+                                }
+                            }
+                            .toggleStyle(GlassToggleStyle())
+                            .itemCard()
+                        }
                         actions(recording.track)
                         Text("Recording works without signal. Your hike is saved on this device when you finish.")
                             .font(Typeface.tileDetail)
@@ -317,12 +348,13 @@ struct HikeDetailView: View {
                     if heights.count > 1 {
                         HikingCard("Elevation") { ElevationProfile(heights: GeoLine.sampled(current.points, count: 120).compactMap(\.elevation), units: units) }
                     }
-                    Label("Sealed on this iPhone with your key. It isn't uploaded.", systemImage: "lock.fill")
+                    if let time = current.boardTime { BoardTimeCard(time: time) }
+                    Label(current.boardTime?.status == .sent ? "Sealed on this iPhone with your key. Only its climb time was sent to boards." : "Sealed on this iPhone with your key. It isn't uploaded.", systemImage: "lock.fill")
                         .font(Typeface.caption)
                         .foregroundStyle(theme.textSecondary.color)
                     if model.onShare != nil {
                         Button {
-                            model.share(current, image: ShareCard.jpeg(current, units: units))
+                            model.share(current, image: ShareCard.jpeg(current, units: units, trim: model.shareTrim))
                             onClose()
                         } label: {
                             Label("Share to Social", systemImage: "square.and.arrow.up")
@@ -333,7 +365,7 @@ struct HikeDetailView: View {
                                 .background(Capsule().fill(theme.accent.color))
                         }
                         .buttonStyle(SoftPress())
-                        Text("Opens a post for you to check first. The picture leaves off the first and last \(units.distance(HikingModel.privacyTrim)), so it doesn't show where you started.")
+                        Text("Opens a post for you to check first. The picture leaves off the first and last \(units.distance(model.shareTrim)), so it doesn't show where you started.")
                             .font(Typeface.caption)
                             .foregroundStyle(theme.textSecondary.color)
                     }

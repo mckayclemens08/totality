@@ -206,10 +206,11 @@ struct ElevationProfile: View {
 struct ShareCard: View {
     let hike: Hike
     let units: HikeUnits
+    var trim = HikingModel.privacyTrim
 
     var body: some View {
         let theme = Theme.current
-        let route = HikingModel.sharedRoute(of: hike)
+        let route = HikingModel.sharedRoute(of: hike, trim: trim)
         VStack(alignment: .leading, spacing: Space.s3) {
             Text(hike.title)
                 .font(Typeface.title)
@@ -232,8 +233,8 @@ struct ShareCard: View {
 
     /// The card as a JPEG, or nil where it can't be drawn.
     @MainActor
-    static func jpeg(_ hike: Hike, units: HikeUnits) -> Data? {
-        let renderer = ImageRenderer(content: ShareCard(hike: hike, units: units))
+    static func jpeg(_ hike: Hike, units: HikeUnits, trim: Double = HikingModel.privacyTrim) -> Data? {
+        let renderer = ImageRenderer(content: ShareCard(hike: hike, units: units, trim: trim))
         renderer.scale = 2
         #if canImport(UIKit)
         return renderer.uiImage?.jpegData(compressionQuality: 0.85)

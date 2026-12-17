@@ -21,6 +21,10 @@ public final class HikingModel {
         public var startedAt: Date
         public var trail: Trail?
         public var track = TrackBuilder()
+        /// Times the trail's climb, if it has one. Personal bests count even with ranked off.
+        public var timer: ClimbTimer?
+        /// Whether this hike's time goes on boards. Off unless ranked is on.
+        public var includeOnBoards = false
         public var title: String { trail?.name ?? "Hike" }
     }
 
@@ -40,7 +44,7 @@ public final class HikingModel {
         pendingImport = nil
         importsClosed = true
     }
-    public private(set) var hikes: [Hike] = []
+    public internal(set) var hikes: [Hike] = []
     /// Lets the app ask Health to reread the local activity list.
     @ObservationIgnored public var onHikesChanged: (() -> Void)?
     public private(set) var here: GeoPoint?
@@ -70,6 +74,10 @@ public final class HikingModel {
     public var placeForecaster: (any PlaceForecastProvider)?
     /// Starts a Social post through the app, which hands it to Social's composer. Nothing posts from here.
     public var onShare: (@MainActor (PostDraft) -> Void)?
+    /// Totality's board server, when signed in.
+    @ObservationIgnored public var boards: (any HikeBoardService)?
+    /// Ranked settings as last read from the server; nil until read.
+    public internal(set) var ranked: RankedSettings?
 
     @ObservationIgnored var log: HikeLog?
     @ObservationIgnored private let trails: OverpassTrails
@@ -83,6 +91,8 @@ public final class HikingModel {
     public static let undoSeconds: Double = 5
     /// How much of each end of a route is left off a shared picture.
     public static let privacyTrim = GPXExport.endTrim
+    /// What a shared picture leaves off each end: the ranked trim when that's set and longer.
+    public var shareTrim: Double { max(Self.privacyTrim, ranked.map { Double($0.trimMetres) } ?? 0) }
 
     public init(
         log: HikeLog?, trails: OverpassTrails = OverpassTrails(), elevation: OpenMeteoElevation = OpenMeteoElevation(),
@@ -203,6 +213,10 @@ public final class HikingModel {
     public func startRecording(on trail: Trail? = nil) {
         guard recording == nil, let location else { return }
         recording = Recording(startedAt: now(), trail: trail)
+        if let trail, let climb = TimedClimb.of(self.trail(trail.id) ?? trail) {
+            recording?.timer = ClimbTimer(climb: climb)
+            recording?.includeOnBoards = ranked?.enabled == true && TimedClimb.boardRef(trail) != nil
+        }
         location.start { [weak self] point, accuracy, time in
             self?.take(point, accuracy: accuracy, at: time)
         }
@@ -210,10 +224,20 @@ public final class HikingModel {
 
     func take(_ point: GeoPoint, accuracy: Double, at time: Date) {
         guard recording != nil else { return }
+        if let current = recording, !current.track.isPaused, accuracy >= 0, accuracy <= TrackBuilder.worstAccuracy, point.isValid {
+            recording?.timer?.take(point, at: time)
+        }
         recording?.track.add(point, accuracy: accuracy, at: time)
     }
 
-    public func pause() { recording?.track.pause() }
+    public func setIncludeOnBoards(_ include: Bool) {
+        recording?.includeOnBoards = include && ranked?.enabled == true
+    }
+
+    public func pause() {
+        recording?.track.pause()
+        recording?.timer?.paused()
+    }
     public func resume() { recording?.track.resume() }
 
     /// Seals the hike on the iPhone. A recording with no line to it is thrown away instead.
@@ -227,16 +251,21 @@ public final class HikingModel {
             notice = "That hike was too short to keep"
             return nil
         }
-        let hike = Hike(
+        var hike = Hike(
             title: current.title, startedAt: current.startedAt, endedAt: now(), seconds: current.track.movingSeconds,
             segments: segments, trailID: current.trail?.id
+        )
+        hike.boardTime = current.timer?.result(
+            hikeMetres: hike.metres, trimMetres: Double(ranked?.trimMetres ?? RankedSettings().trimMetres),
+            include: current.includeOnBoards
         )
         do {
             try await log.save(hike)
             guard self.log === log else { return nil }
             hikes.insert(hike, at: 0)
             onHikesChanged?()
-            return hike
+            if hike.boardTime?.status == .waiting { await sendWaitingTimes() }
+            return hikes.first { $0.id == hike.id } ?? hike
         } catch {
             notice = "The hike couldn't be saved on this iPhone"
             return nil
@@ -301,9 +330,9 @@ public final class HikingModel {
     }
 
     /// The route to draw in a shared picture, with its ends trimmed for privacy.
-    public static func sharedRoute(of hike: Hike) -> [[GeoPoint]] {
+    public static func sharedRoute(of hike: Hike, trim: Double = privacyTrim) -> [[GeoPoint]] {
         let whole = hike.points
-        let trimmed = GeoLine.trimmed(whole, by: privacyTrim)
+        let trimmed = GeoLine.trimmed(whole, by: max(trim, privacyTrim))
         return trimmed.count > 1 ? [trimmed] : []
     }
 

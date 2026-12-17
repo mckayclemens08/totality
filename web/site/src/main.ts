@@ -3,6 +3,7 @@ import "./styles.css";
 import { h, svg } from "./dom";
 import { isConfigured } from "./config";
 import { showPublicArticle } from "./public-article";
+import { showPublicHikeBoard } from "./public-hike-board";
 import * as net from "./net";
 import * as vault from "./keystore";
 import { IdleLock } from "./idle";
@@ -209,6 +210,7 @@ async function signOutNow(message = ""): Promise<void> {
 async function boot(): Promise<void> {
   applyStoredTheme();
   if (await showPublicArticle(app)) return;
+  if (await showPublicHikeBoard(app)) return;
   for (const ev of ["pointerdown", "keydown", "scroll"]) addEventListener(ev, () => idle.touch(), { passive: true });
   if (isConfigured()) {
     const saved = await vault.loadSessionToken();

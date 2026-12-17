@@ -338,3 +338,13 @@ button.grp-channel { padding: 8px 10px; gap: 8px; }
 .public-article blockquote { border-inline-start: .2rem solid currentColor; padding-inline-start: 1rem; margin-inline: 0; }
 .public-article-bullet { padding-inline-start: 1rem; }
 .public-article footer { margin-block-start: 2rem; }
+
+/* Public "Fastest up" board */
+.hike-board { list-style: none; padding: 0; margin: 1rem 0; display: grid; gap: .5rem; }
+.hike-board li { display: flex; align-items: baseline; gap: 1rem; padding: .85rem 1rem; border-radius: 1rem; background: var(--surface, transparent); box-shadow: var(--shadow, none); }
+.hike-board-rank { min-width: 1.5rem; opacity: .7; font-variant-numeric: tabular-nums; }
+.hike-board-name { flex: 1; }
+.hike-board-time { font-variant-numeric: tabular-nums; }
+.hike-board-seg { display: flex; gap: .5rem; margin-block: 1rem; }
+.hike-board-seg .seg { border: 0; border-radius: 999px; padding: .4rem 1rem; background: transparent; color: inherit; font: inherit; cursor: pointer; opacity: .65; }
+.hike-board-seg .seg.on { opacity: 1; font-weight: 600; }

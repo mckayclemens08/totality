@@ -1,0 +1,308 @@
+import SwiftUI
+import TotalityCore
+import TotalityUI
+
+/// Hiking's Ranked section (step 6 mockup, screens 1–5): settings, then the trails with a timed climb.
+struct RankedSection: View {
+    let model: HikingModel
+    let onOpenBoard: (Trail) -> Void
+    @State private var state = LoadState.loading
+    @State private var reviewing = false
+    @State private var saving = false
+
+    enum LoadState: Equatable { case loading, ready, failed(HikingModel.RankedError) }
+
+    var body: some View {
+        let theme = Theme.current
+        VStack(alignment: .leading, spacing: Space.s4) {
+            switch state {
+            case .loading:
+                StateBanner("Loading ranked settings…", systemImage: "clock")
+            case .failed(let error):
+                ProblemCard(error == .notSignedIn ? "Sign in to use ranked" : "Couldn't load ranked settings",
+                            systemImage: "exclamationmark.triangle",
+                            detail: error == .offline ? "You're offline. Reconnect and try again." : "Try again in a moment.") {
+                    HeaderPill("Try again") { Task { await load() } }
+                }
+            case .ready:
+                if let settings = model.ranked { settingsCard(settings) }
+            }
+            Text("Timed climbs")
+                .font(Typeface.headline)
+                .foregroundStyle(theme.textPrimary.color)
+            let climbs = model.timedClimbs
+            if climbs.isEmpty {
+                EmptyCard("No timed climbs yet", systemImage: "mountain.2")
+            } else {
+                VStack(spacing: Space.s2) {
+                    ForEach(climbs) { trail in climbRow(trail) }
+                }
+            }
+        }
+        .task { if model.ranked == nil { await load() } else { state = .ready } }
+        .sheet(isPresented: $reviewing) {
+            TurnOnRankedSheet(settings: model.ranked ?? RankedSettings(), units: model.units) { turnedOn in
+                reviewing = false
+                guard let turnedOn else { return }
+                Task { await save(turnedOn) }
+            }
+        }
+    }
+
+    private func load() async {
+        state = .loading
+        if let error = await model.loadRanked() { state = .failed(error) } else { state = .ready }
+    }
+
+    private func save(_ settings: RankedSettings) async {
+        saving = true
+        defer { saving = false }
+        if await model.saveRanked(settings) != nil { model.notice = "Ranked settings didn't save. Try again." }
+    }
+
+    private func settingsCard(_ settings: RankedSettings) -> some View {
+        let theme = Theme.current
+        return VStack(alignment: .leading, spacing: Space.s3) {
+            Toggle(isOn: Binding(get: { settings.enabled }, set: { on in
+                if on { reviewing = true } else { var off = settings; off.enabled = false; Task { await save(off) } }
+            })) {
+                Text("Ranked").font(Typeface.body).foregroundStyle(theme.textPrimary.color)
+            }
+            .toggleStyle(GlassToggleStyle())
+            .disabled(saving)
+            HStack {
+                Text("Who sees my times").font(Typeface.body).foregroundStyle(theme.textPrimary.color)
+                Spacer(minLength: Space.s2)
+                Menu {
+                    Picker("Who sees my times", selection: Binding(get: { settings.audience }, set: { audience in
+                        var changed = settings; changed.audience = audience; Task { await save(changed) }
+                    })) {
+                        ForEach(BoardAudience.allCases) { audience in
+                            Text("\(audience.name) · \(audience.detail)").tag(audience)
+                        }
+                    }
+                } label: {
+                    Text(settings.audience.name).font(Typeface.callout).foregroundStyle(theme.textPrimary.color)
+                }
+                .disabled(saving)
+            }
+            HStack {
+                Text("Trim each end").font(Typeface.body).foregroundStyle(theme.textPrimary.color)
+                Spacer(minLength: Space.s2)
+                Menu {
+                    Picker("Trim each end", selection: Binding(get: { settings.trimMetres }, set: { trim in
+                        var changed = settings; changed.trimMetres = trim; Task { await save(changed) }
+                    })) {
+                        ForEach(RankedSettings.trims, id: \.self) { Text(model.units.distance(Double($0))).tag($0) }
+                    }
+                } label: {
+                    Text(model.units.distance(Double(settings.trimMetres))).font(Typeface.callout).foregroundStyle(theme.textPrimary.color)
+                }
+                .disabled(saving)
+            }
+            Text("Board results are not encrypted, even when only you can see them.")
+                .font(Typeface.caption)
+                .foregroundStyle(theme.textSecondary.color)
+        }
+        .itemCard()
+    }
+
+    private func climbRow(_ trail: Trail) -> some View {
+        let theme = Theme.current
+        let climb = TimedClimb.of(trail)
+        return Button { onOpenBoard(trail) } label: {
+            HStack(spacing: Space.s3) {
+                Image(systemName: "mountain.2").foregroundStyle(theme.textSecondary.color).accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: Space.s1) {
+                    Text(trail.name).font(Typeface.body).foregroundStyle(theme.textPrimary.color)
+                    Text([climb.map { model.units.distance($0.metres) }, climb.map { model.units.climb($0.gain) }, trail.difficulty.name]
+                        .compactMap { $0 }.joined(separator: " · "))
+                        .font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
+                }
+                Spacer(minLength: Space.s2)
+                if let best = model.personalBest(on: trail) {
+                    Text(HikeUnits.clock(best)).font(Typeface.callout.monospacedDigit()).foregroundStyle(theme.textPrimary.color)
+                }
+                Image(systemName: "chevron.right").font(Typeface.caption.weight(.semibold)).foregroundStyle(theme.textSecondary.color)
+            }
+            .itemCard()
+        }
+        .buttonStyle(SoftPress())
+    }
+}
+
+/// Screen 2: what leaves the phone, before ranked turns on.
+struct TurnOnRankedSheet: View {
+    let settings: RankedSettings
+    let units: HikeUnits
+    /// The settings to save, or nil for Cancel.
+    let onDone: (RankedSettings?) -> Void
+
+    var body: some View {
+        let theme = Theme.current
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: Space.s4) {
+                    Text("Turn on ranked?")
+                        .font(Typeface.screenTitle)
+                        .foregroundStyle(theme.textPrimary.color)
+                        .accessibilityAddTraits(.isHeader)
+                    fact("Board results · Not encrypted", "Totality stores your climb time, its distance and gain, the trail and the season with your account.")
+                    fact("Route · Sealed on this iPhone", "Boards never get your route. Shared pictures leave off \(units.distance(Double(settings.trimMetres))) at each end.")
+                    fact("One day later", "Boards show times without dates. No one sees your hike live.")
+                    fact("Who sees my times", "\(settings.audience.name) until you change it")
+                    HeaderPill("Turn on ranked", isProminent: true, expands: true) {
+                        var on = settings
+                        on.enabled = true
+                        onDone(on)
+                    }
+                    HeaderPill("Cancel", expands: true) { onDone(nil) }
+                }
+                .padding(Space.s4)
+            }
+            .background(Backdrop().ignoresSafeArea())
+        }
+        .presentationDetents([.large])
+    }
+
+    private func fact(_ title: String, _ detail: String) -> some View {
+        let theme = Theme.current
+        return VStack(alignment: .leading, spacing: Space.s1) {
+            Text(title).font(Typeface.headline).foregroundStyle(theme.textPrimary.color)
+            Text(detail).font(Typeface.callout).foregroundStyle(theme.textSecondary.color)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .itemCard()
+    }
+}
+
+/// A trail's "Fastest up" board (screens 19–22): this season or all-time, Everyone or Following.
+struct TrailBoardView: View {
+    let model: HikingModel
+    let trail: Trail
+    let onClose: () -> Void
+    @State private var allTime = false
+    @State private var scope = BoardScope.everyone
+    @State private var state = Phase.loading
+    @State private var flagging: BoardEntry?
+
+    enum Phase: Equatable { case loading, ready([BoardEntry]), failed }
+
+    var body: some View {
+        let theme = Theme.current
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: Space.s4) {
+                    ScreenTitle(trail.name, subtitle: "Fastest up · Board results are not encrypted")
+                    FilterPills(["This season", "All-time"], selection: Binding(get: { allTime ? "All-time" : "This season" }, set: { allTime = $0 == "All-time" })) { $0 }
+                        .padding(.horizontal, -Space.s2)
+                    FilterPills(["Everyone", "Following"], selection: Binding(get: { scope == .everyone ? "Everyone" : "Following" }, set: { scope = $0 == "Everyone" ? .everyone : .following })) { $0 }
+                        .padding(.horizontal, -Space.s2)
+                    switch state {
+                    case .loading:
+                        StateBanner("Loading times…", systemImage: "clock")
+                    case .failed:
+                        ProblemCard("Couldn't load times", systemImage: "exclamationmark.triangle", detail: "Check your connection and try again.") {
+                            HeaderPill("Try again") { Task { await load() } }
+                        }
+                    case .ready(let entries) where entries.isEmpty:
+                        EmptyCard(allTime ? "No times yet" : "No times this season", systemImage: "stopwatch") {
+                            if !allTime { HeaderPill("View all-time") { allTime = true } }
+                        }
+                    case .ready(let entries):
+                        VStack(spacing: Space.s2) {
+                            ForEach(entries) { entry in row(entry) }
+                        }
+                    }
+                    if let notice = model.notice {
+                        StateBanner(notice, systemImage: "info.circle").onTapGesture { model.notice = nil }
+                    }
+                    Text("Times appear one day later. Hike dates are hidden.")
+                        .font(Typeface.caption)
+                        .foregroundStyle(theme.textSecondary.color)
+                    if let url = TimedClimb.webBoard(trail) {
+                        Link("Public board on the web", destination: url)
+                            .font(Typeface.caption)
+                            .foregroundStyle(theme.accent.color)
+                    }
+                }
+                .padding(Space.s4)
+            }
+            .background(Backdrop().ignoresSafeArea())
+            .navigationTitle("Trail board")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done", action: onClose) } }
+            .task(id: "\(allTime)-\(scope.rawValue)") { await load() }
+            .confirmationDialog(
+                flagging.map { "Review flag: \($0.name) · \(HikeUnits.clock(TimeInterval($0.seconds)))" } ?? "",
+                isPresented: Binding(get: { flagging != nil }, set: { if !$0 { flagging = nil } }),
+                titleVisibility: .visible, presenting: flagging
+            ) { entry in
+                ForEach(FlagReason.allCases) { reason in
+                    Button(reason.name) { Task { _ = await model.flag(entry, reason: reason) } }
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: { _ in
+                Text("Reports go to reviewers and are not encrypted.")
+            }
+        }
+    }
+
+    private func load() async {
+        state = .loading
+        do { state = .ready(try await model.board(for: trail, allTime: allTime, scope: scope)) } catch { state = .failed }
+    }
+
+    private func row(_ entry: BoardEntry) -> some View {
+        let theme = Theme.current
+        return HStack(spacing: Space.s3) {
+            Text("\(entry.rank)").font(Typeface.callout.monospacedDigit()).foregroundStyle(theme.textSecondary.color)
+                .frame(minWidth: Space.s5, alignment: .leading)
+            Text(entry.mine ? "\(entry.name) · You" : entry.name).font(Typeface.body).foregroundStyle(theme.textPrimary.color)
+            Spacer(minLength: Space.s2)
+            Text(HikeUnits.clock(TimeInterval(entry.seconds))).font(Typeface.callout.monospacedDigit()).foregroundStyle(theme.textPrimary.color)
+            if !entry.mine {
+                Menu {
+                    Button("Flag time", systemImage: "flag") { flagging = entry }
+                } label: {
+                    Image(systemName: "ellipsis").frame(width: Metric.headerButton, height: Metric.headerButton)
+                        .foregroundStyle(theme.textSecondary.color)
+                }
+                .accessibilityLabel("More for \(entry.name)'s time")
+            }
+        }
+        .itemCard()
+    }
+}
+
+/// A hike's "Fastest up" line in its details (screen 23).
+struct BoardTimeCard: View {
+    let time: BoardTime
+
+    var body: some View {
+        let theme = Theme.current
+        VStack(alignment: .leading, spacing: Space.s2) {
+            HStack {
+                Text("Fastest up").font(Typeface.headline).foregroundStyle(theme.textPrimary.color)
+                Spacer(minLength: Space.s2)
+                if time.seconds > 0 {
+                    Text(HikeUnits.clock(time.seconds)).font(Typeface.headline.monospacedDigit()).foregroundStyle(theme.textPrimary.color)
+                }
+            }
+            Text(status).font(Typeface.callout).foregroundStyle(theme.textSecondary.color)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .itemCard()
+    }
+
+    private var status: String {
+        switch time.status {
+        case .sent: "On boards. Board results are not encrypted."
+        case .waiting: "Waiting to send to boards"
+        case .keptOff: "Kept off boards"
+        case .notCounted(let reason): "Not counted. " + reason.detail
+        }
+    }
+}

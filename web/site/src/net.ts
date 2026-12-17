@@ -360,6 +360,23 @@ interface PublicArticle {
   edited_at: string | null;
 }
 
+export interface PublicBoardRow { rank: number; handle: string; display_name: string | null; seconds: number }
+
+/** A trail's public board: Everyone times only. Signed-out visitors can read it. */
+export async function publicHikeBoard(ref: string, season: string | null): Promise<PublicBoardRow[]> {
+  const res = await call("/rest/v1/rpc/public_hike_board", {
+    method: "POST",
+    headers: { apikey: config.key, "content-type": "application/json" },
+    body: JSON.stringify({ p_trail: ref, p_season: season }),
+  });
+  if (!res.ok) throw new NetError("failed");
+  const rows = await res.json() as unknown;
+  if (!Array.isArray(rows)) throw new NetError("failed");
+  return rows.filter((r): r is PublicBoardRow => !!r && typeof r === "object"
+    && typeof r.rank === "number" && typeof r.handle === "string" && typeof r.seconds === "number"
+    && (r.display_name === null || typeof r.display_name === "string"));
+}
+
 export async function publicArticle(handle: string, id: string): Promise<PublicArticle | undefined> {
   const res = await call("/rest/v1/rpc/public_article", {
     method: "POST",

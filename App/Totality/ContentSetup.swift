@@ -254,6 +254,10 @@ enum ContentSetup {
         #else
         let hiking = HikingModel(log: hikeLog, location: nil)
         #endif
+        // Ranked hiking's boards, with the signed-in person's own token. Only climb times are sent.
+        if let config = AccountSetup.config, let token = AccountSetup.searchToken {
+            hiking.boards = RestHikeBoards(base: config.url, publishableKey: config.publishableKey, token: token)
+        }
         let aiVault = AIVault(store: stores.ai, rootKey: rootKey)
         let modelsDirectory = try base().appendingPathComponent("Models", isDirectory: true)
         let modelStore = LocalOpenModelStore.live(directory: modelsDirectory)

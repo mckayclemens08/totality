@@ -1,0 +1,249 @@
+import Foundation
+
+/// A trail's "Fastest up" (step 6 mockup, Ranked hiking): along the trail from its lowest point to its highest.
+/// Only trails with a real climb have one.
+public struct TimedClimb: Codable, Hashable, Sendable {
+    public var start: GeoPoint
+    public var top: GeoPoint
+    /// Along the trail, start to top.
+    public var metres: Double
+    public var gain: Double
+
+    /// A climb this small isn't timed.
+    public static let leastGain = 100.0
+    /// How near a fix must come to the start or the top to count as being there.
+    public static let reach = 30.0
+
+    /// The trail's timed climb, from its elevation profile, which matches `GeoLine.sampled(points, count:)`.
+    public static func of(_ trail: Trail) -> TimedClimb? {
+        guard !trail.isImported, let profile = trail.profile, profile.count > 1 else { return nil }
+        let points = GeoLine.sampled(trail.points, count: profile.count)
+        guard points.count == profile.count,
+              let low = profile.indices.min(by: { profile[$0] < profile[$1] }),
+              let high = profile.indices.max(by: { profile[$0] < profile[$1] }),
+              profile[high] - profile[low] >= leastGain else { return nil }
+        let range = min(low, high)...max(low, high)
+        let along = GeoLine.length(Array(points[range]))
+        guard along >= 100 else { return nil }
+        var start = points[low], top = points[high]
+        start.elevation = profile[low]
+        top.elevation = profile[high]
+        return TimedClimb(start: start, top: top, metres: along, gain: profile[high] - profile[low])
+    }
+
+    /// The server's name for the board: the OpenStreetMap way or relation.
+    public static func boardRef(_ trail: Trail) -> String? { boardRef(id: trail.id) }
+
+    /// The trail's public board on the website, for Everyone times.
+    public static func webBoard(_ trail: Trail) -> URL? {
+        guard boardRef(trail) != nil else { return nil }
+        let slug = trail.name.lowercased().map { $0.isLetter && $0.isASCII || $0.isNumber && $0.isASCII ? String($0) : "-" }.joined()
+            .split(separator: "-").joined(separator: "-").prefix(80)
+        let path = trail.id.replacingOccurrences(of: "/", with: "-")
+        return URL(string: "https://app.usetotality.com/hiking/\(path)" + (slug.isEmpty ? "" : "/\(slug)"))
+    }
+
+    public static func boardRef(id: String) -> String? {
+        guard id.range(of: #"^(way|relation)/[0-9]{1,15}$"#, options: .regularExpression) != nil else { return nil }
+        return "osm:" + id
+    }
+}
+
+/// Why a timed climb didn't go on boards. The phone decides these before anything is sent.
+public enum NotCounted: String, Codable, Hashable, Sendable {
+    /// GPS readings stopped (or the hike was paused) between the start and the top.
+    case gap
+    /// Faster than a person walks uphill.
+    case unlikelySpeed
+    /// Trimming each end would leave nothing of the hike.
+    case trimmedAway
+    /// The hike never reached the top.
+    case unfinished
+
+    public var detail: String {
+        switch self {
+        case .gap: "GPS readings stopped during the timed climb. We saved your hike without a board time."
+        case .unlikelySpeed: "That time is faster than a person walks uphill, so it isn't counted."
+        case .trimmedAway: "Your trim covers the whole hike, so it stays off boards."
+        case .unfinished: "The hike didn't reach the top of the timed climb."
+        }
+    }
+}
+
+/// A hike's "Fastest up" result, kept with the hike.
+public struct BoardTime: Codable, Hashable, Sendable {
+    public enum Status: Codable, Hashable, Sendable {
+        /// Counted and waiting to be sent.
+        case waiting
+        /// On the server.
+        case sent
+        /// Counted, but the person kept this hike off boards.
+        case keptOff
+        case notCounted(NotCounted)
+    }
+
+    public var seconds: TimeInterval
+    public var metres: Double
+    public var gain: Double
+    public var status: Status
+
+    public init(seconds: TimeInterval, metres: Double, gain: Double, status: Status) {
+        self.seconds = seconds
+        self.metres = metres
+        self.gain = gain
+        self.status = status
+    }
+
+    /// The speed check the server makes again: about 9 km/h along the trail, or 1,500 m of climbing an hour.
+    public static func isLikely(seconds: TimeInterval, metres: Double, gain: Double) -> Bool {
+        seconds >= 60 && metres / seconds <= 2.5 && gain * 3600 / seconds <= 1500
+    }
+}
+
+/// Times a climb from the fixes a recording takes. Leaving the start is when the clock starts, so waiting at the
+/// trailhead costs nothing; reaching the top stops it. A gap of more than a minute, or a pause, spoils it.
+public struct ClimbTimer: Sendable, Equatable {
+    public let climb: TimedClimb
+    public private(set) var leftStartAt: Date?
+    public private(set) var reachedTopAt: Date?
+    public private(set) var hadGap = false
+    private var lastFix: Date?
+
+    public static let longestGap: TimeInterval = 60
+
+    public init(climb: TimedClimb) { self.climb = climb }
+
+    public mutating func take(_ point: GeoPoint, at time: Date) {
+        guard reachedTopAt == nil else { return }
+        if leftStartAt != nil, let lastFix, time.timeIntervalSince(lastFix) > Self.longestGap { hadGap = true }
+        lastFix = time
+        if point.distance(to: climb.start) <= TimedClimb.reach {
+            // Still at (or back at) the start: the climb begins from here.
+            leftStartAt = time
+            hadGap = false
+        } else if leftStartAt != nil, point.distance(to: climb.top) <= TimedClimb.reach {
+            reachedTopAt = time
+        }
+    }
+
+    /// A pause between the start and the top spoils the time.
+    public mutating func paused() {
+        if leftStartAt != nil, reachedTopAt == nil { hadGap = true }
+        lastFix = nil
+    }
+
+    /// The result when the hike finishes, or nil if it never started the climb.
+    public func result(hikeMetres: Double, trimMetres: Double, include: Bool) -> BoardTime? {
+        guard let start = leftStartAt else { return nil }
+        guard let top = reachedTopAt else {
+            return BoardTime(seconds: 0, metres: climb.metres, gain: climb.gain, status: .notCounted(.unfinished))
+        }
+        let seconds = top.timeIntervalSince(start).rounded()
+        func time(_ status: BoardTime.Status) -> BoardTime {
+            BoardTime(seconds: seconds, metres: climb.metres, gain: climb.gain, status: status)
+        }
+        if hadGap { return time(.notCounted(.gap)) }
+        if !BoardTime.isLikely(seconds: seconds, metres: climb.metres, gain: climb.gain) { return time(.notCounted(.unlikelySpeed)) }
+        if hikeMetres <= 2 * trimMetres { return time(.notCounted(.trimmedAway)) }
+        return time(include ? .waiting : .keptOff)
+    }
+}
+
+/// Who sees my times.
+public enum BoardAudience: String, Codable, CaseIterable, Sendable, Identifiable {
+    case everyone = "public", following = "contacts", onlyMe = "private"
+    public var id: String { rawValue }
+    public var name: String {
+        switch self {
+        case .everyone: "Everyone"
+        case .following: "Following"
+        case .onlyMe: "Only me"
+        }
+    }
+    public var detail: String {
+        switch self {
+        case .everyone: "Public · Not encrypted"
+        case .following: "People you follow"
+        case .onlyMe: "Hidden from other hikers"
+        }
+    }
+}
+
+public struct RankedSettings: Codable, Equatable, Sendable {
+    public var enabled = false
+    public var audience = BoardAudience.onlyMe
+    /// 0.25, 0.5 or 1 mile, in metres.
+    public var trimMetres = 402
+
+    public static let trims = [402, 805, 1609]
+    public init(enabled: Bool = false, audience: BoardAudience = .onlyMe, trimMetres: Int = 402) {
+        self.enabled = enabled
+        self.audience = audience
+        self.trimMetres = trimMetres
+    }
+}
+
+public struct BoardEntry: Hashable, Sendable, Identifiable {
+    public var rank: Int
+    public var timeID: UUID
+    public var handle: String
+    public var displayName: String?
+    public var seconds: Int
+    public var mine: Bool
+    public var id: UUID { timeID }
+    public var name: String { displayName.flatMap { $0.isEmpty ? nil : $0 } ?? "@\(handle)" }
+
+    public init(rank: Int, timeID: UUID, handle: String, displayName: String?, seconds: Int, mine: Bool) {
+        self.rank = rank
+        self.timeID = timeID
+        self.handle = handle
+        self.displayName = displayName
+        self.seconds = seconds
+        self.mine = mine
+    }
+}
+
+public enum BoardScope: String, CaseIterable, Sendable { case everyone, following }
+public enum FlagReason: String, CaseIterable, Sendable, Identifiable {
+    case speed, wrongClimb = "wrong_climb", other
+    public var id: String { rawValue }
+    public var name: String {
+        switch self {
+        case .speed: "Unlikely walking speed"
+        case .wrongClimb: "Wrong climb"
+        case .other: "Other issue"
+        }
+    }
+}
+
+public enum BoardError: Error, Equatable, Sendable {
+    case offline, notSignedIn, rankedOff, unlikelySpeed, tooMany, failed
+}
+
+/// Totality's board server. Times are plain on the server, which the screens say.
+public protocol HikeBoardService: Sendable {
+    func settings() async throws -> RankedSettings
+    func save(_ settings: RankedSettings) async throws
+    func submit(trailRef: String, seconds: Int, metres: Int, gain: Int) async throws
+    func board(trailRef: String, season: String?, scope: BoardScope) async throws -> [BoardEntry]
+    func flag(_ time: UUID, reason: FlagReason) async throws
+}
+
+public enum Season {
+    /// The current season's name on the server: a calendar quarter in UTC, like "2026-Q4".
+    public static func current(_ now: Date) -> String {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "UTC") ?? .gmt
+        let parts = calendar.dateComponents([.year, .month], from: now)
+        return "\(parts.year ?? 2026)-Q\(((parts.month ?? 1) - 1) / 3 + 1)"
+    }
+}
+
+extension HikeUnits {
+    /// A climb time as a clock: 28:16, or 1:04:09 past an hour.
+    public static func clock(_ seconds: TimeInterval) -> String {
+        let total = max(0, Int(seconds.rounded()))
+        let hours = total / 3600, minutes = total % 3600 / 60, rest = total % 60
+        return hours > 0 ? String(format: "%d:%02d:%02d", hours, minutes, rest) : String(format: "%d:%02d", minutes, rest)
+    }
+}
