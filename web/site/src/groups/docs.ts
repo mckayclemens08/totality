@@ -158,7 +158,8 @@ export function replay(h: History, expectedDocID: string | null, owner: string |
         if (docID) { if (!sameID(payload, docID)) break; } else if (lv >= 75) docID = payload; else break;
         gap = false; complete = true; out.push(ev); break;
       }
-      case "blocks": case "title": case "task": case "removeTask": {
+      case "blocks": case "title": case "task": case "removeTask":
+      case "dbSchema": case "dbRow": case "dbRemoveRow": case "dbView": case "dbRemoveView": {
         if (lv < 50 || gap || !docID) break;
         const p = typeof env.docID === "string" ? env.docID : typeof env.task?.listID === "string" ? (env.task.listID as string) : null;
         if (p && !sameID(p, docID)) break;
@@ -439,4 +440,68 @@ export function ownRequests(h: History, own: string, members: Set<string>): { pe
     if (a === undefined) pending.add(r.room); else if (a) approved.add(r.room);
   }
   return { pending, approved };
+}
+
+// ---- databases (TotalityTasks' DatabaseState, read-only here) ----
+export interface DbProperty { id: string; name: string; kind: string; options: string[] }
+export interface DbRow { id: string; order: number; values: Record<string, string> }
+export interface ReadDatabase { complete: boolean; title: string; properties: DbProperty[]; rows: DbRow[] }
+
+const DB_KINDS = new Set(["text", "number", "select", "date", "person", "link", "checkbox"]);
+const isID = (x: unknown): x is string => typeof x === "string" && /^[0-9A-Fa-f-]{36}$/.test(x);
+
+function dbSchema(x: unknown): { title: string; properties: DbProperty[] } | null {
+  const s = x as { title?: unknown; properties?: unknown } | null;
+  if (!s || typeof s.title !== "string" || !s.title || s.title.length > 120 || !Array.isArray(s.properties) || s.properties.length > 40) return null;
+  const properties: DbProperty[] = [];
+  for (const p of s.properties as { id?: unknown; name?: unknown; kind?: unknown; options?: unknown }[]) {
+    if (!p || !isID(p.id) || typeof p.name !== "string" || !p.name || p.name.length > 120 || typeof p.kind !== "string" || !DB_KINDS.has(p.kind)) return null;
+    const options = Array.isArray(p.options) ? p.options.filter((o): o is string => typeof o === "string") : [];
+    if (properties.some((q) => sameID(q.id, p.id as string))) return null;
+    properties.push({ id: (p.id as string).toUpperCase(), name: p.name, kind: p.kind, options });
+  }
+  return { title: s.title, properties };
+}
+
+function dbRow(x: unknown): DbRow | null {
+  const r = x as { id?: unknown; order?: unknown; values?: unknown } | null;
+  if (!r || !isID(r.id) || typeof r.order !== "number" || !Number.isFinite(r.order) || !r.values || typeof r.values !== "object") return null;
+  const values: Record<string, string> = Object.create(null);
+  const entries = Object.entries(r.values as Record<string, unknown>);
+  if (entries.length > 40) return null;
+  for (const [k, v] of entries) {
+    if (!isID(k) || typeof v !== "string" || v.length > 2000) return null;
+    values[k.toUpperCase()] = v;
+  }
+  return { id: (r.id as string).toUpperCase(), order: r.order, values };
+}
+
+/** A database from events `replayDoc` already accepted: the latest of each row, in the order rows arrived. */
+export function readDatabase(events: HistoryEvent[]): ReadDatabase {
+  let docID: string | null = null, title = "", properties: DbProperty[] = [], complete = false;
+  let rows = new Map<string, DbRow>();
+  for (const ev of events) {
+    if (ev.type !== "post") continue;
+    let p: { v?: unknown; kind?: unknown; docID?: unknown; schema?: unknown; rows?: unknown; row?: unknown; rowID?: unknown };
+    try { p = JSON.parse(ev.body); } catch { continue; }
+    if (!p || p.v !== 1 || !isID(p.docID)) continue;
+    if (docID && !sameID(p.docID, docID)) continue;
+    switch (p.kind) {
+      case "doc": case "snapshot": {
+        const s = dbSchema(p.schema);
+        if (!s) break;
+        docID = p.docID; title = s.title; properties = s.properties; complete = true;
+        if (p.kind === "snapshot") {
+          if (!Array.isArray(p.rows) || p.rows.length > 2000) break;
+          rows = new Map();
+          for (const x of p.rows) { const r = dbRow(x); if (r) rows.set(r.id, r); }
+        }
+        break;
+      }
+      case "dbSchema": { const s = complete ? dbSchema(p.schema) : null; if (s) { title = s.title; properties = s.properties; } break; }
+      case "dbRow": { const r = complete ? dbRow(p.row) : null; if (r && (rows.has(r.id) || rows.size < 2000)) rows.set(r.id, r); break; }
+      case "dbRemoveRow": if (isID(p.rowID)) rows.delete(p.rowID.toUpperCase()); break;
+    }
+  }
+  return { complete, title, properties, rows: [...rows.values()] };
 }

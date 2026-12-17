@@ -1,0 +1,294 @@
+import SwiftUI
+import TotalityCore
+import TotalityUI
+
+/// A group database (step 6 mockup, Databases screens 1–8): Gallery, Calendar and Timeline, rows, properties,
+/// filters, sorting, grouping and saved views. Views shared with the database live in its room; a view kept
+/// only for yourself stays on this iPhone.
+struct DatabaseDocView: View {
+    let room: String
+    let accessLevel: Int
+    let post: GroupDocEventPoster
+    let isVoided: Bool
+    let isClosed: Bool
+
+    @State var state: DatabaseState
+    /// What's on screen now: a saved view, or one being changed.
+    @State var current: DBView
+    @State var savedID: UUID?
+    @State var personal: [DBView]
+    @State var accessLost = false
+    @State var isBusy = false
+    @State var errorMessage: String?
+    @State var editing: DBRow?
+    @State var showingProperties = false
+    @State var showingSettings = false
+    @State var showingSave = false
+    @State var month: Date = Date()
+    @State var selectedDay: String?
+
+    init(room: String, accessLevel: Int, replay: GroupDocReplay, post: @escaping GroupDocEventPoster) {
+        self.room = room
+        self.accessLevel = accessLevel
+        self.post = post
+        isVoided = replay.isVoided
+        isClosed = replay.isClosed
+        let built = DatabaseState.build(history: replay.sanitizedHistory)
+        _state = State(initialValue: built)
+        let mine = built.docID.map { DatabaseDocView.loadPersonal($0) } ?? []
+        _personal = State(initialValue: mine)
+        let first = built.schema?.views.first ?? mine.first ?? DBView(name: "All rows")
+        _current = State(initialValue: first)
+        _savedID = State(initialValue: built.schema?.views.first?.id ?? mine.first?.id)
+    }
+
+    var canEdit: Bool { accessLevel >= 50 && !isClosed && !isVoided && !accessLost }
+    var properties: [DBProperty] { state.schema?.properties ?? [] }
+    var shown: [DBRow] { DatabaseQuery.rows(state.rows, view: current, properties: properties) }
+    var saved: DBView? {
+        (state.schema?.views ?? []).first { $0.id == savedID } ?? personal.first { $0.id == savedID }
+    }
+
+    var body: some View {
+        let theme = Theme.current
+        ScrollView {
+            VStack(alignment: .leading, spacing: Space.s4) {
+                if accessLost {
+                    ProblemCard("No access", systemImage: "lock.slash",
+                                detail: "Your access changed, so this database closed on this device.")
+                } else if isVoided {
+                    ProblemCard("Couldn’t open database", systemImage: "exclamationmark.triangle", detail: GroupDocReplay.voidMessage)
+                } else if !state.isComplete {
+                    EmptyCard("Waiting for a copy", systemImage: "hourglass",
+                              detail: "This device doesn’t have the start of this database yet.")
+                } else {
+                    header
+                    controls
+                    content
+                }
+                if let errorMessage {
+                    Text(errorMessage)
+                        .font(Typeface.caption)
+                        .foregroundStyle(theme.danger.color)
+                }
+            }
+            .padding(Space.s4)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .background(Backdrop())
+        .addButtonIf(canEdit && state.isComplete && state.rows.count < DBLimits.rows, "New row") {
+            editing = DBRow(order: state.nextOrder, values: newRowValues())
+        }
+        .sheet(item: $editing) { row in
+            DatabaseRowEditor(row: row, properties: properties, members: state.members, canEdit: canEdit,
+                              isNew: !state.rows.contains { $0.id == row.id }) { action in
+                await save(row: action)
+            }
+        }
+        .sheet(isPresented: $showingProperties) {
+            DatabasePropertiesSheet(properties: properties, canEdit: canEdit) { next in
+                await saveProperties(next)
+            }
+        }
+        .sheet(isPresented: $showingSettings) {
+            DatabaseViewSettings(view: $current, properties: properties)
+        }
+        .sheet(isPresented: $showingSave) {
+            DatabaseSaveView(view: current, properties: properties, canShare: canEdit, updating: saved) { view, shared in
+                await save(view: view, shared: shared)
+            }
+        }
+    }
+
+    private var header: some View {
+        let theme = Theme.current
+        return VStack(alignment: .leading, spacing: Space.s1) {
+            Text(state.title)
+                .font(Typeface.title)
+                .foregroundStyle(theme.textPrimary.color)
+            Text(canEdit ? "Can edit" : "View only")
+                .font(Typeface.caption)
+                .foregroundStyle(theme.textSecondary.color)
+        }
+    }
+
+    private var controls: some View {
+        VStack(alignment: .leading, spacing: Space.s3) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: Space.s2) {
+                    Menu {
+                        let shared = state.schema?.views ?? []
+                        if !shared.isEmpty {
+                            Section("Shared") { ForEach(shared) { view in pick(view) } }
+                        }
+                        if !personal.isEmpty {
+                            Section("Only you") { ForEach(personal) { view in pick(view) } }
+                        }
+                        Button("Save view…", systemImage: "square.and.arrow.down") { showingSave = true }
+                        if canEdit {
+                            Button("Properties…", systemImage: "slider.horizontal.3") { showingProperties = true }
+                        }
+                        if let saved, isRemovable(saved) {
+                            Button("Delete “\(saved.name)”", systemImage: "trash", role: .destructive) {
+                                Task { await remove(view: saved) }
+                            }
+                        }
+                    } label: {
+                        Label(current.name + (current != saved ? " · Edited" : ""), systemImage: "rectangle.stack")
+                            .font(Typeface.callout)
+                            .padding(.horizontal, Space.s3)
+                            .padding(.vertical, Space.s2)
+                            .neumorphic(.raised, in: Capsule())
+                    }
+                    .accessibilityLabel("Views")
+                    HeaderPill("Filter", systemImage: "line.3.horizontal.decrease", isProminent: !current.filters.isEmpty) { showingSettings = true }
+                    HeaderPill("Sort", systemImage: "arrow.up.arrow.down", isProminent: current.sort != nil) { showingSettings = true }
+                    HeaderPill("Group", systemImage: "square.grid.3x1.below.line.grid.1x2", isProminent: current.groupBy != nil) { showingSettings = true }
+                }
+            }
+            FilterPills(DBView.Layout.allCases, selection: $current.layout, title: \.name)
+        }
+    }
+
+    private func pick(_ view: DBView) -> some View {
+        Button(view.name) {
+            current = view
+            savedID = view.id
+        }
+    }
+
+    private func isRemovable(_ view: DBView) -> Bool {
+        personal.contains { $0.id == view.id } || (canEdit && (state.schema?.views.count ?? 0) > 1)
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        let rows = shown
+        if state.rows.isEmpty {
+            EmptyCard("No rows yet", systemImage: "tablecells")
+        } else if rows.isEmpty {
+            EmptyCard("No matching rows", systemImage: "line.3.horizontal.decrease.circle") {
+                HeaderPill("Clear filters") { current.filters = [] }
+            }
+        } else {
+            switch current.layout {
+            case .gallery: gallery(rows)
+            case .calendar: calendar(rows)
+            case .timeline: timeline(rows)
+            }
+        }
+    }
+
+    // MARK: - Saving
+
+    func newRowValues() -> [String: String] {
+        // A row added from a calendar day starts on that day.
+        guard current.layout == .calendar, let day = selectedDay, let date = current.dateProperty else { return [:] }
+        return [date.uuidString: day]
+    }
+
+    func send(_ change: DatabasePost) async -> Bool {
+        guard !isBusy else { return false }
+        isBusy = true
+        defer { isBusy = false }
+        do {
+            errorMessage = nil
+            try await post(try change.encoded())
+            state.apply(change)
+            return true
+        } catch {
+            if case .notAllowed = error as? SharedRoomError {
+                accessLost = true
+                state = DatabaseState()
+                personal = []
+            } else {
+                errorMessage = "Couldn’t save. Your change is still here; try again."
+            }
+            return false
+        }
+    }
+
+    func save(row action: DatabaseRowEditor.Action) async -> Bool {
+        guard canEdit, let docID = state.docID else { return false }
+        switch action {
+        case .save(let row): return await send(DatabasePost(kind: .dbRow, docID: docID, row: row))
+        case .remove(let id): return await send(DatabasePost(kind: .dbRemoveRow, docID: docID, rowID: id))
+        }
+    }
+
+    func saveProperties(_ next: [DBProperty]) async -> Bool {
+        guard canEdit, let docID = state.docID, var schema = state.schema else { return false }
+        schema.properties = next
+        let ok = await send(DatabasePost(kind: .dbSchema, docID: docID, schema: schema))
+        if ok { current = current.droppingMissing(next) }
+        return ok
+    }
+
+    func save(view: DBView, shared: Bool) async -> Bool {
+        if shared {
+            guard canEdit, let docID = state.docID else { return false }
+            guard await send(DatabasePost(kind: .dbView, docID: docID, view: view)) else { return false }
+            personal.removeAll { $0.id == view.id }
+            current = view
+            savedID = view.id
+        } else {
+            var view = view
+            // A shared view saved only for yourself becomes your own copy.
+            if state.schema?.views.contains(where: { $0.id == view.id }) == true { view.id = UUID() }
+            if let index = personal.firstIndex(where: { $0.id == view.id }) { personal[index] = view } else { personal.append(view) }
+            current = view
+            savedID = view.id
+        }
+        storePersonal()
+        return true
+    }
+
+    func remove(view: DBView) async {
+        if personal.contains(where: { $0.id == view.id }) {
+            personal.removeAll { $0.id == view.id }
+            storePersonal()
+        } else if let docID = state.docID {
+            guard await send(DatabasePost(kind: .dbRemoveView, docID: docID, viewID: view.id)) else { return }
+        }
+        if let next = state.schema?.views.first ?? personal.first {
+            current = next
+            savedID = next.id
+        }
+    }
+
+    // MARK: - Views kept on this iPhone
+
+    static func personalKey(_ docID: UUID) -> String { "database.views.\(docID.uuidString)" }
+
+    static func loadPersonal(_ docID: UUID) -> [DBView] {
+        guard let data = UserDefaults.standard.data(forKey: personalKey(docID)),
+              let views = try? JSONDecoder().decode([DBView].self, from: data) else { return [] }
+        return Array(views.prefix(DBLimits.views))
+    }
+
+    func storePersonal() {
+        guard let docID = state.docID else { return }
+        UserDefaults.standard.set(try? JSONEncoder().encode(personal), forKey: Self.personalKey(docID))
+    }
+}
+
+extension DBView {
+    /// The view without filters, sorting or grouping on properties that were removed.
+    func droppingMissing(_ properties: [DBProperty]) -> DBView {
+        let ids = Set(properties.map(\.id))
+        var copy = self
+        copy.filters.removeAll { !ids.contains($0.property) }
+        if let sort, !ids.contains(sort.property) { copy.sort = nil }
+        if let groupBy, !ids.contains(groupBy) { copy.groupBy = nil }
+        if let dateProperty, !ids.contains(dateProperty) { copy.dateProperty = nil }
+        if let startProperty, !ids.contains(startProperty) { copy.startProperty = nil }
+        return copy
+    }
+}
+
+extension View {
+    @ViewBuilder
+    func addButtonIf(_ shown: Bool, _ title: String, action: @escaping () -> Void) -> some View {
+        if shown { addButton(title, action: action) } else { self }
+    }
+}

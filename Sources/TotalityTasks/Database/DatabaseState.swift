@@ -1,0 +1,194 @@
+import Foundation
+import TotalityCore
+
+/// One post in a database's doc room. Group docs check the sender's level, the doc ID and gaps before a
+/// post reaches here (`GroupDocReplay`); this checks the shape and limits.
+public struct DatabasePost: Codable, Equatable, Sendable {
+    public enum Kind: String, Codable, Sendable {
+        /// The opening post, from whoever made the database (Admin level).
+        case doc
+        /// Everything at once, for people who joined after the start of the room.
+        case snapshot
+        /// Title and properties.
+        case dbSchema
+        case dbRow, dbRemoveRow, dbView, dbRemoveView
+    }
+
+    public var v = 1
+    public var kind: Kind
+    public var docID: UUID
+    public var schema: DBSchema?
+    public var rows: [DBRow]?
+    public var row: DBRow?
+    public var rowID: UUID?
+    public var view: DBView?
+    public var viewID: UUID?
+
+    public init(kind: Kind, docID: UUID, schema: DBSchema? = nil, rows: [DBRow]? = nil, row: DBRow? = nil,
+                rowID: UUID? = nil, view: DBView? = nil, viewID: UUID? = nil) {
+        self.kind = kind
+        self.docID = docID
+        self.schema = schema
+        self.rows = rows
+        self.row = row
+        self.rowID = rowID
+        self.view = view
+        self.viewID = viewID
+    }
+
+    public func encoded() throws -> String {
+        guard isValid else { throw SharedRoomError.failed("That change is too large to save.") }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        return String(decoding: try encoder.encode(self), as: UTF8.self)
+    }
+
+    public static func decode(_ body: String) -> DatabasePost? {
+        guard body.utf8.count <= 1_000_000,
+              let post = try? JSONDecoder().decode(Self.self, from: Data(body.utf8)),
+              post.v == 1, post.isValid else { return nil }
+        return post
+    }
+
+    var isValid: Bool {
+        switch kind {
+        case .doc, .dbSchema: return schema.map(Self.valid) ?? false
+        case .snapshot:
+            guard let schema, Self.valid(schema), let rows, rows.count <= DBLimits.rows else { return false }
+            return rows.allSatisfy(Self.valid)
+        case .dbRow: return row.map(Self.valid) ?? false
+        case .dbRemoveRow: return rowID != nil
+        case .dbView: return view.map(Self.valid) ?? false
+        case .dbRemoveView: return viewID != nil
+        }
+    }
+
+    static func valid(_ schema: DBSchema) -> Bool {
+        let ids = schema.properties.map(\.id)
+        return !schema.title.isEmpty && schema.title.count <= DBLimits.name
+            && schema.properties.count <= DBLimits.properties && Set(ids).count == ids.count
+            && schema.properties.allSatisfy { !$0.name.isEmpty && $0.name.count <= DBLimits.name && $0.options.count <= DBLimits.options
+                && $0.options.allSatisfy { !$0.isEmpty && $0.count <= DBLimits.name } }
+            && schema.views.count <= DBLimits.views && schema.views.allSatisfy(valid)
+    }
+
+    static func valid(_ row: DBRow) -> Bool {
+        row.order.isFinite && row.values.count <= DBLimits.properties
+            && row.values.allSatisfy { UUID(uuidString: $0.key) != nil && $0.value.count <= DBLimits.value }
+    }
+
+    static func valid(_ view: DBView) -> Bool {
+        !view.name.isEmpty && view.name.count <= DBLimits.name && view.filters.count <= DBLimits.filters
+            && view.filters.allSatisfy { $0.value.count <= DBLimits.value }
+    }
+}
+
+/// A database as its room's history says: the latest of each row and view, in the order posts arrived.
+public struct DatabaseState: Equatable, Sendable {
+    public var docID: UUID?
+    public var schema: DBSchema?
+    public var rows: [DBRow] = []
+    public var members: [SharedRoomMember] = []
+    /// Posts this device could read but that didn't fit, such as one too large.
+    public var refused = 0
+
+    public var isComplete: Bool { schema != nil }
+    public var title: String { schema?.title ?? "Database" }
+
+    public static func build(history: SharedRoomHistory) -> DatabaseState {
+        var state = DatabaseState()
+        state.members = history.members.filter { !$0.isInvited }
+        var rows: [UUID: DBRow] = [:]
+        var order: [UUID] = []
+        for event in history.events {
+            guard case .post(_, _, _, let body) = event,
+                  body.contains("\"docID\"") else { continue }
+            guard let post = DatabasePost.decode(body) else {
+                if body.contains("\"kind\":\"db") || body.contains("\"schema\"") { state.refused += 1 }
+                continue
+            }
+            if let docID = state.docID, post.docID != docID { state.refused += 1; continue }
+            switch post.kind {
+            case .doc, .snapshot:
+                state.docID = post.docID
+                state.schema = post.schema
+                if post.kind == .snapshot {
+                    rows = [:]
+                    order = []
+                    for row in post.rows ?? [] {
+                        if rows[row.id] == nil { order.append(row.id) }
+                        rows[row.id] = row
+                    }
+                }
+            case .dbSchema:
+                guard var schema = state.schema, let next = post.schema else { continue }
+                schema.title = next.title
+                schema.properties = next.properties
+                state.schema = schema
+            case .dbRow:
+                guard state.schema != nil, let row = post.row else { continue }
+                if rows[row.id] == nil {
+                    guard order.count < DBLimits.rows else { state.refused += 1; continue }
+                    order.append(row.id)
+                }
+                rows[row.id] = row
+            case .dbRemoveRow:
+                guard let id = post.rowID else { continue }
+                rows[id] = nil
+                order.removeAll { $0 == id }
+            case .dbView:
+                guard var schema = state.schema, let view = post.view else { continue }
+                if let index = schema.views.firstIndex(where: { $0.id == view.id }) {
+                    schema.views[index] = view
+                } else if schema.views.count < DBLimits.views {
+                    schema.views.append(view)
+                }
+                state.schema = schema
+            case .dbRemoveView:
+                guard var schema = state.schema, let id = post.viewID else { continue }
+                schema.views.removeAll { $0.id == id }
+                state.schema = schema
+            }
+        }
+        state.rows = order.compactMap { rows[$0] }
+        return state
+    }
+
+    /// Applies a post this device just sent, so the screen changes before the room echoes it back.
+    public mutating func apply(_ post: DatabasePost) {
+        var history = rows.map { DatabasePost(kind: .dbRow, docID: docID ?? post.docID, row: $0) }
+        if let schema { history.insert(DatabasePost(kind: .doc, docID: docID ?? post.docID, schema: schema), at: 0) }
+        history.append(post)
+        let events = history.enumerated().compactMap { index, post in
+            (try? post.encoded()).map { SharedRoomEvent.post(id: "local\(index)", sender: "", date: Date(), body: $0) }
+        }
+        let keptMembers = members
+        self = Self.build(history: SharedRoomHistory(events: events, members: [], isEncrypted: true))
+        members = keptMembers
+    }
+
+    /// Everything in one post, for people who join later.
+    public func snapshot() -> DatabasePost? {
+        guard let docID, let schema else { return nil }
+        return DatabasePost(kind: .snapshot, docID: docID, schema: schema, rows: rows)
+    }
+
+    /// The next row's place at the end.
+    public var nextOrder: Double { (rows.map(\.order).max() ?? 0) + 1 }
+
+    /// Comma-separated values, for Export: one column per property, one line per row.
+    public func csv() -> String {
+        guard let schema else { return "" }
+        func cell(_ text: String) -> String {
+            // Spreadsheet apps run a cell that starts with these as a formula.
+            var text = text
+            if let first = text.first, "=+-@\t\r".contains(first) { text = "'" + text }
+            return text.contains(where: { ",\"\n\r".contains($0) }) ? "\"" + text.replacingOccurrences(of: "\"", with: "\"\"") + "\"" : text
+        }
+        var lines = [schema.properties.map { cell($0.name) }.joined(separator: ",")]
+        for row in rows {
+            lines.append(schema.properties.map { cell(row.value($0) ?? "") }.joined(separator: ","))
+        }
+        return lines.joined(separator: "\n") + "\n"
+    }
+}

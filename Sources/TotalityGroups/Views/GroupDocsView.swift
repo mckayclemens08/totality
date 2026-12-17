@@ -178,7 +178,7 @@ struct GroupDocsView: View {
         let theme = Theme.current
         if row.canRetryIncomplete {
             HStack(spacing: Space.s3) {
-                Image(systemName: row.kind == .reader ? "doc.text" : "checklist")
+                Image(systemName: row.kind.systemImage)
                     .font(Typeface.title)
                     .foregroundStyle(theme.accent.color)
                     .frame(width: Space.s6)
@@ -224,7 +224,7 @@ struct GroupDocsView: View {
                 Task { await open(row) }
             } label: {
                 HStack(spacing: Space.s3) {
-                    Image(systemName: row.kind == .reader ? "doc.text" : "checklist")
+                    Image(systemName: row.kind.systemImage)
                         .font(Typeface.title)
                         .foregroundStyle(theme.accent.color)
                         .frame(width: Space.s6)
@@ -348,6 +348,17 @@ struct GroupDocsView: View {
                     }
 
                     newOptionRow(
+                        title: "Database",
+                        subtitle: "Rows and views",
+                        systemImage: "tablecells",
+                        disabled: !hasPool
+                    ) {
+                        showingNew = false
+                        draftTitle = ""
+                        pendingKind = PendingKind(kind: .database)
+                    }
+
+                    newOptionRow(
                         title: "Upload",
                         subtitle: "Choose a file",
                         systemImage: "arrow.up.doc",
@@ -409,7 +420,7 @@ struct GroupDocsView: View {
     }
 
     private func titlePromptSheet(for kind: GroupDocKind) -> some View {
-        let heading = kind == .reader ? "New document" : "New list"
+        let heading = switch kind { case .reader: "New document"; case .list: "New list"; case .database: "New database" }
         return NavigationStack {
             VStack(alignment: .leading, spacing: Space.s4) {
                 TextField("", text: $draftTitle, prompt: placeholder("Title"))

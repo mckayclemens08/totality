@@ -46,9 +46,9 @@ export interface Post {
   kind: "group" | "channel" | "doc" | "channelRemoved" | "channelEmptied" | "binding" | "snapshot";
   name?: string; template?: string; showStatus?: boolean; room?: string; order?: number;
   entries?: { room: string; name: string; order: number; retired: boolean; channelKind: ChannelKind }[];
-  channelKind: ChannelKind; adminTags?: boolean; docKind?: "reader" | "list"; restricted?: boolean;
+  channelKind: ChannelKind; adminTags?: boolean; docKind?: "reader" | "list" | "database"; restricted?: boolean;
   docDefault?: string; pool?: boolean; docID?: string;
-  docs?: { room: string; docKind?: "reader" | "list"; restricted: boolean; pool: boolean; order: number; retired: boolean; docID?: string }[];
+  docs?: { room: string; docKind?: "reader" | "list" | "database"; restricted: boolean; pool: boolean; order: number; retired: boolean; docID?: string }[];
 }
 
 const order = (n: unknown): n is number => typeof n === "number" && Number.isInteger(n) && n >= 0 && n <= 10_000;
@@ -73,7 +73,7 @@ export function decodePost(body: string): Post | null {
     case "doc":
       if (p.name !== undefined || !isRoomId(p.room) || !order(p.order) || (p.docID !== undefined && typeof p.docID !== "string")) return null;
       if (p.pool === true) { if (p.docKind !== undefined || p.restricted === true) return null; }
-      else if (!(p.docKind === "reader" || p.docKind === "list") || typeof p.restricted !== "boolean") return null;
+      else if (!(p.docKind === "reader" || p.docKind === "list" || p.docKind === "database") || typeof p.restricted !== "boolean") return null;
       return p;
     case "channelRemoved": case "channelEmptied": case "binding":
       return isRoomId(p.room) ? p : null;
@@ -90,7 +90,7 @@ export function decodePost(body: string): Post | null {
         for (const d of p.docs) {
           if (!d || typeof d !== "object" || (d.docID !== undefined && typeof d.docID !== "string")) return null;
           if (!isRoomId(d.room) || !order(d.order) || typeof d.pool !== "boolean" || typeof d.restricted !== "boolean" || typeof d.retired !== "boolean") return null;
-          if (d.pool ? (d.docKind !== undefined || d.restricted) : !(d.docKind === "reader" || d.docKind === "list")) return null;
+          if (d.pool ? (d.docKind !== undefined || d.restricted) : !(d.docKind === "reader" || d.docKind === "list" || d.docKind === "database")) return null;
         }
       }
       return p;
@@ -126,7 +126,7 @@ export interface History {
 }
 
 export interface Channel { room: string; name: string; order: number; kind: ChannelKind }
-export interface Doc { room: string; docKind: "reader" | "list" | null; restricted: boolean; pool: boolean; order: number; docID: string | null }
+export interface Doc { room: string; docKind: "reader" | "list" | "database" | null; restricted: boolean; pool: boolean; order: number; docID: string | null }
 export interface Member { username: string; role: Role; invited: boolean }
 export interface Group {
   room: string; name: string; template: string; showStatus: boolean; channels: Channel[]; members: Member[];

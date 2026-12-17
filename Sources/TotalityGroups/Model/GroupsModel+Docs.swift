@@ -1106,7 +1106,7 @@ extension GroupsModel {
                     if let kind = doc.docKind, let host = docHosts[kind] {
                         preview = host.preview(room: doc.room, replay: state.replay)
                     } else {
-                        let fallbackTitle = doc.docKind == .reader ? "Untitled" : "Shared list"
+                        let fallbackTitle = doc.docKind.map(GroupDocKind.fallbackTitle) ?? "Untitled"
                         preview = GroupDocPreview(
                             docID: state.replay.docID ?? doc.docID,
                             title: fallbackTitle,
@@ -1134,7 +1134,7 @@ extension GroupsModel {
                 } catch {
                     if case .notAllowed = error as? SharedRoomError { continue }
                     if case .unavailable = error as? SharedRoomError { throw error }
-                    let fallbackTitle = doc.docKind == .reader ? "Untitled" : "Shared list"
+                    let fallbackTitle = doc.docKind.map(GroupDocKind.fallbackTitle) ?? "Untitled"
                     let preview = GroupDocPreview(
                         docID: doc.docID,
                         title: fallbackTitle,

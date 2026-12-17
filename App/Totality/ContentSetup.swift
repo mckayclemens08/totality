@@ -332,7 +332,7 @@ enum ContentSetup {
             news,
             HealthModule(vault: healthVault),
         ], profiles: AccountSetup.profiles, groupEvents: groupEvents, documentEditor: ReaderDocumentEditor(), groupTranscript: groupTranscript,
-           groupDocHosts: [ReaderGroupDocHost(), TasksGroupDocHost()])
+           groupDocHosts: [ReaderGroupDocHost(), TasksGroupDocHost(), DatabaseGroupDocHost()])
         #if canImport(HealthKit)
         let healthSource: (any HealthReading)? = HealthKitSource()
         #else

@@ -5,6 +5,26 @@ import SwiftUI
 public enum GroupDocKind: String, Codable, Sendable, CaseIterable, Hashable {
     case reader
     case list
+    /// A database with views (TotalityTasks).
+    case database
+}
+
+extension GroupDocKind {
+    public var systemImage: String {
+        switch self {
+        case .reader: "doc.text"
+        case .list: "checklist"
+        case .database: "tablecells"
+        }
+    }
+
+    public static func fallbackTitle(_ kind: GroupDocKind) -> String {
+        switch kind {
+        case .reader: "Untitled"
+        case .list: "Shared list"
+        case .database: "Database"
+        }
+    }
 }
 
 /// Access level for a group doc (group defaults and per-doc grants).
@@ -385,7 +405,7 @@ public struct GroupDocReplay: Equatable, Sendable {
                     accepted.insert(eventID)
                     sanitizedEvents.append(event)
 
-                case "blocks", "title", "task", "removeTask":
+                case "blocks", "title", "task", "removeTask", "dbSchema", "dbRow", "dbRemoveRow", "dbView", "dbRemoveView":
                     guard senderLevel >= 50, !hasUncoveredGap, let existing = docID else {
                         refused += 1
                         continue

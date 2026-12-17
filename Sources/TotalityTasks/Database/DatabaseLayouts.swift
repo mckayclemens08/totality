@@ -1,0 +1,237 @@
+import SwiftUI
+import TotalityCore
+import TotalityUI
+
+// Gallery, Calendar and Timeline (step 6 mockup, Databases screens 1–3).
+extension DatabaseDocView {
+    var titleProperty: DBProperty? { state.schema?.titleProperty }
+    var statusProperty: DBProperty? { properties.first { $0.kind == .select } }
+    var personProperty: DBProperty? { properties.first { $0.kind == .person } }
+    var dateProperty: DBProperty? { properties.first { $0.id == current.dateProperty } ?? properties.first { $0.kind == .date } }
+
+    func title(_ row: DBRow) -> String { titleProperty.flatMap { row.value($0) } ?? "Untitled" }
+
+    // MARK: Gallery
+
+    @ViewBuilder
+    func gallery(_ rows: [DBRow]) -> some View {
+        let groups = DatabaseQuery.groups(rows, view: current, properties: properties)
+        let grouped = current.groupBy != nil
+        VStack(alignment: .leading, spacing: Space.s4) {
+            ForEach(groups) { group in
+                VStack(alignment: .leading, spacing: Space.s2) {
+                    if grouped {
+                        let name = properties.first { $0.id == current.groupBy }?.name ?? ""
+                        Text(group.key.map { personName($0, grouped: true) } ?? "No \(name.lowercased())")
+                            .font(Typeface.tileLabel)
+                            .foregroundStyle(Theme.current.textSecondary.color)
+                            .padding(.horizontal, Space.s1)
+                    }
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: Space.s8 * 2), spacing: Space.s3)], spacing: Space.s3) {
+                        ForEach(group.rows) { row in card(row, index: rows.firstIndex(of: row) ?? 0) }
+                    }
+                }
+            }
+        }
+    }
+
+    func card(_ row: DBRow, index: Int) -> some View {
+        let theme = Theme.current
+        return Button { editing = row } label: {
+            VStack(alignment: .leading, spacing: Space.s2) {
+                Text(String(format: "%02d", index + 1))
+                    .font(Typeface.tileLabel)
+                    .foregroundStyle(theme.textTertiary.color)
+                Text(title(row))
+                    .font(Typeface.headline)
+                    .foregroundStyle(theme.textPrimary.color)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+                if let status = statusProperty.flatMap({ row.value($0) }) {
+                    Text(status)
+                        .font(Typeface.caption)
+                        .foregroundStyle(theme.textSecondary.color)
+                }
+                HStack(spacing: Space.s2) {
+                    if let person = personProperty.flatMap({ row.value($0) }) { initials(person) }
+                    Spacer(minLength: 0)
+                    if let day = DBDay.short(dateProperty.flatMap { row.value($0) }) {
+                        Text(day).font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .itemCard()
+        }
+        .buttonStyle(SoftPress())
+        .accessibilityElement(children: .combine)
+        .accessibilityHint(canEdit ? "Edits this row" : "Opens this row")
+    }
+
+    func initials(_ handle: String) -> some View {
+        let letters = handle.split(whereSeparator: { "._-".contains($0) }).prefix(2).compactMap(\.first).map(String.init).joined()
+        return Text((letters.isEmpty ? String(handle.prefix(2)) : letters).uppercased())
+            .font(Typeface.micro)
+            .foregroundStyle(Theme.current.accentOn.color)
+            .frame(width: Space.s5, height: Space.s5)
+            .background(Theme.current.accent.color, in: Circle())
+            .accessibilityLabel("@\(handle)")
+    }
+
+    func personName(_ value: String, grouped: Bool) -> String {
+        guard grouped, let id = current.groupBy, properties.first(where: { $0.id == id })?.kind == .person else { return value }
+        return "@\(value)"
+    }
+
+    // MARK: Calendar
+
+    @ViewBuilder
+    func calendar(_ rows: [DBRow]) -> some View {
+        let theme = Theme.current
+        let cal = Calendar.current
+        let byDay = DatabaseQuery.byDay(rows, property: dateProperty)
+        let start = cal.date(from: cal.dateComponents([.year, .month], from: month)) ?? month
+        let days = cal.range(of: .day, in: .month, for: start)?.count ?? 30
+        let lead = (cal.component(.weekday, from: start) - cal.firstWeekday + 7) % 7
+        VStack(alignment: .leading, spacing: Space.s3) {
+            HStack {
+                Text(start.formatted(.dateTime.month(.wide).year()))
+                    .font(Typeface.headline)
+                    .foregroundStyle(theme.textPrimary.color)
+                Spacer()
+                HeaderButton("Previous month", systemImage: "chevron.left") { month = cal.date(byAdding: .month, value: -1, to: start) ?? month }
+                HeaderPill("Today") { month = Date(); selectedDay = DBDay.text(Date()) }
+                HeaderButton("Next month", systemImage: "chevron.right") { month = cal.date(byAdding: .month, value: 1, to: start) ?? month }
+            }
+            if dateProperty == nil {
+                EmptyCard("No date property", systemImage: "calendar")
+            } else {
+                let symbols = cal.veryShortStandaloneWeekdaySymbols
+                let ordered = Array(symbols[(cal.firstWeekday - 1)...] + symbols[..<(cal.firstWeekday - 1)])
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: Space.s1), count: 7), spacing: Space.s1) {
+                    ForEach(Array(ordered.enumerated()), id: \.offset) { _, symbol in
+                        Text(symbol).font(Typeface.micro).foregroundStyle(theme.textTertiary.color)
+                    }
+                    ForEach(0..<lead, id: \.self) { _ in Color.clear.frame(height: Space.s6) }
+                    ForEach(1...days, id: \.self) { day in
+                        let date = cal.date(byAdding: .day, value: day - 1, to: start) ?? start
+                        let key = DBDay.text(date)
+                        dayCell(day: day, key: key, count: byDay[key]?.count ?? 0)
+                    }
+                }
+                .padding(Space.s2)
+                .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
+                if let selectedDay, let date = DBDay.date(selectedDay) {
+                    Text(date.formatted(.dateTime.weekday(.wide).month(.abbreviated).day()))
+                        .font(Typeface.headline)
+                        .foregroundStyle(theme.textPrimary.color)
+                    ForEach(byDay[selectedDay] ?? []) { row in
+                        listRow(row)
+                    }
+                    if canEdit {
+                        HeaderPill("Row on \(date.formatted(.dateTime.month(.abbreviated).day()))", systemImage: "plus") {
+                            editing = DBRow(order: state.nextOrder, values: newRowValues())
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    func dayCell(day: Int, key: String, count: Int) -> some View {
+        let theme = Theme.current
+        let isSelected = selectedDay == key
+        let isToday = key == DBDay.text(Date())
+        return Button { selectedDay = key } label: {
+            VStack(spacing: Space.s1 / 2) {
+                Text("\(day)")
+                    .font(Typeface.caption.weight(isToday ? .semibold : .regular))
+                    .foregroundStyle(isSelected ? theme.accentOn.color : theme.textPrimary.color)
+                Circle()
+                    .fill(count > 0 ? (isSelected ? theme.accentOn.color : theme.textPrimary.color) : .clear)
+                    .frame(width: Space.s1, height: Space.s1)
+            }
+            .frame(maxWidth: .infinity, minHeight: Space.s6)
+            .background(isSelected ? theme.accent.color : .clear, in: RoundedRectangle(cornerRadius: Radius.sm, style: .continuous))
+        }
+        .buttonStyle(SoftPress())
+        .accessibilityLabel(DBDay.date(key)?.formatted(.dateTime.month(.wide).day()) ?? key)
+        .accessibilityValue(count == 0 ? "" : (count == 1 ? "1 row" : "\(count) rows"))
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+
+    func listRow(_ row: DBRow) -> some View {
+        let theme = Theme.current
+        return Button { editing = row } label: {
+            HStack(spacing: Space.s3) {
+                if let person = personProperty.flatMap({ row.value($0) }) { initials(person) }
+                VStack(alignment: .leading, spacing: Space.s1 / 2) {
+                    Text(title(row)).font(Typeface.headline).foregroundStyle(theme.textPrimary.color)
+                    let detail = [statusProperty.flatMap { row.value($0) }, personProperty.flatMap { row.value($0) }.map { "@\($0)" }]
+                        .compactMap { $0 }.joined(separator: " · ")
+                    if !detail.isEmpty {
+                        Text(detail).font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
+                    }
+                }
+                Spacer(minLength: 0)
+            }
+            .itemCard()
+        }
+        .buttonStyle(SoftPress())
+    }
+
+    // MARK: Timeline
+
+    @ViewBuilder
+    func timeline(_ rows: [DBRow]) -> some View {
+        let theme = Theme.current
+        let start = properties.first { $0.id == current.startProperty }
+        let spans = DatabaseQuery.spans(rows, start: start, end: dateProperty)
+        if spans.isEmpty {
+            EmptyCard("No dated rows", systemImage: "calendar.day.timeline.left")
+        } else {
+            let first = DBDay.date(spans.map(\.start).min()) ?? Date()
+            let last = DBDay.date(spans.map(\.end).max()) ?? first
+            let cal = Calendar.current
+            let dayCount = min((cal.dateComponents([.day], from: first, to: last).day ?? 0) + 1, 366)
+            let width = Space.s6 + Space.s2
+            VStack(alignment: .leading, spacing: Space.s2) {
+                Text("\(first.formatted(.dateTime.month(.abbreviated).day()))–\(last.formatted(.dateTime.month(.abbreviated).day().year()))")
+                    .font(Typeface.headline)
+                    .foregroundStyle(theme.textPrimary.color)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    VStack(alignment: .leading, spacing: Space.s2) {
+                        HStack(spacing: 0) {
+                            ForEach(0..<dayCount, id: \.self) { offset in
+                                let date = cal.date(byAdding: .day, value: offset, to: first) ?? first
+                                Text("\(cal.component(.day, from: date))")
+                                    .font(Typeface.micro)
+                                    .foregroundStyle(theme.textTertiary.color)
+                                    .frame(width: width)
+                            }
+                        }
+                        ForEach(spans) { span in
+                            let from = cal.dateComponents([.day], from: first, to: DBDay.date(span.start) ?? first).day ?? 0
+                            let length = (cal.dateComponents([.day], from: DBDay.date(span.start) ?? first, to: DBDay.date(span.end) ?? first).day ?? 0) + 1
+                            Button { editing = span.row } label: {
+                                let person = personProperty.flatMap { span.row.value($0) }.map { " · @\($0)" } ?? ""
+                                Text(title(span.row) + person)
+                                    .font(Typeface.caption)
+                                    .foregroundStyle(theme.accentOn.color)
+                                    .lineLimit(1)
+                                    .padding(.horizontal, Space.s2)
+                                    .frame(width: max(width * CGFloat(min(length, dayCount)), Space.s8 * 2), height: Space.s6, alignment: .leading)
+                                    .background(theme.accent.color, in: Capsule())
+                            }
+                            .buttonStyle(SoftPress())
+                            .padding(.leading, width * CGFloat(min(from, dayCount)))
+                            .accessibilityLabel("\(title(span.row)), \(DBDay.short(span.start) ?? "") to \(DBDay.short(span.end) ?? "")")
+                        }
+                    }
+                    .padding(Space.s3)
+                }
+                .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
+            }
+        }
+    }
+}
