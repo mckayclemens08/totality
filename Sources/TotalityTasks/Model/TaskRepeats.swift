@@ -62,6 +62,9 @@ public enum TaskRepeats {
         copy.deadlineTime = task.deadlineTime
         copy.repeatRule = rule
         copy.nagging = task.nagging
+        // Linked items repeat with the task, and so does being kept out of Ask.
+        copy.links = task.links
+        copy.cameFromCalendar = task.isAvailableToAsk ? nil : true
         copy.reminders = task.reminders.map { reminder in
             guard case .at(let day, let time) = reminder.kind else { return reminder }
             return TaskReminder(id: reminder.id, kind: .at(day.adding(days: shift, in: calendar), time))

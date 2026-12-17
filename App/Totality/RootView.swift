@@ -2417,6 +2417,8 @@ struct RootView: View {
         // Tasks and the Calendar set alarms through the registry, never by importing the Clock (issue 204).
         tasks?.alarmMaker = registry.alarmMaker
         tasks?.onOpenSource = { await openSource($0, from: .tasks) }
+        tasks?.linkSearch = { UniversalSearch(searchers: allSearchers(registry)) }
+        tasks?.linkHitVisible = { isHomeSearchHitVisible($0) }
         tasks?.sourceAvailability = { taskSourceAvailability($0) }
         clock?.sourceAvailability = { taskSourceAvailability($0) }
         clock?.onOpenSource = { await openSource($0, from: .clock) }
@@ -2858,12 +2860,17 @@ struct RootView: View {
 
     /// Every module the home search looks in. Each reads only what's already open on this device.
     private func homeSearchers(_ registry: ModuleRegistry) -> [any ModuleSearcher] {
+        allSearchers(registry).onHome(removed: homeChoices.removed)
+    }
+
+    /// Every module's searcher, including ones hidden from Home, for Add link.
+    private func allSearchers(_ registry: ModuleRegistry) -> [any ModuleSearcher] {
         var searchers = registry.searchers + [MessagesSearcher(model: messages), MailSearcher(model: mail), PhotosSearcher(model: photos)]
         if let web { searchers.append(WebSearcher(model: web)) }
         if let social { searchers.append(SocialSearcher(model: social)) }
         // Linked Google Drive folders, in the Reader's group.
         if let drive = reader?.drive { searchers += drive.searchers }
-        return searchers.onHome(removed: homeChoices.removed)
+        return searchers
     }
 
     private func isHomeSearchHitVisible(_ hit: SearchHit) -> Bool {

@@ -61,6 +61,10 @@ public final class TasksModel {
     @ObservationIgnored public var onOpenSource: ((TaskSource) async -> TaskSourceAvailability?)?
     /// A local check only. Sources that need current access are validated when Open is tapped.
     @ObservationIgnored public var sourceAvailability: ((TaskSource) -> TaskSourceAvailability)?
+    /// Search for Add link, from the app, which can search every module.
+    @ObservationIgnored public var linkSearch: (@MainActor () -> UniversalSearch)?
+    /// Whether a result can open on this account right now.
+    @ObservationIgnored public var linkHitVisible: ((SearchHit) -> Bool)?
     @ObservationIgnored private let vault: TaskVault?
     @ObservationIgnored private let clock: @Sendable () -> Date
     @ObservationIgnored private var undoTimer: Task<Void, Never>?

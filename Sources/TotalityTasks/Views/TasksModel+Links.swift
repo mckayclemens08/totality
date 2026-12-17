@@ -89,3 +89,48 @@ extension TasksModel {
         )
     }
 }
+
+// MARK: - Linked items (app-wide screen 12)
+
+extension TasksModel {
+    /// Modules a link can open in.
+    public static let linkableModules: Set<ModuleID> = [.mail, .messages, .reader, .photos, .tasks, .calendar, .contacts, .web, .social]
+
+    public func canLink(_ hit: SearchHit, to task: TaskItem) -> Bool {
+        Self.linkableModules.contains(hit.module)
+            && !(hit.module == .tasks && hit.itemID == task.id.uuidString)
+            && !task.links.contains { $0.module == hit.module && $0.itemID == hit.itemID }
+            && task.links.count < TaskItem.linkLimit
+    }
+
+    /// Links a search result to the task. Only its title and where it lives are kept, sealed with the task.
+    public func addLink(_ hit: SearchHit, to id: UUID) async {
+        guard let task = tasks.first(where: { $0.id == id }), canLink(hit, to: task) else { return }
+        let link = TaskSource(module: hit.module, itemID: hit.itemID, title: String(hit.title.prefix(300)),
+                              detail: hit.detail.map { String($0.prefix(200)) }, date: hit.date)
+        let saved = await change(id) { $0.links.append(link) }
+        if !saved { notice = notice ?? "That link couldn't be saved on this device. Try again." }
+    }
+
+    public func removeLink(_ link: TaskSource, from id: UUID) async {
+        await change(id) { task in
+            // A calendar link keeps the task out of Ask even once it's gone, like a calendar source.
+            if link.module == .calendar { task.cameFromCalendar = true }
+            task.links.removeAll { $0.module == link.module && $0.itemID == link.itemID }
+        }
+    }
+
+    public func linkAvailability(_ link: TaskSource) -> TaskSourceAvailability {
+        sourceAvailability?(link) ?? .unavailable
+    }
+
+    /// Opens a linked item where it lives.
+    public func openLink(_ link: TaskSource) async {
+        guard let availability = await onOpenSource?(link) else { return }
+        switch availability {
+        case .available: break
+        case .unavailable: notice = "This item couldn’t open. Check your access or connection and try again."
+        case .missing: notice = "This item was removed or you lost access. You can remove the link."
+        }
+    }
+}

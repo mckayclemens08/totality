@@ -203,6 +203,7 @@ struct TaskEditor: View {
             if let source = task.source {
                 SourceCard(model: model, task: task, source: source)
             }
+            LinkedCard(model: model, task: task)
             if showsTags || !draft.tags.isEmpty {
                 GlassGroup {
                     sectionLabel("Tags")
