@@ -127,6 +127,8 @@ public struct ChatMessage: Identifiable, Sendable, Equatable {
     public let id: String
     /// The Matrix event ID survives reopening the room and loading a different timeline.
     public let matrixEventID: String?
+    public var threadRoot: String?
+    public var threadActivity: ThreadActivity?
     public let sender: String
     /// The text, or a short description for a photo or a deleted message.
     public let body: String
@@ -465,6 +467,8 @@ public protocol ChatChannel: AnyObject, Sendable {
     /// A room another part of the app runs, such as a group's channel, by its fixed marker: its name,
     /// people and settings aren't changed from the chat screen.
     var isManaged: Bool { get }
+    func openThread(root: String) async throws -> any ChatChannel
+    func loadThreads() async throws -> ChannelThreadPage
     func observePins(_ refresh: @escaping @Sendable () -> Void)
     func loadPins() async throws -> ChannelPins
     func setPin(_ target: String, pinned: Bool) async throws
@@ -498,6 +502,8 @@ public protocol ChatChannel: AnyObject, Sendable {
 public extension ChatChannel {
     func discardExpiredText(_ event: String, own: Bool) -> Bool { false }
     var isManaged: Bool { false }
+    func openThread(root: String) async throws -> any ChatChannel { throw MessagesError.failed("Couldn’t open thread.") }
+    func loadThreads() async throws -> ChannelThreadPage { throw MessagesError.failed("Couldn’t load threads.") }
     func observePins(_ refresh: @escaping @Sendable () -> Void) {}
     func loadPins() async throws -> ChannelPins { throw MessagesError.failed("Couldn’t load pins.") }
     func setPin(_ target: String, pinned: Bool) async throws { throw MessagesError.failed("Couldn’t update pins.") }

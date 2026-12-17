@@ -779,7 +779,13 @@ public final class ChatModel {
     /// What the chat shows: everything, minus anything a disappearing setting has expired.
     public var messages: [ChatMessage] {
         let visible = DisappearingRule.visible(all, state: disappearingState, now: now, viewedUpTo: viewedUpTo)
-        let shown = ChatTranscript.refreshQuotes(visible, all: all)
+        let history: [ChatMessage]
+        if let threadRoot {
+            history = ChannelThreads.focused(visible, root: threadRoot)
+        } else {
+            history = isManaged ? ChannelThreads.transcript(visible) : visible
+        }
+        let shown = ChatTranscript.refreshQuotes(history, all: all)
         guard !openedCountsHere.isEmpty || !savedHere.isEmpty else { return shown }
         return shown.map { message in
             var copy = message
@@ -809,6 +815,25 @@ public final class ChatModel {
                 $0.id == eventID && $0.kind != .deleted && !$0.viewOnce && !$0.onceGone
                     && SharedContentLink.parse($0.body)?.roomLink == nil
             }
+    }
+
+    let threadRoot: String?
+
+    func openThread(_ root: String) async throws -> ChatModel {
+        let focused = try await channel.openThread(root: root)
+        let model = ChatModel(channel: focused, ownUserID: ownUserID, defaults: defaults, threadRoot: root)
+        model.sharedContent = sharedContent
+        model.connectionGeneration = connectionGeneration
+        return model
+    }
+
+    func loadThreads() async throws -> ChannelThreadPage {
+        try await channel.loadThreads()
+    }
+
+    func threads(in page: [ChatMessage]) -> [ChatMessage] {
+        let visible = DisappearingRule.visible(page, state: disappearingState, now: now, viewedUpTo: viewedUpTo)
+        return ChannelThreads.list(messages, additional: visible)
     }
 
     private var pinState: ChannelPins?
@@ -970,7 +995,8 @@ public final class ChatModel {
     private var typingSent = false
     private let defaults: UserDefaults
 
-    init(channel: any ChatChannel, ownUserID: String? = nil, defaults: UserDefaults = .standard) {
+    init(channel: any ChatChannel, ownUserID: String? = nil, defaults: UserDefaults = .standard, threadRoot: String? = nil) {
+        self.threadRoot = threadRoot
         self.channel = channel
         self.ownUserID = ownUserID
         self.title = channel.title
@@ -989,15 +1015,18 @@ public final class ChatModel {
     private var chatOpenedAt = Date()
 
     public func start(markingRead: Bool = true) async {
+        guard !chatClosed, !Task.isCancelled else { return }
         marksRead = markingRead
         chatOpenedAt = Date()
-        viewedUpTo = defaults.object(forKey: viewedKey) as? Date
+        if threadRoot == nil { viewedUpTo = defaults.object(forKey: viewedKey) as? Date }
         await channel.observeDisappearing { [weak self] setting in
             Task { @MainActor in
-                self?.disappearingState = setting
-                await self?.removeDue()
+                guard let self, !self.chatClosed else { return }
+                self.disappearingState = setting
+                await self.removeDue()
             }
         }
+        guard !chatClosed, !Task.isCancelled else { return }
         clock?.cancel()
         clock = Task { [weak self] in
             while !Task.isCancelled {
@@ -1010,7 +1039,7 @@ public final class ChatModel {
         await channel.observe(
             messages: { [weak self] messages in
                 Task { @MainActor in
-                    guard let self else { return }
+                    guard let self, !self.chatClosed else { return }
                     let grew = messages.last?.id != self.all.last?.id
                     for (id, override) in self.savedHere {
                         if let remote = messages.first(where: { $0.id == id }), remote.savedBy == override {
@@ -1025,11 +1054,16 @@ public final class ChatModel {
                 }
             },
             typing: { [weak self] names in
-                Task { @MainActor in self?.typing = names.map(MessagesUsername.display) }
+                Task { @MainActor in
+                    guard let self, !self.chatClosed else { return }
+                    self.typing = names.map(MessagesUsername.display)
+                }
             }
         )
+        guard !chatClosed, !Task.isCancelled else { return }
         await channel.loadEarlier()
-        if channel.isManaged, !chatClosed {
+        guard !chatClosed, !Task.isCancelled else { return }
+        if channel.isManaged, threadRoot == nil {
             channel.observePins { [weak self] in
                 Task { @MainActor in self?.reloadPins() }
             }
@@ -1039,7 +1073,10 @@ public final class ChatModel {
         if marksRead { await channel.markRead(share: share) }
     }
 
-    public func loadEarlier() async { await channel.loadEarlier() }
+    public func loadEarlier() async {
+        guard !chatClosed, !Task.isCancelled else { return }
+        await channel.loadEarlier()
+    }
 
     func appointmentMessage(_ id: String) async -> AppointmentMessageLookup {
         // Older appointments kept a local timeline ID. Upgrade the lookup when that item is still loaded.
@@ -1061,6 +1098,7 @@ public final class ChatModel {
 
     /// Redacts your own messages when their disappearing or open-once rule is due.
     func removeDue() async {
+        guard threadRoot == nil, !chatClosed else { return }
         if let event = editingEvent, !messages.contains(where: { $0.matrixEventID == event && canEdit($0) }) {
             cancelEdit()
         }
@@ -1531,13 +1569,14 @@ public final class ChatModel {
     }
 
     public func close() {
+        guard !chatClosed else { return }
         pinTask?.cancel()
         chatClosed = true
         clock?.cancel()
         clock = nil
         // After viewing: what you've seen now won't show next time you open the chat. A look on the
         // home tile isn't a viewing.
-        if marksRead, disappearing == .afterViewing, let newest = all.filter({ !$0.isOwn && disappearingState.covers($0) }).map(\.time).max() {
+        if threadRoot == nil, marksRead, disappearing == .afterViewing, let newest = all.filter({ !$0.isOwn && disappearingState.covers($0) }).map(\.time).max() {
             defaults.set(newest, forKey: viewedKey)
             viewedUpTo = newest
             for message in all where !message.isOwn && message.kind == .text && disappearingState.covers(message) {
@@ -1548,9 +1587,7 @@ public final class ChatModel {
         photos.removeAll()
         let wasTyping = typingSent
         typingSent = false
-        Task { [channel] in
-            if wasTyping { await channel.setTyping(false) }
-            channel.close()
-        }
+        channel.close()
+        if wasTyping { Task { [channel] in await channel.setTyping(false) } }
     }
 }

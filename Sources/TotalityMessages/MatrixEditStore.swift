@@ -69,6 +69,10 @@ public final class MatrixEditStore: @unchecked Sendable {
         }
     }
 
+    public func isRemoved(_ target: Target) -> Bool {
+        lock.withLock { state.removed.contains(target) }
+    }
+
     public func resolve(_ target: Target, original: String, sender: String) -> (text: String, edited: Bool)? {
         lock.withLock {
             guard !state.removed.contains(target) else { return nil }

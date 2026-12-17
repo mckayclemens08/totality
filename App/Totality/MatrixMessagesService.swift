@@ -62,6 +62,7 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
             }
             let client = try await ClientBuilder()
                 .homeserverUrl(url: homeserver)
+                .threadsEnabled(enabled: true, threadSubscriptions: false)
                 .sqliteStore(config: SqliteStoreBuilder(dataPath: paths.data.path, cachePath: paths.cache.path).key(key: storeKey))
                 .slidingSyncVersionBuilder(versionBuilder: .native)
                 // This device gets its own cross-signing on first sign-in, and older messages are fetched
@@ -800,9 +801,18 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
             let isGroup = !(info?.isDirect ?? true)
             let other = isGroup ? nil : info?.heroes.first?.userId
             let extra = isGroup ? [] : DirectChatRule.extraPeople(members: await Self.activeMembers(of: room), own: userID, other: other)
+            let timeline: Timeline
+            if isGroupChannel {
+                timeline = try await room.timelineWithConfiguration(configuration: TimelineConfiguration(
+                    focus: .live(hideThreadedEvents: true), filter: .all, internalIdPrefix: nil,
+                    dateDividerMode: .daily, trackReadReceipts: .allEvents, reportUtds: true
+                ))
+            } else {
+                timeline = try await room.timeline()
+            }
             let chat = MatrixChat(
                 edits: edits, cleanup: { [weak self] in Task { await self?.retryRedactions() } },
-                client: client, room: room, timeline: try await room.timeline(), title: title, ownUserID: userID,
+                client: client, room: room, timeline: timeline, title: title, ownUserID: userID,
                 isGroup: isGroup, otherPerson: other, extraPeople: extra, photo: isGroup ? info?.avatarUrl : nil,
                 channelAccess: Self.channelAccess(of: room, info: info), channelOwner: info?.creators?.first,
                 channelMembers: info.map { Int($0.joinedMembersCount + $0.invitedMembersCount) } ?? 0,
@@ -900,6 +910,20 @@ final class MatrixChat: ChatChannel, @unchecked Sendable {
     private var redacting: Set<String> = []
     private var videoSources: [String: MediaSource] = [:]
     private var handles: [TaskHandle] = []
+    private var closed = false
+    private var isClosed: Bool { lock.withLock { closed } }
+
+    @discardableResult
+    private func register(_ newHandles: [TaskHandle]) -> Bool {
+        let installed = lock.withLock {
+            guard !closed else { return false }
+            handles += newHandles
+            return true
+        }
+        if !installed { newHandles.forEach { $0.cancel() } }
+        return installed
+    }
+
     let isGroup: Bool
     let otherPerson: String?
     var id: String { room.id() }
@@ -950,13 +974,15 @@ final class MatrixChat: ChatChannel, @unchecked Sendable {
                 changedBy: event.sender == own ? nil : event.sender
             )
         }
-        if let current = try? await room.stateEvents(eventType: .roomRetention).first(where: { $0.stateKey.isEmpty }) {
+        let current = try? await room.stateEvents(eventType: .roomRetention).first(where: { $0.stateKey.isEmpty })
+        guard !isClosed, !Task.isCancelled else { return }
+        if let current {
             onChange(state(current))
         }
         let handle = room.subscribeToStateEvents(eventType: .roomRetention, listener: StateListener { events in
             if let event = events.last(where: { $0.stateKey.isEmpty }) { onChange(state(event)) }
         })
-        lock.withLock { handles.append(handle) }
+        register([handle])
     }
 
     func rename(_ name: String?) async throws {
@@ -1043,16 +1069,17 @@ final class MatrixChat: ChatChannel, @unchecked Sendable {
             guard let self else { return }
             messages(self.apply([]))
         }
-        let subscriptions = listener.subscribe(room)
+        guard register(listener.subscribe(room)) else { return }
         let timelineHandle = await timeline.addListener(listener: TimelineDiffListener { [weak self] diffs in
             guard let self else { return }
             messages(self.apply(diffs))
             if !self.edits.pending.isEmpty { self.cleanup() }
         })
+        guard register([timelineHandle]) else { return }
         let typingHandle = room.subscribeToTypingNotifications(listener: TypingListener { ids in
             typing(ids.filter { $0 != own })
         })
-        lock.withLock { handles += subscriptions + [timelineHandle, typingHandle] }
+        register([typingHandle])
     }
 
     private func apply(_ diffs: [TimelineDiff]) -> [ChatMessage] {
@@ -1280,7 +1307,7 @@ final class MatrixChat: ChatChannel, @unchecked Sendable {
             ChatReaction(key: $0.key, count: $0.senders.count, mine: $0.senders.contains { $0.senderId == ownUserID })
         }
         let matrixEventID: String? = if case .eventId(let value) = event.eventOrTransactionId { value } else { nil }
-        return ChatMessage(
+        var result = ChatMessage(
             id: id, sender: event.sender, body: body, isOwn: event.isOwn,
             time: MatrixMessagesService.date(event.timestamp), state: state, decrypted: decrypted,
             kind: kind, reactions: reactions, replyTo: like.inReplyTo.flatMap(Self.reply),
@@ -1295,6 +1322,15 @@ final class MatrixChat: ChatChannel, @unchecked Sendable {
             }(),
             sentWithoutPhotoRestriction: sentWithoutPhotoRestriction, isEdited: edited, isPlainText: plainText
         )
+        result.threadRoot = like.threadRoot
+        if let summary = like.threadSummary {
+            var latest: Date?
+            if case .ready(_, _, _, let timestamp, _) = summary.latestEvent() {
+                latest = MatrixMessagesService.date(timestamp)
+            }
+            result.threadActivity = ThreadActivity(count: Int(clamping: summary.numReplies()), latest: latest)
+        }
+        return result
     }
 
     fileprivate static func validatedEdit(_ event: EventTimelineItem, room: String, edits: MatrixEditStore) -> (text: String, edited: Bool)? {
@@ -1325,7 +1361,90 @@ final class MatrixChat: ChatChannel, @unchecked Sendable {
         return id
     }
 
+    // The focused timeline adds m.thread and the fallback m.in_reply_to to
+    // normal sends before encryption. Keep its IDs and listeners separate.
+    func openThread(root: String) async throws -> any ChatChannel {
+        guard isManaged, root.hasPrefix("$"), room.membership() == .joined,
+              await room.isEncrypted() else { throw MessagesError.failed("Couldn’t open thread.") }
+        let focused = try await room.timelineWithConfiguration(configuration: TimelineConfiguration(
+            focus: .thread(rootEventId: root), filter: .all, internalIdPrefix: root,
+            dateDividerMode: .daily, trackReadReceipts: .allEvents, reportUtds: true
+        ))
+        let chat = MatrixChat(
+            edits: edits, cleanup: cleanup, client: client, room: room, timeline: focused,
+            title: "Thread", ownUserID: ownUserID, isGroup: true, otherPerson: nil,
+            extraPeople: [], photo: nil, channelAccess: channelAccess, channelOwner: channelOwner,
+            channelMembers: channelMembers, channelInvited: channelInvited
+        )
+        chat.isManaged = true
+        return chat
+    }
+
+    func loadThreads() async throws -> ChannelThreadPage {
+        try await threadPage(room.threadListService(), offset: 0)
+    }
+
+    private func threadPage(_ service: ThreadListService, offset: Int) async throws -> ChannelThreadPage {
+        guard isManaged, room.membership() == .joined, await room.isEncrypted() else {
+            throw MessagesError.failed("Couldn’t load threads.")
+        }
+        let limit = 50
+        var items = service.items()
+        for _ in 0..<3 {
+            guard items.count < offset + limit, case .idle(false) = service.paginationState() else { break }
+            try Task.checkCancellation()
+            try await service.paginate()
+            items = service.items()
+        }
+        let batch = items.dropFirst(offset).prefix(limit)
+        var roots = [ChatMessage]()
+        for entry in batch where entry.numReplies > 0 {
+            try Task.checkCancellation()
+            let root = entry.rootEvent
+            guard let content = root.content, case .msgLike(let like) = content,
+                  case .message(let message) = like.kind, like.threadRoot == nil else { continue }
+            switch message.msgType {
+            case .image(let image) where ViewOnce.parse(filename: image.filename) != nil: continue
+            case .video(let video) where ViewOnce.parse(filename: video.filename) != nil: continue
+            default: break
+            }
+            let body: String
+            if message.isEdited {
+                // Never trust the bundled replacement. Reuse the channel timeline
+                // or read the original event directly when it is outside that window.
+                if let event = try? await timeline.getEventTimelineItemByEventId(eventId: root.eventId),
+                   let validated = Self.validatedEdit(event, room: id, edits: edits) {
+                    body = validated.text
+                } else {
+                    try Task.checkCancellation()
+                    guard let original = try? await room.loadOrFetchEvent(eventId: root.eventId),
+                          original.eventId() == root.eventId, original.senderId() == root.sender,
+                          case .messageLike(.roomMessage(.text(let text), _))? = try? original.content(),
+                          !edits.isRemoved(.init(id, root.eventId)) else { continue }
+                    body = text.body
+                }
+            } else {
+                guard let preview = MatrixMessagesService.preview(content, isOwn: root.isOwn) else { continue }
+                body = preview
+            }
+            var row = ChatMessage(id: root.eventId, sender: root.sender, body: body, isOwn: root.isOwn,
+                                  time: MatrixMessagesService.date(root.timestamp), matrixEventID: root.eventId)
+            row.threadActivity = ThreadActivity(count: Int(entry.numReplies),
+                                               latest: entry.latestEvent.map { MatrixMessagesService.date($0.timestamp) })
+            roots.append(row)
+        }
+        try Task.checkCancellation()
+        let next = offset + batch.count
+        if next >= items.count, case .idle(true) = service.paginationState() {
+            return ChannelThreadPage(roots: roots)
+        }
+        return ChannelThreadPage(roots: roots) { [self] in
+            try await threadPage(service, offset: next)
+        }
+    }
+
     func loadEarlier() async {
+        guard !isClosed else { return }
         _ = try? await timeline.paginateBackwards(numEvents: 40)
     }
 
@@ -1510,7 +1629,7 @@ final class MatrixChat: ChatChannel, @unchecked Sendable {
             room.subscribeToMessageLikeEvents(eventType: .roomRedaction, listener: listener),
             room.subscribeToStateEvents(eventType: .roomPowerLevels, listener: StateListener { _ in refresh() })
         ]
-        lock.withLock { handles += subscriptions }
+        register(subscriptions)
     }
 
     /// Pin controls and power changes read so far, oldest first, and where the newest page ended.
@@ -1740,6 +1859,7 @@ final class MatrixChat: ChatChannel, @unchecked Sendable {
     }
 
     func markRead(share: Bool) async {
+        guard !isClosed else { return }
         try? await timeline.markAsRead(receiptType: share ? .read : .readPrivate)
     }
 
@@ -1749,6 +1869,7 @@ final class MatrixChat: ChatChannel, @unchecked Sendable {
 
     func close() {
         let old = lock.withLock {
+            closed = true
             defer { handles = [] }
             return handles
         }
