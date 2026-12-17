@@ -30,6 +30,8 @@ public final class ReaderModel {
             linkedHeading = nil
         }
     }
+    /// A conflict copy the Outbox asked to review. The home screen shows its choice sheet.
+    public var requestedConflict: UUID?
     /// Set with `requestedItem` when the home tile's Listen needs the item open first, as a Drive file
     /// does. The item's page starts Listen when it opens and clears this.
     public var listenWhenOpened = false
