@@ -1,0 +1,134 @@
+import Foundation
+import Testing
+import TotalityCore
+@testable import TotalityGroups
+
+@MainActor
+@Suite("Restricted doc links and access requests")
+struct DocLinkTests {
+    @Test func linkRoundTripsAndRejectsJunk() throws {
+        let link = try #require(GroupDocLink(group: "!g:usetotality.com", doc: "!d:usetotality.com"))
+        #expect(GroupDocLink(link.url) == link)
+        #expect(GroupDocLink(group: "!g:x", doc: "!g:x") == nil)
+        #expect(GroupDocLink(URL(string: "totality://groupdoc?group=!g:x")!) == nil)
+        #expect(GroupDocLink(URL(string: "https://groupdoc?group=!g:x&doc=!d:x")!) == nil)
+        #expect(GroupDocLink(URL(string: "totality://groupdoc?group=!g:x&doc=nope")!) == nil)
+    }
+
+    @Test func postsCarryNoTitleAndRejectBadShapes() throws {
+        let body = try GroupDocAccessPost.request("!d:x").encoded()
+        #expect(GroupDocAccessPost.decode(body)?.level == .view)
+        #expect(!body.contains("title"))
+        #expect(GroupDocAccessPost.decode(#"{"v":1,"kind":"docAccessRequest","id":"\#(UUID().uuidString)","room":"!d:x","level":"noAccess"}"#) == nil)
+        #expect(GroupDocAccessPost.decode(#"{"v":1,"kind":"docAccessAnswer","id":"\#(UUID().uuidString)","room":"!d:x"}"#) == nil)
+    }
+
+    @Test func ledgerCountsMembersRequestsAndAdminAnswersOnly() throws {
+        let first = GroupDocAccessPost.request("!d:x")
+        let second = GroupDocAccessPost.request("!d:x")
+        let outsider = GroupDocAccessPost.request("!d:x")
+        let request = GroupDocAccessRequest(id: second.id, room: "!d:x", username: "priya", level: .view, date: .now)
+        let forged = GroupDocAccessPost.answer(request, approved: true)
+        let history = SharedRoomHistory(events: [
+            .roles(["mckay": 100, "priya": 50, "sam": 50]),
+            .post(id: "1", sender: "priya", date: .now, body: try first.encoded()),
+            .post(id: "2", sender: "priya", date: .now, body: try second.encoded()),
+            .post(id: "3", sender: "eve", date: .now, body: try outsider.encoded()),
+            .post(id: "4", sender: "sam", date: .now, body: try forged.encoded()),
+        ], members: [], isEncrypted: true)
+        let ledger = GroupDocAccessLedger.reading(history, own: "priya", members: ["mckay", "priya", "sam"])
+        #expect(ledger.open.map(\.id) == [second.id])
+        #expect(ledger.ownPending == ["!d:x"])
+
+        let answered = SharedRoomHistory(events: history.events + [
+            .post(id: "5", sender: "mckay", date: .now, body: try GroupDocAccessPost.answer(request, approved: false).encoded()),
+        ], members: [], isEncrypted: true)
+        #expect(GroupDocAccessLedger.reading(answered, own: "priya", members: ["mckay", "priya", "sam"]).open.isEmpty)
+    }
+
+    @Test func requestApproveAndDecline() async throws {
+        let (rooms, owner, room, docRoom) = try await setUp()
+        let link = try #require(GroupDocLink(group: room, doc: docRoom))
+
+        rooms.me = "priya"
+        let member = GroupsModel(rooms: rooms)
+        member.docHosts = owner.docHosts
+        await member.load()
+        #expect(member.openDocLink(link.url) == room)
+        #expect(await member.docLinkState(link) == .noAccess)
+        #expect(await member.requestDocAccess(link))
+        #expect(await member.docLinkState(link) == .pending)
+        let before = rooms.rooms[room]?.timeline.count
+        #expect(await member.requestDocAccess(link))
+        #expect(rooms.rooms[room]?.timeline.count == before)
+        let groupBodies = rooms.rooms[room]?.timeline.compactMap { event -> String? in
+            if case .post(_, _, _, let body) = event { return body } else { return nil }
+        } ?? []
+        #expect(!groupBodies.contains { $0.contains("Board minutes") })
+
+        // Declined: back to no access, and the request can be sent again.
+        rooms.me = "mckay"
+        await owner.load()
+        let doc = try #require(owner.group(room)?.docs.first { $0.room == docRoom })
+        let requests = await owner.reviewableRequests(in: try live(owner, room))
+        #expect(requests.map(\.username) == ["priya"])
+        let snap = try await owner.docAccessSnapshot(doc, in: try live(owner, room))
+        #expect(try await owner.accessRequests(for: snap, in: try live(owner, room)).count == 1)
+        #expect(await owner.answer(requests[0], approve: false, snapshot: snap, in: try live(owner, room)))
+        rooms.me = "priya"
+        #expect(await member.docLinkState(link) == .noAccess)
+
+        // Approved: Priya gets view access and the link opens.
+        #expect(await member.requestDocAccess(link))
+        rooms.me = "mckay"
+        let again = await owner.reviewableRequests(in: try live(owner, room))
+        let snap2 = try await owner.docAccessSnapshot(doc, in: try live(owner, room))
+        #expect(await owner.answer(try #require(again.first), approve: true, snapshot: snap2, in: try live(owner, room)))
+        #expect(rooms.rooms[docRoom]?.levels["priya"] == 0)
+        #expect(await owner.reviewableRequests(in: try live(owner, room)).isEmpty)
+        rooms.me = "priya"
+        await member.load()
+        guard case .canOpen(let opened) = await member.docLinkState(link) else {
+            Issue.record("Approved link didn't open")
+            return
+        }
+        #expect(opened.room == docRoom)
+    }
+
+    @Test func outsidersCantOpenLinks() async throws {
+        let (rooms, _, room, docRoom) = try await setUp()
+        rooms.me = "eve"
+        let outsider = GroupsModel(rooms: rooms)
+        await outsider.load()
+        let link = try #require(GroupDocLink(group: room, doc: docRoom))
+        #expect(outsider.openDocLink(link.url) == nil)
+        #expect(await outsider.docLinkState(link) == .noAccess)
+        #expect(await outsider.requestDocAccess(link) == false)
+    }
+
+    /// Owner with Priya as a member and one restricted doc only the owner can open.
+    private func setUp() async throws -> (FakeRooms, GroupsModel, String, String) {
+        let rooms = FakeRooms()
+        let owner = GroupsModel(rooms: rooms)
+        owner.docHosts = [.reader: StubGroupDocHost(docKind: .reader)]
+        let room = try #require(await owner.create(name: "Studio North", template: .empty, showStatus: false))
+        #expect(await owner.invite("priya", as: .member, to: try live(owner, room)))
+        rooms.me = "priya"
+        try await rooms.accept(room)
+        rooms.me = "mckay"
+        await owner.load()
+        #expect(await owner.topUpDocPool(in: try live(owner, room)))
+        let docRoom = try #require(await owner.createHostedDoc(
+            kind: .reader, title: "Board minutes", restricted: true, grants: GroupDocGrants(), in: try live(owner, room)
+        ))
+        await owner.load()
+        return (rooms, owner, room, docRoom)
+    }
+}
+
+private struct NoLinkGroup: Error {}
+
+@MainActor private func live(_ model: GroupsModel, _ room: String) throws -> Group {
+    guard let group = model.group(room) else { throw NoLinkGroup() }
+    return group
+}

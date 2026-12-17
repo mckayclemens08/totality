@@ -121,6 +121,19 @@ public struct GroupView: View {
             case .settings: GroupSettingsView(model: model, group: group) { self.sheet = nil }
             }
         }
+        .sheet(item: Binding(
+            get: { model.linkedDoc?.group == group.room ? model.linkedDoc : nil },
+            set: { if $0 == nil { model.linkedDoc = nil } }
+        )) { link in
+            RestrictedDocumentView(model: model, link: link, onOpen: { doc in
+                model.showingForum = nil
+                wikiRoom = nil
+                calendarRoom = nil
+                docsRoom = group.room
+                model.openingDoc = doc.room
+                model.linkedDoc = nil
+            }, onDone: { model.linkedDoc = nil })
+        }
         .sheet(isPresented: $addingChannel) {
             ChannelEditor(model: model, group: group)
         }

@@ -75,6 +75,10 @@ public final class GroupsModel {
     public var showingForum: String?
     public var makingTopic = false
     var linkedTopic: UUID?
+    /// A private doc link waiting to be shown in its group.
+    public var linkedDoc: GroupDocLink?
+    /// A doc the Docs tab should open as soon as it appears, from a link that turned out readable.
+    public var openingDoc: String?
     var linkedReply: UUID?
 
     /// A link opens only a forum this account already belongs to.

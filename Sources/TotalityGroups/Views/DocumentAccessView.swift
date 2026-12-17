@@ -13,6 +13,7 @@ struct DocumentAccessView: View {
     @State private var saveFailed = false
     @State private var confirmingRestore = false
     @State private var addingPerson = false
+    @State private var requests: [GroupDocAccessRequest] = []
 
     enum Phase: Equatable {
         case loading
@@ -73,6 +74,12 @@ struct DocumentAccessView: View {
 
     @ViewBuilder
     private func ready(_ snapshot: GroupDocAccessSnapshot) -> some View {
+        if !requests.isEmpty {
+            AccessLabel("Requests")
+            VStack(spacing: Space.s2) {
+                ForEach(requests) { request in requestRow(request, snapshot) }
+            }
+        }
         AccessLabel("Roles")
         VStack(spacing: Space.s2) {
             ForEach(GroupDocAccessSnapshot.roles) { role in
@@ -132,10 +139,45 @@ struct DocumentAccessView: View {
         }
     }
 
+    private func requestRow(_ request: GroupDocAccessRequest, _ snapshot: GroupDocAccessSnapshot) -> some View {
+        let theme = Theme.current
+        return VStack(alignment: .leading, spacing: Space.s3) {
+            HStack(spacing: Space.s3) {
+                PersonFace(photo: nil, name: request.username, diameter: Metric.headerButton)
+                VStack(alignment: .leading, spacing: Space.s1) {
+                    Text("@\(request.username)")
+                        .font(Typeface.body)
+                        .foregroundStyle(theme.textPrimary.color)
+                    Text("Asks for \(request.level.label.lowercased())")
+                        .font(Typeface.caption)
+                        .foregroundStyle(theme.textSecondary.color)
+                }
+                Spacer(minLength: 0)
+            }
+            HStack(spacing: Space.s2) {
+                HeaderPill("Approve", isProminent: true, expands: true) { Task { await answer(request, approve: true, snapshot) } }
+                HeaderPill("Decline", expands: true) { Task { await answer(request, approve: false, snapshot) } }
+            }
+            .disabled(model.isWorking)
+        }
+        .itemCard()
+    }
+
+    private func answer(_ request: GroupDocAccessRequest, approve: Bool, _ snapshot: GroupDocAccessSnapshot) async {
+        saveFailed = false
+        model.notice = nil
+        let done = await model.answer(request, approve: approve, snapshot: snapshot, in: model.group(group.room) ?? group)
+        saveFailed = !done
+        await load()
+    }
+
     private func load() async {
         if case .ready = phase {} else { phase = .loading }
         do {
-            phase = .ready(try await model.docAccessSnapshot(doc, in: model.group(group.room) ?? group))
+            let live = model.group(group.room) ?? group
+            let snapshot = try await model.docAccessSnapshot(doc, in: live)
+            requests = (try? await model.accessRequests(for: snapshot, in: live)) ?? []
+            phase = .ready(snapshot)
         } catch {
             phase = .failed(GroupsModel.describe(error))
         }

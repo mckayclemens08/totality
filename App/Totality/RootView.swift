@@ -573,6 +573,15 @@ struct RootView: View {
             deliverInviteURL(url)
             return
         }
+        if url.scheme == "totality", url.host == GroupDocLink.host {
+            if let room = groups?.openDocLink(url) {
+                open = nil
+                homeGroup = room
+            } else {
+                homeChatNotice = "That document isn't available to you."
+            }
+            return
+        }
         if url.scheme == "totality", url.host == "forum" {
             if let room = groups?.openForum(url) {
                 open = nil

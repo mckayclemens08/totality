@@ -1,0 +1,264 @@
+import Foundation
+import TotalityCore
+
+/// A private link to one group doc: the group's room and the doc's room, nothing else. It carries no title,
+/// key or invitation, so it opens only for someone already in the group, and the doc itself only for someone
+/// the doc lets in.
+public struct GroupDocLink: Hashable, Sendable, Identifiable {
+    public static let host = "groupdoc"
+    public let group: String
+    public let doc: String
+
+    public init?(group: String, doc: String) {
+        guard GroupNames.isRoomID(group), GroupNames.isRoomID(doc), group != doc else { return nil }
+        self.group = group
+        self.doc = doc
+    }
+
+    public init?(_ url: URL) {
+        guard url.scheme == "totality", url.host == Self.host, url.path.isEmpty || url.path == "/",
+              let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems, items.count == 2,
+              let group = items.first(where: { $0.name == "group" })?.value,
+              let doc = items.first(where: { $0.name == "doc" })?.value else { return nil }
+        self.init(group: group, doc: doc)
+    }
+
+    public var id: String { group + " " + doc }
+
+    public var url: URL {
+        var parts = URLComponents()
+        parts.scheme = "totality"
+        parts.host = Self.host
+        parts.queryItems = [URLQueryItem(name: "group", value: group), URLQueryItem(name: "doc", value: doc)]
+        return parts.url!
+    }
+}
+
+/// An encrypted post in the group room asking for, or answering a request for, access to one doc.
+/// It names only the doc's room, never its title. Requests count only from current group members; answers
+/// only from someone at Admin or above when they sent it.
+struct GroupDocAccessPost: Codable, Equatable, Sendable {
+    enum Kind: String, Codable, Sendable { case docAccessRequest, docAccessAnswer }
+
+    var v = 1
+    var kind: Kind
+    var id: UUID
+    var room: String
+    var level: GroupDocAccess?
+    /// For answers: who asked, and whether they were let in.
+    var requester: String?
+    var approved: Bool?
+
+    static func request(_ room: String, level: GroupDocAccess = .view) -> Self {
+        Self(kind: .docAccessRequest, id: UUID(), room: room, level: level)
+    }
+
+    static func answer(_ request: GroupDocAccessRequest, approved: Bool) -> Self {
+        Self(kind: .docAccessAnswer, id: request.id, room: request.room, requester: request.username, approved: approved)
+    }
+
+    func encoded() throws -> String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        return String(decoding: try encoder.encode(self), as: UTF8.self)
+    }
+
+    static func decode(_ body: String) -> Self? {
+        guard body.utf8.count <= 4_096, let post = try? JSONDecoder().decode(Self.self, from: Data(body.utf8)),
+              post.v == 1, GroupNames.isRoomID(post.room) else { return nil }
+        switch post.kind {
+        case .docAccessRequest:
+            guard let level = post.level, level != .noAccess, post.requester == nil, post.approved == nil else { return nil }
+        case .docAccessAnswer:
+            guard post.requester.map({ !GroupsModel.handle($0).isEmpty }) == true, post.approved != nil else { return nil }
+        }
+        return post
+    }
+}
+
+/// Someone in the group asking a doc's managers to let them in.
+public struct GroupDocAccessRequest: Hashable, Sendable, Identifiable {
+    public let id: UUID
+    public let room: String
+    public let username: String
+    public let level: GroupDocAccess
+    public let date: Date
+}
+
+/// What a private link shows.
+public enum GroupDocLinkState: Equatable, Sendable {
+    case checking
+    /// The doc opens for this account.
+    case canOpen(GroupDoc)
+    case noAccess
+    case pending
+    case failed(String)
+}
+
+/// Requests read from a group room's history.
+struct GroupDocAccessLedger {
+    /// Open requests: the latest from each person for each doc, not yet answered.
+    var open: [GroupDocAccessRequest] = []
+    /// Docs this account has an open request for.
+    var ownPending: Set<String> = []
+
+    /// Only the latest 500 posts are read, so a flood can't slow every phone in the group.
+    static func reading(_ history: SharedRoomHistory, own: String?, members: Set<String>) -> Self {
+        var levels: [String: Int] = [:]
+        var latest: [String: GroupDocAccessRequest] = [:]
+        var answered: Set<UUID> = []
+        for (index, event) in history.events.enumerated() {
+            switch event {
+            case .roles(let now):
+                levels = index == 0 ? history.groupOpening(now) : now
+            case .post(_, let sender, let date, let body):
+                guard let post = GroupDocAccessPost.decode(body) else { continue }
+                let who = sender.lowercased()
+                switch post.kind {
+                case .docAccessRequest:
+                    guard members.contains(who), let level = post.level else { continue }
+                    latest[who + "\n" + post.room] = GroupDocAccessRequest(id: post.id, room: post.room, username: sender, level: level, date: date)
+                case .docAccessAnswer:
+                    guard (levels[sender] ?? 0) >= GroupRole.manageLevel else { continue }
+                    answered.insert(post.id)
+                }
+            case .unreadable:
+                continue
+            }
+        }
+        var ledger = Self()
+        ledger.open = latest.values
+            .filter { !answered.contains($0.id) }
+            .sorted { $0.date < $1.date }
+        if let own = own?.lowercased() {
+            ledger.ownPending = Set(ledger.open.filter { $0.username.lowercased() == own }.map(\.room))
+        }
+        return ledger
+    }
+}
+
+extension GroupsModel {
+    // MARK: - Links
+
+    /// A copyable link to a doc. It works only for people in the group whom the doc lets in.
+    public func link(to doc: GroupDoc, in group: Group) -> URL? {
+        GroupDocLink(group: group.room, doc: doc.room)?.url
+    }
+
+    /// Opens a private doc link in a group this account already belongs to. Returns the group's room.
+    public func openDocLink(_ url: URL) -> String? {
+        guard let link = GroupDocLink(url), let group = group(link.group), ownRole(in: group) != nil,
+              group.docs.contains(where: { $0.room == link.doc && !$0.pool }) else { return nil }
+        linkedDoc = link
+        return group.room
+    }
+
+    /// Works out what a private link shows, from fresh server state. Never reads or shows a title for a doc
+    /// this account can't open.
+    public func docLinkState(_ link: GroupDocLink) async -> GroupDocLinkState {
+        guard let shown = group(link.group) else { return .noAccess }
+        do {
+            let history = try await rooms.historyForAccessCheck(of: shown.room)
+            guard let live = readGroup(history, room: shown.room),
+                  let doc = live.docs.first(where: { $0.room == link.doc && !$0.pool }) else { return .noAccess }
+            if rooms.membership(in: doc.room) == .invited {
+                try? await rooms.accept(doc.room)
+            }
+            if rooms.membership(in: doc.room) == .joined {
+                do {
+                    _ = try await openDocState(doc, in: live)
+                    return .canOpen(doc)
+                } catch SharedRoomError.notAllowed {
+                    // Fall through: in the room but without access counts as no access.
+                }
+            }
+            let own = await rooms.ownUsername
+            let members = Set(history.members.filter { !$0.isInvited }.map { $0.username.lowercased() })
+            let ledger = GroupDocAccessLedger.reading(history, own: own, members: members)
+            return ledger.ownPending.contains(doc.room) ? .pending : .noAccess
+        } catch {
+            return .failed(Self.describe(error))
+        }
+    }
+
+    /// Asks the doc's managers for view access. The post names the doc's room and the level, never a title.
+    @discardableResult
+    public func requestDocAccess(_ link: GroupDocLink) async -> Bool {
+        guard !closed, let shown = group(link.group), ownRole(in: shown) != nil else { return false }
+        do {
+            let history = try await rooms.historyForAccessCheck(of: shown.room)
+            guard let live = readGroup(history, room: shown.room),
+                  live.docs.contains(where: { $0.room == link.doc && !$0.pool }) else { return false }
+            let own = await rooms.ownUsername
+            let members = Set(history.members.filter { !$0.isInvited }.map { $0.username.lowercased() })
+            if GroupDocAccessLedger.reading(history, own: own, members: members).ownPending.contains(link.doc) { return true }
+            try await rooms.post(GroupDocAccessPost.request(link.doc).encoded(), to: shown.room)
+            return true
+        } catch {
+            notice = Self.describe(error)
+            return false
+        }
+    }
+
+    // MARK: - Answering
+
+    /// Open requests for one doc, for the people who manage it. Requests from someone who already has
+    /// access, or who left the group, are left out.
+    public func accessRequests(for snapshot: GroupDocAccessSnapshot, in shown: Group) async throws -> [GroupDocAccessRequest] {
+        let history = try await rooms.historyForAccessCheck(of: shown.room)
+        let members = Set(history.members.filter { !$0.isInvited }.map { $0.username.lowercased() })
+        let inDoc = try await rooms.freshMembers(of: snapshot.doc.room)
+        let hasAccess = Set(inDoc.filter { !$0.isInvited }.map { $0.username.lowercased() })
+        return GroupDocAccessLedger.reading(history, own: nil, members: members).open.filter {
+            $0.room == snapshot.doc.room && !hasAccess.contains($0.username.lowercased())
+        }
+    }
+
+    /// Lets someone in at the level they asked for, or turns them down. Approving goes through the same
+    /// checked path as the Access screen; the answer is posted only after access is saved.
+    @discardableResult
+    public func answer(_ request: GroupDocAccessRequest, approve: Bool, snapshot: GroupDocAccessSnapshot, in group: Group) async -> Bool {
+        if approve {
+            guard let member = snapshot.roster.first(where: { $0.username.lowercased() == request.username.lowercased() }),
+                  snapshot.canChange(member.role) else {
+                notice = "@\(request.username) isn’t in \(group.name) any more."
+                return false
+            }
+            guard await saveDocAccess(snapshot.setting(request.level, for: member), for: snapshot, in: self.group(group.room) ?? group) else {
+                return false
+            }
+        }
+        do {
+            try await rooms.post(GroupDocAccessPost.answer(request, approved: approve).encoded(), to: group.room)
+            return true
+        } catch {
+            notice = Self.describe(error)
+            return false
+        }
+    }
+
+    /// Open requests across the group for docs this account manages (joined at Admin or above), newest last.
+    public func reviewableRequests(in shown: Group) async -> [GroupDocAccessRequest] {
+        guard let own = await rooms.ownUsername, ownRole(in: shown)?.manages == true,
+              let history = try? await rooms.historyForAccessCheck(of: shown.room) else { return [] }
+        let members = Set(history.members.filter { !$0.isInvited }.map { $0.username.lowercased() })
+        let open = GroupDocAccessLedger.reading(history, own: nil, members: members).open
+        var result: [GroupDocAccessRequest] = []
+        var managed: [String: Set<String>?] = [:]
+        for request in open {
+            if managed[request.room] == nil {
+                guard rooms.membership(in: request.room) == .joined,
+                      let inDoc = try? await rooms.members(of: request.room),
+                      inDoc.contains(where: { $0.username.lowercased() == own.lowercased() && $0.level >= GroupRole.manageLevel }) else {
+                    managed[request.room] = .some(nil)
+                    continue
+                }
+                managed[request.room] = Set(inDoc.filter { !$0.isInvited }.map { $0.username.lowercased() })
+            }
+            guard let entry = managed[request.room], let joined = entry,
+                  !joined.contains(request.username.lowercased()) else { continue }
+            result.append(request)
+        }
+        return result
+    }
+}

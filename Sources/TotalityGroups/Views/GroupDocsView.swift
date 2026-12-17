@@ -22,6 +22,7 @@ struct GroupDocsView: View {
     @State private var openedDoc: OpenedGroupDoc?
     @State private var openError: String?
     @State private var showingAccess = false
+    @State private var requests: [GroupDocAccessRequest] = []
 
     private struct OpenedGroupDoc: Identifiable {
         let doc: GroupDoc
@@ -47,6 +48,10 @@ struct GroupDocsView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: Space.s4) {
                 header
+
+                ForEach(requests) { request in
+                    requestCard(request)
+                }
 
                 if let uploadState {
                     uploadCard(uploadState)
@@ -95,10 +100,16 @@ struct GroupDocsView: View {
         }
         .refreshable {
             await model.loadDocs(in: group)
+            requests = await model.reviewableRequests(in: group)
         }
         .task(id: group.room) {
             model.ensureDocPoolTopUp(in: group)
             await model.loadDocs(in: group)
+            await openLinkedDoc()
+            requests = await model.reviewableRequests(in: group)
+        }
+        .onChange(of: model.openingDoc) {
+            Task { await openLinkedDoc() }
         }
         .onChange(of: model.group(group.room)?.members) {
             guard let live = model.group(group.room) else {
@@ -124,7 +135,10 @@ struct GroupDocsView: View {
         }
         .sheet(item: $openedDoc, onDismiss: {
             showingAccess = false
-            Task { await model.loadDocs(in: group) }
+            Task {
+                await model.loadDocs(in: group)
+                requests = await model.reviewableRequests(in: group)
+            }
         }) { opened in
             openedSheet(opened)
         }
@@ -464,6 +478,11 @@ struct GroupDocsView: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Done") { openedDoc = nil }
                 }
+                if let link = model.link(to: opened.doc, in: group) {
+                    ToolbarItem(placement: .primaryAction) {
+                        ShareLink(item: link) { Label("Share link", systemImage: "link") }
+                    }
+                }
                 if model.canManageAccess(of: opened.doc, in: model.group(group.room) ?? group, accessLevel: opened.accessLevel) {
                     ToolbarItem(placement: .primaryAction) {
                         Button("Access") { showingAccess = true }
@@ -485,6 +504,46 @@ struct GroupDocsView: View {
                 replay: live.state.replay,
                 accessLevel: live.accessLevel
             )
+        } catch {
+            openError = GroupsModel.describe(error)
+        }
+    }
+
+    private func requestCard(_ request: GroupDocAccessRequest) -> some View {
+        let theme = Theme.current
+        return HStack(spacing: Space.s3) {
+            PersonFace(photo: nil, name: request.username, diameter: Metric.headerButton)
+            Text("@\(request.username) asked for access")
+                .font(Typeface.callout)
+                .foregroundStyle(theme.textPrimary.color)
+            Spacer(minLength: Space.s2)
+            HeaderPill("Review", isProminent: true) {
+                Task { await review(request) }
+            }
+        }
+        .itemCard()
+    }
+
+    private func review(_ request: GroupDocAccessRequest) async {
+        guard let live = model.group(group.room),
+              let doc = model.docs(of: live).first(where: { $0.room == request.room }) else { return }
+        do {
+            let opened = try await model.openDocState(doc, in: live)
+            openedDoc = OpenedGroupDoc(doc: doc, replay: opened.state.replay, accessLevel: opened.accessLevel)
+            showingAccess = true
+        } catch {
+            openError = GroupsModel.describe(error)
+        }
+    }
+
+    /// Opens the doc a private link pointed at, once it's in this group's list.
+    private func openLinkedDoc() async {
+        guard let room = model.openingDoc, let live = model.group(group.room),
+              let doc = model.docs(of: live).first(where: { $0.room == room }) else { return }
+        model.openingDoc = nil
+        do {
+            let opened = try await model.openDocState(doc, in: live)
+            openedDoc = OpenedGroupDoc(doc: doc, replay: opened.state.replay, accessLevel: opened.accessLevel)
         } catch {
             openError = GroupsModel.describe(error)
         }

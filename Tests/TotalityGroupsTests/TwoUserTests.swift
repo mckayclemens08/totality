@@ -274,3 +274,48 @@ private struct DocAccessNoGroup: Error {}
     guard let group = model.group(room) else { throw DocAccessNoGroup() }
     return group
 }
+
+/// Batch 14: a member opens a private link, asks for access, and the owner lets them in.
+@MainActor
+@Suite struct DocLinkTwoUserTests {
+    @Test("Member requests access from a private link; owner approves")
+    func requestAndApprove() async throws {
+        let rooms = FakeRooms()
+        let owner = GroupsModel(rooms: rooms)
+        owner.docHosts = [.reader: StubGroupDocHost(docKind: .reader)]
+        let room = try #require(await owner.create(name: "Studio North", template: .empty, showStatus: false))
+        #expect(await owner.invite("priya", as: .member, to: try g(owner, room)))
+        rooms.me = "priya"
+        try await rooms.accept(room)
+        rooms.me = "mckay"
+        await owner.load()
+        #expect(await owner.topUpDocPool(in: try g(owner, room)))
+        let docRoom = try #require(await owner.createHostedDoc(kind: .reader, title: "Budget", restricted: true, grants: GroupDocGrants(), in: try g(owner, room)))
+        await owner.load()
+        let listed = try #require(owner.group(room)?.docs.first { $0.room == docRoom })
+        let link = try #require(owner.link(to: listed, in: try g(owner, room)).flatMap(GroupDocLink.init))
+
+        rooms.me = "priya"
+        let member = GroupsModel(rooms: rooms)
+        member.docHosts = owner.docHosts
+        await member.load()
+        #expect(await member.docLinkState(link) == .noAccess)
+        #expect(await member.requestDocAccess(link))
+
+        rooms.me = "mckay"
+        let doc = try #require(owner.group(room)?.docs.first { $0.room == docRoom })
+        let request = try #require(await owner.reviewableRequests(in: try g(owner, room)).first)
+        let snap = try await owner.docAccessSnapshot(doc, in: try g(owner, room))
+        #expect(await owner.answer(request, approve: true, snapshot: snap, in: try g(owner, room)))
+
+        rooms.me = "priya"
+        await member.load()
+        guard case .canOpen = await member.docLinkState(link) else {
+            Issue.record("Approved link didn't open")
+            return
+        }
+    }
+
+    @Test("Two-user live: private link request and approval", .disabled("Waits for the second account on another iPhone."))
+    func live() {}
+}
