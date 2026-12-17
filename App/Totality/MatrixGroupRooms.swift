@@ -22,11 +22,13 @@ final class MatrixGroupRooms: GroupRooms, GroupTranscript {
     /// The shared-room machinery, reused for the group room's encrypted history and posts.
     private let groupRooms: MatrixTaskRooms
     private let channelRooms: MatrixTaskRooms
+    private let docRooms: MatrixTaskRooms
 
     init(messages: MessagesModel) {
         self.messages = messages
         groupRooms = MatrixTaskRooms(messages: messages, marker: SharedRoomMarker.group)
         channelRooms = MatrixTaskRooms(messages: messages, marker: SharedRoomMarker.groupChannel)
+        docRooms = MatrixTaskRooms(messages: messages, marker: SharedRoomMarker.groupDoc)
     }
 
     var unavailableReason: String? { groupRooms.unavailableReason }
@@ -57,7 +59,11 @@ final class MatrixGroupRooms: GroupRooms, GroupTranscript {
 
     func allocate(_ kind: GroupRoomKind, inviting people: [String: Int]) async throws -> GroupRoomAllocation {
         let service = try await groupRooms.service()
-        let marker = kind == .group ? SharedRoomMarker.group : SharedRoomMarker.groupChannel
+        let marker: RoomMarker = switch kind {
+        case .group: SharedRoomMarker.group
+        case .channel: SharedRoomMarker.groupChannel
+        case .doc: SharedRoomMarker.groupDoc
+        }
         do {
             let invitees = people.filter { MatrixTaskRooms.userID($0.key) != service.userID }
             let names = invitees.keys.sorted()
@@ -67,12 +73,34 @@ final class MatrixGroupRooms: GroupRooms, GroupTranscript {
             // invite goes out, so nobody ever holds more than given. The creator isn't listed: in room
             // version 12 they already outrank everyone, and the server refuses levels that name them.
             let manage = Int32(GroupRole.manageLevel)
+            let owner = Int32(GroupRole.owner.rawValue)
             let users = Dictionary(invitees.map { (MatrixTaskRooms.userID($0.key), Int32(min($0.value, GroupRole.admin.rawValue))) }, uniquingKeysWith: { first, _ in first })
-            let levels = PowerLevels(
-                usersDefault: 0, eventsDefault: 0, stateDefault: manage,
-                ban: manage, kick: manage, redact: manage, invite: manage,
-                notifications: nil, users: users, events: [:]
-            )
+            let levels: PowerLevels = switch kind {
+            case .doc:
+                // Doc rooms block View-only (0) on the wire via events_default = 25 and pin state changes to 100.
+                PowerLevels(
+                    usersDefault: 0, eventsDefault: 25, stateDefault: manage,
+                    ban: manage, kick: manage, redact: manage, invite: manage,
+                    notifications: nil, users: users, events: [
+                        "m.room.join_rules": owner,
+                        "m.room.history_visibility": owner,
+                        "m.room.name": owner,
+                        "m.room.topic": owner,
+                        "m.room.encryption": owner,
+                        "m.room.tombstone": owner,
+                        "m.room.guest_access": owner,
+                        "m.room.server_acl": owner,
+                        "m.room.power_levels": owner,
+                        "m.room.encrypted": 25,
+                    ]
+                )
+            case .group, .channel:
+                PowerLevels(
+                    usersDefault: 0, eventsDefault: 0, stateDefault: manage,
+                    ban: manage, kick: manage, redact: manage, invite: manage,
+                    notifications: nil, users: users, events: [:]
+                )
+            }
             let id = try await service.client.createRoom(request: CreateRoomParameters(
                 name: marker.name, topic: marker.topic, isEncrypted: true, isDirect: false,
                 visibility: .private, preset: .privateChat,
@@ -164,32 +192,100 @@ final class MatrixGroupRooms: GroupRooms, GroupTranscript {
 
     // The SDK member cache may lag a kick or omit a recent invite.
     func channelOccupants(_ id: String) async throws -> Set<String> {
-        struct Response: Decodable {
-            struct Event: Decodable {
-                struct Content: Decodable { let membership: String }
-                let state_key: String
-                let content: Content
-            }
-            let chunk: [Event]
-        }
         let service = try await groupRooms.service()
+        do {
+            return Set(try await fetchMembersChunk(id, service: service).map(\.handle))
+        } catch let error as SharedRoomError {
+            throw error
+        } catch {
+            throw MatrixTaskRooms.translate(error)
+        }
+    }
+
+    private struct RawMemberEvent: Decodable {
+        struct Content: Decodable { let membership: String }
+        let state_key: String
+        let content: Content
+    }
+
+    private struct RawMembersResponse: Decodable {
+        let chunk: [RawMemberEvent]
+    }
+
+    private struct RawStateEvent: Decodable {
+        var event_id: String?
+        var type: String
+        var sender: String
+        var state_key: String?
+        var content: DocHistoryPage.Event.Content
+    }
+
+    private func fetchMembersChunk(_ id: String, service: MatrixMessagesService) async throws -> [(handle: String, userID: String, isInvited: Bool)] {
         guard let url = MatrixMessagesService.clientURL(path: "/rooms/\(id)/members") else {
             throw SharedRoomError.notAllowed
         }
         let request = try MatrixMessagesService.freshRead(url, client: service.client)
         let (data, response) = try await URLSession.shared.data(for: request)
         guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw SharedRoomError.notAllowed }
-        var names = Set<String>()
-        for event in try JSONDecoder().decode(Response.self, from: data).chunk {
+        var members: [(handle: String, userID: String, isInvited: Bool)] = []
+        for event in try JSONDecoder().decode(RawMembersResponse.self, from: data).chunk {
             switch event.content.membership {
             case "leave", "ban", "knock": continue
             case "join", "invite":
                 guard let name = MatrixTaskRooms.handle(event.state_key) else { throw SharedRoomError.notAllowed }
-                names.insert(name)
+                members.append((handle: name, userID: event.state_key, isInvited: event.content.membership == "invite"))
             default: throw SharedRoomError.notAllowed
             }
         }
-        return names
+        return members
+    }
+
+    private func fetchRoomState(_ id: String, service: MatrixMessagesService) async throws -> [RawStateEvent] {
+        guard let url = MatrixMessagesService.clientURL(path: "/rooms/\(id)/state") else {
+            throw SharedRoomError.notAllowed
+        }
+        let request = try MatrixMessagesService.freshRead(url, client: service.client)
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+        if [401, 403, 404].contains(http.statusCode) { throw SharedRoomError.notAllowed }
+        guard http.statusCode == 200 else { throw SharedRoomError.failed("This doc couldn't load. Try again.") }
+        return try JSONDecoder().decode([RawStateEvent].self, from: data)
+    }
+
+    private func freshMembers(
+        of id: String,
+        service: MatrixMessagesService,
+        state: [RawStateEvent]? = nil,
+        info: RoomInfo? = nil
+    ) async throws -> ([SharedRoomMember], [String]) {
+        let rawMembers = try await fetchMembersChunk(id, service: service)
+        let roomState: [RawStateEvent]
+        if let state {
+            roomState = state
+        } else {
+            roomState = try await fetchRoomState(id, service: service)
+        }
+        let roomInfo: RoomInfo? = if let info { info } else { try? await room(id).roomInfo() }
+        guard let powerEvent = roomState.first(where: { $0.type == "m.room.power_levels" && ($0.state_key ?? "") == "" }) else {
+            throw SharedRoomError.notAllowed
+        }
+        let powerUsers = powerEvent.content.users ?? [:]
+        let usersDefault = powerEvent.content.users_default ?? 0
+        var creatorIDs = Set(roomInfo?.creators ?? [])
+        if let createEvent = roomState.first(where: { $0.type == "m.room.create" && ($0.state_key ?? "") == "" }),
+           createEvent.content.room_version == "12" {
+            creatorIDs.insert(createEvent.sender)
+            creatorIDs.formUnion(createEvent.content.additional_creators ?? [])
+        }
+        var result: [SharedRoomMember] = []
+        var creators: [String] = []
+        for entry in rawMembers {
+            let isCreator = creatorIDs.contains(entry.userID)
+            if isCreator { creators.append(entry.handle) }
+            let level = isCreator ? GroupRole.owner.rawValue : (powerUsers[entry.userID] ?? usersDefault)
+            result.append(SharedRoomMember(username: entry.handle, level: level, isInvited: entry.isInvited))
+        }
+        return (result.sorted { $0.username < $1.username }, creators)
     }
 
     func membership(in id: String) -> GroupMembership? {
@@ -231,6 +327,8 @@ final class MatrixGroupRooms: GroupRooms, GroupTranscript {
 
     func channelInvites() async throws -> [SharedRoomInvite] { try await channelRooms.invites() }
 
+    func docInvites() async throws -> [SharedRoomInvite] { try await docRooms.invites() }
+
     func inviter(of id: String) async -> String? {
         guard let room = try? await room(id), let info = try? await room.roomInfo() else { return nil }
         return info.inviter.flatMap { MatrixTaskRooms.handle($0.userId) }
@@ -241,20 +339,332 @@ final class MatrixGroupRooms: GroupRooms, GroupTranscript {
         return SharedRoomMarker.groupChannel.matches(name: info.rawName, topic: info.topic)
     }
 
+    func isDocRoom(_ id: String) async -> Bool? {
+        guard let room = try? await room(id), let info = try? await room.roomInfo() else { return nil }
+        return SharedRoomMarker.groupDoc.matches(name: info.rawName, topic: info.topic)
+    }
+
     func members(of id: String) async throws -> [SharedRoomMember] {
         do { return try await MatrixTaskRooms.members(of: room(id)).0 } catch { throw MatrixTaskRooms.translate(error) }
     }
 
+    func freshMembers(of id: String) async throws -> [SharedRoomMember] {
+        let service = try await groupRooms.service()
+        do {
+            return try await freshMembers(of: id, service: service).0
+        } catch let error as SharedRoomError {
+            throw error
+        } catch {
+            throw MatrixTaskRooms.translate(error)
+        }
+    }
+
     func history(of id: String) async throws -> SharedRoomHistory {
-        try await groupRooms.history(of: id)
+        if await isDocRoom(id) == true {
+            return try await docHistory(of: id, requireFresh: false)
+        }
+        return try await groupRooms.history(of: id)
+    }
+
+    func historyForAccessCheck(of id: String) async throws -> SharedRoomHistory {
+        if await isDocRoom(id) == true {
+            return try await docHistory(of: id, requireFresh: true)
+        }
+        return try await groupRooms.historyForAccessCheck(of: id)
     }
 
     func publicationHistory(of id: String) async throws -> SharedRoomHistory {
-        try await groupRooms.publicationHistory(of: id)
+        if await isDocRoom(id) == true {
+            return try await docHistory(of: id, requireFresh: true)
+        }
+        return try await groupRooms.publicationHistory(of: id)
     }
 
     func post(_ body: String, to id: String) async throws {
         try await groupRooms.post(body, to: id)
+    }
+
+    func post(_ body: String, msgtype: String, to id: String) async throws {
+        let service = try await groupRooms.service()
+        let room = try await room(id)
+        guard await room.isEncrypted() else { throw SharedRoomError.notEncrypted }
+        await service.client.encryption().waitForE2eeInitializationTasks()
+        let content: [String: String] = ["msgtype": msgtype, "body": body]
+        let json = String(decoding: try JSONSerialization.data(withJSONObject: content), as: UTF8.self)
+        do {
+            _ = try await room.sendRaw(eventType: "m.room.message", content: json)
+        } catch {
+            if (MatrixMessagesService.translate(error) as? MessagesError) == .offline {
+                throw SharedRoomError.deliveryUnknown
+            }
+            throw MatrixTaskRooms.translate(error)
+        }
+    }
+
+    func rotateSession(in id: String) async throws {
+        do {
+            let service = try await groupRooms.service()
+            await service.client.encryption().waitForE2eeInitializationTasks()
+            let room = try await room(id)
+            try await room.discardRoomKey()
+        } catch {
+            throw MatrixTaskRooms.translate(error)
+        }
+    }
+
+    private struct DocHistoryPage: Decodable {
+        var chunk: [Event]
+        var end: String?
+
+        struct Event: Decodable {
+            var event_id: String
+            var type: String
+            var sender: String
+            var origin_server_ts: UInt64
+            var state_key: String?
+            var content: Content
+            var unsigned: Unsigned?
+
+            struct Unsigned: Decodable {
+                var redacted_because: Redaction?
+                struct Redaction: Decodable {}
+            }
+
+            struct Content: Decodable {
+                var users: [String: Int]?
+                var users_default: Int?
+                var events_default: Int?
+                var state_default: Int?
+                var invite: Int?
+                var kick: Int?
+                var ban: Int?
+                var redact: Int?
+                var events: [String: Int]?
+                var join_rule: String?
+                var history_visibility: String?
+                var name: String?
+                var topic: String?
+                var algorithm: String?
+                var guest_access: String?
+                var room_version: String?
+                var additional_creators: [String]?
+                var ciphertext: String?
+                var relation: Relation?
+
+                struct Relation: Decodable {}
+
+                enum CodingKeys: String, CodingKey {
+                    case users, users_default, events_default, state_default
+                    case invite, kick, ban, redact, events
+                    case join_rule, history_visibility, name, topic
+                    case algorithm, guest_access, room_version, additional_creators
+                    case ciphertext
+                    case relation = "m.relates_to"
+                }
+            }
+        }
+    }
+
+    private func makePowerSettings(from content: DocHistoryPage.Event.Content, sender: String) -> RoomPowerSettings {
+        let users = (content.users ?? [:]).reduce(into: [String: Int]()) { acc, entry in
+            if let handle = MatrixTaskRooms.handle(entry.key) { acc[handle] = entry.value }
+        }
+        return RoomPowerSettings(
+            usersDefault: content.users_default ?? 0,
+            eventsDefault: content.events_default ?? 0,
+            stateDefault: content.state_default ?? 0,
+            invite: content.invite ?? 0,
+            kick: content.kick ?? 0,
+            ban: content.ban ?? 0,
+            redact: content.redact ?? 0,
+            users: users,
+            events: content.events ?? [:],
+            sender: sender
+        )
+    }
+
+    private func docHistory(of id: String, requireFresh: Bool) async throws -> SharedRoomHistory {
+        let service = try await groupRooms.service()
+        do {
+            if requireFresh {
+                guard try await MatrixMessagesService.isJoined(id, client: service.client) else {
+                    throw SharedRoomError.notAllowed
+                }
+            }
+            let room = try await room(id)
+            guard room.membership() == .joined else { throw SharedRoomError.notAllowed }
+            guard await room.isEncrypted() else { throw SharedRoomError.notEncrypted }
+            await service.client.encryption().waitForE2eeInitializationTasks()
+            let info = try await room.roomInfo()
+            if requireFresh, !SharedRoomMarker.groupDoc.matches(name: info.rawName, topic: info.topic) {
+                throw SharedRoomError.notAllowed
+            }
+            let roomState = try await fetchRoomState(id, service: service)
+            let (members, freshCreators) = try await freshMembers(of: id, service: service, state: roomState, info: info)
+            let listed = (info.creators ?? []).compactMap { MatrixTaskRooms.handle($0) }
+            let creators = listed.isEmpty ? freshCreators : listed
+
+            var url = URLComponents(string: MatrixMessagesService.homeserver)
+            url?.path = "/_matrix/client/v3/rooms/\(id)/messages"
+            var cursor: String?
+            var seenCursors = Set<String>()
+            var seenEvents = Set<String>()
+            var events: [SharedRoomEvent] = []
+            var messageTypes: [String: String] = [:]
+            var powerSettingsHistory: [RoomPowerSettings] = []
+            var joinRulesCount = 0
+            var historyVisibilityCount = 0
+            var nameCount = 0
+            var topicCount = 0
+            var encryptionCount = 0
+            var guestAccessCount = 0
+            var touchedPinnedState = false
+            var reachedStart = false
+            let acceptedMsgTypes: Set<String> = [
+                SharedRoomMarker.group.messageType,
+                SharedRoomMarker.groupDoc.messageType,
+                SharedRoomMarker.groupDocComment,
+            ]
+
+            var statePowerEventID: String?
+            var statePowerSettings: RoomPowerSettings?
+            var hasJoinRules = false
+            var hasName = false
+            var hasEncryption = false
+            for stateEvent in roomState {
+                switch (stateEvent.type, stateEvent.state_key ?? "") {
+                case ("m.room.power_levels", ""):
+                    if let sender = MatrixTaskRooms.handle(stateEvent.sender) {
+                        statePowerEventID = stateEvent.event_id
+                        statePowerSettings = makePowerSettings(from: stateEvent.content, sender: sender)
+                    } else {
+                        touchedPinnedState = true
+                    }
+                case ("m.room.join_rules", ""):
+                    hasJoinRules = true
+                    if stateEvent.content.join_rule != "invite" { touchedPinnedState = true }
+                case ("m.room.history_visibility", ""):
+                    if stateEvent.content.history_visibility != "shared" && stateEvent.content.history_visibility != "invited" {
+                        touchedPinnedState = true
+                    }
+                case ("m.room.name", ""):
+                    hasName = true
+                    if stateEvent.content.name != SharedRoomMarker.groupDoc.name { touchedPinnedState = true }
+                case ("m.room.topic", ""):
+                    if stateEvent.content.topic != SharedRoomMarker.groupDoc.topic { touchedPinnedState = true }
+                case ("m.room.encryption", ""):
+                    hasEncryption = true
+                    if stateEvent.content.algorithm != "m.megolm.v1.aes-sha2" { touchedPinnedState = true }
+                case ("m.room.tombstone", _), ("m.room.server_acl", _):
+                    touchedPinnedState = true
+                default:
+                    break
+                }
+            }
+            if !hasJoinRules || !hasName || !hasEncryption || statePowerSettings == nil {
+                touchedPinnedState = true
+            }
+
+            for _ in 0..<40 {
+                try Task.checkCancellation()
+                var query = [
+                    URLQueryItem(name: "dir", value: "b"),
+                    URLQueryItem(name: "limit", value: "200"),
+                    URLQueryItem(name: "filter", value: #"{"types":["m.room.encrypted","m.room.power_levels","m.room.join_rules","m.room.history_visibility","m.room.name","m.room.topic","m.room.encryption","m.room.tombstone","m.room.guest_access","m.room.server_acl"]}"#),
+                ]
+                if let cursor { query.append(URLQueryItem(name: "from", value: cursor)) }
+                url?.queryItems = query
+                guard let pageURL = url?.url else { throw SharedRoomError.failed("This doc couldn't load. Try again.") }
+                let (data, response) = try await URLSession.shared.data(for: MatrixMessagesService.freshRead(pageURL, client: service.client))
+                guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+                if [401, 403, 404].contains(http.statusCode) { throw SharedRoomError.notAllowed }
+                guard http.statusCode == 200 else { throw SharedRoomError.failed("This doc couldn't load. Try again.") }
+                let page = try JSONDecoder().decode(DocHistoryPage.self, from: data)
+                for item in page.chunk where seenEvents.insert(item.event_id).inserted {
+                    guard item.unsigned?.redacted_because == nil, let sender = MatrixTaskRooms.handle(item.sender) else { continue }
+                    switch (item.type, item.state_key) {
+                    case ("m.room.power_levels", ""):
+                        let settings = makePowerSettings(from: item.content, sender: sender)
+                        events.append(.roles(settings.users))
+                        powerSettingsHistory.append(settings)
+                    case ("m.room.join_rules", ""):
+                        joinRulesCount += 1
+                        if item.content.join_rule != "invite" { touchedPinnedState = true }
+                    case ("m.room.history_visibility", ""):
+                        historyVisibilityCount += 1
+                        if item.content.history_visibility != "shared" && item.content.history_visibility != "invited" {
+                            touchedPinnedState = true
+                        }
+                    case ("m.room.name", ""):
+                        nameCount += 1
+                        if item.content.name != SharedRoomMarker.groupDoc.name { touchedPinnedState = true }
+                    case ("m.room.topic", ""):
+                        topicCount += 1
+                        if item.content.topic != SharedRoomMarker.groupDoc.topic { touchedPinnedState = true }
+                    case ("m.room.encryption", ""):
+                        encryptionCount += 1
+                        if item.content.algorithm != "m.megolm.v1.aes-sha2" { touchedPinnedState = true }
+                    case ("m.room.guest_access", ""):
+                        guestAccessCount += 1
+                    case ("m.room.tombstone", _), ("m.room.server_acl", _):
+                        touchedPinnedState = true
+                    case ("m.room.encrypted", nil) where item.content.ciphertext?.isEmpty == false && item.content.relation == nil:
+                        try Task.checkCancellation()
+                        let date = Date(timeIntervalSince1970: Double(item.origin_server_ts) / 1000)
+                        guard let event = try? await room.loadOrFetchEvent(eventId: item.event_id),
+                              event.eventId() == item.event_id, event.senderId() == item.sender,
+                              let content = try? event.content() else {
+                            events.append(.unreadable(id: item.event_id, sender: sender, date: date))
+                            continue
+                        }
+                        switch content {
+                        case .messageLike(.roomMessage(.other(let type, let body), _)) where acceptedMsgTypes.contains(type):
+                            messageTypes[item.event_id] = type
+                            events.append(.post(id: item.event_id, sender: sender, date: date, body: body))
+                        case .messageLike(.roomEncrypted):
+                            events.append(.unreadable(id: item.event_id, sender: sender, date: date))
+                        default:
+                            break
+                        }
+                    default:
+                        break
+                    }
+                }
+                guard let next = page.end else {
+                    reachedStart = true
+                    break
+                }
+                guard seenCursors.insert(next).inserted else { break }
+                cursor = next
+            }
+
+            if joinRulesCount > 1 || historyVisibilityCount > 1 || nameCount > 1 || topicCount > 1 || encryptionCount > 1 || guestAccessCount > 1 {
+                touchedPinnedState = true
+            }
+            if info.rawName != SharedRoomMarker.groupDoc.name || info.topic != SharedRoomMarker.groupDoc.topic {
+                touchedPinnedState = true
+            }
+            var orderedPowerSettings = Array(powerSettingsHistory.reversed())
+            if let statePowerSettings,
+               orderedPowerSettings.isEmpty || (statePowerEventID.map { !seenEvents.contains($0) } ?? true) {
+                orderedPowerSettings.append(statePowerSettings)
+            }
+            if requireFresh {
+                guard room.membership() == .joined,
+                      try await MatrixMessagesService.isJoined(id, client: service.client) else {
+                    throw SharedRoomError.notAllowed
+                }
+            }
+            return SharedRoomHistory.reading(
+                timeline: events.reversed(), creators: creators, members: members, reachedStart: reachedStart,
+                messageTypes: messageTypes, powerSettingsHistory: orderedPowerSettings,
+                touchedPinnedState: touchedPinnedState
+            )
+        } catch let error as SharedRoomError {
+            throw error
+        } catch {
+            throw MatrixTaskRooms.translate(error)
+        }
     }
 
     func redact(_ event: String, in id: String) async throws {

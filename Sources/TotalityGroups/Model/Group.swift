@@ -26,6 +26,34 @@ public struct GroupChannel: Hashable, Sendable, Identifiable {
     public var id: String { room }
 }
 
+/// One of a group's docs, or an unclaimed doc pool room. Never carries a title or name.
+public struct GroupDoc: Hashable, Sendable, Identifiable {
+    public let room: String
+    public var docKind: GroupDocKind?
+    public var restricted: Bool
+    public var pool: Bool
+    public var order: Int
+    public var docID: UUID?
+
+    public var id: String { room }
+
+    public init(
+        room: String,
+        docKind: GroupDocKind? = nil,
+        restricted: Bool = false,
+        pool: Bool = false,
+        order: Int,
+        docID: UUID? = nil
+    ) {
+        self.room = room
+        self.docKind = docKind
+        self.restricted = restricted
+        self.pool = pool
+        self.order = order
+        self.docID = docID
+    }
+}
+
 /// A group as this device reads it from its room's history.
 public struct Group: Hashable, Sendable, Identifiable {
     public let room: String
@@ -37,6 +65,14 @@ public struct Group: Hashable, Sendable, Identifiable {
     public let members: [GroupMember]
     /// Channels the group took away. Their rooms still exist, so removing someone still cleans them up.
     public var retired: [GroupChannel] = []
+    /// Default access for Members on inherited docs.
+    public var docDefault: GroupDocAccess = .edit
+    /// Claimed doc rooms listed by the group, in order.
+    public var docs: [GroupDoc] = []
+    /// Unclaimed owner-allocated pool rooms holding only the owner and admins.
+    public var docPool: [GroupDoc] = []
+    /// Retired doc and pool rooms, kept for removal/leave cleanup.
+    public var retiredDocs: [GroupDoc] = []
     /// Some of the group room's posts couldn't be opened on this device, so its channel list may be short.
     public var hasUnreadable = false
     /// The channel list itself may be missing something: a gap no later snapshot covered.
@@ -45,26 +81,41 @@ public struct Group: Hashable, Sendable, Identifiable {
 
     public var id: String { room }
 
-    public enum Binding: Equatable { case bound, notBound, unknown }
+    public enum Binding: Equatable, Sendable { case bound, notBound, unknown }
+    public enum BindingTarget: Equatable, Sendable {
+        case channel(adminsOnly: Bool)
+        case doc
+    }
 
     /// Whether a channel room's history binds it to `group`. The channel must have been made by the group's
     /// owner (only the owner makes rooms, and nobody else is ever given the creator's level), and its first
     /// binding post from an admin or the owner must name this group: a channel belongs to one group for good.
     /// Unknown when posts before the first readable binding couldn't be opened.
     public static func binding(_ channel: SharedRoomHistory, to group: String, owner: String?, adminsOnly: Bool = false) -> Binding {
-        guard channel.isEncrypted, let owner else { return .notBound }
-        guard case .roles(let opening)? = channel.events.first else { return .notBound }
-        let creators = Set(channel.groupOpening(opening).filter { $0.value >= GroupRole.owner.rawValue }.map { $0.key.lowercased() })
+        binding(channel, to: group, owner: owner, target: .channel(adminsOnly: adminsOnly))
+    }
+
+    /// Explicit binding check for channel rooms (normal or admin-only) and group doc rooms.
+    public static func binding(_ room: SharedRoomHistory, to group: String, owner: String?, target: BindingTarget) -> Binding {
+        guard room.isEncrypted, let owner else { return .notBound }
+        guard case .roles(let opening)? = room.events.first else { return .notBound }
+        let creators = Set(room.groupOpening(opening).filter { $0.value >= GroupRole.owner.rawValue }.map { $0.key.lowercased() })
         guard creators == [owner.lowercased()] else { return .notBound }
         var levels: [String: Int] = [:]
         var unreadable = false
-        for (index, event) in channel.events.enumerated() {
+        for (index, event) in room.events.enumerated() {
             switch event {
             case .roles(let now):
-                levels = index == 0 ? channel.groupOpening(now) : now
+                levels = index == 0 ? room.groupOpening(now) : now
             case .post(_, let sender, _, let body):
                 guard (levels[sender] ?? 0) >= GroupRole.manageLevel, let post = GroupPost.decode(body), post.kind == .binding else { continue }
-                if post.room == group && (post.channelKind == .adminWiki) == adminsOnly { return .bound }
+                let kindMatches: Bool = switch target {
+                case .channel(let adminsOnly):
+                    post.channelKind != .doc && (post.channelKind == .adminWiki) == adminsOnly
+                case .doc:
+                    post.channelKind == .doc
+                }
+                if post.room == group && kindMatches { return .bound }
                 // A first binding naming some other group settles it, unless an earlier one couldn't be read.
                 return unreadable ? .unknown : .notBound
             case .unreadable:
@@ -72,7 +123,7 @@ public struct Group: Hashable, Sendable, Identifiable {
             }
         }
         // A binding older than what loaded can't be ruled out.
-        return unreadable || !channel.reachedStart ? .unknown : .notBound
+        return unreadable || !room.reachedStart ? .unknown : .notBound
     }
 
     /// The group's owner: the one member at the creator's level.
@@ -87,15 +138,19 @@ public struct Group: Hashable, Sendable, Identifiable {
     var removedRooms: Set<String> = []
     var emptiedRooms: Set<String> = []
     var renameIDs: [String: UUID] = [:]
+    var maxHistoricalLevels: [String: Int] = [:]
 
     /// Replays a group room's history. Posts count only from someone who was an admin or the owner when they
     /// sent them; anything else is ignored. Nil until a group post has come from one.
     public static func reading(_ history: SharedRoomHistory, room: String, knownRemoved: Set<String> = []) -> Group? {
         guard history.isEncrypted else { return nil }
         var levels: [String: Int] = [:]
+        var maxHistorical: [String: Int] = [:]
         var header: GroupPost?
         var channels: [String: GroupChannel] = [:]
         var retired: [String: GroupChannel] = [:]
+        var docsByRoom: [String: GroupDoc] = [:]
+        var retiredDocs: [String: GroupDoc] = [:]
         var renameIDs: [String: UUID] = [:]
         var removed = Set<String>()
         var emptied = Set<String>()
@@ -106,6 +161,10 @@ public struct Group: Hashable, Sendable, Identifiable {
             switch event {
             case .roles(let now):
                 levels = index == 0 ? history.groupOpening(now) : now
+                for (user, level) in levels {
+                    let key = user.lowercased()
+                    maxHistorical[key] = max(maxHistorical[key] ?? 0, level)
+                }
             case .post(_, let sender, _, let body):
                 guard (levels[sender] ?? 0) >= GroupRole.manageLevel, let post = GroupPost.decode(body) else { continue }
                 switch post.kind {
@@ -120,12 +179,34 @@ public struct Group: Hashable, Sendable, Identifiable {
                         renameIDs[channelRoom] = post.renameID
                         channels[channelRoom] = GroupChannel(room: channelRoom, name: name, order: order, kind: post.channelKind)
                     }
+                case .doc:
+                    guard let docRoom = post.room, !removed.contains(docRoom), let order = post.order else { continue }
+                    if post.pool == true {
+                        guard (levels[sender] ?? 0) >= GroupRole.owner.rawValue, docsByRoom[docRoom] == nil else { continue }
+                        docsByRoom[docRoom] = GroupDoc(room: docRoom, docKind: nil, restricted: false, pool: true, order: order)
+                    } else if let docKind = post.docKind, let restricted = post.restricted {
+                        if let existing = docsByRoom[docRoom], !existing.pool {
+                            // First claim in timeline order wins; only restricted toggles with matching identity count.
+                            guard existing.docKind == docKind,
+                                  (existing.docID == nil && post.docID == nil) || existing.docID == post.docID else { continue }
+                            docsByRoom[docRoom] = GroupDoc(
+                                room: docRoom, docKind: docKind, restricted: restricted, pool: false,
+                                order: order, docID: existing.docID ?? post.docID
+                            )
+                        } else {
+                            docsByRoom[docRoom] = GroupDoc(
+                                room: docRoom, docKind: docKind, restricted: restricted, pool: false,
+                                order: order, docID: post.docID
+                            )
+                        }
+                    }
                 case .channelRemoved:
-                    // Deleting a channel is the owner's alone; an admin's removal post is ignored.
+                    // Deleting a channel or doc is the owner's alone; an admin's removal post is ignored.
                     guard let id = post.room, (levels[sender] ?? 0) >= GroupRole.owner.rawValue else { continue }
                     removed.insert(id)
                     renameIDs[id] = nil
                     if let gone = channels.removeValue(forKey: id) { retired[id] = gone }
+                    if let goneDoc = docsByRoom.removeValue(forKey: id) { retiredDocs[id] = goneDoc }
                 case .channelEmptied:
                     if let id = post.room, removed.contains(id), (levels[sender] ?? 0) >= GroupRole.owner.rawValue {
                         emptied.insert(id)
@@ -139,6 +220,7 @@ public struct Group: Hashable, Sendable, Identifiable {
                     let fromOwner = (levels[sender] ?? 0) >= GroupRole.owner.rawValue
                     if unreadable {
                         channels.removeAll()
+                        docsByRoom.removeAll()
                         renameIDs.removeAll()
                         unreadable = false
                     }
@@ -156,6 +238,21 @@ public struct Group: Hashable, Sendable, Identifiable {
                             channels[id] = channel
                         }
                     }
+                    for entry in post.docs ?? [] {
+                        let id = entry.room
+                        let doc = GroupDoc(
+                            room: id, docKind: entry.docKind, restricted: entry.restricted,
+                            pool: entry.pool, order: entry.order, docID: entry.docID
+                        )
+                        if removed.contains(id) || (entry.retired && fromOwner) {
+                            removed.insert(id)
+                            retiredDocs[id] = retiredDocs[id] ?? docsByRoom.removeValue(forKey: id) ?? doc
+                        } else if entry.retired {
+                            continue
+                        } else if docsByRoom[id] == nil {
+                            docsByRoom[id] = doc
+                        }
+                    }
                 }
             case .unreadable(_, let sender, _):
                 // A missing management post could have removed any listed room.
@@ -164,6 +261,7 @@ public struct Group: Hashable, Sendable, Identifiable {
                     unreadable = true
                     sawGap = true
                     channels.removeAll()
+                    docsByRoom.removeAll()
                     renameIDs.removeAll()
                 }
             }
@@ -171,11 +269,13 @@ public struct Group: Hashable, Sendable, Identifiable {
         removed.formUnion(knownRemoved)
         for id in knownRemoved {
             if let old = channels.removeValue(forKey: id) { retired[id] = old }
+            if let oldDoc = docsByRoom.removeValue(forKey: id) { retiredDocs[id] = oldDoc }
             renameIDs[id] = nil
         }
         guard let header, let name = header.name, let template = header.template else { return nil }
         let members = history.members.compactMap { member -> GroupMember? in
             let level = levels[member.username] ?? member.level
+            maxHistorical[member.username.lowercased()] = max(maxHistorical[member.username.lowercased()] ?? 0, level)
             return GroupMember(username: member.username, role: GroupRole(level: level) ?? .guest, isInvited: member.isInvited)
         }
         .sorted { ($0.role, $1.username) > ($1.role, $0.username) }
@@ -183,9 +283,14 @@ public struct Group: Hashable, Sendable, Identifiable {
             room: room, name: name, template: template, showStatus: header.showStatus ?? false,
             channels: channels.values.sorted { ($0.order, $0.name) < ($1.order, $1.name) }, members: members
         )
+        group.docDefault = header.docDefault ?? .edit
+        group.docs = docsByRoom.values.filter { !$0.pool }.sorted { ($0.order, $0.room) < ($1.order, $1.room) }
+        group.docPool = docsByRoom.values.filter(\.pool).sorted { ($0.order, $0.room) < ($1.order, $1.room) }
+        group.retiredDocs = retiredDocs.values.sorted { ($0.order, $0.room) < ($1.order, $1.room) }
         group.removedRooms = removed
         group.emptiedRooms = emptied
         group.renameIDs = renameIDs
+        group.maxHistoricalLevels = maxHistorical
         group.adminTags = header.adminTags ?? false
         group.hasUnreadable = sawGap
         group.listingIncomplete = unreadable
@@ -194,7 +299,7 @@ public struct Group: Hashable, Sendable, Identifiable {
     }
 }
 
-private extension SharedRoomHistory {
+extension SharedRoomHistory {
     func groupOpening(_ levels: [String: Int]) -> [String: Int] {
         if let openingCreators { return openingCreators }
         return reachedStart ? levels : levels.filter { $0.value >= GroupRole.owner.rawValue }

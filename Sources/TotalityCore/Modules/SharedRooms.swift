@@ -90,6 +90,44 @@ public enum SharedRoomEvent: Equatable, Sendable {
     case unreadable(id: String, sender: String, date: Date)
 }
 
+/// Full `m.room.power_levels` snapshot replayed in a room's history to detect out-of-band tampering.
+public struct RoomPowerSettings: Equatable, Sendable {
+    public var usersDefault: Int
+    public var eventsDefault: Int
+    public var stateDefault: Int
+    public var invite: Int
+    public var kick: Int
+    public var ban: Int
+    public var redact: Int
+    public var users: [String: Int]
+    public var events: [String: Int]
+    public var sender: String?
+
+    public init(
+        usersDefault: Int = 0,
+        eventsDefault: Int = 25,
+        stateDefault: Int = 75,
+        invite: Int = 75,
+        kick: Int = 75,
+        ban: Int = 75,
+        redact: Int = 75,
+        users: [String: Int] = [:],
+        events: [String: Int] = [:],
+        sender: String? = nil
+    ) {
+        self.usersDefault = usersDefault
+        self.eventsDefault = eventsDefault
+        self.stateDefault = stateDefault
+        self.invite = invite
+        self.kick = kick
+        self.ban = ban
+        self.redact = redact
+        self.users = users
+        self.events = events
+        self.sender = sender
+    }
+}
+
 /// A shared room as this device has it now.
 public struct SharedRoomHistory: Equatable, Sendable {
     public let events: [SharedRoomEvent]
@@ -101,6 +139,13 @@ public struct SharedRoomHistory: Equatable, Sendable {
     /// When present, the first roles event is synthetic. Only creators have known
     /// authority before the first actual power-level event.
     public private(set) var openingCreators: [String: Int]?
+    /// Inner `msgtype` per remote post event ID when read from wire history.
+    public var messageTypes: [String: String] = [:]
+    /// Full `m.room.power_levels` history in timeline order, when available.
+    public var powerSettingsHistory: [RoomPowerSettings] = []
+    /// True when `join_rules`, `history_visibility`, `m.room.name`, or `m.room.topic` changed after creation
+    /// or violates expected pinned values.
+    public var touchedPinnedState = false
 
     public init(events: [SharedRoomEvent], members: [SharedRoomMember], isEncrypted: Bool) {
         self.events = events
@@ -118,7 +163,8 @@ extension SharedRoomHistory {
     /// levels never reach the timeline. When the oldest part didn't load, or no power levels came at all,
     /// it opens with everyone's roles as they are now instead, rather than drop every post.
     public static func reading(
-        timeline: [SharedRoomEvent], creators: [String], members: [SharedRoomMember], reachedStart: Bool, isEncrypted: Bool = true
+        timeline: [SharedRoomEvent], creators: [String], members: [SharedRoomMember], reachedStart: Bool, isEncrypted: Bool = true,
+        messageTypes: [String: String] = [:], powerSettingsHistory: [RoomPowerSettings] = [], touchedPinnedState: Bool = false
     ) -> SharedRoomHistory {
         let creatorLevels = Dictionary(creators.map { ($0, SharedRole.owner.rawValue) }, uniquingKeysWith: { first, _ in first })
         func withCreators(_ levels: [String: Int]) -> [String: Int] {
@@ -136,6 +182,9 @@ extension SharedRoomHistory {
         var history = SharedRoomHistory(events: events, members: members, isEncrypted: isEncrypted)
         history.openingCreators = creatorLevels
         history.reachedStart = reachedStart
+        history.messageTypes = messageTypes
+        history.powerSettingsHistory = powerSettingsHistory
+        history.touchedPinnedState = touchedPinnedState
         return history
     }
 }
@@ -256,7 +305,11 @@ public enum SharedRoomMarker {
     public static let group = RoomMarker(name: "Totality group", topic: "app.totality.groups.v1", messageType: "app.totality.groups")
     /// One of a group's channels: an encrypted chat whose name lives in the group room.
     public static let groupChannel = RoomMarker(name: "Totality group channel", topic: "app.totality.groups.channel.v1", messageType: "app.totality.groups.channel")
-    public static let all = [tasks, social, reader, group, groupChannel]
+    /// One of a group's docs or task lists: encrypted, with its title and content inside the room.
+    public static let groupDoc = RoomMarker(name: "Totality group doc", topic: "app.totality.groups.doc.v1", messageType: "app.totality.groups.doc")
+    /// Distinct inner msgtype for comments inside a group doc room.
+    public static let groupDocComment = "app.totality.groups.doc.comment"
+    public static let all = [tasks, social, reader, group, groupChannel, groupDoc]
 
     public static var name: String { tasks.name }
     public static var topic: String { tasks.topic }

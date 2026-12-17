@@ -1,0 +1,459 @@
+import Foundation
+import SwiftUI
+
+/// Which module backs a group doc room.
+public enum GroupDocKind: String, Codable, Sendable, CaseIterable, Hashable {
+    case reader
+    case list
+}
+
+/// Access level for a group doc (group defaults and per-doc grants).
+public enum GroupDocAccess: String, Codable, Sendable, Comparable, CaseIterable, Hashable {
+    case noAccess
+    case view
+    case comment
+    case edit
+
+    public var powerLevel: Int? {
+        switch self {
+        case .noAccess: nil
+        case .view: 0
+        case .comment: 25
+        case .edit: 50
+        }
+    }
+
+    public init?(powerLevel: Int) {
+        if powerLevel >= 50 { self = .edit }
+        else if powerLevel >= 25 { self = .comment }
+        else if powerLevel >= 0 { self = .view }
+        else { return nil }
+    }
+
+    public static func < (lhs: Self, rhs: Self) -> Bool {
+        let rank: (Self) -> Int = {
+            switch $0 {
+            case .noAccess: -1
+            case .view: 0
+            case .comment: 1
+            case .edit: 2
+            }
+        }
+        return rank(lhs) < rank(rhs)
+    }
+}
+
+/// Preview metadata built inside a doc room's encrypted timeline; never stored in the group room.
+public struct GroupDocPreview: Equatable, Sendable {
+    public let docID: UUID?
+    public let title: String
+    public let excerpt: String?
+    public let itemCount: Int?
+    public let ref: ContentRef?
+    public let isComplete: Bool
+    public let isClosed: Bool
+    public let hasUnreadable: Bool
+
+    public init(
+        docID: UUID?,
+        title: String,
+        excerpt: String? = nil,
+        itemCount: Int? = nil,
+        ref: ContentRef? = nil,
+        isComplete: Bool,
+        isClosed: Bool,
+        hasUnreadable: Bool
+    ) {
+        self.docID = docID
+        self.title = title
+        self.excerpt = excerpt
+        self.itemCount = itemCount
+        self.ref = ref
+        self.isComplete = isComplete
+        self.isClosed = isClosed
+        self.hasUnreadable = hasUnreadable
+    }
+}
+
+/// A comment posted inside a group doc room under `SharedRoomMarker.groupDocComment`.
+public struct GroupDocComment: Codable, Equatable, Identifiable, Sendable {
+    public let id: String
+    public let targetID: UUID?
+    public let author: String
+    public let date: Date
+    public let text: String
+
+    public init(id: String, targetID: UUID? = nil, author: String, date: Date, text: String) {
+        self.id = id
+        self.targetID = targetID
+        self.author = author
+        self.date = date
+        self.text = text
+    }
+}
+
+/// Wire payload for comments inside a group doc room (`app.totality.groups.doc.comment`).
+public struct GroupDocCommentPost: Codable, Equatable, Sendable {
+    public static let maxLength = 4000
+    public var v = 1
+    public var kind = "comment"
+    public var targetID: UUID?
+    public var taskID: UUID?
+    public var text: String
+
+    public init(targetID: UUID? = nil, text: String) {
+        self.targetID = targetID
+        self.taskID = targetID
+        self.text = text
+    }
+
+    public func encoded() throws -> String {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.count <= Self.maxLength else {
+            throw SharedRoomError.failed("Keep comments between 1 and \(Self.maxLength) characters.")
+        }
+        var copy = self
+        copy.text = trimmed
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        return String(decoding: try encoder.encode(copy), as: UTF8.self)
+    }
+
+    public static func decode(_ body: String) -> GroupDocCommentPost? {
+        guard body.utf8.count <= 32_768,
+              let post = try? JSONDecoder().decode(GroupDocCommentPost.self, from: Data(body.utf8)),
+              post.v == 1, post.kind == "comment" else { return nil }
+        let trimmed = post.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.count <= Self.maxLength else { return nil }
+        var normalized = post
+        normalized.text = trimmed
+        return normalized
+    }
+}
+
+public typealias GroupDocCommentPoster = @MainActor @Sendable (String) async throws -> Void
+public typealias GroupDocEventPoster = @MainActor @Sendable (String) async throws -> Void
+
+/// Bridge implemented by `TotalityReader` and `TotalityTasks` and registered on `ModuleRegistry`
+/// so `TotalityGroups` can host group docs and task lists without importing either module.
+public protocol GroupDocHosting: Sendable {
+    var docKind: GroupDocKind { get }
+
+    /// Builds a preview from a validated doc room history (never stored outside the doc room).
+    func preview(room: String, history: SharedRoomHistory) -> GroupDocPreview
+
+    /// Produces encrypted payload strings for a full snapshot of the doc or list for late joiners.
+    func snapshotPayloads(room: String, history: SharedRoomHistory) throws -> [String]
+
+    /// Produces initial encrypted payload strings when creating a blank doc/list or importing a `ContentRef`.
+    func initialPayloads(title: String, from ref: ContentRef?) async throws -> (docID: UUID, payloads: [String])
+
+    /// Renders the embedded doc or task-list screen for a room.
+    @MainActor
+    func view(
+        room: String,
+        accessLevel: Int,
+        history: SharedRoomHistory,
+        postMutation: @escaping GroupDocEventPoster,
+        postComment: @escaping GroupDocCommentPoster
+    ) -> AnyView
+}
+
+/// Group-level replay wrapper over doc/list room histories.
+///
+/// Enforces exact numeric power levels (`>= 75` create/bind/close/post-gap snapshot, `>= 50` edit/snapshot,
+/// `>= 25` comment, `0` nothing), pinned doc-room power-level validation, cut-short history authority,
+/// and `docID` binding from the `>= 75` listing before forwarding sanitized history to Reader/Tasks.
+public struct GroupDocReplay: Equatable, Sendable {
+    public static let voidMessage = "This doc's settings changed outside Totality"
+
+    public let isEncrypted: Bool
+    public let isVoided: Bool
+    public let voidReason: String?
+    public let docID: UUID?
+    public let isComplete: Bool
+    public let isClosed: Bool
+    public let hasUnreadable: Bool
+    public let refused: Int
+    public let comments: [GroupDocComment]
+    public let acceptedEventIDs: Set<String>
+    public let sanitizedHistory: SharedRoomHistory
+
+    private struct Envelope: Decodable {
+        struct ListHeader: Decodable { var id: UUID }
+        var v: Int?
+        var kind: String?
+        var docID: UUID?
+        var list: ListHeader?
+        var task: ListTaskHeader?
+
+        struct ListTaskHeader: Decodable {
+            var listID: UUID?
+        }
+    }
+
+    public static func replay(
+        _ history: SharedRoomHistory,
+        expectedDocID: UUID? = nil,
+        owner: String? = nil,
+        validatePowerSettings customPowerSettings: (([RoomPowerSettings]) -> Bool)? = nil,
+        validateRoles customRoles: (([String: Int], _ isCurrent: Bool) -> Bool)? = nil
+    ) -> GroupDocReplay {
+        // Defaults can't see `owner` as default arguments, so they're built here.
+        let validatePowerSettings = customPowerSettings ?? { settings in
+            settings.allSatisfy { isPinned($0, owner: owner) }
+        }
+        let validateRoles = customRoles ?? { levels, _ in
+            levels.allSatisfy { user, level in
+                if let owner, user.lowercased() == owner.lowercased() { return true }
+                return level <= 75
+            }
+        }
+        guard history.isEncrypted else {
+            return GroupDocReplay(
+                isEncrypted: false, isVoided: false, voidReason: nil, docID: expectedDocID,
+                isComplete: false, isClosed: false, hasUnreadable: false, refused: 0,
+                comments: [], acceptedEventIDs: [],
+                sanitizedHistory: SharedRoomHistory(events: [], members: [], isEncrypted: false)
+            )
+        }
+
+        if history.touchedPinnedState || !validatePowerSettings(history.powerSettingsHistory) {
+            return voided(docID: expectedDocID, members: history.members)
+        }
+
+        // Validate every real `.roles` event in history as well as current members.
+        for (index, event) in history.events.enumerated() {
+            if case .roles(let levels) = event {
+                let syntheticOpening = index == 0 && (history.openingCreators != nil || !history.reachedStart)
+                if !syntheticOpening && !validateRoles(levels, false) {
+                    return voided(docID: expectedDocID, members: history.members)
+                }
+            }
+        }
+        let currentLevels = Dictionary(history.members.map { ($0.username, $0.level) }, uniquingKeysWith: max)
+        if !history.members.isEmpty && !validateRoles(currentLevels, true) {
+            return voided(docID: expectedDocID, members: history.members)
+        }
+
+        var levels: [String: Int] = [:]
+        var hasUncoveredGap = !history.reachedStart
+        var hasUnreadable = false
+        var docID = expectedDocID
+        var isComplete = false
+        var isClosed = false
+        var refused = 0
+        var comments: [GroupDocComment] = []
+        var accepted = Set<String>()
+        var sanitizedEvents: [SharedRoomEvent] = []
+
+        func level(of sender: String) -> Int? {
+            levels[sender] ?? levels.first(where: { $0.key.lowercased() == sender.lowercased() })?.value
+        }
+
+        for (index, event) in history.events.enumerated() {
+            switch event {
+            case .roles(let now):
+                if index == 0 {
+                    if let openingCreators = history.openingCreators {
+                        levels = openingCreators
+                    } else if !history.reachedStart {
+                        levels = now.filter { $0.value >= 100 }
+                    } else {
+                        levels = now
+                    }
+                } else {
+                    levels = now
+                }
+                sanitizedEvents.append(.roles(levels))
+
+            case .unreadable:
+                hasUncoveredGap = true
+                hasUnreadable = true
+                sanitizedEvents.append(event)
+
+            case .post(let eventID, let sender, let date, let body):
+                guard !isClosed, let senderLevel = level(of: sender), senderLevel >= 25 else {
+                    refused += 1
+                    continue
+                }
+                let msgtype = history.messageTypes[eventID]
+                if msgtype == SharedRoomMarker.groupDocComment {
+                    guard !hasUncoveredGap, let comment = GroupDocCommentPost.decode(body) else {
+                        refused += 1
+                        continue
+                    }
+                    comments.append(GroupDocComment(
+                        id: eventID, targetID: comment.targetID ?? comment.taskID,
+                        author: sender, date: date, text: comment.text
+                    ))
+                    accepted.insert(eventID)
+                    sanitizedEvents.append(event)
+                    continue
+                }
+
+                guard let data = body.data(using: .utf8),
+                      let envelope = try? JSONDecoder().decode(Envelope.self, from: data),
+                      let kind = envelope.kind else {
+                    refused += 1
+                    continue
+                }
+
+                switch kind {
+                case "binding":
+                    guard senderLevel >= 75 else { refused += 1; continue }
+                    accepted.insert(eventID)
+
+                case "docGrants":
+                    // Control events handled at the group-doc layer.
+                    guard senderLevel >= 75 else { refused += 1; continue }
+                    accepted.insert(eventID)
+
+                case "doc", "list":
+                    let payloadID = envelope.docID ?? envelope.list?.id
+                    guard senderLevel >= 75, !hasUncoveredGap, let payloadID else {
+                        refused += 1
+                        continue
+                    }
+                    if let existing = docID {
+                        guard payloadID == existing else { refused += 1; continue }
+                    } else {
+                        docID = payloadID
+                    }
+                    isComplete = true
+                    accepted.insert(eventID)
+                    appendElevatedIfNeeded(event, sender: sender, senderLevel: senderLevel, baseLevels: levels, to: &sanitizedEvents)
+
+                case "close", "closeList":
+                    guard senderLevel >= 75 else { refused += 1; continue }
+                    if let existing = docID, let payloadID = envelope.docID, payloadID != existing {
+                        refused += 1
+                        continue
+                    }
+                    isClosed = true
+                    accepted.insert(eventID)
+                    appendElevatedIfNeeded(event, sender: sender, senderLevel: senderLevel, baseLevels: levels, to: &sanitizedEvents)
+
+                case "snapshot":
+                    let requiredLevel = hasUncoveredGap ? 75 : 50
+                    guard senderLevel >= requiredLevel,
+                          let payloadID = envelope.docID ?? envelope.list?.id else {
+                        refused += 1
+                        continue
+                    }
+                    if let existing = docID {
+                        guard payloadID == existing else { refused += 1; continue }
+                    } else if senderLevel >= 75 {
+                        docID = payloadID
+                    } else {
+                        refused += 1
+                        continue
+                    }
+                    hasUncoveredGap = false
+                    isComplete = true
+                    accepted.insert(eventID)
+                    sanitizedEvents.append(event)
+
+                case "blocks", "title", "task", "removeTask":
+                    guard senderLevel >= 50, !hasUncoveredGap, let existing = docID else {
+                        refused += 1
+                        continue
+                    }
+                    let payloadID = envelope.docID ?? envelope.task?.listID
+                    if let payloadID, payloadID != existing {
+                        refused += 1
+                        continue
+                    }
+                    accepted.insert(eventID)
+                    sanitizedEvents.append(event)
+
+                case "askForCopy":
+                    guard senderLevel >= 50 else { refused += 1; continue }
+                    accepted.insert(eventID)
+                    sanitizedEvents.append(event)
+
+                case "comment":
+                    guard !hasUncoveredGap, let comment = GroupDocCommentPost.decode(body) else {
+                        refused += 1
+                        continue
+                    }
+                    comments.append(GroupDocComment(
+                        id: eventID, targetID: comment.targetID ?? comment.taskID,
+                        author: sender, date: date, text: comment.text
+                    ))
+                    accepted.insert(eventID)
+                    sanitizedEvents.append(event)
+
+                default:
+                    refused += 1
+                }
+            }
+        }
+
+        var sanitized = SharedRoomHistory(events: sanitizedEvents, members: history.members, isEncrypted: true)
+        sanitized.reachedStart = history.reachedStart
+        sanitized.messageTypes = history.messageTypes
+        sanitized.powerSettingsHistory = history.powerSettingsHistory
+
+        return GroupDocReplay(
+            isEncrypted: true, isVoided: false, voidReason: nil, docID: docID,
+            isComplete: isComplete, isClosed: isClosed, hasUnreadable: hasUnreadable, refused: refused,
+            comments: comments, acceptedEventIDs: accepted, sanitizedHistory: sanitized
+        )
+    }
+
+    private static func appendElevatedIfNeeded(
+        _ event: SharedRoomEvent,
+        sender: String,
+        senderLevel: Int,
+        baseLevels: [String: Int],
+        to out: inout [SharedRoomEvent]
+    ) {
+        if senderLevel >= 75 && senderLevel < 100 {
+            var elevated = baseLevels
+            elevated[sender] = 100
+            out.append(.roles(elevated))
+            out.append(event)
+            out.append(.roles(baseLevels))
+        } else {
+            out.append(event)
+        }
+    }
+
+    private static func voided(docID: UUID?, members: [SharedRoomMember]) -> GroupDocReplay {
+        GroupDocReplay(
+            isEncrypted: true, isVoided: true, voidReason: voidMessage, docID: docID,
+            isComplete: false, isClosed: false, hasUnreadable: false, refused: 0,
+            comments: [], acceptedEventIDs: [],
+            sanitizedHistory: SharedRoomHistory(events: [], members: members, isEncrypted: true)
+        )
+    }
+
+    public static func isPinned(_ settings: RoomPowerSettings, owner: String?) -> Bool {
+        guard settings.usersDefault == 0,
+              settings.eventsDefault == 25,
+              settings.stateDefault == 75,
+              settings.invite == 75,
+              settings.kick == 75,
+              settings.ban == 75,
+              settings.redact == 75,
+              settings.events["m.room.join_rules"] == 100,
+              settings.events["m.room.history_visibility"] == 100,
+              settings.events["m.room.name"] == 100,
+              settings.events["m.room.topic"] == 100,
+              settings.events["m.room.encryption"] == 100,
+              settings.events["m.room.tombstone"] == 100,
+              settings.events["m.room.guest_access"] == 100,
+              settings.events["m.room.server_acl"] == 100,
+              settings.events["m.room.power_levels"] == 100 else { return false }
+        if let encrypted = settings.events["m.room.encrypted"], encrypted != 25 { return false }
+        for (user, level) in settings.users {
+            if let owner, user.lowercased() == owner.lowercased() {
+                if level < 100 { return false }
+            } else if level > 75 {
+                return false
+            }
+        }
+        return true
+    }
+}

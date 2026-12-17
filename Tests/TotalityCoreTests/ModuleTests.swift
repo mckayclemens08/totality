@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import Testing
 @testable import TotalityCore
 
@@ -130,5 +131,39 @@ struct ModuleTests {
     @Test func contentRefSurvivesEncoding() throws {
         let original = ref(.doc)
         #expect(try JSONDecoder().decode(ContentRef.self, from: JSONEncoder().encode(original)) == original)
+    }
+
+    private struct FakeDocHost: GroupDocHosting {
+        let docKind: GroupDocKind
+
+        func preview(room: String, history: SharedRoomHistory) -> GroupDocPreview {
+            GroupDocPreview(docID: nil, title: docKind == .reader ? "Studio handbook" : "Launch checklist",
+                            isComplete: true, isClosed: false, hasUnreadable: false)
+        }
+
+        func snapshotPayloads(room: String, history: SharedRoomHistory) throws -> [String] { [] }
+
+        func initialPayloads(title: String, from ref: ContentRef?) async throws -> (docID: UUID, payloads: [String]) {
+            (UUID(), [])
+        }
+
+        @MainActor
+        func view(
+            room: String, accessLevel: Int, history: SharedRoomHistory,
+            postMutation: @escaping GroupDocEventPoster, postComment: @escaping GroupDocCommentPoster
+        ) -> AnyView {
+            AnyView(EmptyView())
+        }
+    }
+
+    @Test func groupDocHostingRegistersByKindAndRejectsDuplicates() throws {
+        let readerHost = FakeDocHost(docKind: .reader)
+        let listHost = FakeDocHost(docKind: .list)
+        let registry = try ModuleRegistry(handlers: [], groupDocHosts: [readerHost, listHost])
+        #expect(registry.groupDocHost(for: .reader)?.docKind == .reader)
+        #expect(registry.groupDocHost(for: .list)?.docKind == .list)
+        #expect(throws: ModuleRegistryError.duplicateGroupDocKind(.reader)) {
+            try ModuleRegistry(handlers: [], groupDocHosts: [readerHost, FakeDocHost(docKind: .reader)])
+        }
     }
 }

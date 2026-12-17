@@ -16,6 +16,10 @@ public struct SharedPost: Codable, Sendable, Equatable {
         case task
         case removeTask
         case comment
+        /// From someone who joined later and cannot read earlier events yet.
+        case askForCopy
+        /// Full list state posted by an editor/admin for late joiners.
+        case snapshot
         /// The owner deleted the list for everyone.
         case closeList
     }
@@ -39,10 +43,12 @@ public struct SharedPost: Codable, Sendable, Equatable {
     public var assignment: Assignment?
     public var taskID: UUID?
     public var text: String?
+    public var snapshotTasks: [SharedTask]?
+    public var snapshotComments: [SharedComment]?
 
     public init(
         kind: Kind, list: TaskList? = nil, task: TaskItem? = nil, assignment: Assignment? = nil, taskID: UUID? = nil,
-        text: String? = nil
+        text: String? = nil, snapshotTasks: [SharedTask]? = nil, snapshotComments: [SharedComment]? = nil
     ) {
         v = Self.version
         self.kind = kind
@@ -51,6 +57,8 @@ public struct SharedPost: Codable, Sendable, Equatable {
         self.assignment = assignment
         self.taskID = taskID
         self.text = text
+        self.snapshotTasks = snapshotTasks
+        self.snapshotComments = snapshotComments
     }
 
     public func encoded() throws -> String {
@@ -70,7 +78,7 @@ public struct SharedPost: Codable, Sendable, Equatable {
 }
 
 /// A task in a shared list, with who it's given to.
-public struct SharedTask: Sendable, Equatable, Identifiable {
+public struct SharedTask: Codable, Sendable, Equatable, Identifiable {
     public var task: TaskItem
     /// As last set. Whether it still stands depends on who is in the list now: see `SharedListState.assignee(of:)`.
     public var assignee: String?
@@ -84,7 +92,7 @@ public struct SharedTask: Sendable, Equatable, Identifiable {
     public var id: UUID { task.id }
 }
 
-public struct SharedComment: Sendable, Equatable, Identifiable {
+public struct SharedComment: Codable, Sendable, Equatable, Identifiable {
     /// The room's ID for the post.
     public let id: String
     public let taskID: UUID
@@ -117,6 +125,10 @@ public struct SharedListState: Sendable, Equatable, Identifiable {
     public private(set) var comments: [SharedComment] = []
     public private(set) var activity: [SharedActivity] = []
     public private(set) var members: [SharedRoomMember] = []
+    /// The list's initial post or a snapshot has been read.
+    public private(set) var isComplete = false
+    /// People who asked for a copy and haven't received a snapshot since.
+    public private(set) var waitingForCopy: Set<String> = []
     /// The owner deleted it for everyone.
     public private(set) var isClosed = false
     /// Posts this device couldn't open, such as ones from before it joined.
@@ -176,6 +188,7 @@ public struct SharedListState: Sendable, Equatable, Identifiable {
             } else {
                 list = incoming
             }
+            isComplete = true
             return true
 
         case .task:
@@ -218,11 +231,62 @@ public struct SharedListState: Sendable, Equatable, Identifiable {
             comments.append(SharedComment(id: id, taskID: taskID, author: sender, date: date, text: String(text.prefix(SharedPost.commentLimit))))
             return true
 
+        case .askForCopy:
+            waitingForCopy.insert(sender)
+            return true
+
+        case .snapshot:
+            guard role.canEdit, var incoming = post.list else { return false }
+            incoming.areaID = nil
+            guard incoming.kind != .smart else { return false }
+            if let current = list {
+                guard incoming.id == current.id else { return false }
+                if incoming.updatedAt > current.updatedAt { list = incoming }
+            } else {
+                list = incoming
+            }
+            for snap in post.snapshotTasks ?? [] {
+                var item = snap
+                item.task.listID = incoming.id
+                item.task.reminders = []
+                item.task.nagging = nil
+                item.task.snoozedUntil = nil
+                if var existing = tasks[item.id] {
+                    if !existing.removed {
+                        existing.task = existing.task.merged(with: item.task)
+                        if item.removed { existing.removed = true }
+                        if item.assignedAt > existing.assignedAt
+                            || (item.assignedAt == existing.assignedAt && (item.assignee ?? "") > (existing.assignee ?? "")) {
+                            existing.assignee = item.assignee
+                            existing.assignedAt = item.assignedAt
+                            existing.assignedBy = item.assignedBy
+                        }
+                        tasks[item.id] = existing
+                    }
+                } else {
+                    tasks[item.id] = item
+                }
+            }
+            var seenComments = Set(comments.map(\.id))
+            for comment in post.snapshotComments ?? [] where seenComments.insert(comment.id).inserted {
+                if let task = tasks[comment.taskID], !task.removed {
+                    comments.append(comment)
+                }
+            }
+            isComplete = true
+            waitingForCopy = []
+            return true
+
         case .closeList:
             guard role == .owner else { return false }
             isClosed = true
             return true
         }
+    }
+
+    public func snapshotPost() -> SharedPost? {
+        guard let list else { return nil }
+        return SharedPost(kind: .snapshot, list: list, snapshotTasks: Array(tasks.values), snapshotComments: comments)
     }
 
     /// Takes a newer assignment, if the person it names could edit at that point.

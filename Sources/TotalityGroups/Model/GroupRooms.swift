@@ -39,24 +39,36 @@ public protocol GroupRooms: AnyObject {
     func membershipChange(in room: String) async -> GroupMembershipChange?
     /// Channel rooms this person is invited to, with who invited them.
     func channelInvites() async throws -> [SharedRoomInvite]
+    /// Group doc rooms this person is invited to, with who invited them.
+    func docInvites() async throws -> [SharedRoomInvite]
     /// Who invited you to a room, by handle, when the server says.
     func inviter(of room: String) async -> String?
     /// Whether a room is a group channel room, from its fixed marker. Nil when the room couldn't be looked at.
     func isChannelRoom(_ room: String) async -> Bool?
+    /// Whether a room is a group doc room, from its fixed marker. Nil when the room couldn't be looked at.
+    func isDocRoom(_ room: String) async -> Bool?
     /// Everyone in a room by handle, joined or invited.
     func members(of room: String) async throws -> [SharedRoomMember]
+    /// Fresh joined and invited members with current server power levels. Fails closed offline.
+    func freshMembers(of room: String) async throws -> [SharedRoomMember]
     /// A room's history, oldest first, opened on this device.
     func history(of room: String) async throws -> SharedRoomHistory
+    /// Network-only room history for access decisions. Fails closed offline.
+    func historyForAccessCheck(of room: String) async throws -> SharedRoomHistory
     /// Server history only. An offline cache cannot establish that a send failed.
     func publicationHistory(of room: String) async throws -> SharedRoomHistory
     func post(_ body: String, to room: String) async throws
+    /// Sends an encrypted post with an explicit inner `msgtype` (e.g. doc mutations or doc comments).
+    func post(_ body: String, msgtype: String, to room: String) async throws
+    /// Forces a fresh outbound Megolm session after membership changes.
+    func rotateSession(in room: String) async throws
     func redact(_ event: String, in room: String) async throws
     /// Unread messages in each room, from this device's state.
     func unreadCounts(_ rooms: [String]) async -> [String: Int]
 }
 
 public enum GroupRoomKind: Sendable {
-    case group, channel
+    case group, channel, doc
 }
 
 public enum GroupMembership: Sendable {

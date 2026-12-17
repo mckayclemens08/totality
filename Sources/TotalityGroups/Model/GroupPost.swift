@@ -1,7 +1,8 @@
 import Foundation
+import TotalityCore
 
 public enum ChannelKind: String, Codable, Sendable {
-    case text, forum, calendar, wiki, adminWiki, voice
+    case text, forum, calendar, wiki, adminWiki, voice, doc
 }
 
 private extension KeyedDecodingContainer {
@@ -19,7 +20,9 @@ public struct GroupPost: Codable, Equatable, Sendable {
         case group
         /// A channel's room, name and place. The latest one about a room wins.
         case channel
-        /// A channel taken away.
+        /// A doc room or unclaimed doc pool room. Never carries a title or name.
+        case doc
+        /// A channel or doc taken away.
         case channelRemoved
         /// Owner verified the retired room had no other joined or invited users.
         case channelEmptied
@@ -41,6 +44,35 @@ public struct GroupPost: Codable, Equatable, Sendable {
         public var channelKind: ChannelKind = .text
     }
 
+    /// One doc or pool room in a snapshot. Never holds a title or name.
+    public struct DocEntry: Codable, Equatable, Sendable {
+        public var room: String
+        public var docKind: GroupDocKind?
+        public var restricted: Bool
+        public var pool: Bool
+        public var order: Int
+        public var retired: Bool
+        public var docID: UUID?
+
+        public init(
+            room: String,
+            docKind: GroupDocKind? = nil,
+            restricted: Bool = false,
+            pool: Bool = false,
+            order: Int,
+            retired: Bool = false,
+            docID: UUID? = nil
+        ) {
+            self.room = room
+            self.docKind = docKind
+            self.restricted = restricted
+            self.pool = pool
+            self.order = order
+            self.retired = retired
+            self.docID = docID
+        }
+    }
+
     public var v = 1
     public var kind: Kind
     public var name: String?
@@ -51,14 +83,33 @@ public struct GroupPost: Codable, Equatable, Sendable {
     public var entries: [Entry]?
     public var channelKind: ChannelKind = .text
     public var adminTags: Bool?
+    public var docKind: GroupDocKind?
+    public var restricted: Bool?
+    public var docDefault: GroupDocAccess?
+    public var pool: Bool?
+    public var docID: UUID?
+    public var docs: [DocEntry]?
     var renameID: UUID?
 
-    public static func group(name: String, template: GroupTemplate, showStatus: Bool, adminTags: Bool? = nil) -> GroupPost {
-        GroupPost(kind: .group, name: name, template: template, showStatus: showStatus, adminTags: adminTags)
+    public static func group(
+        name: String, template: GroupTemplate, showStatus: Bool,
+        adminTags: Bool? = nil, docDefault: GroupDocAccess? = nil
+    ) -> GroupPost {
+        GroupPost(kind: .group, name: name, template: template, showStatus: showStatus, adminTags: adminTags, docDefault: docDefault)
     }
 
     public static func channel(_ room: String, name: String, order: Int, channelKind: ChannelKind = .text) -> GroupPost {
         GroupPost(kind: .channel, name: name, room: room, order: order, channelKind: channelKind)
+    }
+
+    public static func docPool(_ room: String, order: Int) -> GroupPost {
+        GroupPost(kind: .doc, room: room, order: order, restricted: false, pool: true)
+    }
+
+    public static func doc(
+        _ room: String, docKind: GroupDocKind, restricted: Bool, order: Int, docID: UUID? = nil
+    ) -> GroupPost {
+        GroupPost(kind: .doc, room: room, order: order, docKind: docKind, restricted: restricted, pool: false, docID: docID)
     }
 
     public static func channelRemoved(_ room: String) -> GroupPost {
@@ -68,11 +119,24 @@ public struct GroupPost: Codable, Equatable, Sendable {
     public static func snapshot(of group: Group) -> GroupPost {
         let entries = group.channels.map { Entry(room: $0.room, name: $0.name, order: $0.order, retired: false, channelKind: $0.kind) }
             + group.retired.map { Entry(room: $0.room, name: $0.name, order: $0.order, retired: true, channelKind: $0.kind) }
-        return GroupPost(kind: .snapshot, name: group.name, template: group.template, showStatus: group.showStatus, entries: entries, adminTags: group.adminTags)
+        let docs = (group.docs + group.docPool).map {
+            DocEntry(room: $0.room, docKind: $0.docKind, restricted: $0.restricted, pool: $0.pool, order: $0.order, retired: false, docID: $0.docID)
+        } + group.retiredDocs.map {
+            DocEntry(room: $0.room, docKind: $0.docKind, restricted: $0.restricted, pool: $0.pool, order: $0.order, retired: true, docID: $0.docID)
+        }
+        return GroupPost(
+            kind: .snapshot, name: group.name, template: group.template, showStatus: group.showStatus,
+            entries: entries, adminTags: group.adminTags, docDefault: group.docDefault,
+            docs: docs.isEmpty ? nil : docs
+        )
     }
 
     public static func binding(to group: String, kind: ChannelKind = .text) -> GroupPost {
         GroupPost(kind: .binding, room: group, channelKind: kind)
+    }
+
+    public static func docBinding(to group: String) -> GroupPost {
+        GroupPost(kind: .binding, room: group, channelKind: .doc)
     }
 
     public func encoded() throws -> String {
@@ -87,15 +151,37 @@ public struct GroupPost: Codable, Equatable, Sendable {
         case .group:
             guard let name = post.name, GroupNames.group(name) == name, post.template != nil else { return nil }
         case .channel:
-            guard let room = post.room, GroupNames.isRoomID(room), let name = post.name,
+            guard post.channelKind != .doc,
+                  let room = post.room, GroupNames.isRoomID(room), let name = post.name,
                   GroupNames.channel(name) == name, let order = post.order, (0...10_000).contains(order) else { return nil }
+        case .doc:
+            // Titles and names never enter group-room doc listings.
+            guard post.name == nil,
+                  let room = post.room, GroupNames.isRoomID(room),
+                  let order = post.order, (0...10_000).contains(order) else { return nil }
+            if post.pool == true {
+                guard post.docKind == nil, post.restricted != true else { return nil }
+            } else {
+                guard post.docKind != nil, post.restricted != nil else { return nil }
+            }
         case .channelRemoved, .channelEmptied, .binding:
             guard let room = post.room, GroupNames.isRoomID(room) else { return nil }
         case .snapshot:
             guard let name = post.name, GroupNames.group(name) == name, post.template != nil,
                   let entries = post.entries, entries.count <= 500,
-                  entries.allSatisfy({ GroupNames.isRoomID($0.room) && GroupNames.channel($0.name) == $0.name && (0...10_000).contains($0.order) })
+                  entries.allSatisfy({
+                      $0.channelKind != .doc && GroupNames.isRoomID($0.room)
+                          && GroupNames.channel($0.name) == $0.name && (0...10_000).contains($0.order)
+                  })
             else { return nil }
+            if let docs = post.docs {
+                guard docs.count <= 500,
+                      docs.allSatisfy({
+                          GroupNames.isRoomID($0.room) && (0...10_000).contains($0.order)
+                              && ($0.pool ? ($0.docKind == nil && !$0.restricted) : $0.docKind != nil)
+                      })
+                else { return nil }
+            }
         }
         return post
     }
