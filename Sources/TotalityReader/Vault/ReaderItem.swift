@@ -29,6 +29,8 @@ public struct ReaderItem: Identifiable, Codable, Sendable, Equatable, Hashable {
     /// Set on a journal entry: its day, its time zone, and when it locked.
     public var journal: JournalStamp? = nil
     public var article: ArticleDraft? = nil
+    /// Set on a conflict copy until the person chooses a version in the Outbox (app-wide screen 15).
+    public var conflict: ReaderConflict? = nil
 
     public var displayTitle: String {
         let clean = title.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -97,5 +99,22 @@ extension ReaderError {
         case .journalClosed: "This day is over, so its entry is locked. You can add a note under it."
         case .journalIsPrivate: "Your journal is private, so it can't be shared or moved."
         }
+    }
+}
+
+/// Which doc a conflict copy came from, and which side of the conflict it holds.
+public struct ReaderConflict: Codable, Equatable, Hashable, Sendable {
+    public let original: UUID
+    /// True when the copy holds the edit made offline; false when it holds the version that synced in.
+    public let copyIsOfflineEdit: Bool
+    /// When each version was last edited.
+    public let copyEditedAt: Date
+    public let originalEditedAt: Date
+
+    public init(original: UUID, copyIsOfflineEdit: Bool, copyEditedAt: Date, originalEditedAt: Date) {
+        self.original = original
+        self.copyIsOfflineEdit = copyIsOfflineEdit
+        self.copyEditedAt = copyEditedAt
+        self.originalEditedAt = originalEditedAt
     }
 }

@@ -20,6 +20,7 @@ public struct HomeView: View {
     private let onLayoutChanged: ((Data) -> Void)?
     /// The row of group pills under the date, when there's one (Groups, mockup screen 1).
     private let groupBar: AnyView?
+    private let onOutbox: (() -> Void)?
     /// A group opened from its pill, shown in place of the greeting and tiles.
     private let groupScreen: AnyView?
     // Module names and sizes, never content.
@@ -44,6 +45,7 @@ public struct HomeView: View {
         onLayoutChanged: ((Data) -> Void)? = nil,
         groupBar: AnyView? = nil,
         groupScreen: AnyView? = nil,
+        onOutbox: (() -> Void)? = nil,
         onOpen: @escaping (ModuleID) -> Void,
         onSearch: @escaping () -> Void = {},
         onAsk: (() -> Void)? = nil,
@@ -58,6 +60,7 @@ public struct HomeView: View {
         self.onRestore = onRestore
         self.onLayoutChanged = onLayoutChanged
         self.groupBar = groupBar
+        self.onOutbox = onOutbox
         self.groupScreen = groupScreen
         self.modules = modules
         self.glances = glances
@@ -93,6 +96,10 @@ public struct HomeView: View {
                 ScrollViewReader { scroller in
                     ScrollView {
                         VStack(spacing: Space.s4) {
+                            if let onOutbox, !isEditing, OutboxBanner.shows() {
+                                OutboxBanner(onOpen: onOutbox)
+                                    .frame(width: width)
+                            }
                             if let groupBar, !isEditing {
                                 groupBar
                                     .frame(width: width)

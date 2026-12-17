@@ -18,6 +18,8 @@ public final class MessagesModel {
     }
 
     public private(set) var phase: Phase = .idle
+    /// Chats open on this iPhone, followed for the Outbox.
+    var liveChats: [LiveChat] = []
     public private(set) var chats: [ChatSummary] = []
     private var loadedChatList = false
     public private(set) var requests: [ChatSummary] = []
@@ -262,6 +264,7 @@ public final class MessagesModel {
         selectedAskChat = nil
         requestedAppointmentSource = nil
         clearContactDraft()
+        liveChats = []
         if let service {
             self.service = nil
             do { try service.composerStore?.revoke() }
@@ -549,6 +552,7 @@ public final class MessagesModel {
             throw MessagesError.notSignedIn
         }
         let model = ChatModel(channel: channel, ownUserID: service.userID)
+        follow(model)
         model.settleBeforeRetry = { [weak self] in
             guard let self, self.generation == generation else { return false }
             await self.settleKeys()

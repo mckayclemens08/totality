@@ -106,6 +106,7 @@ enum NotificationsSetup {
         let hub = NotificationHub.shared
         hub.resetAccount(clearDeliveredAlerts: clearDeliveredAlerts)
         SystemTaskReminders.shared.onAction = nil
+        Outbox.shared.reset()
         RemindMe.shared.close()
         AppRefresh.shared.extras["notifications"] = nil
         Task { await hub.updateBadge() }

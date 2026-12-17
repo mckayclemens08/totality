@@ -1196,7 +1196,11 @@ extension ReaderVault: SyncArea {
             // Named for the version it preserves, so retries can't double it even if this device changes again.
             try writeConflictCopy(
                 of: keepMine ? theirs : mine, file: keepMine ? theirsFile : mineFile,
-                id: UUID(derivedFrom: (keepMine ? remote : local).hash)
+                id: UUID(derivedFrom: (keepMine ? remote : local).hash),
+                conflict: ReaderConflict(
+                    original: local.id, copyIsOfflineEdit: !keepMine,
+                    copyEditedAt: (keepMine ? theirs : mine).updatedAt, originalEditedAt: (keepMine ? mine : theirs).updatedAt
+                )
             )
         }
         return keepMine ? .keepLocal : .keepRemote
@@ -1215,7 +1219,7 @@ extension ReaderVault: SyncArea {
         return ReaderFile(data: try ContentCipher.open(body, key: rootKey.objectKey(for: id, purpose: .content), objectID: id))
     }
 
-    private func writeConflictCopy(of item: ReaderItem, file: ReaderFile, id: UUID) throws {
+    private func writeConflictCopy(of item: ReaderItem, file: ReaderFile, id: UUID, conflict: ReaderConflict? = nil) throws {
         guard try store.read(metaName(id)) == nil else { return }
         let now = Date()
         let copy = if let stamp = item.journal {
@@ -1245,7 +1249,18 @@ extension ReaderVault: SyncArea {
         } else {
             try writeBody(try file.whole(), id: copy.id)
         }
-        try writeMeta(copy)
+        var marked = copy
+        // Journal copies stay private to the journal and aren't offered for review.
+        if marked.journal == nil { marked.conflict = conflict }
+        try writeMeta(marked)
+    }
+
+    /// Keep both: the copy stays as its own doc, no longer waiting for a choice.
+    public func settleConflict(_ id: UUID) throws {
+        var updated = try item(id)
+        guard updated.conflict != nil else { return }
+        updated.conflict = nil
+        try writeMeta(updated)
     }
 
     // MARK: Links between docs

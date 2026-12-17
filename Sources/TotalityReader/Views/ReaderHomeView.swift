@@ -124,6 +124,12 @@ public struct ReaderHomeView: View {
             model.shared?.requestedLinkedRoom = nil
             path = [.sharedDoc(room)]
         }
+        .sheet(item: Binding(
+            get: { model.requestedConflict.flatMap { id in model.conflictCopies.first { $0.id == id } } },
+            set: { if $0 == nil { model.requestedConflict = nil } }
+        )) { copy in
+            ConflictReviewSheet(model: model, copy: copy) { model.requestedConflict = nil }
+        }
         .task(id: model.requestedItem) {
             guard let id = model.requestedItem else { return }
             defer {

@@ -98,6 +98,7 @@ struct RootView: View {
     @State private var profileEditor: ProfileEditorSheet.Mode?
     /// Quick add from the Tasks tile, over the home page.
     @State private var quickAddingTask = false
+    @State private var showingOutbox = false
     /// What Search's + Task, + Note or Ask asked for, done once the search sheet has gone.
     @State private var pendingCreate: SearchCreateRequest?
     @State private var newTaskRequest: NewTaskRequest?
@@ -244,6 +245,7 @@ struct RootView: View {
             showingAccount = false
             showingSearch = false
             quickAddingTask = false
+            showingOutbox = false
             pendingCreate = nil
             newTaskRequest = nil
             linkedProfile = nil
@@ -943,7 +945,8 @@ struct RootView: View {
             groupBar: groups.map { AnyView(GroupPillRow(model: $0, selected: $homeGroup)) },
             groupScreen: groups.flatMap { model in
                 homeGroup.flatMap(model.group).map { AnyView(GroupView(model: model, group: $0)) }
-            }
+            },
+            onOutbox: { showingOutbox = true }
         ) { module in
             if module == .groups {
                 homeGroup = groups?.openHomeTile()
@@ -1232,6 +1235,9 @@ struct RootView: View {
                 } else {
                     contentMessage { newTaskRequest = nil }
                 }
+            }
+            .sheet(isPresented: gate($showingOutbox), onDismiss: openPending) {
+                OutboxView { showingOutbox = false }
             }
             .sheet(isPresented: gate($quickAddingTask)) {
                 if let tasks {
@@ -1736,6 +1742,15 @@ struct RootView: View {
             AppRefresh.shared.extras["gmailPush"] = { await PushSetup.shared.renew() }
             PushSetup.shared.start()
             NotificationsSetup.connect(messages: messages)
+            Outbox.shared.register(messages, for: .messages)
+            Outbox.shared.register(content.reader, for: .reader)
+            Outbox.shared.startWatchingNetwork()
+            // Review opens the module once the Outbox sheet has gone.
+            Outbox.shared.onReview = { module in
+                recentModule = module
+                pendingOpen = module
+                showingOutbox = false
+            }
             NotificationsSetup.connect(calendar: content.calendar)
             NotificationsSetup.connect(tasks: content.tasks, clock: content.clock, weather: content.weather, reader: content.reader)
             #endif
