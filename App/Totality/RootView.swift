@@ -2417,6 +2417,8 @@ struct RootView: View {
         // Tasks and the Calendar set alarms through the registry, never by importing the Clock (issue 204).
         tasks?.alarmMaker = registry.alarmMaker
         tasks?.onOpenSource = { await openSource($0, from: .tasks) }
+        tasks?.linkSearch = { UniversalSearch(searchers: homeSearchers(registry)) }
+        tasks?.linkHitVisible = { isHomeSearchHitVisible($0) }
         tasks?.sourceAvailability = { taskSourceAvailability($0) }
         clock?.sourceAvailability = { taskSourceAvailability($0) }
         clock?.onOpenSource = { await openSource($0, from: .clock) }

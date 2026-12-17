@@ -17,7 +17,7 @@ export const FIELDS = {
   title: ["title"], notes: ["notes"], place: ["place"], schedule: ["when", "isEvening", "time", "blockMinutes"],
   deadline: ["deadline", "deadlineTime"], checklist: ["checklist"], tags: ["tags"], priority: ["priority"],
   list: ["listID", "headingID"], order: ["order"], completion: ["completedAt"], repeating: ["repeatRule"],
-  reminders: ["reminders", "nagging"], snooze: ["snoozedUntil"], link: ["source"],
+  reminders: ["reminders", "nagging"], snooze: ["snoozedUntil"], link: ["source"], links: ["links"],
 } as const;
 export type Field = keyof typeof FIELDS;
 const FIELD_NAMES = Object.keys(FIELDS) as Field[];

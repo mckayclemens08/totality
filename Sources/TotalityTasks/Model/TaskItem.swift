@@ -69,6 +69,8 @@ public struct TaskItem: Identifiable, Codable, Sendable, Hashable {
         case repeating, reminders, snooze
         /// From step 4: where it came from, and whether it waits for a reply.
         case link
+        /// Linked items: messages, documents and tasks connected to this one (app-wide screen 12).
+        case links
     }
 
     public let id: UUID
@@ -116,6 +118,15 @@ public struct TaskItem: Identifiable, Codable, Sendable, Hashable {
             mailOrigins = mailOrigins.union(Self.origins(of: oldValue)).union(Self.origins(of: source))
         }
     }
+    /// Items linked to this task, sealed with the rest. Absent from what's stored while there are none, so
+    /// tasks without links stay byte-for-byte what older versions write.
+    private var savedLinks: [TaskSource]?
+    public var links: [TaskSource] {
+        get { savedLinks ?? [] }
+        set { savedLinks = newValue.isEmpty ? nil : Array(newValue.prefix(Self.linkLimit)) }
+    }
+    public static let linkLimit = 20
+
     /// Copied mail data can survive removal of the source link, as well as edits from older devices.
     private var savedMailOrigins: Set<TaskMailOrigin>?
     public private(set) var mailOrigins: Set<TaskMailOrigin> {
@@ -170,6 +181,7 @@ public struct TaskItem: Identifiable, Codable, Sendable, Hashable {
         case createdAt, completedAt, updatedAt, edits
         case deadlineTime, repeatRule, reminders, nagging, snoozedUntil
         case source, savedMailOrigins, cameFromCalendar, blockMinutes
+        case savedLinks = "links"
     }
 
     /// Missing parts take their defaults, so a task saved by an older version still opens.
@@ -206,12 +218,17 @@ public struct TaskItem: Identifiable, Codable, Sendable, Hashable {
         cameFromCalendar = try c.decodeIfPresent(Bool.self, forKey: .cameFromCalendar)
         if source?.module == .calendar { cameFromCalendar = true }
         blockMinutes = try? c.decodeIfPresent(Int.self, forKey: .blockMinutes)
+        let decodedLinks = (try? c.decodeIfPresent([TaskSource].self, forKey: .savedLinks)) ?? []
+        savedLinks = decodedLinks.isEmpty ? nil : Array(decodedLinks.prefix(Self.linkLimit))
+        if links.contains(where: { $0.module == .calendar }) { cameFromCalendar = true }
     }
 
     private struct SourceModule: Decodable { let module: ModuleID }
 
     public var isCompleted: Bool { completedAt != nil }
-    public var isAvailableToAsk: Bool { cameFromCalendar != true && source?.module != .calendar }
+    public var isAvailableToAsk: Bool {
+        cameFromCalendar != true && source?.module != .calendar && !links.contains { $0.module == .calendar }
+    }
 
     /// What a list shows for a task with no title yet.
     public var displayTitle: String {
@@ -264,6 +281,7 @@ public struct TaskItem: Identifiable, Codable, Sendable, Hashable {
         case .reminders: reminders == other.reminders && nagging == other.nagging
         case .snooze: snoozedUntil == other.snoozedUntil
         case .link: source == other.source
+        case .links: links == other.links
         }
     }
 
@@ -294,6 +312,7 @@ public struct TaskItem: Identifiable, Codable, Sendable, Hashable {
             nagging = other.nagging
         case .snooze: snoozedUntil = other.snoozedUntil
         case .link: source = other.source
+        case .links: links = other.links
         }
     }
 
@@ -370,6 +389,7 @@ public struct TaskItem: Identifiable, Codable, Sendable, Hashable {
                 var source = task.source
                 source?.mailOrigins = nil
                 try c.encode(source)
+            case .links: try c.encode(task.links)
             }
         }
     }
