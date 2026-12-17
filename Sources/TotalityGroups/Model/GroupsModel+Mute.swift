@@ -9,8 +9,15 @@ extension GroupsModel {
         defaults.removeObject(forKey: muteKey(for: account))
     }
 
+    public func clearSearch(account: String) {
+        guard let id = UUID(uuidString: account), id == muteAccountID else { return }
+        searchStorage?()?.signOut()
+        searchStorage = nil
+    }
+
     public func signedOut(account: UUID) {
         guard muteAccountID == account else { return }
+        clearSearch(account: account.uuidString)
         inheritedMutes = [:]
         if let defaults { Self.discardMutes(for: account, defaults: defaults) }
     }

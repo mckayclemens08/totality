@@ -1,0 +1,313 @@
+import Combine
+import SwiftUI
+import TotalityCore
+import TotalityUI
+
+struct GroupSearchView: View {
+    let model: GroupsModel
+    let group: Group
+    @Environment(\.dismiss) private var dismiss
+    @State private var query = ""
+    @State private var session = SearchSession()
+    @State private var page = SearchSession.Results()
+    @State private var recentQueries: [String] = []
+    @State private var activeQuery = ""
+    @State private var limits: [SearchRow.Kind: Int] = [:]
+    @State private var refreshID = 0
+    @State private var store: GroupSearchStore?
+    @State private var forum: Forum?
+    @State private var selection: SearchRow?
+    @State private var attempt = 0
+    @State private var indexing = true
+    @State private var failures = SearchFailures()
+    private var failed: Bool { !failures.sources.isEmpty }
+    @FocusState private var typing: Bool
+
+    private var current: Group? { model.closed ? nil : model.group(group.room) }
+
+    private func allowed(_ group: Group) -> [GroupChannel] {
+        guard let role = model.ownRole(in: group), model.rooms.membership(in: group.room) == .joined else { return [] }
+        return model.channels(of: group).filter {
+            $0.kind != .voice && ($0.kind == .text || role >= .member)
+                && ($0.kind != .adminWiki || role.manages) && model.rooms.membership(in: $0.room) == .joined
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Space.s3) {
+            ModuleHeader("Search", backTitle: group.name, onBack: { dismiss() }) { EmptyView() }
+            SearchBox("Search \(group.name)", text: $query)
+                .focused($typing)
+                .onSubmit { remember() }
+            if failed {
+                StateBanner("Couldn't index \(failures.sources.joined(separator: ", ")).", systemImage: "exclamationmark.circle")
+                HeaderPill("Retry") {
+                    Task {
+                        await model.load()
+                        attempt += 1
+                    }
+                }
+            } else if indexing {
+                ProgressView("Indexing… \(page.count) items")
+                    .font(Typeface.caption)
+            }
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: Space.s3) {
+                    if let current {
+                        if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            recent
+                        } else {
+                            results(in: current)
+                        }
+                    }
+                }
+            }
+        }
+        .padding(Space.s4)
+        .foregroundStyle(Theme.current.textPrimary.color)
+        .background(Backdrop().ignoresSafeArea())
+        .onAppear { typing = true }
+        .onDisappear {
+            if selection == nil, !query.isEmpty, current != nil { remember() }
+        }
+        .task(id: [attempt, model.forumRevision, model.refreshing ? 1 : 0]) {
+            guard !model.refreshing else { indexing = true; return }
+            await build()
+        }
+        .task(id: query) {
+            do {
+                if !query.isEmpty { try await Task.sleep(for: Motion.typingPause) }
+                try Task.checkCancellation()
+                activeQuery = query
+                limits = [:]
+                await refresh()
+            } catch {}
+        }
+        .task(id: page.expiry) {
+            guard let expiry = page.expiry else { return }
+            do {
+                try await Task.sleep(for: .seconds(max(0, expiry.timeIntervalSinceNow)))
+                try Task.checkCancellation()
+                await refresh()
+            } catch {}
+        }
+        .onChange(of: current) {
+            if current == nil { page = .init(); recentQueries = []; dismiss() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: GroupSearchStore.changed).receive(on: DispatchQueue.main)) { note in
+            guard let source = note.object as? GroupSearchStore, source === store,
+                  note.userInfo?["group"] as? String == group.room,
+                  let room = note.userInfo?["room"] as? String,
+                  let event = note.userInfo?["event"] as? String else { return }
+            refreshID += 1
+            page.hits = [:]
+            let target = session
+            Task {
+                await target.remove(room: room, event: event)
+                await refresh()
+            }
+        }
+        .sheet(item: $selection, onDismiss: { model.linkedReply = nil; attempt += 1 }) { row in
+            if let current, let channel = allowed(current).first(where: { $0.room == row.id.room }),
+               let id = UUID(uuidString: row.id.event) {
+                switch row.kind {
+                case .wiki: WikiDetail(model: model, group: current, channel: channel, id: id)
+                case .calendar: GroupEventDetail(model: model, group: current, id: id)
+                case .forum:
+                    ForumTopicView(model: model, group: current, forum: $forum,
+                                   id: row.parent.flatMap(UUID.init(uuidString:)) ?? id)
+                case .messages: EmptyView()
+                }
+            } else {
+                EmptyCard("No longer available", systemImage: "lock")
+            }
+        }
+    }
+
+    @ViewBuilder private var recent: some View {
+        if !recentQueries.isEmpty {
+            Text("Recent searches").font(Typeface.headline)
+            ForEach(recentQueries, id: \.self) { value in
+                Button { query = value; remember() } label: {
+                    Label(value, systemImage: "clock").font(Typeface.body).itemCard()
+                }
+                .buttonStyle(SoftPress())
+            }
+            HeaderPill("Clear recent searches") { updateRecent(nil) }
+        } else if !indexing && !failed {
+            EmptyCard("No recent searches", systemImage: "magnifyingglass")
+        }
+    }
+
+    @ViewBuilder private func results(in group: Group) -> some View {
+        let terms = page.terms
+        let rooms = Set(allowed(group).map(\.room))
+        if page.hits.isEmpty && !indexing && !failed && query == activeQuery {
+            EmptyCard("No results", systemImage: "magnifyingglass") {
+                HeaderPill("Clear search") { query = ""; typing = true }
+            }
+        }
+        ForEach(SearchRow.Kind.allCases, id: \.self) { kind in
+            let rows = (page.hits[kind] ?? []).filter { rooms.contains($0.id.room) }
+            if !rows.isEmpty {
+                Text(kind.rawValue).font(Typeface.headline).accessibilityAddTraits(.isHeader)
+                ForEach(rows) { row in
+                    Button { open(row) } label: {
+                        VStack(alignment: .leading, spacing: Space.s1) {
+                            HStack {
+                                Text("\(row.label) · @\(row.author)")
+                                Spacer()
+                                Text(row.date, style: .date)
+                            }
+                            .font(Typeface.caption)
+                            .foregroundStyle(Theme.current.textSecondary.color)
+                            Text(snippet(row.text, terms)).font(Typeface.body)
+                        }
+                        .itemCard()
+                    }
+                    .buttonStyle(SoftPress())
+                }
+                if page.more.contains(kind) {
+                    HeaderPill("Show more") {
+                        limits[kind, default: 50] += 50
+                        Task { await refresh() }
+                    }
+                }
+            }
+        }
+    }
+
+    private func snippet(_ text: String, _ terms: [String]) -> AttributedString {
+        let options: String.CompareOptions = [.caseInsensitive, .diacriticInsensitive]
+        let first = terms.compactMap { text.range(of: $0, options: options)?.lowerBound }.min() ?? text.startIndex
+        let start = text.index(first, offsetBy: -40, limitedBy: text.startIndex) ?? text.startIndex
+        let end = text.index(first, offsetBy: 120, limitedBy: text.endIndex) ?? text.endIndex
+        let excerpt = (start == text.startIndex ? "" : "…") + String(text[start..<end])
+            + (end == text.endIndex ? "" : "…")
+        var result = AttributedString(excerpt)
+        for term in terms {
+            var cursor = excerpt.startIndex
+            while cursor < excerpt.endIndex,
+                  let match = excerpt.range(of: term, options: options, range: cursor..<excerpt.endIndex),
+                  let range = Range(match, in: result) {
+                result[range].font = Typeface.body.bold()
+                result[range].backgroundColor = Theme.current.highlightStrong.color
+                cursor = match.upperBound
+            }
+        }
+        return result
+    }
+
+    private func open(_ row: SearchRow) {
+        guard let current, let channel = allowed(current).first(where: { $0.room == row.id.room }),
+              row.expires.map({ $0 > .now }) ?? true,
+              page.hits[row.kind]?.contains(where: { $0.id == row.id }) == true else { return }
+        remember()
+        if row.kind == .messages {
+            dismiss()
+            model.openSearchMessage?(channel.room, channel.name, row.id.event, row.parent)
+        } else {
+            model.linkedReply = row.kind == .forum && row.parent != nil ? UUID(uuidString: row.id.event) : nil
+            selection = row
+        }
+    }
+
+    private func remember() { updateRecent(query) }
+
+    private func updateRecent(_ value: String?) {
+        guard current != nil, let store, model.searchStorage?() === store else { return }
+        Task {
+            do {
+                let queries = try await store.remember(value, in: group.room)
+                if model.searchStorage?() === store { recentQueries = queries }
+            } catch { failures.record("recent searches") }
+        }
+    }
+
+    private func refresh() async {
+        refreshID += 1
+        let request = refreshID
+        let result = await session.results(activeQuery, limits: limits)
+        guard request == refreshID, !Task.isCancelled, current != nil,
+              let store, model.searchStorage?() === store else { return }
+        page = result
+    }
+
+    private func build() async {
+        indexing = true
+        failures = SearchFailures()
+        refreshID += 1
+        page = .init()
+        defer { if !Task.isCancelled { indexing = false } }
+        guard let current, let storage = model.searchStorage?() else {
+            recentQueries = []
+            failures.record(group.name)
+            return
+        }
+        do {
+            let channels = allowed(current)
+            let previous = try await storage.restore(group.room, rooms: Set(channels.map(\.room)))
+            try Task.checkCancellation()
+            guard self.current != nil, model.searchStorage?() === storage else { throw SharedRoomError.notAllowed }
+            store = storage
+            let worker = SearchSession(revision: previous.revision)
+            session = worker
+            recentQueries = previous.recent
+            if model.channelState(in: current) != .ready || current.listingIncomplete { failures.record(group.name) }
+            for channel in current.channels where channel.kind != .voice && !channels.contains(channel) {
+                guard let role = model.ownRole(in: current), role >= .member,
+                      channel.kind != .adminWiki || role.manages else { continue }
+                failures.record(channel.name)
+            }
+            try await SearchFailures.scan(channels) { channel in
+                await worker.begin(channel)
+                let locked: Bool
+                do {
+                    switch channel.kind {
+                    case .wiki, .adminWiki:
+                        let wiki = try await model.readWiki(channel, in: current)
+                        await worker.add(wiki, channel: channel)
+                        locked = wiki.hasUnreadable
+                    case .calendar:
+                        let calendar = try await model.calendar(in: current)
+                        await worker.add(calendar, channel: channel)
+                        locked = calendar.hasUnreadable
+                    case .forum:
+                        let loaded = try await model.forum(in: current)
+                        try Task.checkCancellation()
+                        forum = loaded
+                        await worker.add(loaded, channel: channel)
+                        locked = loaded.hasUnreadable
+                    case .text:
+                        guard let transcript = model.transcript else { throw SharedRoomError.notAllowed }
+                        let builder = TranscriptIndex(channel: channel, previous: previous.rows)
+                        try await transcript.scan(channel: channel.room) { lines in
+                            try Task.checkCancellation()
+                            guard let live = self.current, allowed(live).contains(channel),
+                                  model.searchStorage?() === storage else { throw SharedRoomError.notAllowed }
+                            await worker.append(await builder.rows(for: lines))
+                            await refresh()
+                        }
+                        locked = false
+                    case .voice: locked = false
+                    }
+                } catch {
+                    await worker.finish()
+                    await refresh()
+                    throw error
+                }
+                await worker.finish()
+                await refresh()
+                return locked
+            } failed: { channel in
+                failures.record(channel.name)
+            }
+            try Task.checkCancellation()
+            guard let live = self.current, model.searchStorage?() === storage,
+                  Set(channels).isSubset(of: Set(allowed(live))) else { throw SharedRoomError.notAllowed }
+            try await worker.commit(to: storage, group: group.room)
+        } catch {
+            if !Task.isCancelled { failures.record(group.name) }
+        }
+    }
+}

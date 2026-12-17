@@ -20,11 +20,13 @@ public final class MatrixEditStore: @unchecked Sendable {
 
     private let lock = NSLock()
     private let file: URL
+    private let onRemoval: @Sendable (Target) -> Void
     private let key: SymmetricKey
     private var state: State
     private var needsSave = false
 
-    public init(file: URL, storeKey: Data) throws {
+    public init(file: URL, storeKey: Data, onRemoval: @escaping @Sendable (Target) -> Void = { _ in }) throws {
+        self.onRemoval = onRemoval
         self.file = file
         key = HKDF<SHA256>.deriveKey(inputKeyMaterial: SymmetricKey(data: storeKey),
                                      info: Data("totality.matrix.edits.v1".utf8), outputByteCount: 32)
@@ -82,8 +84,8 @@ public final class MatrixEditStore: @unchecked Sendable {
     }
 
     public func remove(_ target: Target, own: Bool, expired: Bool = false) {
-        lock.withLock {
-            guard state.removed.insert(target).inserted else { return }
+        let inserted = lock.withLock {
+            guard state.removed.insert(target).inserted else { return false }
             let revisions = state.revisions.removeValue(forKey: target) ?? [:]
             // Your own revisions are cleaned up whoever deleted the message, a moderator included.
             var mine = Set(revisions.filter { $0.value.own }.keys)
@@ -93,7 +95,9 @@ public final class MatrixEditStore: @unchecked Sendable {
                 state.revisions[key]?.removeValue(forKey: target.event)
             }
             save()
+            return true
         }
+        if inserted { onRemoval(target) }
     }
 
     public var pending: [Target: Set<String>] {

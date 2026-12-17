@@ -41,10 +41,12 @@ public struct ModuleRegistry: Sendable {
     public let profiles: (any ProfileDirectory)?
 
     public let documentEditor: (any DocumentEditing)?
+    public let groupTranscript: (any GroupTranscript)?
     public let groupEvents: (any GroupEventSource)?
 
     public init(handlers: [any ContentHandler], profiles: (any ProfileDirectory)? = nil, groupEvents: (any GroupEventSource)? = nil,
-                documentEditor: (any DocumentEditing)? = nil) throws {
+                documentEditor: (any DocumentEditing)? = nil, groupTranscript: (any GroupTranscript)? = nil) throws {
+        self.groupTranscript = groupTranscript
         self.documentEditor = documentEditor
         self.groupEvents = groupEvents
         self.profiles = profiles

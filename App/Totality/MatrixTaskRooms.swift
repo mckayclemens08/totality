@@ -518,7 +518,7 @@ final class MatrixTaskRooms: SharedRooms {
 }
 
 /// The timeline's items as its diffs arrive.
-private final class TimelineItems: @unchecked Sendable {
+final class TimelineItems: @unchecked Sendable {
     private let lock = NSLock()
     private var items: [TimelineItem] = []
 

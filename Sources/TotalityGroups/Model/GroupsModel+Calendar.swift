@@ -31,6 +31,9 @@ extension GroupsModel: GroupEventSource {
             }
         }
         try await rooms.post(post.encoded(), to: channel.room)
+        if post.kind == .cancel, let id = post.id {
+            await searchStorage?()?.removeItem(id, channel: channel.room, group: group.room)
+        }
         await load()
     }
 

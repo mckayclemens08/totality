@@ -18,6 +18,7 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
     let client: Client
     private let sync: SyncService
     let composerStore: ComposerStore?
+    let searchStore: GroupSearchStore
     private let edits: MatrixEditStore
     private var needsSuppression = true
     private var cleaning = false
@@ -36,7 +37,8 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
     private var registeringPusher = false
     private var isOnline = false
 
-    private init(account: String, client: Client, sync: SyncService, edits: MatrixEditStore, composerStore: ComposerStore) throws {
+    private init(account: String, client: Client, sync: SyncService, edits: MatrixEditStore, composerStore: ComposerStore, searchStore: GroupSearchStore) throws {
+        self.searchStore = searchStore
         self.composerStore = composerStore
         self.edits = edits
         self.account = account
@@ -84,10 +86,13 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
                 try keys.save(try JSONEncoder().encode(StoredSession(try client.session())), as: secrets.sessionName)
             }
             let sync = try await client.syncService().withOfflineMode().finish()
-            let edits = try MatrixEditStore(file: paths.data.appendingPathComponent("edits.sealed"), storeKey: storeKey)
+            let search = GroupSearchStore(directory: paths.data.appendingPathComponent("group-search"), storeKey: storeKey)
+            let edits = try MatrixEditStore(file: paths.data.appendingPathComponent("edits.sealed"), storeKey: storeKey) { target in
+                Task { await search.redact(room: target.room, event: target.event) }
+            }
             let drafts = ComposerStore(directory: paths.data.appendingPathComponent("drafts"), storeKey: storeKey)
             try drafts.sweepStaging()
-            let service = try MatrixMessagesService(account: account, client: client, sync: sync, edits: edits, composerStore: drafts)
+            let service = try MatrixMessagesService(account: account, client: client, sync: sync, edits: edits, composerStore: drafts, searchStore: search)
             service.watchEdits(in: client.rooms().filter { $0.membership() == .joined })
             await sync.start()
             Task { await service.retryRedactions() }
@@ -794,6 +799,117 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
         }
     }
 
+    func scanChannel(_ id: String, receive: @escaping @MainActor @Sendable ([TranscriptLine]) async throws -> Void) async throws {
+        let room = try room(id)
+        let info = try await room.roomInfo()
+        guard room.membership() == .joined, await room.isEncrypted(),
+              SharedRoomMarker.groupChannel.matches(name: info.rawName, topic: info.topic) else {
+            throw SharedRoomError.notAllowed
+        }
+        let timeline = try await room.timelineWithConfiguration(configuration: TimelineConfiguration(
+            focus: .live(hideThreadedEvents: false), filter: .all, internalIdPrefix: nil,
+            dateDividerMode: .daily, trackReadReceipts: .disabled, reportUtds: false
+        ))
+        let retention = try await room.stateEvents(eventType: .roomRetention).first { $0.stateKey.isEmpty }
+        let setting = retention.map { Disappearing(stateJSON: $0.contentJson) } ?? .off
+        let since = retention?.timestamp.map { Date(timeIntervalSince1970: Double($0) / 1000) }
+        let limit = 5_000
+        var seen = Set<String>()
+        var locked = Set<String>()
+        var indexed = 0
+
+        func consume(_ items: [TimelineItem]) async throws {
+            guard room.membership() == .joined else { throw SharedRoomError.notAllowed }
+            var lines: [TranscriptLine] = []
+            for item in items where indexed < limit {
+                try Task.checkCancellation()
+                guard let event = item.asEvent(), case .eventId(let eid) = event.eventOrTransactionId,
+                      case .msgLike(let like) = event.content else { continue }
+                if case .redacted = like.kind {
+                    locked.remove(eid)
+                    edits.remove(.init(id, eid), own: event.isOwn)
+                    continue
+                }
+                if case .unableToDecrypt = like.kind { locked.insert(eid); continue }
+                locked.remove(eid)
+                // Only original text is eligible. View-once media and its control events never enter search.
+                guard case .message(let message) = like.kind, Self.isText(message.msgType),
+                      seen.insert(eid).inserted else { continue }
+                indexed += 1
+                let time = Self.date(event.timestamp)
+                var expiry: Date?
+                if setting != .off, since.map({ $0 <= time }) ?? true {
+                    // There is no safe time deadline for after-viewing messages.
+                    guard let lifetime = setting.lifetime else { continue }
+                    expiry = time.addingTimeInterval(lifetime)
+                    guard let expiry, expiry > .now else { continue }
+                }
+                guard let body = MatrixChat.validatedEdit(event, room: id, edits: edits)?.text else { continue }
+                lines.append(TranscriptLine(room: id, event: eid, text: body,
+                                            sender: MatrixTaskRooms.handle(event.sender) ?? event.sender,
+                                            date: time, thread: like.threadRoot, expires: expiry))
+                if lines.count == 200 {
+                    try await receive(lines)
+                    lines.removeAll(keepingCapacity: true)
+                }
+            }
+            if !lines.isEmpty { try await receive(lines) }
+        }
+
+        let (updates, sink) = AsyncStream<[TimelineDiff]>.makeStream()
+        let handle = await timeline.addListener(listener: TimelineDiffListener { sink.yield($0) })
+        defer { handle.cancel(); sink.finish() }
+        var iterator = updates.makeAsyncIterator()
+        var complete = false
+        while indexed < limit {
+            try Task.checkCancellation()
+            guard let diffs = await iterator.next() else { throw CancellationError() }
+            var added: [TimelineItem] = []
+            var advanced = false
+            for diff in diffs {
+                switch diff {
+                case .reset(let values), .append(let values):
+                    added.append(contentsOf: values.reversed())
+                    advanced = true
+                case .pushFront(let value), .insert(_, let value):
+                    added.append(value)
+                    advanced = true
+                case .set(_, let value), .pushBack(let value):
+                    added.append(value)
+                default: break
+                }
+            }
+            try await consume(added)
+            guard indexed < limit else { break }
+            if advanced {
+                complete = try await timeline.paginateBackwards(numEvents: 200)
+                if complete {
+                    // The last request can return no events, hence no callback. Subscribe after
+                    // completion to get the final frontier, stopping at the first processed event.
+                    let (frontier, ready) = AsyncStream<[TimelineDiff]>.makeStream()
+                    let last = await timeline.addListener(listener: TimelineDiffListener { ready.yield($0) })
+                    defer { last.cancel(); ready.finish() }
+                    var final = frontier.makeAsyncIterator()
+                    guard let batch = await final.next() else { throw CancellationError() }
+                    for diff in batch {
+                        switch diff {
+                        case .reset(let values), .append(let values):
+                            let prefix = values.prefix { item in
+                                guard let event = item.asEvent(), case .eventId(let key) = event.eventOrTransactionId
+                                else { return true }
+                                return !seen.contains(key)
+                            }
+                            try await consume(Array(prefix.reversed()))
+                        default: break
+                        }
+                    }
+                    break
+                }
+            }
+        }
+        if !locked.isEmpty { throw SharedRoomError.failed("Some messages are locked.") }
+    }
+
     func openChat(_ chat: String) async throws -> any ChatChannel {
         do {
             let room = try room(chat)
@@ -1462,6 +1578,11 @@ final class MatrixChat: ChatChannel, @unchecked Sendable {
         return ChannelThreadPage(roots: roots) { [self] in
             try await threadPage(service, offset: next)
         }
+    }
+
+    func searchEarlier() async throws -> Bool {
+        guard !isClosed, room.membership() == .joined else { throw SharedRoomError.notAllowed }
+        return try await timeline.paginateBackwards(numEvents: 200)
     }
 
     func loadEarlier() async {

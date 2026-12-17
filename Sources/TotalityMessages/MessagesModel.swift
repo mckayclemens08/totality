@@ -237,6 +237,7 @@ public final class MessagesModel {
 
     /// Stops syncing and forgets the lists. Revoke all draft writers before waiting for sync to stop.
     public func disconnect() async {
+        searchTarget = nil
         connectingTask?.cancel()
         connectingTask = nil
         connectingAccount = nil
@@ -650,6 +651,7 @@ public final class MessagesModel {
     }
 
     /// A chat another part of the app asked to open, such as the home tile or search.
+    public var searchTarget: (room: String, event: String, thread: String?)?
     public var requestedChat: String?
     /// Chats another part of the app runs, such as a group's channels, by room, with the name to show.
     /// Their name, members and settings belong to that part, so the chat screen offers none of them.
@@ -702,6 +704,7 @@ public final class MessagesModel {
         managedChats[id] = nil
         if pendingContactDraft?.chat == id { pendingContactDraft = nil }
         if requestedChat == id { requestedChat = nil }
+        if searchTarget?.room == id { searchTarget = nil }
         if requestedWriting == id { requestedWriting = nil }
         if homeChat?.chatID == id {
             homeChat?.close()
@@ -1119,6 +1122,15 @@ public final class ChatModel {
         }
         loaded = true
         if marksRead { await channel.markRead(share: share) }
+    }
+
+    func seek(_ event: String) async throws {
+        while !chatClosed && !Task.isCancelled {
+            if messages.contains(where: { $0.matrixEventID == event && $0.kind != .deleted }) { return }
+            let reachedStart = try await channel.searchEarlier()
+            try await Task.sleep(for: .milliseconds(150))
+            if reachedStart { return }
+        }
     }
 
     public func loadEarlier() async {

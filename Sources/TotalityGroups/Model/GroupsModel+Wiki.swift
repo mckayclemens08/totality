@@ -65,6 +65,10 @@ extension GroupsModel {
             }
         }
         try await rooms.post(post.encoded(), to: channel.room)
+        if post.kind == .removePage {
+            let id = post.id
+            await searchStorage?()?.removeItem(id, channel: channel.room, group: group.room)
+        }
         await load()
     }
 
@@ -90,6 +94,7 @@ extension GroupsModel {
             guard !latest.hasUnreadable, latest.pages[id] == page else { throw SharedRoomError.deliveryUnknown }
             try await checkAudience(source, in: group)
             try await rooms.post(WikiPost(kind: .removePage, id: id).encoded(), to: source.room)
+            await searchStorage?()?.removeItem(id, channel: source.room, group: group.room)
         } catch {
             await load()
             throw SharedRoomError.failed("The page was copied, but removal of the original couldn't be confirmed.")
