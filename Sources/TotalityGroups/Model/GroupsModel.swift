@@ -56,10 +56,16 @@ public final class GroupsModel {
     private(set) var lastIncrease: [String: Int] = [:]
     public private(set) var unread: [String: Int] = [:]
     public private(set) var ownUsername: String?
+    /// How far a deletion has got, 0 to 1, while one runs.
+    public internal(set) var deletionProgress: Double?
+    /// Rooms a deletion that stopped part way couldn't empty, by group.
+    public internal(set) var unfinishedGroupDeletions: [String: [String]] = [:]
+    /// Rooms a deletion already emptied, by group, so a retry after a failed leave doesn't stop on them.
+    var emptiedForDeletion: [String: Set<String>] = [:]
     /// People whose removal didn't finish, by group, with the channels they're still in.
     public internal(set) var unfinishedRemovals: [String: [String: [String]]] = [:]
     /// People whose role change didn't reach every channel, by group, with those channels.
-    public private(set) var unfinishedRoles: [String: [String: [String]]] = [:]
+    public internal(set) var unfinishedRoles: [String: [String: [String]]] = [:]
     public var notice: String?
     /// Busy making, inviting or removing; buttons wait.
     public var isWorking = false
@@ -627,7 +633,7 @@ public final class GroupsModel {
 
     /// Joined channels the group lists that weren't checked at the last load, checked now: those whose
     /// binding still can't be read, and those that turn out to be bound after all.
-    private func recheck(_ group: Group) async -> (unknown: [GroupChannel], bound: [GroupChannel]) {
+    func recheck(_ group: Group) async -> (unknown: [GroupChannel], bound: [GroupChannel]) {
         var unknown: [GroupChannel] = []
         var nowBound: [GroupChannel] = []
         for channel in group.channels + group.retired where rooms.membership(in: channel.room) == .joined

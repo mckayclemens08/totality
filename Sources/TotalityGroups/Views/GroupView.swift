@@ -13,10 +13,11 @@ public struct GroupView: View {
     @State private var addingChannel = false
     @State private var editingChannel: GroupChannel?
     @State private var confirmingLeave = false
+    @State private var confirmingDelete = false
     @State private var linkOpens: String?
 
     enum Sheet: String, Identifiable {
-        case members, settings, ownerLeave, search, export
+        case members, settings, ownerLeave, search, export, deleting
         var id: String { rawValue }
     }
 
@@ -48,6 +49,9 @@ public struct GroupView: View {
                     if ownRole?.manages == true {
                         Button("Settings", systemImage: "gearshape") { sheet = .settings }
                         Button("Export", systemImage: "square.and.arrow.up") { sheet = .export }
+                    }
+                    if ownRole == .owner {
+                        Button("Delete group", systemImage: "trash", role: .destructive) { confirmingDelete = true }
                     }
                     Button("Leave \(group.name)", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) {
                         if ownRole == .owner { sheet = .ownerLeave }
@@ -102,11 +106,13 @@ public struct GroupView: View {
                             .font(Typeface.screenTitle)
                             .foregroundStyle(theme.textPrimary.color)
                             .accessibilityAddTraits(.isHeader)
-                        EmptyCard("Owners can't leave yet.", systemImage: "person.badge.key")
+                        Text("Choose a new owner before leaving \(group.name).")
+                            .font(Typeface.callout)
+                            .foregroundStyle(theme.textSecondary.color)
                         Button {} label: {
                             VStack(alignment: .leading, spacing: Space.s1) {
                                 Text("Choose a new owner").font(Typeface.callout)
-                                Text("Coming with Delete group").font(Typeface.caption)
+                                Text("Not available yet").font(Typeface.caption)
                             }
                             .foregroundStyle(theme.textTertiary.color)
                             .itemCard()
@@ -122,7 +128,13 @@ public struct GroupView: View {
             case .members: GroupMembersView(model: model, group: group) { self.sheet = nil }
             case .settings: GroupSettingsView(model: model, group: group) { self.sheet = nil }
             case .export: GroupExportView(model: model, group: group) { self.sheet = nil }
+            case .deleting: GroupDeletingView(model: model, group: group) { self.sheet = nil }
             }
+        }
+        .confirmationDialog("Delete \(group.name)?", isPresented: $confirmingDelete, titleVisibility: .visible) {
+            Button("Delete group", role: .destructive) { sheet = .deleting }
+        } message: {
+            Text("Everyone loses access to the group and its channels. This can't be undone. Saved copies may remain.")
         }
         .sheet(item: Binding(
             get: { model.linkedDoc?.group == group.room ? model.linkedDoc : nil },
