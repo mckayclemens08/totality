@@ -1,0 +1,162 @@
+import Foundation
+import TotalityCore
+
+/// What the Access screen shows for one doc: who is in the group, what each role gets, and personal overrides.
+///
+/// An inherited doc follows the group: Admins can edit, Members get the group default and Guests get nothing.
+/// Changing a role or adding a person turns it into a restricted doc that keeps every other level as it was.
+public struct GroupDocAccessSnapshot: Equatable, Sendable {
+    public let doc: GroupDoc
+    public let restricted: Bool
+    /// Everyone in the group except the owner, who always has full access and can't be listed or changed.
+    public let roster: [GroupMember]
+    /// The grants in force: stored ones for a restricted doc, the group's defaults for an inherited one.
+    public let grants: GroupDocGrants
+    public let docDefault: GroupDocAccess
+    /// Only the owner may lower or remove an Admin.
+    public let callerIsOwner: Bool
+
+    public static let roles: [GroupRole] = [.admin, .member, .guest]
+
+    /// The level a role gets in an inherited doc.
+    public static func inherited(_ role: GroupRole, docDefault: GroupDocAccess) -> GroupDocAccess {
+        switch role {
+        case .owner, .admin: .edit
+        case .member: docDefault
+        case .guest: .noAccess
+        }
+    }
+
+    public static func inheritedGrants(docDefault: GroupDocAccess) -> GroupDocGrants {
+        GroupDocGrants(roleGrants: Dictionary(uniqueKeysWithValues: roles.map { ($0, inherited($0, docDefault: docDefault)) }))
+    }
+
+    public func access(for role: GroupRole) -> GroupDocAccess {
+        grants.roleGrants[role] ?? Self.inherited(role, docDefault: docDefault)
+    }
+
+    /// Whether a role still has the level it would get from the group.
+    public func isGroupDefault(_ role: GroupRole) -> Bool {
+        access(for: role) == Self.inherited(role, docDefault: docDefault)
+    }
+
+    /// The level someone gets from their role alone, ignoring any personal override.
+    public func roleAccess(for member: GroupMember) -> GroupDocAccess { access(for: member.role) }
+
+    public func override(for member: GroupMember) -> GroupDocAccess? {
+        grants.userGrants[member.username.lowercased()]
+    }
+
+    /// People with a personal level, in roster order.
+    public var overrides: [GroupMember] { roster.filter { override(for: $0) != nil } }
+
+    /// People who can still be given a personal level.
+    public var addable: [GroupMember] { roster.filter { override(for: $0) == nil && canChange($0.role) } }
+
+    /// Whether the caller may change this role's level, or a person who has it.
+    public func canChange(_ role: GroupRole) -> Bool {
+        role != .owner && (role != .admin || callerIsOwner)
+    }
+
+    /// The levels a role or person may be given. Members and Guests top out at Can edit, which the type already caps.
+    public func levels(for role: GroupRole) -> [GroupDocAccess] {
+        [.edit, .comment, .view, .noAccess]
+    }
+
+    public func setting(_ access: GroupDocAccess, for role: GroupRole) -> GroupDocGrants {
+        var next = fullGrants
+        next.roleGrants[role] = access
+        return next
+    }
+
+    public func setting(_ access: GroupDocAccess, for member: GroupMember) -> GroupDocGrants {
+        var next = fullGrants
+        next.userGrants[member.username.lowercased()] = access
+        return next
+    }
+
+    public func removingOverride(for member: GroupMember) -> GroupDocGrants {
+        var next = fullGrants
+        next.userGrants[member.username.lowercased()] = nil
+        return next
+    }
+
+    /// The grants with every role written out, so restricting an inherited doc keeps the other roles' levels.
+    private var fullGrants: GroupDocGrants {
+        var next = grants
+        for role in Self.roles where next.roleGrants[role] == nil {
+            next.roleGrants[role] = Self.inherited(role, docDefault: docDefault)
+        }
+        return next
+    }
+}
+
+extension GroupDocAccess {
+    public var label: String {
+        switch self {
+        case .edit: "Can edit"
+        case .comment: "Can comment"
+        case .view: "View only"
+        case .noAccess: "No access"
+        }
+    }
+}
+
+extension GroupsModel {
+    /// Whether the caller may open a doc's Access screen: the owner, or an admin who manages that doc room.
+    public func canManageAccess(of doc: GroupDoc, in group: Group, accessLevel: Int) -> Bool {
+        guard !doc.pool, let role = ownRole(in: group) else { return false }
+        return role.manages && accessLevel >= GroupRole.manageLevel
+    }
+
+    /// Reads a doc's access from fresh server state. Fails closed offline.
+    public func docAccessSnapshot(_ doc: GroupDoc, in shown: Group) async throws -> GroupDocAccessSnapshot {
+        guard !closed else { throw SharedRoomError.notAllowed }
+        let groupHistory = try await rooms.historyForAccessCheck(of: shown.room)
+        guard let group = readGroup(groupHistory, room: shown.room), !group.hasUnreadable,
+              let own = await rooms.ownUsername,
+              let ownRole = group.role(of: own), ownRole.manages,
+              let liveDoc = group.docs.first(where: { $0.room == doc.room }), !liveDoc.pool else {
+            throw SharedRoomError.notAllowed
+        }
+        let state = try await readDoc(liveDoc, in: group)
+        guard let docRole = state.sanitizedHistory.members.first(where: { $0.username.lowercased() == own.lowercased() && !$0.isInvited }),
+              docRole.level >= GroupRole.manageLevel else {
+            throw SharedRoomError.notAllowed
+        }
+        let roster = try await rooms.freshMembers(of: group.room)
+            .compactMap { member -> GroupMember? in
+                guard let role = GroupRole(level: member.level), role != .owner else { return nil }
+                return GroupMember(username: member.username, role: role, isInvited: member.isInvited)
+            }
+            .sorted { ($0.role.rawValue, $0.username.lowercased()) > ($1.role.rawValue, $1.username.lowercased()) }
+        let grants = liveDoc.restricted
+            ? (state.grants ?? GroupDocGrants())
+            : GroupDocAccessSnapshot.inheritedGrants(docDefault: group.docDefault)
+        return GroupDocAccessSnapshot(
+            doc: liveDoc,
+            restricted: liveDoc.restricted,
+            roster: roster,
+            grants: grants,
+            docDefault: group.docDefault,
+            callerIsOwner: ownRole == .owner
+        )
+    }
+
+    /// Saves new grants. An inherited doc becomes restricted first; a restricted one is updated in place.
+    @discardableResult
+    public func saveDocAccess(_ grants: GroupDocGrants, for snapshot: GroupDocAccessSnapshot, in group: Group) async -> Bool {
+        if snapshot.restricted {
+            return await setDocAccess(snapshot.doc, grants: grants, in: group)
+        }
+        return await restrict(snapshot.doc, grants: grants, in: group)
+    }
+
+    /// Puts a restricted doc back on the group's defaults, then posts a fresh copy for anyone newly added.
+    @discardableResult
+    public func restoreGroupAccess(_ doc: GroupDoc, in group: Group) async -> Bool {
+        let restored = await restoreInheritance(doc, in: group)
+        if restored { await loadDocs(in: group) }
+        return restored
+    }
+}
