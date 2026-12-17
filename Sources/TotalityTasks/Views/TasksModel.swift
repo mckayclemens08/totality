@@ -237,6 +237,30 @@ public final class TasksModel {
         return added
     }
 
+    /// One task with its details filled in, from Search's New task sheet. The title is kept as typed.
+    @discardableResult
+    public func addTask(title: String, notes: String = "", list: UUID? = nil, due: Date? = nil) async -> TaskItem? {
+        now = clock()
+        let words = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !words.isEmpty else { return nil }
+        let order = (tasks.map(\.order).max() ?? 0) + 1
+        var task = TaskItem(
+            title: words, notes: notes.trimmingCharacters(in: .whitespacesAndNewlines),
+            place: list == nil ? .inbox : .anytime, listID: list, order: order, createdAt: now
+        )
+        if let due {
+            task.deadline = TaskDay(due, in: calendar)
+            task.deadlineTime = TaskTime(due, in: calendar)
+        }
+        guard await save(task, over: nil) else { return nil }
+        return task
+    }
+
+    /// Projects a new task can go into.
+    public var activeProjects: [TaskList] {
+        lists.filter { $0.kind == .project && $0.status == .active }.sorted { $0.order < $1.order }
+    }
+
     private static func place(for bucket: TaskBucket) -> TaskItem.Place {
         switch bucket {
         case .anytime, .today, .upcoming: .anytime

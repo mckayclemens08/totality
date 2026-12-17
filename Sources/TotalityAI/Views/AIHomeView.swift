@@ -30,9 +30,11 @@ public struct AIHomeView: View {
     @State private var startedAtBottom = false
 
     public init(model: AIModel, about: AIAskContext? = nil, autoSummarize: Bool = false,
-                canUse: @escaping @MainActor () -> Bool = { true },
+                canUse: @escaping @MainActor () -> Bool = { true }, prompt: String = "",
                 onOpenActivitySource: ((SearchHit) -> Void)? = nil, onClose: (() -> Void)? = nil) {
         self.model = model
+        // Words carried in from Search wait in the field; nothing is asked until the person sends them.
+        _prompt = State(initialValue: String(prompt.prefix(2000)))
         self.initialAbout = about
         self.onClose = onClose
         self.onOpenActivitySource = onOpenActivitySource
