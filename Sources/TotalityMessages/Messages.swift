@@ -465,6 +465,9 @@ public protocol ChatChannel: AnyObject, Sendable {
     /// A room another part of the app runs, such as a group's channel, by its fixed marker: its name,
     /// people and settings aren't changed from the chat screen.
     var isManaged: Bool { get }
+    func observePins(_ refresh: @escaping @Sendable () -> Void)
+    func loadPins() async throws -> ChannelPins
+    func setPin(_ target: String, pinned: Bool) async throws
 
     func observeDisappearing(_ onChange: @escaping @Sendable (DisappearingState) -> Void) async
     func setDisappearing(_ setting: Disappearing) async throws
@@ -495,6 +498,9 @@ public protocol ChatChannel: AnyObject, Sendable {
 public extension ChatChannel {
     func discardExpiredText(_ event: String, own: Bool) -> Bool { false }
     var isManaged: Bool { false }
+    func observePins(_ refresh: @escaping @Sendable () -> Void) {}
+    func loadPins() async throws -> ChannelPins { throw MessagesError.failed("Couldn’t load pins.") }
+    func setPin(_ target: String, pinned: Bool) async throws { throw MessagesError.failed("Couldn’t update pins.") }
 
     func edit(eventID: String, text: String) async throws { throw MessagesError.failed("Couldn’t edit message.") }
     func appointmentMessage(eventID: String) async -> AppointmentMessageLookup { .unavailable }

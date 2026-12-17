@@ -3,6 +3,7 @@ import Foundation
 @preconcurrency import MatrixRustSDK
 import TotalityCore
 import TotalityMessages
+import TotalityGroups
 
 /// Messages over Totality's Matrix server, through matrix-rust-sdk. Nothing here logs, and the Matrix
 /// access token only ever sits in the Keychain and inside the SDK. It lives in the app rather than the
@@ -558,6 +559,7 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
         guard case .msgLike(let like) = content else { return nil }
         switch like.kind {
         case .message(let message):
+            if case .other(let type, _) = message.msgType, ChannelPins.isControl(type) { return nil }
             guard !message.isEdited else { return nil }
             switch message.msgType {
             // Custom transport events can contain structured data, never preview text.
@@ -1206,6 +1208,7 @@ final class MatrixChat: ChatChannel, @unchecked Sendable {
                 body = "Message deleted"
             }
         case .message(let content):
+            if case .other(let type, _) = content.msgType, ChannelPins.isControl(type) { return nil }
             if content.isEdited || (event.isRemote && MatrixMessagesService.isText(content.msgType)) {
                 guard let validated = Self.validatedEdit(event, room: self.id, edits: edits) else { return nil }
                 body = validated.text
@@ -1476,6 +1479,150 @@ final class MatrixChat: ChatChannel, @unchecked Sendable {
         }
     }
 
+    // A replacement of a reserved, nonexistent event uses the same SDK unread
+    // and push suppression as edits. Never put the actual target in the envelope.
+    private static let pinAnchor = "$app.totality.pin.v1"
+
+    private func managesPins(_ info: RoomInfo) -> Bool {
+        (info.creators ?? []).contains(ownUserID)
+            || Int(info.powerLevels?.userPowerLevels()[ownUserID] ?? 0) >= GroupRole.manageLevel
+    }
+
+    func setPin(_ target: String, pinned: Bool) async throws {
+        guard isManaged, room.membership() == .joined, await room.isEncrypted(),
+              managesPins(try await room.roomInfo()), target.hasPrefix("$") else {
+            throw MessagesError.failed("Couldn’t update pins.")
+        }
+        let change = ["msgtype": ChannelPins.messageType, "body": try ChannelPins.body(target: target, pinned: pinned)]
+        var content: [String: Any] = change
+        content["m.new_content"] = change
+        content["m.relates_to"] = ["rel_type": "m.replace", "event_id": Self.pinAnchor]
+        let json = String(decoding: try JSONSerialization.data(withJSONObject: content), as: UTF8.self)
+        _ = try await room.sendRaw(eventType: "m.room.message", content: json)
+    }
+
+    func observePins(_ refresh: @escaping @Sendable () -> Void) {
+        guard isManaged else { return }
+        // A redaction can remove an old pin or unpin, so the next load rereads everything.
+        let listener = PinListener(refresh) { [weak self] in self?.lock.withLock { self?.pinScan = nil } }
+        let subscriptions = [
+            room.subscribeToMessageLikeEvents(eventType: .roomMessage, listener: listener),
+            room.subscribeToMessageLikeEvents(eventType: .roomRedaction, listener: listener),
+            room.subscribeToStateEvents(eventType: .roomPowerLevels, listener: StateListener { _ in refresh() })
+        ]
+        lock.withLock { handles += subscriptions }
+    }
+
+    /// Pin controls and power changes read so far, oldest first, and where the newest page ended.
+    private var pinScan: (events: [ChannelPins.Event], forward: String?)?
+    /// How far back the transcript pages to find pinned messages. Older pins wait until the
+    /// person scrolls back that far.
+    private static let pinLookback = 5
+
+    // The SDK aggregates replacements away. Read envelopes in room order, decrypting only
+    // candidates, with power changes interleaved. The whole history is read once per session;
+    // after that only what arrived since.
+    func loadPins() async throws -> ChannelPins {
+        guard isManaged, room.membership() == .joined, await room.isEncrypted(),
+              let base = MatrixMessagesService.clientURL(path: "/rooms/\(id)/messages") else {
+            throw MessagesError.failed("Couldn’t load pins.")
+        }
+        let cached = lock.withLock { pinScan }
+        var events = cached?.events ?? []
+        var forward = cached?.forward
+        if let from = cached?.forward {
+            var cursor: String? = from
+            var cursors = Set<String>()
+            while let current = cursor {
+                guard cursors.insert(current).inserted else { break }
+                let page = try await pinPage(base, direction: "f", from: current)
+                events += try await pinEvents(page.chunk)
+                if page.chunk.isEmpty || page.end == nil { break }
+                cursor = page.end
+                forward = page.end
+            }
+        } else {
+            var older = [ChannelPins.Event]()
+            var cursor: String?
+            var cursors = Set<String>()
+            repeat {
+                try Task.checkCancellation()
+                if let cursor, !cursors.insert(cursor).inserted { throw URLError(.badServerResponse) }
+                let page = try await pinPage(base, direction: "b", from: cursor)
+                if cursor == nil { forward = page.start }
+                older += try await pinEvents(page.chunk)
+                cursor = page.end
+            } while cursor != nil
+            events = older.reversed()
+        }
+        lock.withLock { pinScan = (events, forward) }
+
+        let info = try await room.roomInfo()
+        let pins = ChannelPins(events: events, creators: Set(info.creators ?? []),
+                               manageLevel: GroupRole.manageLevel, canManage: managesPins(info))
+        // Resolve through the same live transcript as normal messages so edits,
+        // expiry and redactions never leave a second, stale copy of the words.
+        var missing = Set(pins.targets)
+        for _ in 0..<Self.pinLookback {
+            try Task.checkCancellation()
+            lock.withLock {
+                for item in items {
+                    if let event = item.asEvent(), case .eventId(let id) = event.eventOrTransactionId {
+                        missing.remove(id)
+                    }
+                }
+            }
+            if missing.isEmpty { break }
+            if try await timeline.paginateBackwards(numEvents: 200) { break }
+        }
+        guard room.membership() == .joined else { throw MessagesError.failed("Couldn’t load pins.") }
+        return pins
+    }
+
+    private func pinPage(_ base: URL, direction: String, from: String?) async throws -> (chunk: [[String: Any]], start: String?, end: String?) {
+        var url = base
+        url.append(queryItems: [
+            URLQueryItem(name: "dir", value: direction),
+            URLQueryItem(name: "limit", value: "200"),
+            URLQueryItem(name: "filter", value: #"{"types":["m.room.encrypted","m.room.power_levels"]}"#)
+        ])
+        if let from { url.append(queryItems: [URLQueryItem(name: "from", value: from)]) }
+        let request = try MatrixMessagesService.freshRead(url, client: client)
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard (response as? HTTPURLResponse)?.statusCode == 200,
+              let page = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let chunk = page["chunk"] as? [[String: Any]] else { throw URLError(.badServerResponse) }
+        return (chunk, page["start"] as? String, page["end"] as? String)
+    }
+
+    /// One page's pin controls and power changes, in the page's own order.
+    private func pinEvents(_ chunk: [[String: Any]]) async throws -> [ChannelPins.Event] {
+        var events = [ChannelPins.Event]()
+        for raw in chunk {
+            try Task.checkCancellation()
+            let content = raw["content"] as? [String: Any]
+            let redacted = (raw["unsigned"] as? [String: Any])?["redacted_because"] != nil
+            if raw["type"] as? String == "m.room.power_levels", raw["state_key"] as? String == "" {
+                events.append(.levels(redacted ? [:] : (content?["users"] as? [String: Int] ?? [:])))
+                continue
+            }
+            guard !redacted, let eventID = raw["event_id"] as? String,
+                  raw["type"] as? String == "m.room.encrypted",
+                  content?["ciphertext"] is String,
+                  let relation = content?["m.relates_to"] as? [String: Any],
+                  relation["rel_type"] as? String == "m.replace",
+                  relation["event_id"] as? String == Self.pinAnchor,
+                  let sender = raw["sender"] as? String else { continue }
+            // One unreadable control, from anyone, is skipped rather than breaking every pin.
+            guard let event = try? await room.loadOrFetchEvent(eventId: eventID),
+                  event.eventId() == eventID, event.senderId() == sender,
+                  case .messageLike(.roomMessage(.other(let type, let body), _))? = try? event.content(),
+                  ChannelPins.isControl(type) else { continue }
+            events.append(.change(sender: sender, body: body))
+        }
+        return events
+    }
+
     func sendOnceEvent(_ event: OnceEvent) async throws {
         guard await room.isEncrypted() else { throw MessagesError.notEncrypted }
         do {
@@ -1680,6 +1827,23 @@ private final class RoomsListener: RoomListEntriesListener {
     func onUpdate(roomEntriesUpdate: [RoomListEntriesUpdate]) { handle(roomEntriesUpdate) }
 }
 
+private final class PinListener: RoomMessageLikeEventsListener {
+    let refresh: @Sendable () -> Void
+    let redacted: @Sendable () -> Void
+    init(_ refresh: @escaping @Sendable () -> Void, redacted: @escaping @Sendable () -> Void) {
+        self.refresh = refresh
+        self.redacted = redacted
+    }
+
+    func onEvent(event: RoomMessageLikeEvent) {
+        if event.eventType == .roomRedaction { redacted(); refresh(); return }
+        guard event.encryptionInfo != nil,
+              let content = try? JSONSerialization.jsonObject(with: Data(event.contentJson.utf8)) as? [String: Any],
+              content["msgtype"] as? String == ChannelPins.messageType else { return }
+        refresh()
+    }
+}
+
 /// Capture the full decrypted relation before timeline aggregation loses earlier revisions.
 private final class EditListener: RoomMessageLikeEventsListener {
     let room: String
@@ -1706,6 +1870,7 @@ private final class EditListener: RoomMessageLikeEventsListener {
             return
         }
         guard event.encryptionInfo != nil,
+              content["msgtype"] as? String != ChannelPins.messageType,
               (content["m.relates_to"] as? [String: Any])?["rel_type"] as? String == "m.replace" else { return }
         let raw: [String: Any] = ["content": content, "event_id": event.eventId, "sender": event.sender,
                                   "type": "m.room.message", "origin_server_ts": event.timestamp, "room_id": room]
