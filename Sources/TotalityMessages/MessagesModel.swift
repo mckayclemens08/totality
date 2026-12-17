@@ -18,8 +18,9 @@ public final class MessagesModel {
     }
 
     public private(set) var phase: Phase = .idle
-    /// Chats open on this iPhone, followed for the Outbox.
+    /// Chats open on this iPhone, followed for the Outbox, and what closed chats left unsent.
     var liveChats: [LiveChat] = []
+    var parkedOutbox: [String: [OutboxItem]] = [:]
     public private(set) var chats: [ChatSummary] = []
     private var loadedChatList = false
     public private(set) var requests: [ChatSummary] = []
@@ -265,6 +266,7 @@ public final class MessagesModel {
         requestedAppointmentSource = nil
         clearContactDraft()
         liveChats = []
+        parkedOutbox = [:]
         if let service {
             self.service = nil
             do { try service.composerStore?.revoke() }
@@ -936,6 +938,8 @@ public final class ChatModel {
     }
 
     fileprivate var settleBeforeRetry: @MainActor () async -> Bool = { true }
+    /// Set by the Outbox: keeps what's unsent listed after the chat closes.
+    @ObservationIgnored var onClosing: (@MainActor () -> Void)?
 
     func sendAttachments(_ ids: [UUID], reply: String?) async {
         let batch = delivery.cancellation
@@ -1654,6 +1658,8 @@ public final class ChatModel {
 
     public func close() {
         guard !chatClosed else { return }
+        onClosing?()
+        onClosing = nil
         delivery.cancel()
         pinTask?.cancel()
         chatClosed = true

@@ -21,8 +21,13 @@ public struct OutboxItem: Identifiable, Sendable, Equatable {
     public let state: State
     public let canRetry: Bool
     public let canCancel: Bool
+    /// Who would see it, for "No one in … will see it": a chat's name.
+    public let place: String
+    /// Whether cancelling puts its words back in a draft.
+    public let keepsDraft: Bool
 
-    public init(id: String, module: ModuleID, title: String, detail: String, state: State, canRetry: Bool = false, canCancel: Bool = false) {
+    public init(id: String, module: ModuleID, title: String, detail: String, state: State, canRetry: Bool = false,
+                canCancel: Bool = false, place: String = "", keepsDraft: Bool = false) {
         self.id = id
         self.module = module
         self.title = title
@@ -30,6 +35,8 @@ public struct OutboxItem: Identifiable, Sendable, Equatable {
         self.state = state
         self.canRetry = canRetry
         self.canCancel = canCancel
+        self.place = place
+        self.keepsDraft = keepsDraft
     }
 }
 

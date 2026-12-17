@@ -1198,7 +1198,7 @@ extension ReaderVault: SyncArea {
                 of: keepMine ? theirs : mine, file: keepMine ? theirsFile : mineFile,
                 id: UUID(derivedFrom: (keepMine ? remote : local).hash),
                 conflict: ReaderConflict(
-                    original: local.id, copyIsOfflineEdit: !keepMine,
+                    original: local.id, copyIsOfflineEdit: !keepMine, offlineDevice: ReaderConflict.thisDevice,
                     copyEditedAt: (keepMine ? theirs : mine).updatedAt, originalEditedAt: (keepMine ? mine : theirs).updatedAt
                 )
             )
@@ -1253,6 +1253,36 @@ extension ReaderVault: SyncArea {
         // Journal copies stay private to the journal and aren't offered for review.
         if marked.journal == nil { marked.conflict = conflict }
         try writeMeta(marked)
+    }
+
+    /// Uses the copy's version (title, words and photos) in the original doc, so links to it keep working.
+    /// The original's replaced version and the copy both go to Trash, where they can be restored.
+    /// Returns everything moved to Trash.
+    @discardableResult
+    public func useConflictCopy(_ copyID: UUID) throws -> [UUID] {
+        let copy = try item(copyID)
+        guard let conflict = copy.conflict else { throw ReaderError.notFound }
+        let original = try item(conflict.original)
+        guard copy.kind == .note, original.kind == .note else { throw ReaderError.notANote }
+        let now = Date()
+        let replaced = ReaderItem(
+            id: UUID(), kind: .note, title: "\(original.displayTitle) (replaced version)", collection: nil,
+            mime: original.mime, byteCount: original.byteCount, createdAt: now, updatedAt: now, listenPosition: 0,
+            folderID: original.folderID
+        )
+        try writeBody(try openedBody(original.id), id: replaced.id)
+        try writeMeta(replaced)
+        var trashed = try delete(replaced.id)
+        var updated = original
+        let suffix = " (conflict copy)"
+        updated.title = copy.title.hasSuffix(suffix) ? String(copy.title.dropLast(suffix.count)) : copy.title
+        updated.mime = copy.mime
+        updated.byteCount = copy.byteCount
+        updated.updatedAt = now
+        try writeBody(try openedBody(copyID), id: original.id)
+        try writeMeta(updated)
+        trashed += try delete(copyID)
+        return trashed
     }
 
     /// Keep both: the copy stays as its own doc, no longer waiting for a choice.

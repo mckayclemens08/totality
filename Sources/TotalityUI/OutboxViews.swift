@@ -13,7 +13,7 @@ public struct OutboxBanner: View {
     }
 
     public static func shows(_ outbox: Outbox = .shared) -> Bool {
-        !outbox.items.isEmpty
+        outbox.isOffline || !outbox.items.isEmpty
     }
 
     public var body: some View {
@@ -99,7 +99,7 @@ public struct OutboxView: View {
             }
             Button("Keep queued", role: .cancel) { cancelling = nil }
         } message: { item in
-            Text("No one in \(item.detail) will see it. Its words go back to the chat’s draft.")
+            Text(Self.cancelLine(item))
         }
     }
 
@@ -120,6 +120,8 @@ public struct OutboxView: View {
                 ProgressView().accessibilityLabel("Working")
             } else if item.state == .needsReview {
                 HeaderPill("Review") { outbox.review(item) }
+            } else if !item.canRetry, !item.canCancel {
+                HeaderPill("Open") { outbox.review(item) }
             } else {
                 if item.canRetry, item.state == .failed {
                     HeaderPill("Retry") { run(item) { await outbox.retry(item) } }
@@ -130,6 +132,11 @@ public struct OutboxView: View {
             }
         }
         .itemCard()
+    }
+
+    static func cancelLine(_ item: OutboxItem) -> String {
+        let who = item.place.isEmpty ? "No one" : "No one in \(item.place)"
+        return item.keepsDraft ? "\(who) will see it. Its words go back to the chat’s draft." : "\(who) will see it."
     }
 
     static func stateName(_ state: OutboxItem.State) -> String {

@@ -38,14 +38,19 @@ import TotalityCore
         #expect(!model.reviewOutbox(UUID().uuidString))
     }
 
-    @Test("Using the offline version moves its words into the original and sends the copy to Trash")
+    @Test("Using the offline version moves it into the original; the replaced version and the copy go to Trash")
     func keepCopy() async throws {
         let (model, copy) = try await conflicted()
         let original = try #require(copy.conflict?.original)
+        #expect(copy.conflict?.offlineLabel == "Edited offline on this iPhone")
         #expect(await model.resolve(copy, choosing: .keepCopy))
         #expect(try await model.loadNote(original) == "Map, gloves, traction cleats")
+        #expect(model.items.first { $0.id == original }?.title == "Packing list")
         #expect(!model.items.contains { $0.id == copy.id })
         #expect(model.outboxItems.isEmpty)
+        let trash = try await model.vault.trashed().map(\.item)
+        #expect(trash.contains { $0.title == "Packing list (replaced version)" })
+        #expect(trash.contains { $0.id == copy.id })
     }
 
     @Test("Keep both leaves two docs and nothing to review; keeping the original trashes the copy")

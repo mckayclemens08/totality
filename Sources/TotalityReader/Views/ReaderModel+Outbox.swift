@@ -37,6 +37,7 @@ extension ReaderModel: OutboxSource {
     }
 
     /// Settles a conflict. Keeping one version moves the other to Trash, where it can still be restored.
+    /// Failure leaves both versions as they were, and the sheet says so.
     @discardableResult
     public func resolve(_ copy: ReaderItem, choosing choice: ConflictChoice) async -> Bool {
         guard let conflict = copy.conflict else { return false }
@@ -47,21 +48,25 @@ extension ReaderModel: OutboxSource {
                 await load()
                 return true
             } catch {
-                notice = "That choice couldn't be saved. Try again."
                 return false
             }
         case .keepOriginal:
-            await delete(copy)
-            return !items.contains { $0.id == copy.id }
-        case .keepCopy:
-            guard canKeepCopy(copy), let original = items.first(where: { $0.id == conflict.original }) else { return false }
             do {
-                let words = try await loadNote(copy.id)
-                guard await saveNote(original.id, title: original.title, body: words) else { return false }
-                await delete(copy)
+                _ = try await vault.delete(copy.id)
+                await load()
                 return true
             } catch {
-                notice = "That version couldn't be opened. Try again."
+                return false
+            }
+        case .keepCopy:
+            guard canKeepCopy(copy), items.contains(where: { $0.id == conflict.original }) else { return false }
+            do {
+                try await vault.useConflictCopy(copy.id)
+                await load()
+                await search()
+                return true
+            } catch {
+                await load()
                 return false
             }
         }

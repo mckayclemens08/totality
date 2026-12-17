@@ -38,8 +38,8 @@ struct ConflictReviewSheet: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .itemCard()
                     }
-                    if failed || model.notice != nil {
-                        StateBanner(model.notice ?? "That choice couldn't be saved. Try again.", systemImage: "exclamationmark.circle")
+                    if failed {
+                        StateBanner("That choice couldn't be saved. Both versions are still here. Try again.", systemImage: "exclamationmark.circle")
                     }
                     HeaderPill("Keep both", isProminent: true, expands: true) { choose(.keepBoth) }
                     if let conflict {
@@ -73,9 +73,9 @@ struct ConflictReviewSheet: View {
 
     private var versions: [Version] {
         guard let conflict else { return [] }
-        let copyVersion = Version(label: conflict.copyIsOfflineEdit ? "Edited offline" : "Synced version",
+        let copyVersion = Version(label: conflict.copyIsOfflineEdit ? conflict.offlineLabel : "Synced version",
                                   date: conflict.copyEditedAt, text: copyText)
-        let originalVersion = Version(label: conflict.copyIsOfflineEdit ? "Synced version" : "Edited offline",
+        let originalVersion = Version(label: conflict.copyIsOfflineEdit ? "Synced version" : conflict.offlineLabel,
                                       date: conflict.originalEditedAt, text: originalText)
         return conflict.copyIsOfflineEdit ? [copyVersion, originalVersion] : [originalVersion, copyVersion]
     }

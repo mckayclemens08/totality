@@ -105,16 +105,35 @@ extension ReaderError {
 /// Which doc a conflict copy came from, and which side of the conflict it holds.
 public struct ReaderConflict: Codable, Equatable, Hashable, Sendable {
     public let original: UUID
-    /// True when the copy holds the edit made offline; false when it holds the version that synced in.
+    /// True when the copy holds the edit made offline, on the device that found the conflict; false when
+    /// it holds the version that synced in.
     public let copyIsOfflineEdit: Bool
+    /// The device that found the conflict, whose own edit was the offline one. A random ID for this
+    /// install, so another device can tell "this iPhone" from "another device".
+    public let offlineDevice: UUID?
     /// When each version was last edited.
     public let copyEditedAt: Date
     public let originalEditedAt: Date
 
-    public init(original: UUID, copyIsOfflineEdit: Bool, copyEditedAt: Date, originalEditedAt: Date) {
+    public init(original: UUID, copyIsOfflineEdit: Bool, offlineDevice: UUID?, copyEditedAt: Date, originalEditedAt: Date) {
         self.original = original
         self.copyIsOfflineEdit = copyIsOfflineEdit
+        self.offlineDevice = offlineDevice
         self.copyEditedAt = copyEditedAt
         self.originalEditedAt = originalEditedAt
+    }
+
+    /// This install's ID, kept in this app's settings on this device only.
+    public static var thisDevice: UUID {
+        let key = "reader.conflictDevice"
+        if let text = UserDefaults.standard.string(forKey: key), let id = UUID(uuidString: text) { return id }
+        let id = UUID()
+        UserDefaults.standard.set(id.uuidString, forKey: key)
+        return id
+    }
+
+    /// How the offline side is named here.
+    public var offlineLabel: String {
+        offlineDevice == Self.thisDevice ? "Edited offline on this iPhone" : "Edited offline on another device"
     }
 }
