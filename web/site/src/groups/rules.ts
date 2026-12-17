@@ -103,8 +103,14 @@ export function decodePost(body: string): Post | null {
 /** One step of a room's history, oldest first. */
 export type HistoryEvent =
   | { type: "roles"; levels: Record<string, number> }
-  | { type: "post"; sender: string; body: string }
+  | { type: "post"; sender: string; body: string; id?: string; time?: number; msgtype?: string }
   | { type: "unreadable"; sender: string };
+
+/** A room's power-level settings at one point, as Matrix holds them, with users by handle. */
+export interface PowerSettings {
+  usersDefault: number; eventsDefault: number; stateDefault: number; invite: number; kick: number; ban: number; redact: number;
+  users: Record<string, number>; events: Record<string, number>;
+}
 
 export interface History {
   events: HistoryEvent[];
@@ -113,6 +119,10 @@ export interface History {
   reachedStart: boolean;
   /** The room's creators at their opening levels, when known (room v12). */
   openingCreators?: Record<string, number>;
+  /** Doc rooms: every power-level setting seen, oldest first, ending with the current one. */
+  powerSettings?: PowerSettings[];
+  /** Doc rooms: a pinned setting (join rule, name, topic, encryption…) was changed or is missing. */
+  touchedPinnedState?: boolean;
 }
 
 export interface Channel { room: string; name: string; order: number; kind: ChannelKind }
@@ -121,6 +131,8 @@ export interface Member { username: string; role: Role; invited: boolean }
 export interface Group {
   room: string; name: string; template: string; showStatus: boolean; channels: Channel[]; members: Member[];
   docs: Doc[]; retired: Channel[]; removed: Set<string>; hasUnreadable: boolean; listingIncomplete: boolean; docDefault: string;
+  /** Everyone's highest level at any point in the group room, by lowercased handle. */
+  maxHistoricalLevels: Record<string, number>;
 }
 
 function opening(h: History, levels: Record<string, number>): Record<string, number> {
@@ -138,8 +150,13 @@ export function readGroup(h: History, room: string): Group | null {
   const removed = new Set<string>();
   let unreadable = false, sawGap = false;
   const lv = (s: string) => levels[s] ?? 0;
+  const maxHistorical: Record<string, number> = {};
   h.events.forEach((ev, index) => {
-    if (ev.type === "roles") { levels = index === 0 ? opening(h, ev.levels) : ev.levels; return; }
+    if (ev.type === "roles") {
+      levels = index === 0 ? opening(h, ev.levels) : ev.levels;
+      for (const [u, l] of Object.entries(levels)) maxHistorical[u.toLowerCase()] = Math.max(maxHistorical[u.toLowerCase()] ?? 0, l);
+      return;
+    }
     if (ev.type === "unreadable") {
       if (levels[ev.sender] === undefined || lv(ev.sender) >= MANAGE) { unreadable = true; sawGap = true; channels.clear(); docs.clear(); }
       return;
@@ -213,7 +230,11 @@ export function readGroup(h: History, room: string): Group | null {
   if (!head || typeof head.name !== "string" || typeof head.template !== "string") return null;
   const rank: Record<Role, number> = { guest: 0, member: 1, admin: 2, owner: 3 };
   const members = h.members
-    .map((m) => ({ username: m.username, role: role(levels[m.username] ?? m.level) ?? "guest", invited: m.invited }) as Member)
+    .map((m) => {
+      const level = levels[m.username] ?? m.level;
+      maxHistorical[m.username.toLowerCase()] = Math.max(maxHistorical[m.username.toLowerCase()] ?? 0, level);
+      return { username: m.username, role: role(level) ?? "guest", invited: m.invited } as Member;
+    })
     .sort((a, b) => rank[b.role] - rank[a.role] || a.username.localeCompare(b.username));
   return {
     room, name: head.name, template: head.template, showStatus: head.showStatus ?? false,
@@ -222,6 +243,7 @@ export function readGroup(h: History, room: string): Group | null {
     docs: [...docs.values()].filter((d) => !d.pool).sort((a, b) => a.order - b.order || (a.room < b.room ? -1 : 1)),
     retired: [...retired.values()].sort((a, b) => (a.name < b.name ? -1 : 1)),
     removed, hasUnreadable: sawGap, listingIncomplete: unreadable, docDefault: head.docDefault ?? "edit",
+    maxHistoricalLevels: maxHistorical,
   };
 }
 

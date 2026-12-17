@@ -3,7 +3,8 @@
 import { h, svg } from "../dom";
 import type { Ctx } from "../reader/view";
 import type { Engine, ChatSummary, KeysState } from "./engine";
-import type { Group } from "../groups/rules";
+import { handle as handleOf, ownerOf, type Group, type Doc } from "../groups/rules";
+import { accessLabel, docRoomState, docTitle, ownAccess, ownRequests, readList, readerDoc, requestBody, VOID_MESSAGE, type Access, type ReadList, type ReaderDoc } from "../groups/docs";
 import { blobUrl, revoke, revokeAll, preparePhoto, prepareVideo, prepareGroupPhoto } from "./media";
 import { cancelConnecting } from "./session";
 import { searchMessages } from "../groups/channel";
@@ -723,7 +724,7 @@ function settings(e: Engine, roomId: string): void {
 // It shares Messages' connection, so the keys settle once per unlock. Only channels the group lists, that you've
 // joined, and whose own history names the group show (the iPhone's rule).
 
-const GROUP_ICONS = { hash: ["M5 9h15M4 15h15M10 4 7 20M17 4l-3 16"], people: ["M15 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0", "M3 21v-2a6 5 0 0 1 6-5h4a6 5 0 0 1 6 5v2"] };
+const GROUP_ICONS = { doc: ["M5 2h9l5 5v15H5z", "M14 2v6h5M9 12h6M9 16h5"], list: ["M9 6h12M9 12h12M9 18h12M3 6l1 1 2-2M3 12l1 1 2-2M3 18l1 1 2-2"], hash: ["M5 9h15M4 15h15M10 4 7 20M17 4l-3 16"], people: ["M15 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0", "M3 21v-2a6 5 0 0 1 6-5h4a6 5 0 0 1 6 5v2"] };
 const initials = (name: string): string => {
   const words = name.trim().split(/\s+/u).filter(Boolean);
   const letters = words.length > 1 ? words.slice(0, 2).map((w) => [...w][0] ?? "") : [...(words[0] ?? "?")].slice(0, 2);
@@ -731,21 +732,40 @@ const initials = (name: string): string => {
 };
 let groupTimer: ReturnType<typeof setInterval> | null = null;
 
-export async function showGroups(into: HTMLElement, ctx: MessagesCtx, groupId: string | null, channelId: string | null): Promise<void> {
+export async function showGroups(into: HTMLElement, ctx: MessagesCtx, groupId: string | null, channelId: string | null, docId: string | null = null): Promise<void> {
   stopMessages();
   const mine = run;
   const head = h("div", { class: "page-head msg-head" }, h("h1", {}, "Groups"));
   const body = h("div", { class: "msg-body grp-body" });
   into.replaceChildren(head, body);
   if (ctx.ownComputer === false) { body.replaceChildren(sharedScreen()); return; }
-  const e = await openEngine(body, ctx, "Groups", () => void showGroups(into, ctx, groupId, channelId), mine);
+  const e = await openEngine(body, ctx, "Groups", () => void showGroups(into, ctx, groupId, channelId, docId), mine);
   if (!e || mine !== run) return;
-  groupsScreen(body, e, groupId, channelId, mine);
+  groupsScreen(body, e, groupId, channelId, mine, docId);
 }
 
 type Loaded<T> = { kind: "loading" } | { kind: "failed" } | { kind: "ready"; value: T; trouble: boolean };
 
-function groupsScreen(body: HTMLElement, e: Engine, startGroup: string | null, startChannel: string | null, mine: number): void {
+interface DocRow {
+  doc: Doc; kind: "reader" | "list"; status: "open" | "noAccess" | "pending" | "voided"; title: string; access: Access;
+  reader?: ReaderDoc; list?: ReadList; comments: { author: string; text: string }[];
+}
+
+/** An attachment block in a group doc: its name and size, from the fenced block the iPhone writes. */
+function attachmentOf(text: string): { name: string; size: number | null } | null {
+  const t = text.replace(/\r\n/gu, "\n").trim();
+  const pre = "```totality-attachment\n", post = "\n```";
+  if (!t.startsWith(pre) || !t.endsWith(post)) return null;
+  try {
+    const bytes = Uint8Array.from(atob(t.slice(pre.length, -post.length).trim()), (c) => c.charCodeAt(0));
+    const j = JSON.parse(new TextDecoder().decode(bytes));
+    return typeof j?.filename === "string" ? { name: j.filename, size: typeof j.size === "number" ? j.size : typeof j.byteCount === "number" ? j.byteCount : null } : null;
+  } catch { return null; }
+}
+
+const sizeText = (n: number): string => (n < 1024 ? `${n} bytes` : n < 1_048_576 ? `${Math.round(n / 1024)} KB` : `${(n / 1_048_576).toFixed(1)} MB`);
+
+function groupsScreen(body: HTMLElement, e: Engine, startGroup: string | null, startChannel: string | null, mine: number, startDoc: string | null = null): void {
   const rail = h("nav", { class: "grp-rail", "aria-label": "Groups" });
   const pane = h("section", { class: "panel grp-pane", "aria-label": "Channels" });
   const chatPane = h("section", { class: "panel msg-chat" });
@@ -761,11 +781,22 @@ function groupsScreen(body: HTMLElement, e: Engine, startGroup: string | null, s
   let groupsNumber = 0;
   let loadingGroups = false;
   let autoOpen = true;
+  // startDoc "" opens the Docs tab with nothing chosen yet.
+  let mode: "chat" | "docs" = startDoc !== null ? "docs" : "chat";
+  let docs: Loaded<DocRow[]> = { kind: "loading" };
+  let openDoc: string | null = startDoc || null;
+  let docsNumber = 0;
+  let docAutoOpen = true;
+  let shownDocKey = "";
+  const asking = new Map<string, "sending" | "failed">();
 
-  const place = () => history.replaceState(null, "", current ? `#/groups/${encodeURIComponent(current)}${channel ? `/${encodeURIComponent(channel)}` : ""}` : "#/groups");
+  const place = () => history.replaceState(null, "", !current ? "#/groups"
+    : mode === "docs" ? `#/groups/${encodeURIComponent(current)}/doc${openDoc ? `/${encodeURIComponent(openDoc)}` : ""}`
+    : `#/groups/${encodeURIComponent(current)}${channel ? `/${encodeURIComponent(channel)}` : ""}`);
   const group = (): Group | null => (groups.kind === "ready" ? groups.value.find((g) => g.room === current) ?? null : null);
 
   const openChannel = (id: string | null) => {
+    if (mode === "docs") { channel = id; return; }
     leaveChat?.(); leaveChat = null; chat = null;
     channel = id;
     place();
@@ -818,14 +849,143 @@ function groupsScreen(body: HTMLElement, e: Engine, startGroup: string | null, s
     } finally { loadingGroups = false; }
     if (groups.kind === "ready" && !groups.value.some((g) => g.room === current)) { current = groups.value[0]?.room ?? null; channel = null; channels = { kind: "loading" }; autoOpen = true; }
     draw();
+    if (mode === "docs") void loadDocs();
     await loadChannels();
   };
 
   const pick = (id: string) => {
     if (id === current) return;
     current = id; channel = null; channels = { kind: "loading" }; autoOpen = true;
-    openChannel(null);
+    docs = { kind: "loading" }; openDoc = null; docAutoOpen = true;
+    if (mode === "docs") { place(); showDoc(); draw(); void loadDocs(); }
+    else openChannel(null);
     void loadChannels();
+  };
+
+  // ---- Docs (Batch 18): read and ask for access; changing access stays on the iPhone ----
+  const me = handleOf(e.me) ?? "";
+  const loadDocs = async () => {
+    const g = group();
+    const number = ++docsNumber;
+    if (!g) { docs = { kind: "ready", value: [], trouble: false }; draw(); showDoc(); return; }
+    if (docs.kind !== "ready") { docs = { kind: "loading" }; draw(); showDoc(); }
+    const owner = ownerOf(g);
+    const gh = e.groupHistories.get(g.room);
+    const people = new Set((gh?.members ?? []).filter((m) => !m.invited).map((m) => m.username.toLowerCase()));
+    const requests = gh ? ownRequests(gh, me, people) : { pending: new Set<string>(), approved: new Set<string>() };
+    const rows: DocRow[] = [];
+    let trouble = false;
+    try {
+      for (const d of g.docs) {
+        if (!d.docKind) continue;
+        let joinedNow = false;
+        if (e.membership(d.room) === "invite") {
+          // Taken up only when one of this group's admins sent it and the room says it's a group doc.
+          const by = e.invitedBy(d.room)?.toLowerCase();
+          const manager = g.members.some((m) => m.username.toLowerCase() === by && (m.role === "admin" || m.role === "owner"));
+          if (manager && e.isDocInvite(d.room)) { try { await e.joinRoom(d.room); joinedNow = true; } catch { trouble = true; } }
+        }
+        if (joinedNow) await e.settled(d.room);
+        if (!e.room(d.room)) {
+          if (joinedNow) { trouble = true; continue; }
+          // Only a restricted doc can be asked for; others come to everyone in the group.
+          const waiting = requests.pending.has(d.room) || requests.approved.has(d.room) || e.membership(d.room) === "invite";
+          if (d.restricted) rows.push({ doc: d, kind: d.docKind, status: waiting ? "pending" : "noAccess", title: "", access: "noAccess", comments: [] });
+          continue;
+        }
+        let st;
+        // A doc joined just now that can't be confirmed as this group's is left again.
+        try { st = docRoomState(await e.groupHistory(d.room, true), g, d, owner); } catch { trouble = true; if (joinedNow) void e.leave(d.room).catch(() => {}); continue; }
+        if (st.binding !== "bound") { if (st.binding === "unknown") trouble = true; if (joinedNow) void e.leave(d.room).catch(() => {}); continue; }
+        const comments = st.replay.comments.map((c) => ({ author: c.author, text: c.text }));
+        if (st.replay.voided) { rows.push({ doc: d, kind: d.docKind, status: "voided", title: "", access: "noAccess", comments: [] }); continue; }
+        const access = ownAccess(st, e.ownLevel(d.room));
+        if (d.docKind === "reader") { const r = readerDoc(st.replay.events); rows.push({ doc: d, kind: "reader", status: "open", title: docTitle(r), access, reader: r, comments }); }
+        else { const l = readList(st.replay.events); rows.push({ doc: d, kind: "list", status: "open", title: l.name, access, list: l, comments }); }
+        if (st.replay.unreadable) trouble = true;
+      }
+    } catch {
+      if (mine !== run || number !== docsNumber) return;
+      if (docs.kind !== "ready") docs = { kind: "failed" };
+      draw(); showDoc(); return;
+    }
+    if (mine !== run || number !== docsNumber) return;
+    docs = { kind: "ready", value: rows, trouble };
+    if (openDoc && !rows.some((r) => r.doc.room === openDoc)) openDoc = null;
+    // The first doc opens by itself only on arriving or switching groups, never after Back.
+    if (docAutoOpen) openDoc ??= rows.find((r) => r.status === "open")?.doc.room ?? null;
+    docAutoOpen = false;
+    place(); draw(); showDoc();
+  };
+
+  const askAccess = async (row: DocRow) => {
+    const yes = await confirmDialog("Request view access?", "The owner will see your name and the permission you're requesting.", "Send request", false);
+    if (!yes) return;
+    const g = group();
+    if (!g) return;
+    asking.set(row.doc.room, "sending"); showDoc();
+    try {
+      await e.postToGroup(g.room, requestBody(row.doc.room));
+      asking.delete(row.doc.room);
+      row.status = "pending";
+    } catch { asking.set(row.doc.room, "failed"); }
+    draw(); showDoc();
+  };
+
+  const showDoc = (force = false) => {
+    if (mode !== "docs" || mine !== run) return;
+    // A refresh that changed nothing leaves the open doc (and where it's scrolled to) alone.
+    const shownRow = docs.kind === "ready" ? docs.value.find((r) => r.doc.room === openDoc) : undefined;
+    const key = JSON.stringify([docs.kind, openDoc, asking.get(openDoc ?? ""), shownRow ? [shownRow.status, shownRow.title, shownRow.access, shownRow.reader, shownRow.list, shownRow.comments] : null]);
+    if (!force && key === shownDocKey) return;
+    shownDocKey = key;
+    body.classList.toggle("in-chat", !!openDoc);
+    const back = h("button", { type: "button", class: "quiet icon-btn back-btn", "aria-label": "Back to documents", onclick: () => { openDoc = null; place(); showDoc(); draw(); } }, icon(ICONS.back));
+    if (docs.kind === "loading") { chatPane.replaceChildren(status("Opening documents…")); return; }
+    if (docs.kind === "failed") { chatPane.replaceChildren(); return; }
+    const row = docs.value.find((r) => r.doc.room === openDoc);
+    if (!row) { chatPane.replaceChildren(h("p", { class: "status" }, docs.value.length ? "Pick a document." : "")); return; }
+    if (row.status === "voided") { chatPane.replaceChildren(h("div", { class: "chat-head" }, back), h("div", { class: "card empty" }, h("h2", {}, "Couldn't open document"), h("p", { class: "status" }, VOID_MESSAGE))); return; }
+    if (row.status !== "open") {
+      const state = asking.get(row.doc.room);
+      const card = state === "failed"
+        ? h("div", { class: "card empty" }, h("h2", {}, "Your request didn't reach the owner."), h("button", { type: "button", onclick: () => void askAccess(row) }, "Retry"))
+        : row.status === "pending" ? h("div", { class: "card empty" }, icon(ICONS.check, 22), h("h2", {}, "Request sent"))
+        : h("div", { class: "card empty" }, icon(ICONS.lock, 22), h("h2", {}, "You don't have access"),
+          h("button", { type: "button", disabled: state === "sending", onclick: () => void askAccess(row) }, state === "sending" ? "Sending…" : "Request access"));
+      chatPane.replaceChildren(h("div", { class: "chat-head" }, back, h("span", { class: "grow" }, h("div", { class: "chat-head-title" }, "Shared document"), h("div", { class: "chat-head-sub" }, "Private link"))), card);
+      return;
+    }
+    const head = h("div", { class: "chat-head" }, back, h("span", { class: "grow" }, h("div", { class: "chat-head-title" }, row.title),
+      h("div", { class: "chat-head-sub" }, icon(ICONS.lock, 12), `End-to-end encrypted · ${accessLabel(row.access)}`)));
+    const content = h("div", { class: "doc-read" });
+    if (row.reader) {
+      if (!row.reader.complete) content.append(h("p", { class: "status" }, "Waiting for a copy"));
+      for (const b of row.reader.blocks) {
+        const file = attachmentOf(b.text);
+        content.append(file ? h("div", { class: "chat-row static" }, icon(GROUP_ICONS.doc, 16), h("span", { class: "grow" }, h("span", { class: "chat-title" }, file.name), file.size !== null ? h("span", { class: "chat-sub" }, sizeText(file.size)) : null))
+          : h("p", { class: "doc-block" }, b.text));
+      }
+      if (row.reader.complete && !row.reader.blocks.length) content.append(h("p", { class: "status" }, "Empty document"));
+    } else if (row.list) {
+      if (!row.list.complete) content.append(h("p", { class: "status" }, "Waiting for a copy"));
+      else if (!row.list.tasks.length) content.append(h("p", { class: "status" }, "No tasks yet"));
+      for (const t of row.list.tasks) content.append(h("div", { class: "chat-row static" + (t.done ? " done" : "") },
+        h("span", { class: "task-box" + (t.done ? " on" : ""), "aria-label": t.done ? "Done" : "Not done" }, t.done ? icon(ICONS.check, 14) : null),
+        h("span", { class: "grow" }, h("span", { class: "chat-title" }, t.title), t.assignee ? h("span", { class: "chat-sub" }, `@${t.assignee}`) : null)));
+    }
+    if (row.comments.length) content.append(h("div", { class: "panel-title" }, "Comments"), ...row.comments.map((c) => h("div", { class: "msg" }, h("span", { class: "msg-who" }, c.author === me ? "You" : `@${c.author}`), h("span", { class: "bubble static" }, c.text))));
+    chatPane.replaceChildren(head, content);
+  };
+
+  const setMode = (next: "chat" | "docs") => {
+    if (mode === next) return;
+    if (next === "docs") {
+      leaveChat?.(); leaveChat = null; chat = null;
+      mode = "docs"; place(); showDoc(); draw(); void loadDocs();
+    } else {
+      mode = "chat"; const keep = channel; channel = null; openChannel(keep ?? (channels.kind === "ready" ? channels.value[0]?.room ?? null : null));
+    }
   };
 
   const retry = (label: string, work: () => void) => h("div", { class: "card grp-problem" }, h("p", { class: "status" }, label), h("button", { type: "button", class: "quiet", onclick: work }, "Try again"));
@@ -846,7 +1006,22 @@ function groupsScreen(body: HTMLElement, e: Engine, startGroup: string | null, s
     const top = [h("h2", { class: "grp-name" }, g.name), h("p", { class: "chat-head-sub" }, icon(ICONS.lock, 12), "Encrypted · opened on this browser")];
     const behind = groups.trouble || (channels.kind === "ready" && channels.trouble) || g.hasUnreadable
       ? h("p", { class: "status small" }, "Some of this group couldn't be read yet.") : null;
+    const seg = h("div", { class: "seg grp-seg", role: "tablist" }, ...(["chat", "docs"] as const).map((m) =>
+      h("button", { type: "button", role: "tab", class: "quiet small-btn" + (mode === m ? " on" : ""), "aria-selected": mode === m ? "true" : "false", onclick: () => setMode(m) }, m === "chat" ? "Chat" : "Docs")));
     let rows: Node[];
+    if (mode === "docs") {
+      if (docs.kind === "loading") rows = [status("Opening documents…")];
+      else if (docs.kind === "failed") rows = [retry("Couldn't load documents.", () => { docs = { kind: "loading" }; draw(); void loadDocs(); })];
+      else if (!docs.value.length) rows = [h("div", { class: "card empty" }, icon(GROUP_ICONS.doc, 22), h("p", { class: "status" }, "No documents yet"))];
+      else rows = [h("div", { class: "panel-title" }, "Documents"), ...docs.value.map((r) =>
+        h("button", { type: "button", class: "chat-row grp-channel" + (r.doc.room === openDoc ? " on" : ""), ...(r.doc.room === openDoc ? { "aria-current": "true" } : {}), onclick: () => { openDoc = r.doc.room; place(); showDoc(); draw(); } },
+          icon(r.status === "open" ? (r.kind === "list" ? GROUP_ICONS.list : GROUP_ICONS.doc) : ICONS.lock, 16),
+          h("span", { class: "grow chat-title" }, r.status === "open" ? r.title : r.status === "voided" ? "Document" : "Private document"),
+          r.status === "pending" ? h("span", { class: "chat-sub" }, "Requested") : null))];
+      if (docs.kind === "ready" && docs.trouble) rows.unshift(h("p", { class: "status small" }, "Some documents couldn't be read yet."));
+      pane.replaceChildren(...top, ...(behind ? [behind] : []), seg, ...rows);
+      return;
+    }
     if (channels.kind === "loading") rows = [status("Opening channels…")];
     else if (channels.kind === "failed") rows = [retry("Couldn't load channels.", () => { channels = { kind: "loading" }; void loadChannels(); })];
     else if (!channels.value.length) rows = [h("div", { class: "card empty" }, icon(GROUP_ICONS.hash, 22), h("p", { class: "status" }, "No channels yet"))];
@@ -855,7 +1030,7 @@ function groupsScreen(body: HTMLElement, e: Engine, startGroup: string | null, s
       return h("button", { type: "button", class: "chat-row grp-channel" + (c.room === channel ? " on" : "") + (unread ? " unread" : ""), onclick: () => openChannel(c.room), ...(c.room === channel ? { "aria-current": "true" } : {}) },
         icon(GROUP_ICONS.hash, 16), h("span", { class: "grow chat-title" }, c.name), unread ? h("span", { class: "grp-count", "aria-label": `${unread} unread` }, String(unread)) : null);
     })];
-    pane.replaceChildren(...top, ...(behind ? [behind] : []), ...rows);
+    pane.replaceChildren(...top, ...(behind ? [behind] : []), seg, ...rows);
     if (channel && !e.room(channel)) { openChannel(null); return; }
     chat?.draw();
   };
