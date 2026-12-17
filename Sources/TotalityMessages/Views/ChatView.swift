@@ -1438,6 +1438,7 @@ struct Bubble: View {
     var onRestore: (() -> Void)? = nil
     var resolveName: ((String) -> String)? = nil
     @Environment(\.photoCopySaver) private var photoCopySaver
+    @State private var remindDraft: RemindMeDraft?
 
     var body: some View {
         let theme = Theme.current
@@ -1475,6 +1476,9 @@ struct Bubble: View {
                 content
             }
             .contextMenu { menu }
+            .sheet(item: $remindDraft) { draft in
+                RemindMeSheet(draft: draft) { remindDraft = nil }
+            }
             .onTapGesture(count: 2) { heart() }
             .accessibilityAction(named: "Heart") { heart() }
             if !message.decrypted {
@@ -1603,6 +1607,16 @@ struct Bubble: View {
         }
         if let onAddToTasks {
             Button("Add to Tasks", systemImage: "checkmark.circle", action: onAddToTasks)
+        }
+        if message.decrypted, message.kind != .deleted, !message.viewOnce {
+            Button("Remind me", systemImage: "bell") {
+                let words = MentionText.plain(message.body) { resolveName?($0) }.trimmingCharacters(in: .whitespacesAndNewlines)
+                remindDraft = RemindMeDraft(
+                    target: NotificationTarget(module: .messages, kind: "chat", item: model.chatID),
+                    title: words.isEmpty ? (message.attachmentName ?? "Message") : String(words.prefix(80)),
+                    source: "Messages · " + (message.isOwn ? model.title : (senderName.isEmpty ? model.title : senderName))
+                )
+            }
         }
         if let onAddToCalendar {
             Button("Add to Calendar", systemImage: "calendar.badge.plus", action: onAddToCalendar)

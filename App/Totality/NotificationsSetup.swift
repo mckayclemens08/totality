@@ -8,6 +8,7 @@ import TotalityWeather
 import TotalityCore
 import TotalityMail
 import TotalityMessages
+import TotalityReader
 import TotalitySocial
 import UIKit
 
@@ -26,6 +27,7 @@ enum NotificationsSetup {
         // Messages alerts come straight from pushes now, which the phone can't hide once they arrive, so
         // turning them off stops the pushes instead.
         hub.preferencesChanged["matrix.pusher"] = { Task { await syncMessagesPusher() } }
+        if let owner = SignedInAccount.shared.id { RemindMe.shared.open(owner: owner) }
         Task { await hub.askPermission() }
     }
 
@@ -67,8 +69,13 @@ enum NotificationsSetup {
     }
 
     /// Device-scheduled alerts use the same account-bound route as alerts collected by the hub.
-    static func connect(tasks: TasksModel, clock: ClockModel, weather: WeatherModel) {
+    static func connect(tasks: TasksModel, clock: ClockModel, weather: WeatherModel, reader: ReaderModel) {
         let hub = NotificationHub.shared
+        // Remind me on a Reader document opens that document.
+        hub.register(LocalNotificationRoute(module: .reader) { target in
+            guard target.kind == "item", let id = UUID(uuidString: target.item) else { return }
+            reader.requestedItem = id
+        })
         hub.register(LocalNotificationRoute(module: .tasks) { target in
             guard target.kind == "task" else { return }
             tasks.requestedTask = UUID(uuidString: target.item)
@@ -99,6 +106,7 @@ enum NotificationsSetup {
         let hub = NotificationHub.shared
         hub.resetAccount(clearDeliveredAlerts: clearDeliveredAlerts)
         SystemTaskReminders.shared.onAction = nil
+        RemindMe.shared.close()
         AppRefresh.shared.extras["notifications"] = nil
         Task { await hub.updateBadge() }
     }

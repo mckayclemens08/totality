@@ -12,6 +12,7 @@ struct PostTile: View {
     var showsAuthor = true
     let onAuthor: () -> Void
     let onOpen: () -> Void
+    @State private var remindDraft: RemindMeDraft?
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: Radius.tile, style: .continuous)
@@ -32,7 +33,23 @@ struct PostTile: View {
             }
             .clipShape(shape)
             .contentShape(shape)
-            .contextMenu { if post.bluesky != nil { BlueskyPostMenuItems(model: model, post: post) } }
+            .contextMenu {
+                if post.bluesky != nil {
+                    BlueskyPostMenuItems(model: model, post: post)
+                } else {
+                    Button("Remind me", systemImage: "bell") {
+                        let words = MentionText.plain(post.title ?? post.body).trimmingCharacters(in: .whitespacesAndNewlines)
+                        remindDraft = RemindMeDraft(
+                            target: NotificationTarget(module: .social, kind: "post", item: post.id.uuidString),
+                            title: words.isEmpty ? "Post" : String(words.prefix(80)),
+                            source: "Social · " + (post.authorName ?? "@" + post.author)
+                        )
+                    }
+                }
+            }
+            .sheet(item: $remindDraft) { draft in
+                RemindMeSheet(draft: draft) { remindDraft = nil }
+            }
         }
     }
 
