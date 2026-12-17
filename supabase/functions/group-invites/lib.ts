@@ -313,6 +313,7 @@ export class SlidingWindowLimiter {
 export interface GuardClient {
   checkAdminAuthority(params: {
     userId: string;
+    userMxid?: string;
     groupRoomId: string;
     matrixToken: string;
     expectedAuthorityGeneration?: number;
@@ -329,12 +330,15 @@ export interface GuardClient {
   checkLinkStatus(params: {
     linkId: string;
     creatorId: string;
+    creatorMxid?: string;
     groupRoomId: string;
     authorityGeneration: number;
   }): Promise<boolean>;
 
   reserveAndVerifyChallenge(params: {
     applicantId: string;
+    applicantMxid?: string;
+    creatorMxid?: string;
     linkId: string;
     requestId: string;
     challenge: string;
@@ -351,6 +355,7 @@ export interface GuardClient {
     linkId: string;
     groupRoomId: string;
     actorId: string;
+    actorMxid?: string;
     matrixToken: string;
   }): Promise<boolean>;
 }
@@ -600,6 +605,7 @@ export function createGroupInvitesHandler(deps: HandlerDeps): (req: Request) => 
 
       const authCheck = await deps.guard.checkAdminAuthority({
         userId: user.id,
+        userMxid: profile.mxid,
         groupRoomId,
         matrixToken,
         expectedAuthorityGeneration: authorityGeneration,
@@ -669,6 +675,7 @@ export function createGroupInvitesHandler(deps: HandlerDeps): (req: Request) => 
       const linkUsable = await deps.guard.checkLinkStatus({
         linkId: row.id,
         creatorId: row.owner_id,
+        creatorMxid: row.creator_mxid,
         groupRoomId: row.group_room_id,
         authorityGeneration: row.authority_generation,
       });
@@ -800,6 +807,8 @@ export function createGroupInvitesHandler(deps: HandlerDeps): (req: Request) => 
 
       const guardReservation = await deps.guard.reserveAndVerifyChallenge({
         applicantId: user.id,
+        applicantMxid: applicantProfile.mxid,
+        creatorMxid: row.creator_mxid,
         linkId: row.id,
         requestId,
         challenge,
@@ -851,6 +860,7 @@ export function createGroupInvitesHandler(deps: HandlerDeps): (req: Request) => 
 
       const authCheck = await deps.guard.checkAdminAuthority({
         userId: user.id,
+        userMxid: (await deps.callerProfile(authHeader, user.id))?.mxid,
         groupRoomId: link.group_room_id,
         matrixToken,
       });
@@ -861,6 +871,7 @@ export function createGroupInvitesHandler(deps: HandlerDeps): (req: Request) => 
         linkId: link.link_id,
         groupRoomId: link.group_room_id,
         actorId: user.id,
+        actorMxid: (await deps.callerProfile(authHeader, user.id))?.mxid,
         matrixToken,
       });
       if (!guardAck) return jsonReply(502, { error: "guard_unavailable" });
@@ -886,6 +897,7 @@ export function createGroupInvitesHandler(deps: HandlerDeps): (req: Request) => 
 
       const authCheck = await deps.guard.checkAdminAuthority({
         userId: user.id,
+        userMxid: (await deps.callerProfile(authHeader, user.id))?.mxid,
         groupRoomId,
         matrixToken,
       });
@@ -925,6 +937,7 @@ export function createGroupInvitesHandler(deps: HandlerDeps): (req: Request) => 
 
       const authCheck = await deps.guard.checkAdminAuthority({
         userId: user.id,
+        userMxid: (await deps.callerProfile(authHeader, user.id))?.mxid,
         groupRoomId: target.data[0].group_room_id,
         matrixToken,
       });

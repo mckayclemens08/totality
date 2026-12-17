@@ -432,7 +432,7 @@ describe('group invite guard endpoints and invite enforcement', () => {
     'tok-member': MXIDS[IDS.member],
   }
 
-  function makeGroupEnv({ dataDir = null, receiptTtlMs = 60_000, store = null, clockRef = { now: 1_800_000_000_000 }, groupInviteSecret = GUARD_SECRET } = {}) {
+  function makeGroupEnv({ dataDir = null, receiptTtlMs = 60_000, store = null, clockRef = { now: 1_800_000_000_000 }, groupInviteSecret = GUARD_SECRET, edgeMxids = false } = {}) {
     const rooms = new Map()
     const history = new Map()
     const historyStatus = new Map()
@@ -554,7 +554,7 @@ describe('group invite guard endpoints and invite enforcement', () => {
         gate: async (_sender, recipients) => Object.fromEntries(recipients.map((r) => [r, true])),
         clock: () => clockRef.now,
         groupInviteSecret,
-        resolveMxid: async (id) => MXIDS[id] ?? null,
+        resolveMxid: edgeMxids ? null : async (id) => MXIDS[id] ?? null,
         dataDir,
         receiptTtlMs,
         groupInviteStore: store,
@@ -636,6 +636,26 @@ describe('group invite guard endpoints and invite enforcement', () => {
     } finally {
       env.close()
       closedEnv.close()
+    }
+  })
+
+  test('without a resolver, the guard uses only the Matrix IDs Edge sends and fails closed without them', async () => {
+    const env = await makeGroupEnv({ edgeMxids: true })()
+    try {
+      const missing = await env.postGuard('/group-invites/authority', {
+        userId: IDS.owner, groupRoomId: '!grp1:usetotality.com', matrixToken: 'tok-owner',
+      })
+      assert.equal(missing.status, 503)
+      const foreign = await env.postGuard('/group-invites/authority', {
+        userId: IDS.owner, userMxid: '@mckay:evil.example', groupRoomId: '!grp1:usetotality.com', matrixToken: 'tok-owner',
+      })
+      assert.equal(foreign.status, 503)
+      const given = await env.postGuard('/group-invites/authority', {
+        userId: IDS.owner, userMxid: MXIDS[IDS.owner], groupRoomId: '!grp1:usetotality.com', matrixToken: 'tok-owner',
+      })
+      assert.equal(JSON.parse(given.text).allowed, true)
+    } finally {
+      await env.close()
     }
   })
 

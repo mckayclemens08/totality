@@ -40,6 +40,9 @@ services:
       UPSTREAM: http://tuwunel:8008
       # Stamped into every pusher, so the push gateway can tell the homeserver's notes from anyone else's (S24).
       PUSH_GATE_SECRET: ${PUSH_GATE_SECRET:-}
+      # Group invite links: shared with the group-invites edge function; receipts persist in the data dir.
+      GROUP_INVITE_GUARD_SECRET: ${GROUP_INVITE_GUARD_SECRET:-}
+      GROUP_INVITE_GUARD_DATA_DIR: /data
     networks: [default, matrix]
     command: node /app/guard.mjs
     depends_on: [tuwunel]
@@ -52,6 +55,7 @@ services:
       retries: 3
     volumes:
       - ./matrix-guard/guard.mjs:/app/guard.mjs:ro
+      - ./matrix-guard-data:/data
 
   # Reaches out to Cloudflare, so the server needs no open ports. credentials.json is the tunnel's
   # secret and exists only on the server.
