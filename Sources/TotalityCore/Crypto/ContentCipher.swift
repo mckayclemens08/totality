@@ -88,6 +88,8 @@ public enum KeyPurpose: String, Sendable, Hashable {
     case hikeCache = "hike-cache"
     /// The names of the groups saved trails are sorted into, sealed on the iPhone and never synced.
     case hikeGroups = "hike-groups"
+    /// A reusable trip (route, start time, packing list), sealed on the iPhone and never synced.
+    case hikeTemplate = "hike-template"
     case aiGrants = "ai-grants"
     case aiActivity = "ai-activity"
     case aiMemory = "ai-memory"

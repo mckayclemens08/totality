@@ -79,7 +79,7 @@ extension TasksModule: TaskMaker {
     public func makeTask(_ draft: TaskDraft) async throws -> TaskMade {
         guard let vault else { throw TasksModuleError.unavailable }
         let order = (try await vault.everything().tasks.map(\.order).max() ?? 0) + 1
-        let task = TaskConnections.task(from: draft, order: order, now: now())
+        let task = TaskConnections.task(from: draft, order: order, now: now(), in: calendar())
         _ = try await vault.save(task, over: nil)
         await changed()
         return TaskMade(id: task.id, title: task.displayTitle, place: TaskBucket.inbox.name)

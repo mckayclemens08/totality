@@ -33,6 +33,14 @@ public final class HikingModel {
     public private(set) var nearbyState = NearbyState.idle
     public internal(set) var saved: [Trail] = []
     public internal(set) var groups: [HikeGroup] = []
+    public internal(set) var templates: [TripTemplate] = []
+    public internal(set) var templatesState = Phase.loading
+    public internal(set) var unreadableTemplates = 0
+    /// Set when a task asks to open its trip's template.
+    var requestedTemplate: UUID?
+    /// The Calendar and Tasks, handed over by the app for trips made from templates.
+    @ObservationIgnored public var eventMaker: (any EventMaker)?
+    @ObservationIgnored public var taskMaker: (any TaskMaker)?
     /// Hikes on disk that wouldn't open, which Statistics says are left out of its totals.
     public internal(set) var unreadableHikes = 0
     /// A GPX file handed to Totality from Files or a share sheet, waiting for the import screen.
@@ -121,6 +129,9 @@ public final class HikingModel {
         hikes = loaded.filter { $0.id != recentlyDeleted?.id }
         saved = await log.savedTrails()
         groups = await log.groups()
+        templates = await log.templates()
+        unreadableTemplates = await log.unreadableTemplateCount()
+        templatesState = .ready
         unreadableHikes = await log.unreadableHikeCount()
         restoreRanked()
         if let cached = await log.nearby() {

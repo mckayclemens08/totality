@@ -82,10 +82,13 @@ public struct TaskDraft: Identifiable, Hashable, Sendable {
     public let id = UUID()
     public var title: String
     public var source: TaskSource
+    /// When it must be done by, with its time, if the asking module knows one.
+    public var due: Date?
 
-    public init(title: String, source: TaskSource) {
+    public init(title: String, source: TaskSource, due: Date? = nil) {
         self.title = title
         self.source = source
+        self.due = due
     }
 }
 
