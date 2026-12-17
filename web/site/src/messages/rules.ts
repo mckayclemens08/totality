@@ -128,6 +128,8 @@ export interface Reaction { key: string; count: number; mine: boolean }
 export interface ChatMessage {
   id: string; sender: string; body: string; isOwn: boolean; time: number; state: SendState; decrypted: boolean;
   seen: boolean; kind: Kind; reactions: Reaction[]; replyTo: { sender: string; text: string } | null; canReply: boolean;
+  /** Group channels: the thread this is a reply in, how many replies it has, and whether its sender changed it. */
+  thread?: string | null; replies?: number; edited?: boolean; canEdit?: boolean;
 }
 
 const covers = (s: DisappearingState, m: ChatMessage): boolean => s.setting !== "off" && s.since !== null && m.time >= s.since;
