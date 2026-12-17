@@ -303,6 +303,8 @@ function chatView(pane: HTMLElement, e: Engine, roomId: string, back: () => void
   let pins: { id: string; by: string }[] | null = null;
   let pinsFailed = false;
   let pinTimer: ReturnType<typeof setInterval> | null = null;
+  let pinLoad = 0;
+  let left = false;
   const sub = h("div", { class: "chat-head-sub" });
   const head = h("div", { class: "chat-head" },
     h("button", { type: "button", class: "quiet icon-btn back-btn", "aria-label": channel?.backLabel ?? "Back to chats", onclick: back }, icon(ICONS.back)),
@@ -442,6 +444,8 @@ function chatView(pane: HTMLElement, e: Engine, roomId: string, back: () => void
   };
 
   const draw = () => {
+    if (left) return;
+    if (channel) canPin = e.canManagePins(roomId);
     const info = e.chatInfo(roomId);
     if (!info) { pane.replaceChildren(h("p", { class: "status" }, "This chat isn't here any more.")); return; }
     title.textContent = channel?.title ?? info.title;
@@ -465,21 +469,26 @@ function chatView(pane: HTMLElement, e: Engine, roomId: string, back: () => void
   };
 
   // ---- channel tools (Batch 17): pins, threads, edits and search ----
-  const canPin = channel ? e.canManagePins(roomId) : false;
+  let canPin = channel ? e.canManagePins(roomId) : false;
+  /** What the stream would show: the disappearing setting hides the same messages everywhere. */
+  const visible = (): ChatMessage[] => visibleMessages(e.messages(roomId), e.disappearing(roomId), Date.now(), viewed);
   const preview = (t: string) => (t.length > 90 ? t.slice(0, 89) + "…" : t);
   const jump = (id: string) => {
-    const el = stream.querySelector(`[data-id="${CSS.escape(id)}"]`);
-    if (el) { selected = id; draw(); el.scrollIntoView({ block: "center" }); return true; }
-    return false;
+    if (!stream.querySelector(`[data-id="${CSS.escape(id)}"]`)) return false;
+    selected = id; draw();
+    stream.querySelector(`[data-id="${CSS.escape(id)}"]`)?.scrollIntoView({ block: "center" });
+    return true;
   };
   const loadPins = async () => {
-    try { pins = await e.pins(roomId); pinsFailed = false; } catch { pinsFailed = true; }
+    const number = ++pinLoad;
+    try { const read = await e.pins(roomId); if (left || number !== pinLoad) return; pins = read; pinsFailed = false; }
+    catch { if (left || number !== pinLoad) return; pinsFailed = true; }
     draw();
   };
   const drawPins = (all: ChatMessage[]) => {
     pinsLabel.textContent = pins?.length ? `Pins · ${pins.length}` : "Pins";
     const top = pins?.[0];
-    const m = top ? all.find((x) => x.id === top.id) : undefined;
+    const m = top ? visibleMessages(all, e.disappearing(roomId), Date.now(), viewed).find((x) => x.id === top.id) : undefined;
     pinBanner.replaceChildren(...(top && m && m.decrypted && m.kind.type !== "deleted" ? [h("button", { type: "button", class: "card pin-card", onclick: () => jump(top.id) },
       icon(ICONS.pin, 16), h("span", { class: "grow" }, h("span", { class: "chat-title" }, preview(m.body)), h("span", { class: "chat-sub" }, `Pinned by ${displayName(top.by)}`)))] : []));
   };
@@ -490,7 +499,7 @@ function chatView(pane: HTMLElement, e: Engine, roomId: string, back: () => void
     const show = async (which: "pins" | "threads") => {
       seg.replaceChildren(...(["pins", "threads"] as const).map((t) => h("button", { type: "button", role: "tab", class: "quiet small-btn" + (t === which ? " on" : ""), "aria-selected": t === which ? "true" : "false", onclick: () => void show(t) }, t === "pins" ? "All pins" : "All threads")));
       if (which === "threads") {
-        const roots = e.messages(roomId).filter((m) => !m.thread && m.replies).sort((a, b) => b.time - a.time);
+        const roots = visible().filter((m) => !m.thread && m.replies).sort((a, b) => b.time - a.time);
         list.replaceChildren(...(roots.length ? roots.map((m) => h("button", { type: "button", class: "chat-row", onclick: () => { d.close(); openThread(m.id); } },
           icon(ICONS.thread, 16), h("span", { class: "grow" }, h("span", { class: "chat-title" }, preview(m.body)), h("span", { class: "chat-sub" }, `${m.replies} ${m.replies === 1 ? "reply" : "replies"} · ${m.isOwn ? "You" : displayName(m.sender)} · ${when(m.time)}`))))
           : [h("p", { class: "status" }, "No threads yet")]));
@@ -514,7 +523,7 @@ function chatView(pane: HTMLElement, e: Engine, roomId: string, back: () => void
     const send = h("button", { type: "submit", class: "icon-btn", "aria-label": "Send" }, icon(ICONS.send));
     const f = h("form", { class: "composer" }, input, send);
     const fill = () => {
-      const all = e.messages(roomId);
+      const all = visible();
       const r = all.find((m) => m.id === root);
       const replies = all.filter((m) => m.thread === root);
       items.replaceChildren(...[r, ...replies].filter((m): m is ChatMessage => !!m).map((m) => h("div", { class: "msg" + (m.isOwn ? " own" : "") },
@@ -558,7 +567,7 @@ function chatView(pane: HTMLElement, e: Engine, roomId: string, back: () => void
     input.addEventListener("input", () => {
       const q = input.value;
       if (!q.trim()) { results.replaceChildren(); return; }
-      const found = searchMessages(e.messages(roomId).filter((m) => m.decrypted && m.kind.type === "text"), q).slice(0, 50);
+      const found = searchMessages(visible().filter((m) => m.decrypted && m.kind.type === "text"), q).slice(0, 50);
       results.replaceChildren(...(found.length ? found.map((m) => h("button", { type: "button", class: "chat-row", onclick: () => { d.close(); if (m.thread) openThread(m.thread); else jump(m.id); } },
         h("span", { class: "grow" }, h("span", { class: "chat-title" }, preview(m.body)), h("span", { class: "chat-sub" }, `${m.isOwn ? "You" : displayName(m.sender)} · ${when(m.time)}${m.thread ? " · in a thread" : ""}`))))
         : [h("p", { class: "status" }, "No results")]));
@@ -574,6 +583,7 @@ function chatView(pane: HTMLElement, e: Engine, roomId: string, back: () => void
   return {
     draw,
     leave: () => {
+      left = true;
       if (pinTimer) clearInterval(pinTimer);
       pinTimer = null;
       if (typingSent) void e.setTyping(roomId, false);

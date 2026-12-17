@@ -604,7 +604,8 @@ export class Engine {
     if (!m?.canEdit || !target || target.startsWith("~")) fail("That message can't be edited.");
     const mentioned = mentionedHandles(text).map((h) => toUserId(h));
     const fresh = { msgtype: "m.text", body: text, ...(mentioned.length ? { "m.mentions": { user_ids: mentioned } } : {}) };
-    await guard(() => this.client.sendEvent(roomId, EventType.RoomMessage, { msgtype: "m.text", body: `* ${text}`, "m.new_content": fresh, "m.relates_to": { rel_type: "m.replace", event_id: target } } as never));
+    // Mentions go at the top too: that's what notifications read.
+    await guard(() => this.client.sendEvent(roomId, EventType.RoomMessage, { msgtype: "m.text", body: `* ${text}`, "m.new_content": fresh, "m.relates_to": { rel_type: "m.replace", event_id: target }, ...(mentioned.length ? { "m.mentions": { user_ids: mentioned } } : {}) } as never));
   }
 
   // ---------- channel pins (Sources/TotalityMessages/ChannelPins.swift) ----------
@@ -625,40 +626,73 @@ export class Engine {
     const mine = users[this.me];
     return this.creators(room).has(this.me) || (typeof mine === "number" && mine >= MANAGE);
   }
-  /** Pinned message IDs and who pinned them, newest first, read from the whole history (up to 40 pages of 200). */
+  /** Pin controls and role changes read so far per channel (oldest first), and where the newest page ended. */
+  private pinScans = new Map<string, { events: PinEvent[]; forward: string | null; opening: PinEvent | null }>();
+  private pinEvent = async (raw: { event_id?: string; type?: string; sender?: string; content?: Record<string, unknown>; unsigned?: unknown }, mapper: ReturnType<MatrixClient["getEventMapper"]>): Promise<PinEvent | null> => {
+    const redacted = !!(raw.unsigned as { redacted_because?: unknown } | undefined)?.redacted_because;
+    if (raw.type === "m.room.power_levels" && (raw as { state_key?: string }).state_key === "") {
+      const users = (redacted ? {} : (raw.content?.users ?? {})) as Record<string, unknown>;
+      return { type: "levels", levels: Object.fromEntries(Object.entries(users).filter(([, v]) => typeof v === "number")) as Record<string, number> };
+    }
+    const rel = raw.content?.["m.relates_to"] as { rel_type?: string; event_id?: string } | undefined;
+    if (redacted || raw.type !== "m.room.encrypted" || rel?.rel_type !== "m.replace" || rel.event_id !== PIN_ANCHOR || !raw.sender) return null;
+    const ev = mapper(raw as never);
+    await this.client.decryptEventIfNeeded(ev).catch(() => {});
+    // One unreadable control, from anyone, is skipped rather than breaking every pin.
+    if (ev.isDecryptionFailure() || ev.getType() !== "m.room.message" || ev.getSender() !== raw.sender) return null;
+    const c = ev.getContent();
+    return c.msgtype === PIN_TYPE && typeof c.body === "string" ? { type: "change", sender: raw.sender, body: c.body } : null;
+  };
+  /**
+   * Pinned message IDs and who pinned them, newest first. The whole history (up to 40 pages of 200) is read once
+   * per channel; after that, only what arrived since. When the oldest roles weren't seen (history cut short or
+   * hidden from before you joined), the roles as they are now stand in for them.
+   */
   async pins(roomId: string): Promise<{ id: string; by: string }[]> {
     const room = this.room(roomId);
     if (!room) fail(MessagesErrors.refused);
     const mapper = this.client.getEventMapper();
-    const newestFirst: PinEvent[] = [];
-    const seen = new Set<string>(), tokens = new Set<string>();
-    let from: string | null = null;
-    for (let page = 0; page < 40; page++) {
-      const res = await guard(() => this.client.createMessagesRequest(roomId, from, 200, Direction.Backward));
-      for (const raw of res.chunk) {
-        if (!raw.event_id || seen.has(raw.event_id)) continue;
-        seen.add(raw.event_id);
-        const redacted = !!(raw.unsigned as { redacted_because?: unknown } | undefined)?.redacted_because;
-        if (raw.type === "m.room.power_levels" && (raw as { state_key?: string }).state_key === "") {
-          newestFirst.push({ type: "levels", levels: redacted ? {} : Object.fromEntries(Object.entries((raw.content?.users ?? {}) as Record<string, unknown>).filter(([, v]) => typeof v === "number")) as Record<string, number> });
-          continue;
+    let scan = this.pinScans.get(roomId);
+    if (!scan) {
+      const newestFirst: PinEvent[] = [];
+      const seen = new Set<string>(), tokens = new Set<string>();
+      let from: string | null = null, forward: string | null = null, reachedStart = false;
+      for (let page = 0; page < 40; page++) {
+        const res = await guard(() => this.client.createMessagesRequest(roomId, from, 200, Direction.Backward));
+        if (page === 0) forward = res.start ?? null;
+        for (const raw of res.chunk) {
+          if (!raw.event_id || seen.has(raw.event_id)) continue;
+          seen.add(raw.event_id);
+          const ev = await this.pinEvent(raw, mapper);
+          if (ev) newestFirst.push(ev);
         }
-        const rel = (raw.content as Record<string, unknown> | undefined)?.["m.relates_to"] as { rel_type?: string; event_id?: string } | undefined;
-        if (redacted || raw.type !== "m.room.encrypted" || rel?.rel_type !== "m.replace" || rel.event_id !== PIN_ANCHOR) continue;
-        const ev = mapper(raw);
-        await this.client.decryptEventIfNeeded(ev).catch(() => {});
-        // One unreadable control, from anyone, is skipped rather than breaking every pin.
-        if (ev.isDecryptionFailure() || ev.getType() !== "m.room.message" || ev.getSender() !== raw.sender) continue;
-        const c = ev.getContent();
-        if (c.msgtype !== PIN_TYPE || typeof c.body !== "string") continue;
-        newestFirst.push({ type: "change", sender: raw.sender, body: c.body });
+        if (!res.end || res.chunk.length === 0) { reachedStart = true; break; }
+        if (tokens.has(res.end)) break;
+        tokens.add(res.end);
+        from = res.end;
       }
-      if (!res.end || res.chunk.length === 0) break;
-      if (tokens.has(res.end)) break;
-      tokens.add(res.end);
-      from = res.end;
+      const events = newestFirst.reverse();
+      const sawLevels = events.some((e) => e.type === "levels");
+      let opening: PinEvent | null = null;
+      if (!reachedStart || !sawLevels) {
+        const users = (room!.currentState.getStateEvents("m.room.power_levels", "")?.getContent().users ?? {}) as Record<string, unknown>;
+        opening = { type: "levels", levels: Object.fromEntries(Object.entries(users).filter(([, v]) => typeof v === "number")) as Record<string, number> };
+      }
+      scan = { events, forward, opening };
+    } else if (scan.forward) {
+      let from: string | null = scan.forward;
+      const tokens = new Set<string>();
+      while (from && !tokens.has(from)) {
+        tokens.add(from);
+        const res = await guard(() => this.client.createMessagesRequest(roomId, from, 200, Direction.Forward));
+        for (const raw of res.chunk) { const ev = await this.pinEvent(raw, mapper); if (ev) scan.events.push(ev); }
+        if (!res.end || res.chunk.length === 0) break;
+        scan.forward = res.end;
+        from = res.end;
+      }
     }
-    return pinTargets(newestFirst.reverse(), this.creators(room!));
+    this.pinScans.set(roomId, scan);
+    return pinTargets(scan.opening ? [scan.opening, ...scan.events] : scan.events, this.creators(room!));
   }
   async setPin(roomId: string, target: string, pinned: boolean): Promise<void> {
     this.sendable(roomId);
