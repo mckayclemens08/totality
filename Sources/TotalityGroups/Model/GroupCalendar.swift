@@ -121,6 +121,7 @@ struct GroupCalendar: Sendable {
     }
 
     private(set) var items: [UUID: Item] = [:]
+    private(set) var events: [UUID: [String]] = [:]
     private(set) var hasUnreadable = false
     private var cancelled = Set<UUID>()
 
@@ -134,7 +135,7 @@ struct GroupCalendar: Sendable {
             switch event {
             case .roles(let current): levels = current
             case .unreadable: snapshots.unreadable()
-            case .post(_, let sender, let date, let body):
+            case .post(let event, let sender, let date, let body):
                 guard let role = GroupRole(level: levels[sender] ?? 0), role >= .member,
                       let post = CalendarPost.decode(body) else { continue }
                 switch post.kind {
@@ -147,6 +148,7 @@ struct GroupCalendar: Sendable {
                     } else {
                         result.items[id] = Item(id: id, author: sender, created: date, post: post)
                     }
+                    result.events[id, default: []].append(event)
                 case .cancel:
                     guard let id = post.id, role.manages || result.items[id]?.author == sender else { continue }
                     result.cancelled.insert(id)
@@ -156,7 +158,7 @@ struct GroupCalendar: Sendable {
                     result.items[id]?.answers[sender] = post.answer
                 case .contentSnapshot:
                     guard role.manages, let data = snapshots.add(id: post.id, part: post.part, parts: post.parts,
-                                                                chunk: post.chunk, sender: sender) else { continue }
+                                                                chunk: post.chunk, sender: sender, event: event) else { continue }
                     guard let entries = try? JSONDecoder().decode([Item].self, from: data),
                           entries.allSatisfy(\.valid), Set(entries.map(\.id)).count == entries.count else {
                         snapshots.rejected()
@@ -173,6 +175,7 @@ struct GroupCalendar: Sendable {
                             guard entry.created < earlier.created else { continue }
                             item.answers = earlier.answers
                         }
+                        result.events[entry.id] = snapshots.completedEvents
                         result.items[entry.id] = item
                     }
                 }

@@ -436,6 +436,7 @@ public protocol ChatChannel: AnyObject, Sendable {
         messages: @escaping @Sendable ([ChatMessage]) -> Void,
         typing: @escaping @Sendable ([String]) -> Void
     ) async
+    func searchEarlier() async throws -> Bool
     func loadEarlier() async
     func appointmentMessage(eventID: String) async -> AppointmentMessageLookup
     /// Replaces the original event in this room.
@@ -525,6 +526,7 @@ public extension ChatChannel {
     func setPin(_ target: String, pinned: Bool) async throws { throw MessagesError.failed("Couldn’t update pins.") }
 
     func edit(eventID: String, text: String) async throws { throw MessagesError.failed("Couldn’t edit message.") }
+    func searchEarlier() async throws -> Bool { true }
     func appointmentMessage(eventID: String) async -> AppointmentMessageLookup { .unavailable }
 
     func photoForLibraryCopy(_ message: String) async throws -> Data {

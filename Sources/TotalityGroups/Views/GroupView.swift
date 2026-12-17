@@ -14,7 +14,7 @@ public struct GroupView: View {
     @State private var confirmingLeave = false
 
     enum Sheet: String, Identifiable {
-        case members, settings, ownerLeave
+        case members, settings, ownerLeave, search
         var id: String { rawValue }
     }
 
@@ -39,6 +39,7 @@ public struct GroupView: View {
                         .foregroundStyle(theme.textSecondary.color)
                 }
                 Spacer(minLength: Space.s2)
+                HeaderButton("Search group", systemImage: "magnifyingglass") { sheet = .search }
                 HeaderMenu("More for \(group.name)", systemImage: "ellipsis") {
                     if model.muting != nil { GroupMuteButton(model: model, group: group) }
                     Button("Members", systemImage: "person.2") { sheet = .members }
@@ -86,6 +87,8 @@ public struct GroupView: View {
         }
         .sheet(item: $sheet) { sheet in
             switch sheet {
+            case .search:
+                GroupSearchView(model: model, group: group)
             case .ownerLeave:
                 ScrollView {
                     VStack(alignment: .leading, spacing: Space.s4) {

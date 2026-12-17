@@ -58,6 +58,7 @@ struct Forum: Sendable {
     private var known = Set<UUID>()
     private var approved = Set<String>()
     private(set) var events: [UUID: [String]] = [:]
+    private(set) var snapshotEvents: [UUID: [String]] = [:]
     private var snapshotsInProgress = ContentSnapshot()
     private(set) var hasUnreadable = false
     // Removals of items this device hasn't seen yet, by sender. They count only once the item's author is known.
@@ -223,13 +224,14 @@ struct Forum: Sendable {
             remove(id)
         case .contentSnapshot:
             guard admin, let data = snapshotsInProgress.add(id: post.id, part: post.part, parts: post.parts,
-                                                              chunk: post.chunk, sender: sender) else { return }
+                                                              chunk: post.chunk, sender: sender, event: event) else { return }
             guard let entries = try? JSONDecoder().decode([Item].self, from: data),
                   Self.validSnapshot(entries) else { snapshotsInProgress.rejected(); return }
 
             var restored = Set<UUID>()
             for item in entries where !known.contains(item.id) {
                 insert(item, admin: true, restricted: restricted, restoredTopics: restored)
+                snapshotEvents[item.id] = snapshotsInProgress.completedEvents
                 if item.topic == nil { restored.insert(item.id) }
             }
         }

@@ -134,7 +134,7 @@ private extension GroupCalendar.Item {
     }
 }
 
-private struct GroupEventDetail: View {
+struct GroupEventDetail: View {
     let model: GroupsModel
     let group: Group
     let id: UUID

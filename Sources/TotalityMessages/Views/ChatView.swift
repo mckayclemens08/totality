@@ -11,6 +11,8 @@ struct ChatScreen: View {
     var onOpenAccount: (() -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
     @State private var chat: ChatModel?
+    @State private var searchEvent: String?
+    @State private var searchThread: String?
     @State private var appointmentMessageID: String?
     @State private var problem: String?
     @State private var attempt = 0
@@ -19,7 +21,7 @@ struct ChatScreen: View {
         Group {
             if let chat {
                 ChatView(model: chat, messages: messages, onOpenAccount: onOpenAccount,
-                         appointmentMessageID: appointmentMessageID, onGone: { dismiss() })
+                         appointmentMessageID: appointmentMessageID, searchEvent: searchEvent, searchThread: searchThread, onGone: { dismiss() })
             } else {
                 VStack(spacing: Space.s2) {
                     HeaderButton("Back to Messages", systemImage: "chevron.left") { dismiss() }
@@ -61,6 +63,11 @@ struct ChatScreen: View {
                     opened.close()
                     return
                 }
+                if let target = messages.searchTarget, target.room == chatID {
+                    searchEvent = target.event
+                    searchThread = target.thread
+                    messages.searchTarget = nil
+                }
                 chat = opened
             } catch {
                 problem = MessagesModel.describe(error)
@@ -76,6 +83,9 @@ struct ChatView: View {
     let messages: MessagesModel
     var onOpenAccount: (() -> Void)? = nil
     var appointmentMessageID: String? = nil
+    var searchEvent: String? = nil
+    var searchThread: String? = nil
+    @State private var jumped = false
     /// Goes back to the list from the header, or after leaving or blocking.
     let onGone: () -> Void
     @Environment(\.askTotality) private var askTotality
@@ -220,7 +230,27 @@ struct ChatView: View {
                 .frame(minHeight: minHeight, alignment: .top)
             }
             .defaultScrollAnchor(model.threadRoot == nil ? .bottom : .top)
+            .task(id: model.loaded) {
+                guard model.loaded, !jumped, let searchEvent else { return }
+                if let searchThread {
+                    threadSheet = ThreadDestination(root: searchThread, event: searchEvent)
+                    jumped = true
+                    return
+                }
+                do {
+                    try await model.seek(searchEvent)
+                    try Task.checkCancellation()
+                    jumped = true
+                    startedAtBottom = true
+                    if let live = model.messages.first(where: { $0.matrixEventID == searchEvent && $0.kind != .deleted }) {
+                        proxy.scrollTo(live.id, anchor: .center)
+                    } else { model.notice = "This message is no longer available." }
+                } catch {
+                    if !Task.isCancelled { model.notice = "Couldn’t open this message." }
+                }
+            }
             .onChange(of: history.last?.id) {
+                guard searchEvent == nil || jumped else { return }
                 guard appointmentMessageID == nil || openedAppointmentMessage else { return }
                 guard let last = history.last else { return }
                 if !startedAtBottom {
@@ -381,7 +411,7 @@ struct ChatView: View {
         }
         .sheet(item: $threadSheet) { destination in
             ChannelThreadSheet(channel: model, messages: messages, onOpenAccount: onOpenAccount,
-                               initialRoot: destination.root)
+                               initialRoot: destination.root, searchEvent: destination.event)
         }
         .sheet(isPresented: $showingPins) { pinsSheet }
         .sheet(item: $showingPerson) { personSheet($0) }

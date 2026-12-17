@@ -79,7 +79,7 @@ struct WikiView: View {
     }
 }
 
-private struct WikiDetail: View {
+struct WikiDetail: View {
     let model: GroupsModel
     let group: Group
     let channel: GroupChannel

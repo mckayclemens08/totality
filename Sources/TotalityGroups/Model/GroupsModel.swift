@@ -63,6 +63,10 @@ public final class GroupsModel {
     @ObservationIgnored public var openChannel: ((String, String) -> Void)?
 
     @ObservationIgnored public var quoteInChannel: ((String, String, String) -> Bool)?
+    public var searchStorage: (() -> GroupSearchStore?)?
+    public var transcript: (any GroupTranscript)?
+    public var transcriptSource: (any GroupTranscript)? { rooms as? any GroupTranscript }
+    public var openSearchMessage: ((String, String, String, String?) -> Void)?
     public var showingForum: String?
     public var makingTopic = false
     var linkedTopic: UUID?
@@ -281,8 +285,13 @@ public final class GroupsModel {
                 }
                 return channels
             }
+            let storage = searchStorage?()
             if own != ownUsername { wikis.removeAll() }
-            for old in groups where !joinedGroups.contains(old.room) { forgetWiki(old) }
+            for old in groups where !joinedGroups.contains(old.room) {
+                await storage?.leave(old.room)
+                forgetWiki(old)
+            }
+            await storage?.retain(Set(joinedGroups))
             let departed = Set(calendars.keys).union(visibleLayers).union(mutedLayers).subtracting(joinedGroups)
             if !departed.isEmpty {
                 forgetCalendars(departed)
@@ -1085,6 +1094,9 @@ public final class GroupsModel {
             }
         }
         try await rooms.post(post.encoded(), to: channel.room)
+        if post.kind == .remove, let id = post.id {
+            await searchStorage?()?.removeItem(id, channel: channel.room, group: group.room)
+        }
         for event in redact {
             do { try await rooms.redact(event, in: channel.room) }
             catch { notice = "Removed from the forum, but some earlier messages couldn't be redacted." }
@@ -1270,6 +1282,7 @@ public final class GroupsModel {
         }
         do {
             try await rooms.leave(group.room)
+            await searchStorage?()?.leave(group.room)
             forgetWiki(group)
             forgetCalendars([group.room])
             await updateReminders()

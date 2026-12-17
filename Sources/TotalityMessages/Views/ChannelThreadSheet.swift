@@ -4,6 +4,7 @@ import TotalityUI
 
 struct ThreadDestination: Identifiable {
     let root: String?
+    var event: String? = nil
     var id: String { root ?? "all" }
 }
 
@@ -32,6 +33,7 @@ struct ChannelThreadSheet: View {
     let messages: MessagesModel
     let onOpenAccount: (() -> Void)?
     let initialRoot: String?
+    var searchEvent: String? = nil
     @Environment(\.dismiss) private var dismiss
     @State private var page: ChannelThreadPage?
     @State private var loading = false
@@ -46,7 +48,7 @@ struct ChannelThreadSheet: View {
     var body: some View {
         ZStack {
             if let focused {
-                ChatView(model: focused, messages: messages, onOpenAccount: onOpenAccount, onGone: { dismiss() })
+                ChatView(model: focused, messages: messages, onOpenAccount: onOpenAccount, searchEvent: searchEvent, onGone: { dismiss() })
             } else {
                 VStack(spacing: Space.s4) {
                     HStack {

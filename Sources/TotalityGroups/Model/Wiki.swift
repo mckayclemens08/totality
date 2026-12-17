@@ -70,6 +70,7 @@ struct Wiki: Sendable {
     }
 
     private(set) var pages: [UUID: Page] = [:]
+    private(set) var events: [UUID: [String]] = [:]
     private(set) var hasUnreadable = false
     private(set) var removed = Set<UUID>()
 
@@ -86,7 +87,7 @@ struct Wiki: Sendable {
             switch event {
             case .roles(let current): levels = current
             case .unreadable: snapshots.unreadable()
-            case .post(_, let sender, let date, let body):
+            case .post(let event, let sender, let date, let body):
                 guard let role = GroupRole(level: levels[sender] ?? 0), role >= .member,
                       !adminsOnly || role.manages, let post = WikiPost.decode(body) else { continue }
                 let id = post.id
@@ -94,6 +95,7 @@ struct Wiki: Sendable {
                 case .page:
                     guard let title = post.title, let text = post.body,
                           let order = post.order else { continue }
+                    wiki.events[id, default: []].append(event)
                     if wiki.pages[id] != nil {
                         // Even the maker moves through movePage. A stale edit can't undo a move.
                         wiki.pages[id]?.title = title
@@ -110,7 +112,7 @@ struct Wiki: Sendable {
                     pending.append((post, sender, role.manages))
                 case .contentSnapshot:
                     guard role.manages, let data = snapshots.add(id: id, part: post.part, parts: post.parts,
-                                                                chunk: post.chunk, sender: sender) else { continue }
+                                                                chunk: post.chunk, sender: sender, event: event) else { continue }
                     guard let entries = try? JSONDecoder().decode([Page].self, from: data),
                           entries.allSatisfy(\.valid), Set(entries.map(\.id)).count == entries.count else {
                         snapshots.rejected()
@@ -123,6 +125,7 @@ struct Wiki: Sendable {
                                                         parent: known.parent, title: known.title, body: known.body,
                                                         order: known.order, missingParent: known.missingParent)
                         } else {
+                            wiki.events[entry.id] = snapshots.completedEvents
                             wiki.pages[entry.id] = entry
                         }
                     }

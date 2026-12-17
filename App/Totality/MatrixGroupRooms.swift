@@ -12,7 +12,12 @@ import TotalityMessages
 /// `.groupChannel`, who is in each with which power level, and when each encrypted event was sent. The
 /// group's name, its channels' names and every message are encrypted on the device.
 @MainActor
-final class MatrixGroupRooms: GroupRooms {
+final class MatrixGroupRooms: GroupRooms, GroupTranscript {
+    func scan(channel: String, receive: @escaping @MainActor @Sendable ([TranscriptLine]) async throws -> Void) async throws {
+        let service = try await channelRooms.service()
+        try await service.scanChannel(channel, receive: receive)
+    }
+
     private let messages: MessagesModel
     /// The shared-room machinery, reused for the group room's encrypted history and posts.
     private let groupRooms: MatrixTaskRooms

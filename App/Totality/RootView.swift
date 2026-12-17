@@ -1499,11 +1499,12 @@ struct RootView: View {
         do {
             let groupModel = makeGroups()
             let content = try ContentSetup.makeModels(
-                groupEvents: groupModel,
+                groupEvents: groupModel, groupTranscript: groupModel?.transcriptSource,
                 audioFocus: audioFocus, photoLibrary: { [photosWiring] in photosWiring.library },
                 mailRefresh: { @MainActor [mail] in await mail.current.refresh() },
                 refresh: { [refreshers] module in await refreshers.refresh(module) }
             )
+            groupModel?.transcript = content.registry.groupTranscript
             reader = content.reader
             content.reader.publishArticle = { submission in
                 if social == nil { social = makeSocial() }
@@ -1936,6 +1937,7 @@ struct RootView: View {
             #endif
         }
         if let previous = followedAccount, previous != now, let id = UUID(uuidString: previous) {
+            clearGroupSearch(for: previous)
             GroupsModel.discardNames(for: id)
         }
         ContentSetup.follow(account: now)
@@ -1959,6 +1961,19 @@ struct RootView: View {
         if loadContent { await openContentForHome(loadPhotos: loadPhotos) }
     }
 
+    private func clearGroupSearch(for previous: String) {
+        #if canImport(MatrixRustSDK)
+        if let service = messages.connectedService as? MatrixMessagesService, service.account == previous {
+            service.searchStore.signOut()
+        }
+        #endif
+        groups?.clearSearch(account: previous)
+        if let paths = MessagesStorePaths.existing(account: previous) {
+            try? FileManager.default.removeItem(at: paths.data.appendingPathComponent("group-search"))
+        }
+        messages.searchTarget = nil
+    }
+
     /// Signing out, or in as someone else, leaves nothing of the last account's behind: Social and shared
     /// lists are made again for whoever is next, and Messages stops the last account's connection. The
     /// content key and Messages' stores stay on the device, as the standing rules say.
@@ -1967,8 +1982,8 @@ struct RootView: View {
         account?.willSignOut = { await PushSetup.shared.unregister() }
         #endif
         account?.onAccountLeft = { _ in
-            if case .signedOut = account?.phase, let previous = followedAccount,
-               let id = UUID(uuidString: previous) {
+            if let previous = followedAccount { clearGroupSearch(for: previous) }
+            if case .signedOut = account?.phase, let previous = followedAccount, let id = UUID(uuidString: previous) {
                 groups?.signedOut(account: id)
                 GroupsModel.discardMutes(for: id, defaults: ContentSetup.defaults())
                 messages.discardGroupMutes(for: previous)
@@ -2018,6 +2033,18 @@ struct RootView: View {
         let model = GroupsModel(rooms: MatrixGroupRooms(messages: messages), defaults: ContentSetup.defaults(),
                                 scheduler: SystemReminders(owner: SignedInAccount.shared.id, groups: true),
                                 accountID: SignedInAccount.shared.id.flatMap { UUID(uuidString: $0) }, muting: messages)
+        let account = SignedInAccount.shared.id
+        model.searchStorage = { [messages] in
+            guard let service = messages.connectedService as? MatrixMessagesService,
+                  service.account == account else { return nil }
+            return service.searchStore
+        }
+        model.openSearchMessage = { [messages] room, name, event, thread in
+            messages.managedChats[room] = name
+            messages.searchTarget = (room, event, thread)
+            messages.requestedChat = room
+            bringUp(.messages)
+        }
         model.quoteInChannel = { [messages] room, name, text in
             guard messages.stageChannelDraft(text, in: room, title: name) else { return false }
             bringUp(.messages)
