@@ -54,6 +54,37 @@ extension CalendarModule: ModuleRefresher {
     }
 }
 
+/// Busy times for a free/busy reply the person allowed: start and end only, never titles, places, notes or guests.
+extension CalendarModule: BusyTimeSource {
+    public func busyTimes(from start: Date, to end: Date) async -> [DateInterval]? {
+        guard start < end else { return [] }
+        let first = CalendarDay(start, in: display)
+        let last = CalendarDay(end.addingTimeInterval(-1), in: display)
+        var entries: [CalendarEntry] = []
+        var readSomething = false
+        if let vault {
+            guard let events = try? await vault.list().events else { return nil }
+            readSomething = true
+            for event in events {
+                entries += event.occurrences(from: first, through: last, in: display).map { CalendarEntry(source: .own($0)) }
+            }
+        }
+        if let devices, devices.access() == .allowed {
+            readSomething = true
+            let chosen = Set(devices.calendars().map(\.id)).subtracting(hidden())
+            entries += devices.events(from: start, to: end, calendarIDs: chosen).map { CalendarEntry(source: .device($0)) }
+        }
+        if let google {
+            guard let events = await google.eventsFromEveryAccount(from: start, to: end) else { return nil }
+            readSomething = true
+            entries += events.map { CalendarEntry(source: .device($0)) }
+        }
+        guard readSomething else { return nil }
+        // All-day items, like birthdays and holidays, don't make someone busy.
+        return entries.filter { !$0.isAllDay && $0.end > $0.start }.map { DateInterval(start: $0.start, end: $0.end) }
+    }
+}
+
 /// What's on each day, for another module to show beside its own things, like Tasks' Upcoming. Only titles
 /// and times leave, and only in memory.
 extension CalendarModule: AgendaProvider {

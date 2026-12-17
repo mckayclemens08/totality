@@ -84,8 +84,11 @@ public final class AIModel {
     }
 
     public var hasAnyGrant: Bool {
-        grants.values.contains { $0.isAnyGranted } || !groupSharing.isEmpty
+        grants.values.contains { $0.isAnyGranted }
     }
+
+    /// Module grants or any group that gets free/busy without asking, for Turn everything off.
+    public var hasAnyAccess: Bool { hasAnyGrant || !groupSharing.isEmpty }
 
     /// Groups that get free/busy from this phone without asking each time.
     public var groupSharing: [AIGroupSharing] { bridge?.groupSharing ?? [] }
@@ -260,9 +263,13 @@ public final class AIModel {
     public func turnEverythingOff() async {
         guard !closed, phase == .ready || phase == .thinking, !isSavingAccess, pendingGrantChange == nil else { return }
         stopThinking()
-        for sharing in groupSharing { bridge?.revokeGroupSharing(sharing.id) }
         for key in grants.keys { grants[key]?.setMode(.off) }
         await saveGrantChange(nil, what: "Turned everything off", revokesAccess: true)
+        // Group free/busy grants go once the module change is saved, so the two never disagree. Each one is
+        // logged in that group's Ask activity.
+        if !accessSaveFailed {
+            for sharing in groupSharing { bridge?.revokeGroupSharing(sharing.id) }
+        }
     }
 
     // MARK: Local model setup

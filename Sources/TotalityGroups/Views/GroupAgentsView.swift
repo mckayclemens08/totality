@@ -150,6 +150,8 @@ struct AgentDraft: Equatable {
     var from: Date
     var to: Date
     var minutes: Int
+    /// The stalled search this edits; it stops only once the new one is sent.
+    var replacing: UUID?
 }
 
 enum AgentText {
@@ -177,7 +179,7 @@ enum AgentText {
         if let invited = job.invited { return "Invite sent · " + invited.formatted(date: .omitted, time: .shortened) }
         if !job.isOpen(at: now) { return "Closed" }
         let waiting = model.waitingOn(job).count
-        if waiting > 0 { return "\(job.to.count - waiting) of \(job.to.count) replies" }
+        if waiting > 0 { return "\(model.answeredCount(job)) of \(job.to.count) replies" }
         if !model.declinedIn(job).isEmpty { return "Declined" }
         return model.opening(for: job) == nil ? "No shared time" : "Time found"
     }
@@ -237,11 +239,13 @@ struct NewAgentJobSheet: View {
     @State private var reviewing = false
     @State private var sending = false
     @State private var problem: String?
+    private let replacing: UUID?
 
     init(model: GroupsModel, group: Group, draft: AgentDraft?, onDone: @escaping () -> Void) {
         self.model = model
         self.group = group
         self.onDone = onDone
+        replacing = draft?.replacing
         let calendar = Calendar.current
         let tomorrow = calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: Date())) ?? Date()
         _title = State(initialValue: draft?.title ?? "")
@@ -265,7 +269,7 @@ struct NewAgentJobSheet: View {
             return calendar.date(bySettingHour: parts.hour ?? 0, minute: parts.minute ?? 0, second: 0, of: day)
         }
         guard let start = on(from), let end = on(to), end > start,
-              end.timeIntervalSince(start) >= TimeInterval(minutes * 60), end > Date() else { return nil }
+              end.timeIntervalSince(start) >= TimeInterval(minutes * 60), start > Date() else { return nil }
         return DateInterval(start: start, end: end)
     }
 
@@ -380,7 +384,7 @@ struct NewAgentJobSheet: View {
         do {
             problem = nil
             try await model.startAgentJob(title: name, window: window, minutes: minutes, people: chosen,
-                                          includeMe: includeMe, in: group)
+                                          includeMe: includeMe, replacing: replacing, in: group)
             onDone()
         } catch {
             problem = GroupsModel.describe(error)
@@ -436,7 +440,7 @@ struct AgentJobSheet: View {
             stateCard("This search closed", "The requested time has started.")
         } else if !model.waitingOn(job).isEmpty {
             let waiting = model.waitingOn(job)
-            stateCard("\(job.to.count - waiting.count) of \(job.to.count) replies", nil)
+            stateCard("\(model.answeredCount(job)) of \(job.to.count) replies", nil)
             people(job)
             ForEach(waiting, id: \.self) { name in
                 HeaderPill("Continue without @\(name)", expands: true) { model.skip(name, in: job) }
@@ -524,18 +528,18 @@ struct AgentJobSheet: View {
 
     private func cancelButton(_ job: AgentJob) -> some View {
         HeaderPill("Cancel search", expands: true) {
-            Task { await run { try await model.cancelAgentJob(job, in: group) }; onClose() }
+            Task {
+                await run { try await model.cancelAgentJob(job, in: group) }
+                if problem == nil { onClose() }
+            }
         }
         .disabled(working)
     }
 
+    /// Opens a new request to change; this search keeps going until that one is sent.
     private func edit(_ job: AgentJob) {
-        Task {
-            await run { try await model.cancelAgentJob(job, in: group) }
-            guard problem == nil else { return }
-            onEdit(AgentDraft(title: job.title, people: Set(job.to), day: job.start, from: job.start, to: job.end,
-                              minutes: job.minutes))
-        }
+        onEdit(AgentDraft(title: job.title, people: Set(job.to), day: job.start, from: job.start, to: job.end,
+                          minutes: job.minutes, replacing: job.id))
     }
 
     private func run(_ action: () async throws -> Void) async {

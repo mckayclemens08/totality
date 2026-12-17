@@ -137,7 +137,7 @@ public struct AIAccessView: View {
         HeaderPill("Turn everything off") {
             Task { await model.turnEverythingOff() }
         }
-        .disabled(model.isSavingAccess || model.canRetryGrantChange || (!model.hasAnyGrant && !model.accessSaveFailed))
+        .disabled(model.isSavingAccess || model.canRetryGrantChange || (!model.hasAnyAccess && !model.accessSaveFailed))
     }
 
     private func grantRow<Extra: View>(_ grant: AIAccessGrant, @ViewBuilder extra: () -> Extra) -> some View {

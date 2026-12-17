@@ -1637,13 +1637,13 @@ struct RootView: View {
             groupModel?.docHosts = content.registry.groupDocHosts
             // Busy times for a free/busy reply the person allowed: timed calendar events only, never their details.
             groupModel?.busyTimes = { [registry = content.registry] start, end in
-                let calendars = registry.agendas.filter { $0.module == .calendar }
-                guard !calendars.isEmpty else { return nil }
+                let sources = registry.busySources
+                guard !sources.isEmpty else { return nil }
                 var busy: [DateInterval] = []
-                for provider in calendars {
-                    busy += await provider.agenda(from: start, to: end)
-                        .filter { $0.module == nil && !$0.isAllDay && $0.end > $0.start }
-                        .map { DateInterval(start: $0.start, end: $0.end) }
+                for source in sources {
+                    // A calendar that can't be read stops the reply, so it never claims someone is free.
+                    guard let times = await source.busyTimes(from: start, to: end) else { return nil }
+                    busy += times
                 }
                 return busy
             }

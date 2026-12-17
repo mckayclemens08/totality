@@ -53,11 +53,13 @@ extension GroupsModel {
 
     /// Sends a free/busy request to `people`, after the person approved it. With `includeMe`, this person's own busy
     /// times go with it, so the search can count them.
+    /// With `replacing`, the earlier search it edits is stopped once this one has gone out.
     public func startAgentJob(title: String, window: DateInterval, minutes: Int, people: [String], includeMe: Bool,
-                              in shown: Group) async throws {
+                              replacing: UUID? = nil, in shown: Group, now: Date = Date()) async throws {
         guard let group = group(shown.room), agentsAvailable(in: group), let own = ownUsername else {
             throw SharedRoomError.notAllowed
         }
+        guard window.start > now else { throw SharedRoomError.failed("Choose a time that hasn’t started yet.") }
         let members = Set(group.members.filter { !$0.isInvited && $0.role >= .member }.map(\.username))
         let to = people.filter { $0 != own && members.contains($0) }
         guard !to.isEmpty else { throw SharedRoomError.failed("Choose at least one person in \(group.name).") }
@@ -76,7 +78,17 @@ extension GroupsModel {
         record(AgentActivity(date: Date(), kind: .requested, group: group.room, groupName: group.name,
                              person: to.map { "@\($0)" }.joined(separator: ", "), title: request.title, window: window))
         if let ownBusy, let id = request.id {
-            try? await postAgent(reply(id, busy: ownBusy, within: window), in: group)
+            do {
+                try await postAgent(reply(id, busy: ownBusy, within: window), in: group)
+            } catch {
+                // Without the asker's own times the search could pick one they're busy for, so it stops.
+                try? await postAgent(AgentPost(kind: .fbCancel, id: id), in: group)
+                await reloadAgents(in: group)
+                throw SharedRoomError.failed("Couldn’t send your free/busy, so the request was stopped. Try again.")
+            }
+        }
+        if let replacing, let old = agentBoards[group.room]?.jobs[replacing], old.author == own, old.invited == nil {
+            try? await postAgent(AgentPost(kind: .fbCancel, id: replacing), in: group)
         }
         await reloadAgents(in: group)
     }
@@ -96,6 +108,11 @@ extension GroupsModel {
     public func counted(in job: AgentJob) -> [String: [DateInterval]] {
         let skipped = skippedAgentPeople[job.id] ?? []
         return job.replies.filter { !skipped.contains($0.key) }
+    }
+
+    /// How many of those asked have replied or declined.
+    public func answeredCount(_ job: AgentJob) -> Int {
+        job.to.filter { job.hasAnswered($0) }.count
     }
 
     /// Who the search still waits on, less anyone left out.
@@ -120,14 +137,17 @@ extension GroupsModel {
         guard let group = group(shown.room), job.author == ownUsername, job.invited == nil, !job.cancelled,
               job.window.contains(slot.start) else { throw SharedRoomError.notAllowed }
         if calendars[group.room] == nil { calendars[group.room] = try await calendar(in: group) }
-        var event = CalendarPost(kind: .event)
-        event.id = UUID()
-        event.title = job.title
-        event.start = slot.start
-        event.end = slot.end
-        event.allDay = false
-        event.askAnswers = true
-        try await send(event, in: group)
+        // The event takes the job's ID, so trying again after a failure never adds it twice.
+        if calendars[group.room]?.items[job.id] == nil {
+            var event = CalendarPost(kind: .event)
+            event.id = job.id
+            event.title = job.title
+            event.start = slot.start
+            event.end = slot.end
+            event.allDay = false
+            event.askAnswers = true
+            try await send(event, in: group)
+        }
         try await postAgent(AgentPost(kind: .fbDone, id: job.id, slot: slot.start), in: group)
         record(AgentActivity(date: Date(), kind: .invited, group: group.room, groupName: group.name,
                              person: job.to.map { "@\($0)" }.joined(separator: ", "), title: job.title, window: slot))

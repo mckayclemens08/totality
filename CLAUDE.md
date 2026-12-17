@@ -8,7 +8,7 @@ iPhone super app, with a website planned in place of a Mac app (owner, 2026-11-1
 3. Passwords sign you in and do nothing else. They go only to the account server over HTTPS. The app never stores or logs them, and they never unlock or derive a key. Totality sends no sign-in email.
 4. No secrets in the repo, ever: not in code, tests, history or comments.
 5. Encryption labels must be literally true.
-6. The AI starts with access to nothing. Send, post, pay and delete always stop for approval.
+6. The AI starts with access to nothing. Send, post, pay and delete always stop for approval. The one exception is a standing "Always share free/busy with this group" grant (owner, 2026-12-15, Groups D7; see the full rules).
 7. Modules never import each other. Cross-module work goes through `ContentRef` and `ModuleRegistry`.
 8. Plaid is read-only, and Google scopes are minimal, except Gmail `gmail.modify`, full Drive access for the Reader, and Calendar `calendar.events.owned` (owner, 2026-12-12; see the full rules). For instant Gmail sync the server learns only that a Gmail address got mail, and when. It stores a keyed hash of the address mapped to push tokens, and logs nothing (owner, 2026-11-18: "we can change the rule, i just want instant gmail sync").
 

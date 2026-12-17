@@ -491,7 +491,12 @@ private struct ExportTwoUserMissing: Error {}
         #expect(slot.start == window.start.addingTimeInterval(5400))
         try await owner.sendAgentInvite(answered, slot: slot, in: group)
         #expect(owner.agentJobs(in: group).first?.invited == slot.start)
-        #expect(owner.calendars[room]?.items.values.contains { $0.post.title == "Launch review" && $0.post.start == slot.start } == true)
+        #expect(owner.calendars[room]?.items[answered.id]?.post.start == slot.start)
+        #expect(owner.calendars[room]?.items.values.filter { $0.post.title == "Launch review" }.count == 1)
+        await #expect(throws: (any Error).self) {
+            try await owner.startAgentJob(title: "Too late", window: DateInterval(start: Date().addingTimeInterval(-60), duration: 3600),
+                                          minutes: 30, people: ["priya"], includeMe: false, in: group)
+        }
 
         // A second request: Priya allows always, and the third is answered without asking.
         try await owner.startAgentJob(title: "Copy pass", window: window, minutes: 15, people: ["priya"], includeMe: false, in: group)
@@ -524,6 +529,13 @@ private struct ExportTwoUserMissing: Error {}
         let declined = try #require(owner.agentJobs(in: group).first { $0.title == "Wrap-up" })
         #expect(owner.declinedIn(declined) == ["priya"])
         #expect(owner.opening(for: declined) == nil)
+        #expect(owner.answeredCount(declined) == 1)
+
+        // Editing a stalled search stops the old one only once the new one is sent.
+        try await owner.startAgentJob(title: "Wrap-up", window: window, minutes: 15, people: ["priya"], includeMe: false,
+                                      replacing: declined.id, in: group)
+        #expect(owner.agentBoards[room]?.jobs[declined.id]?.cancelled == true)
+        #expect(owner.agentJobs(in: group).filter { $0.title == "Wrap-up" }.count == 1)
     }
 
     @Test("Without a readable calendar nothing is shared")

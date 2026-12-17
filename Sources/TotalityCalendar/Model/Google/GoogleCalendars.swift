@@ -119,6 +119,18 @@ public actor GoogleCalendars {
         Self.events(in: kept(), from: start, to: end, editable: editableAccounts(), display: display)
     }
 
+    /// Events from every connected account, or nil when any of them can't be read right now, so a free/busy
+    /// reply never says someone is free because a calendar didn't open.
+    public func eventsFromEveryAccount(from start: Date, to end: Date) -> [DeviceEvent]? {
+        guard let connected = try? accounts?.connections() ?? [] else { return nil }
+        var kept: [GoogleCalendarAccount] = []
+        for connection in connected {
+            guard let account = try? load(connection.address) else { return nil }
+            kept.append(account)
+        }
+        return Self.events(in: kept, from: start, to: end, editable: editableAccounts(), display: nil)
+    }
+
     func events(inviteUID: String) -> [DeviceEvent] {
         Self.events(in: kept(), from: .distantPast, to: .distantFuture, editable: editableAccounts(), inviteUID: inviteUID)
     }
