@@ -12,6 +12,11 @@ public final class GroupsModel {
     public private(set) var groups: [Group] = []
     public private(set) var invites: [SharedRoomInvite] = []
     private(set) var inviteRoles: [SharedRoomInvite: GroupRole] = [:]
+    public internal(set) var verifiedLinkInvites: [SharedRoomInvite: PersistedJoinRequest] = [:]
+    public var incomingInviteURL: URL?
+    public internal(set) var activeInviteLinks: [String: [StoredCreatedInviteLink]] = [:]
+    public internal(set) var pendingJoinRequests: [PersistedJoinRequest] = []
+    public internal(set) var processingInviteLinks = false
     private(set) var joining: SharedRoomInvite?
     private(set) var failedDecline: SharedRoomInvite?
     private(set) var failedJoins: Set<SharedRoomInvite> = []
@@ -35,11 +40,11 @@ public final class GroupsModel {
 
     /// Channels you're in whose own history names their group, as "group channel" pairs. A room listed by
     /// one group never counts for another, and nothing here changes a room that isn't in this set.
-    private var verified: Set<String> = []
+    var verified: Set<String> = []
     /// Groups whose latest history didn't load, so what's shown may be out of date.
-    private var stale: Set<String> = []
+    var stale: Set<String> = []
     /// Listed rooms whose history, fully read, binds them to some other group or none. Not this group's.
-    private var mismatched: Set<String> = []
+    var mismatched: Set<String> = []
     /// True when some group or channel didn't load, so Home can offer to try again.
     public private(set) var isIncomplete = false
     var makingGroup = false
@@ -106,6 +111,11 @@ public final class GroupsModel {
     @ObservationIgnored public var openReference: ((ContentRef, String) -> Bool)?
 
     let rooms: any GroupRooms
+    let inviteService: (any GroupInviteService)?
+    let inviteSigner: (any GroupInviteSigner)?
+    let inviteKeychain: GroupInviteKeychainStore?
+    let inviteAccountID: UUID?
+    var processingClaimedInvites = false
     struct Removal: Identifiable {
         let id: String
         let room: String
@@ -139,7 +149,13 @@ public final class GroupsModel {
     private(set) var forumRevision = 0
 
     public init(rooms: any GroupRooms, defaults: UserDefaults? = nil, scheduler: (any ReminderScheduler)? = nil,
-                accountID: UUID? = nil, cacheRoot: URL = .cachesDirectory, muting: (any RoomMuting)? = nil) {
+                accountID: UUID? = nil, cacheRoot: URL = .cachesDirectory, muting: (any RoomMuting)? = nil,
+                inviteService: (any GroupInviteService)? = nil, inviteSigner: (any GroupInviteSigner)? = nil,
+                inviteKeyStore: (any KeyStore)? = nil) {
+        self.inviteService = inviteService
+        self.inviteSigner = inviteSigner
+        self.inviteAccountID = accountID
+        self.inviteKeychain = inviteKeyStore.map { GroupInviteKeychainStore(store: $0) }
         let key = accountID.map { "groups.home.\($0.uuidString)" }
         homeKey = key
         if let key {
@@ -183,7 +199,7 @@ public final class GroupsModel {
     }
 
     /// Listed channels this device couldn't check, so a change can't be said to have reached them.
-    private func unchecked(in group: Group) -> [GroupChannel] {
+    func unchecked(in group: Group) -> [GroupChannel] {
         group.channels.filter {
             !verified.contains(Self.pair(group.room, $0)) && !mismatched.contains(Self.pair(group.room, $0))
         }
@@ -308,11 +324,16 @@ public final class GroupsModel {
                     trouble = true
                 }
             }
+            if inviteService != nil { await refreshApplicantStatusesIfNeeded() }
             let waiting = try await rooms.invites()
             var roles: [SharedRoomInvite: GroupRole] = [:]
+            var linkInvites: [SharedRoomInvite: PersistedJoinRequest] = [:]
             for invite in waiting where invite.inviter?.isEmpty == false {
                 if let role = await rooms.invitedRole(for: invite), role != .owner {
                     roles[invite] = role
+                } else if await rooms.isValidZeroPowerGroupInvite(for: invite),
+                          let matched = await matchTrackedLinkInvite(for: invite) {
+                    linkInvites[invite] = matched
                 }
             }
             // A channel shows only when its group lists it, it's a channel room, and its own history names
@@ -392,7 +413,8 @@ public final class GroupsModel {
             // Sync may confirm a join only after the failed response and an earlier
             // refresh both showed the invitation. Preserve its last verified details.
             for invite in failedJoins where partialJoins[invite.room] == nil {
-                if let role = inviteRoles[invite], rooms.membership(in: invite.room) == .joined {
+                if let role = inviteRoles[invite] ?? (verifiedLinkInvites[invite] != nil ? .member : nil),
+                   rooms.membership(in: invite.room) == .joined {
                     partialJoins[invite.room] = (invite, role)
                 }
             }
@@ -419,8 +441,11 @@ public final class GroupsModel {
             }
             let outstanding = waiting.filter { partialJoins[$0.room] == nil }
             failedJoins.formIntersection(outstanding)
-            for partial in partialJoins.values { roles[partial.invite] = partial.role }
+            for partial in partialJoins.values where linkInvites[partial.invite] == nil {
+                roles[partial.invite] = partial.role
+            }
             inviteRoles = roles
+            verifiedLinkInvites = linkInvites
             invites = outstanding + pendingChannels.sorted { $0.room < $1.room }
             lastIncrease = lastIncrease.filter { joined.contains($0.key) }
             for (room, count) in counts where count > (unread[room] ?? 0) {
@@ -474,6 +499,9 @@ public final class GroupsModel {
             calendarFailures = failures
             await updateReminders()
             if !closed, number == loadNumber { await applyGroupMutes() }
+            if target == nil, !closed, number == loadNumber {
+                await processClaimedInviteRequests()
+            }
         } catch {
             guard !closed, number == loadNumber else { return result }
             // Nothing shown can be trusted as current, so no change counts as done until a load succeeds.
@@ -486,7 +514,7 @@ public final class GroupsModel {
 
     /// The group as it is right now, read straight from its room, for a change to act on. A refresh that
     /// another load overtook never stands in for it. Nil, with `notice` saying so, when it can't be read.
-    private func current(_ shown: Group) async -> Group? {
+    func current(_ shown: Group) async -> Group? {
         await load()
         guard let history = try? await rooms.history(of: shown.room), let group = readGroup(history, room: shown.room) else {
             notice = "\(shown.name) didn't load just now. Try again in a moment."
@@ -714,7 +742,7 @@ public final class GroupsModel {
     // Keep only room IDs. A stale offline replay must never undo a known removal.
     private var tombstones: [String: [String]] = [:]
 
-    private func readGroup(_ history: SharedRoomHistory, room: String) -> Group? {
+    func readGroup(_ history: SharedRoomHistory, room: String) -> Group? {
         let known = Set(tombstones[room] ?? [])
         guard let group = Group.reading(history, room: room, knownRemoved: known) else { return nil }
         if group.removedRooms != known {
@@ -1045,7 +1073,7 @@ public final class GroupsModel {
     }
 
     /// The whole group in one snapshot, posted again for anyone who joined after what came before.
-    private func repostDetails(of cached: Group, includeAdmins: Bool) async throws {
+    func repostDetails(of cached: Group, includeAdmins: Bool) async throws {
         // Read fresh so a late joiner also sees a rename made on another phone.
         guard let group = readGroup(try await rooms.history(of: cached.room), room: cached.room), !group.hasUnreadable else {
             throw SharedRoomError.failed("This phone can't read all of the group yet, so it can't bring them up to date.")
@@ -1244,7 +1272,7 @@ public final class GroupsModel {
         return missed
     }
 
-    private func removeAndCheck(_ handle: String, from room: String) async -> Bool {
+    func removeAndCheck(_ handle: String, from room: String) async -> Bool {
         let present = { (members: [SharedRoomMember]) in members.contains { $0.username.lowercased() == handle } }
         guard let before = try? await rooms.members(of: room) else { return false }
         if !present(before) { return true }
@@ -1307,9 +1335,21 @@ public final class GroupsModel {
             await load()
             return
         }
-        guard let role = inviteRoles[invite], await rooms.invitedRole(for: invite) == role else {
+        let resolvedRole: GroupRole?
+        if let normalRole = inviteRoles[invite], await rooms.invitedRole(for: invite) == normalRole {
+            resolvedRole = normalRole
+        } else if verifiedLinkInvites[invite] != nil,
+                  await rooms.isValidZeroPowerGroupInvite(for: invite),
+                  await rooms.isRoomEncrypted(invite.room) {
+            resolvedRole = .member
+        } else {
+            resolvedRole = nil
+        }
+        guard let role = resolvedRole else {
             await load()
-            if inviteRoles[invite] == nil, invites.contains(invite) { failedJoins.insert(invite) }
+            if inviteRoles[invite] == nil && verifiedLinkInvites[invite] == nil, invites.contains(invite) {
+                failedJoins.insert(invite)
+            }
             return
         }
         do {

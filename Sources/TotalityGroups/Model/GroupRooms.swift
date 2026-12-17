@@ -53,6 +53,32 @@ public protocol GroupRooms: AnyObject {
     func redact(_ event: String, in room: String) async throws
     /// Unread messages in each room, from this device's state.
     func unreadCounts(_ rooms: [String]) async -> [String: Int]
+    /// Current Matrix access token for management actions that prove admin authority through Edge/guard.
+    var inviteAccessToken: String? { get async }
+    /// Invites an applicant MXID to the exact group room only using a guard receipt and zero power level.
+    /// Returns the authoritative `m.room.member` invite `$eventId`.
+    func inviteViaLink(_ mxid: String, to room: String, receipt: String, linkId: String, requestId: String) async throws -> String
+    /// Reads authoritative membership and effective power state for `mxid` in `room`.
+    func roomMemberState(for mxid: String, in room: String) async throws -> GroupRoomMemberState?
+    /// Confirms an incoming Matrix invite matches the group room marker and sender even when power level is 0.
+    func isValidZeroPowerGroupInvite(for invite: SharedRoomInvite) async -> Bool
+    /// Whether `room` is encrypted.
+    func isRoomEncrypted(_ room: String) async -> Bool
+}
+
+/// Authoritative server-side member and power state for link processing and recovery.
+public struct GroupRoomMemberState: Sendable, Equatable {
+    public let membership: String
+    public let sender: String?
+    public let eventId: String?
+    public let powerLevel: Int
+
+    public init(membership: String, sender: String?, eventId: String?, powerLevel: Int) {
+        self.membership = membership
+        self.sender = sender
+        self.eventId = eventId
+        self.powerLevel = powerLevel
+    }
 }
 
 public enum GroupRoomKind: Sendable {
@@ -112,6 +138,24 @@ extension GroupRooms {
         let allocation = try await allocate(kind, inviting: people)
         try allocation.requireArrival()
         return allocation.id
+    }
+
+    public var inviteAccessToken: String? { get async { nil } }
+
+    public func inviteViaLink(_ mxid: String, to room: String, receipt: String, linkId: String, requestId: String) async throws -> String {
+        throw SharedRoomError.notAllowed
+    }
+
+    public func roomMemberState(for mxid: String, in room: String) async throws -> GroupRoomMemberState? {
+        nil
+    }
+
+    public func isValidZeroPowerGroupInvite(for invite: SharedRoomInvite) async -> Bool {
+        false
+    }
+
+    public func isRoomEncrypted(_ room: String) async -> Bool {
+        true
     }
 }
 

@@ -16,6 +16,13 @@ extension GroupsModel {
     }
 
     public func signedOut(account: UUID) {
+        if inviteAccountID == account {
+            inviteKeychain?.clearAll(account: account)
+            activeInviteLinks = [:]
+            pendingJoinRequests = []
+            verifiedLinkInvites = [:]
+            incomingInviteURL = nil
+        }
         guard muteAccountID == account else { return }
         clearSearch(account: account.uuidString)
         inheritedMutes = [:]

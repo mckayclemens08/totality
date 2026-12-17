@@ -196,6 +196,15 @@ actor FakeAccountService: AccountService {
     @Test func eachDeviceGetsItsOwn() throws {
         #expect(try DeviceKey.publicKey(in: MemoryKeyStore()) != DeviceKey.publicKey(in: MemoryKeyStore()))
     }
+
+    @Test func signsWithTheStoredDeviceKey() throws {
+        let keys = MemoryKeyStore()
+        let pub = try DeviceKey.publicKey(in: keys)
+        let message = Data("totality/group-invite/create/v1".utf8)
+        let signature = try DeviceKey.sign(message, in: keys)
+        #expect(signature.count == 64)
+        #expect(try DeviceKey.publicKey(in: keys) == pub)
+    }
 }
 
 @Suite struct UsernameTests {

@@ -1,3 +1,4 @@
+import Foundation
 import TotalityAccount
 import TotalityCore
 import TotalityMessages
@@ -23,6 +24,11 @@ enum AccountSetup {
     private(set) static var profiles: (any ProfileDirectory)?
     /// Where Social's public side is: the backend and its publishable key, never a secret.
     private(set) static var config: AccountConfig?
+    /// Active Supabase user ID, device public key, device signer, and device registration for Group invite links.
+    private(set) static var currentUserID: (@Sendable () async throws -> UUID)?
+    private(set) static var devicePublicKey: (@Sendable () throws -> Data)?
+    private(set) static var signWithDeviceKey: (@Sendable (Data) throws -> Data)?
+    private(set) static var registerDevice: (@Sendable () async throws -> Void)?
 
     static func makeModel(content: any ContentKeyAccess) -> AccountModel? {
         guard let config = AccountConfig.fromBundle() else { return nil }
@@ -36,6 +42,10 @@ enum AccountSetup {
         username = { await service.currentUsername() }
         matrixPass = { try await service.matrixPass() }
         accountID = { await service.signedInAccountID() }
+        currentUserID = { try await service.currentUserID() }
+        devicePublicKey = { try service.devicePublicKey() }
+        signWithDeviceKey = { try service.signWithDeviceKey($0) }
+        registerDevice = { try await service.registerDevice() }
         photoRows = { service.photoRows(for: $0) }
         let sealedStore = SealedStoreClient(token: { try await service.accessToken() })
         storageUsage = { try await sealedStore.usage() }

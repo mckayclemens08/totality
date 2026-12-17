@@ -1,0 +1,268 @@
+import CryptoKit
+import Foundation
+import Testing
+import TotalityCore
+@testable import TotalityGroups
+
+/// Invite links: parsing, the signed encodings shared with `supabase/functions/group-invites/lib.ts`,
+/// the sealed preview and the admin phone's refusal to act on a bad or expired request.
+@MainActor
+struct InviteLinkTests {
+    private let code = Data(repeating: 1, count: 32)
+    private let preview = Data(repeating: 2, count: 32)
+    private let seed = Data(repeating: 3, count: 32)
+
+    private var valid: String {
+        InviteLink.prefix + [code, preview, seed].map(InviteBase64URL.encode).joined(separator: ".")
+    }
+
+    // MARK: Parsing
+
+    @Test func aWellFormedLinkParses() throws {
+        let parsed = try #require(InviteLink.parse(valid))
+        #expect(parsed.code == code)
+        #expect(parsed.previewKey == preview)
+        #expect(parsed.redemptionSeed == seed)
+        #expect(parsed.urlString == valid)
+    }
+
+    @Test func malformedLinksAreRefused() {
+        let parts = [code, preview, seed].map(InviteBase64URL.encode)
+        let fragment = parts.joined(separator: ".")
+        let bad = [
+            "http://invite.usetotality.com/g#" + fragment,
+            "https://invite.usetotality.com.evil.example/g#" + fragment,
+            "https://evil.example/g#" + fragment,
+            "https://invite.usetotality.com/h#" + fragment,
+            "https://invite.usetotality.com/g/#" + fragment,
+            "https://invite.usetotality.com/g?x=1#" + fragment,
+            "https://user@invite.usetotality.com/g#" + fragment,
+            "https://invite.usetotality.com:8443/g#" + fragment,
+            "https://invite.usetotality.com/g#" + parts[0] + "." + parts[1],
+            "https://invite.usetotality.com/g#" + fragment + "." + parts[0],
+            "https://invite.usetotality.com/g#" + parts[0] + "=." + parts[1] + "." + parts[2],
+            "https://invite.usetotality.com/g#" + parts[0] + "." + parts[1] + "." + InviteBase64URL.encode(Data(repeating: 3, count: 31)),
+            "https://invite.usetotality.com/g#" + parts[0].replacingOccurrences(of: "-", with: "+") + "+." + parts[1] + "." + parts[2],
+            "",
+        ]
+        for raw in bad {
+            #expect(InviteLink.parse(raw) == nil, "accepted \(raw)")
+        }
+    }
+
+    @Test func nonCanonicalBase64IsRefused() {
+        // 32 bytes encode to 43 characters whose last one carries two unused bits; flipping them must fail.
+        var encoded = InviteBase64URL.encode(code)
+        let alphabet = Array("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_")
+        let last = encoded.removeLast()
+        let index = alphabet.firstIndex(of: last) ?? 0
+        encoded.append(alphabet[index ^ 1])
+        #expect(InviteBase64URL.decodeFixed32(encoded) == nil)
+    }
+
+    @Test func generatedLinksAreDistinctAndRoundTrip() throws {
+        let first = InviteLink.generate()
+        let second = InviteLink.generate()
+        #expect(first != second)
+        #expect(first.code != first.previewKey && first.previewKey != first.redemptionSeed)
+        let reparsed = try #require(InviteLink.parse(first.urlString))
+        #expect(reparsed == first)
+    }
+
+    // MARK: Encodings shared with the server
+
+    private func vectorFields() -> ImmutableLinkFields {
+        ImmutableLinkFields(
+            linkId: "6F1C2B9E-4D3A-4B8E-9C11-2A7D5E0F3B44",
+            groupRoomId: "!studionorth:usetotality.com",
+            creatorId: "0B7E1F3A-9C2D-4E5F-8A6B-1C3D5E7F9A0B",
+            creatorMxid: "@mckay:usetotality.com",
+            role: "member",
+            expiresAtSec: 1_800_086_400,
+            maxUses: 5,
+            authorityGeneration: 3,
+            redemptionPub: Data(repeating: 7, count: 32),
+            previewNonce: Data(repeating: 9, count: 12),
+            sealedPreview: Data(repeating: 11, count: 48)
+        )
+    }
+
+    private func sha(_ data: Data) -> String {
+        InviteBase64URL.encode(Data(SHA256.hash(data: data)))
+    }
+
+    /// Values printed by running lib.ts's own functions over the same fields.
+    @Test func signedBytesMatchTheServer() throws {
+        let fields = vectorFields()
+        let create = try InviteLinkCrypto.creatorSignedMessage(fields)
+        #expect(sha(create) == "zi6RFwVV6zT56hqLYFylOU1nBhNaNU_oY1O69kpBGJ0")
+        let auth = try InviteLinkCrypto.computeAuthHash(fields)
+        #expect(InviteBase64URL.encode(auth) == "U3GGsFxsjxFdGyqwEShWdnGav5jU4sMM6CpSkm3JPxs")
+        let proof = RedeemProofFields(
+            authHash: auth,
+            requestId: "A1B2C3D4-0000-4000-8000-000000000001",
+            applicantId: "C0FFEE00-1111-4222-8333-444455556666",
+            applicantMxid: "@priya:usetotality.com",
+            challenge: "chal_7Q2",
+            proofDeadlineSec: 1_800_000_600
+        )
+        let seedMessage = try InviteLinkCrypto.redeemSignedMessage(purpose: InviteLinkCrypto.redeemSeedPurpose, fields: proof)
+        #expect(sha(seedMessage) == "yxSh1Q--wSCfLKPcasIO3WbJrZ4RE-IrKSaopgw5ec8")
+    }
+
+    @Test func purposesKeepSignaturesApart() throws {
+        let fields = vectorFields()
+        let auth = try InviteLinkCrypto.computeAuthHash(fields)
+        let proof = RedeemProofFields(
+            authHash: auth, requestId: "A1B2C3D4-0000-4000-8000-000000000001",
+            applicantId: "C0FFEE00-1111-4222-8333-444455556666", applicantMxid: "@priya:usetotality.com",
+            challenge: "chal_7Q2", proofDeadlineSec: 1_800_000_600
+        )
+        let seedMessage = try InviteLinkCrypto.redeemSignedMessage(purpose: InviteLinkCrypto.redeemSeedPurpose, fields: proof)
+        let deviceMessage = try InviteLinkCrypto.redeemSignedMessage(purpose: InviteLinkCrypto.redeemDevicePurpose, fields: proof)
+        #expect(seedMessage != deviceMessage)
+        let refused = (try? InviteLinkCrypto.redeemSignedMessage(purpose: InviteLinkCrypto.createPurpose, fields: proof)) == nil
+        #expect(refused)
+    }
+
+    @Test func theSeedSignsAndOnlyItsKeyVerifies() throws {
+        let link = InviteLink.generate()
+        let message = Data("Ask to join Studio North".utf8)
+        let signature = try InviteLinkCrypto.signEd25519(message: message, privateKey: link.redemptionPrivateKey)
+        #expect(InviteLinkCrypto.verifyEd25519(signature: signature, message: message, publicKey: link.redemptionPublicKey))
+        let other = InviteLink.generate()
+        #expect(!InviteLinkCrypto.verifyEd25519(signature: signature, message: message, publicKey: other.redemptionPublicKey))
+        var changed = message
+        changed[0] ^= 1
+        #expect(!InviteLinkCrypto.verifyEd25519(signature: signature, message: changed, publicKey: link.redemptionPublicKey))
+    }
+
+    // MARK: Sealed preview
+
+    private struct Binding {
+        var linkId = "6F1C2B9E-4D3A-4B8E-9C11-2A7D5E0F3B44"
+        var room = "!studionorth:usetotality.com"
+        var creatorId = "0B7E1F3A-9C2D-4E5F-8A6B-1C3D5E7F9A0B"
+        var creatorMxid = "@mckay:usetotality.com"
+        var role = "member"
+        var expires: Int64 = 1_800_086_400
+        var uses = 5
+        var generation: Int64 = 3
+    }
+
+    private func open(_ sealed: (nonce: Data, sealed: Data), key: Data, _ b: Binding) -> InvitePreviewPayload? {
+        try? InviteLinkCrypto.openPreview(
+            nonce: sealed.nonce, sealed: sealed.sealed, previewKey: key,
+            linkId: b.linkId, groupRoomId: b.room, creatorId: b.creatorId, creatorMxid: b.creatorMxid,
+            role: b.role, expiresAtSec: b.expires, maxUses: b.uses, authorityGeneration: b.generation
+        )
+    }
+
+    @Test func thePreviewOpensOnlyWithItsKeyAndExactBinding() throws {
+        let payload = InvitePreviewPayload(groupName: "Studio North", inviterName: "McKay Clemens")
+        let b = Binding()
+        let sealed = try InviteLinkCrypto.sealPreview(
+            payload, previewKey: preview, linkId: b.linkId, groupRoomId: b.room,
+            creatorId: b.creatorId, creatorMxid: b.creatorMxid, role: b.role,
+            expiresAtSec: b.expires, maxUses: b.uses, authorityGeneration: b.generation
+        )
+        #expect(open(sealed, key: preview, b) == payload)
+        #expect(open(sealed, key: Data(repeating: 4, count: 32), b) == nil)
+
+        var changes: [Binding] = []
+        var c = b; c.linkId = "7F1C2B9E-4D3A-4B8E-9C11-2A7D5E0F3B44"; changes.append(c)
+        c = b; c.room = "!other:usetotality.com"; changes.append(c)
+        c = b; c.creatorId = "1B7E1F3A-9C2D-4E5F-8A6B-1C3D5E7F9A0B"; changes.append(c)
+        c = b; c.creatorMxid = "@ana:usetotality.com"; changes.append(c)
+        c = b; c.role = "admin"; changes.append(c)
+        c = b; c.expires += 1; changes.append(c)
+        c = b; c.uses = 25; changes.append(c)
+        c = b; c.generation = 4; changes.append(c)
+        for changed in changes {
+            #expect(open(sealed, key: preview, changed) == nil)
+        }
+
+        var flipped = sealed
+        flipped.sealed[flipped.sealed.startIndex] ^= 1
+        #expect(open(flipped, key: preview, b) == nil)
+    }
+
+    // MARK: Admin processing
+
+    @Test func anExpiredOrForgedRequestIsCancelledAndNobodyIsInvited() async throws {
+        let rooms = FakeRooms()
+        let service = RecordingInviteService()
+        let signer = FixedSigner()
+        let owner = GroupsModel(rooms: rooms, inviteService: service, inviteSigner: signer)
+        let created = await owner.create(name: "Studio North", template: .empty, showStatus: false)
+        let room = try #require(created)
+
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        service.claims = [
+            Self.claim(room: room, requestId: "expired", expiresAtSec: 1_799_999_000),
+            Self.claim(room: room, requestId: "forged", expiresAtSec: 1_800_086_400),
+        ]
+        let invitedBefore = rooms.rooms[room]?.invited ?? []
+        await owner.processClaimedInviteRequests(now: now)
+
+        #expect(service.completed.map(\.id).sorted() == ["expired", "forged"])
+        #expect(service.completed.allSatisfy { $0.outcome == .cancelled })
+        #expect((rooms.rooms[room]?.invited ?? []) == invitedBefore)
+    }
+
+    private static func claim(room: String, requestId: String, expiresAtSec: Int64) -> ClaimedJoinRequest {
+        ClaimedJoinRequest(
+            requestId: requestId, linkId: "6F1C2B9E-4D3A-4B8E-9C11-2A7D5E0F3B44", groupRoomId: room,
+            creatorId: "0B7E1F3A-9C2D-4E5F-8A6B-1C3D5E7F9A0B", creatorMxid: "@mckay:usetotality.com",
+            role: "member", maxUses: 5, authorityGeneration: 3,
+            redemptionPub: Data(repeating: 7, count: 32), creatorDevicePub: Data(repeating: 8, count: 32),
+            sealedPreview: Data(repeating: 11, count: 48), previewNonce: Data(repeating: 9, count: 12),
+            creatorSignature: Data(repeating: 0, count: 64), signedFieldsVersion: 1,
+            expiresAt: "2027-01-15T00:00:00Z", expiresAtSec: expiresAtSec,
+            applicantId: "C0FFEE00-1111-4222-8333-444455556666", applicantMxid: "@priya:usetotality.com",
+            applicantDevicePub: Data(repeating: 5, count: 32), authHash: Data(repeating: 6, count: 32),
+            challenge: "chal_7Q2", proofDeadlineSec: 1_800_000_600,
+            redemptionProof: Data(repeating: 0, count: 64), deviceProof: Data(repeating: 0, count: 64),
+            receipt: "receipt-1", historyCheckpoint: nil, status: "claimed",
+            leaseHolder: nil, leaseDeadline: nil, leaseGeneration: 1,
+            senderId: nil, senderMxid: nil, groupInviteEventId: nil
+        )
+    }
+}
+
+private struct ServiceUnavailable: Error {}
+
+private final class RecordingInviteService: GroupInviteService, @unchecked Sendable {
+    var claims: [ClaimedJoinRequest] = []
+    var completed: [(id: String, outcome: CompleteOutcome)] = []
+
+    func create(_ request: CreateGroupInviteRequest) async throws -> CreatedGroupInviteRecord { throw ServiceUnavailable() }
+    func lookup(code: Data) async throws -> LookedUpInviteLink { throw ServiceUnavailable() }
+    func redeem(_ request: RedeemGroupInviteRequest) async throws -> RedeemGroupInviteResult { throw ServiceUnavailable() }
+    func revoke(linkId: String, groupRoomId: String) async throws -> RevokeGroupInviteResult { throw ServiceUnavailable() }
+    func claim(groupRoomId: String, leaseSeconds: Int) async throws -> [ClaimedJoinRequest] {
+        defer { claims = [] }
+        return claims.filter { $0.groupRoomId == groupRoomId }
+    }
+    func complete(
+        requestId: String, groupRoomId: String, leaseGeneration: Int64,
+        outcome: CompleteOutcome, groupInviteEventId: String?, historyCheckpoint: String?
+    ) async throws -> CompletedJoinRequest {
+        completed.append((requestId, outcome))
+        throw ServiceUnavailable()
+    }
+    func status(requestId: String?) async throws -> [ApplicantInviteStatus] { [] }
+}
+
+private struct FixedSigner: GroupInviteSigner {
+    let key = Curve25519.Signing.PrivateKey()
+    func identity() async throws -> GroupInviteIdentity {
+        GroupInviteIdentity(
+            userId: UUID(uuidString: "0B7E1F3A-9C2D-4E5F-8A6B-1C3D5E7F9A0B")!,
+            mxid: "@mckay:usetotality.com",
+            devicePublicKey: key.publicKey.rawRepresentation
+        )
+    }
+    func registerDeviceIfNeeded() async throws {}
+    func sign(_ message: Data) async throws -> Data { try key.signature(for: message) }
+}

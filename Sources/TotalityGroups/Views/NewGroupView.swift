@@ -155,6 +155,23 @@ struct GroupSettingsView: View {
                         .font(Typeface.headline)
                         .raisedField()
                     Toggle("Only admins make tags", isOn: $adminTags).font(Typeface.body).itemCard()
+                    if model.ownRole(in: group)?.manages == true {
+                        NavigationLink {
+                            GroupInviteLinksView(model: model, group: group)
+                        } label: {
+                            HStack {
+                                Text("Invite links")
+                                    .font(Typeface.body)
+                                    .foregroundStyle(theme.textPrimary.color)
+                                Spacer(minLength: 0)
+                                Image(systemName: "chevron.right")
+                                    .font(Typeface.caption.weight(.semibold))
+                                    .foregroundStyle(theme.textSecondary.color)
+                            }
+                            .itemCard()
+                        }
+                        .buttonStyle(SoftPress())
+                    }
                     Text("Started as \(group.template.name).")
                         .font(Typeface.caption)
                         .foregroundStyle(theme.textSecondary.color)

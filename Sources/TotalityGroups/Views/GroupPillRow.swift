@@ -8,6 +8,8 @@ public struct GroupPillRow: View {
     let model: GroupsModel
     @Binding var selected: String?
     @State private var answering = false
+    @State private var joiningWithLink = false
+    @State private var incomingLinkInput: String?
     @State private var explaining: String?
 
     public init(model: GroupsModel, selected: Binding<String?>) {
@@ -45,7 +47,18 @@ public struct GroupPillRow: View {
                 case .ready where !model.isIncomplete:
                     if model.invites.isEmpty {
                         EmptyCard("No groups yet", systemImage: "person.3") {
-                            HeaderPill("Create a group", isProminent: true) { model.makingGroup = true }
+                            VStack(spacing: Space.s2) {
+                                HeaderPill("Create a group", isProminent: true) { model.makingGroup = true }
+                                Button {
+                                    incomingLinkInput = nil
+                                    joiningWithLink = true
+                                } label: {
+                                    Label("Join with a link", systemImage: "link")
+                                        .font(Typeface.callout)
+                                        .foregroundStyle(Theme.current.textPrimary.color)
+                                }
+                                .buttonStyle(.plain)
+                            }
                         }
                     }
                 case .ready, .unavailable:
@@ -66,6 +79,18 @@ public struct GroupPillRow: View {
                 model.makingGroup = false
                 if let room { choose(room) }
             }
+        }
+        .sheet(isPresented: $joiningWithLink) {
+            JoinGroupLinkSheet(model: model, initialInput: incomingLinkInput) {
+                joiningWithLink = false
+                incomingLinkInput = nil
+            }
+        }
+        .onChange(of: model.incomingInviteURL, initial: true) { _, url in
+            guard let url else { return }
+            incomingLinkInput = url.absoluteString
+            model.incomingInviteURL = nil
+            joiningWithLink = true
         }
     }
 
@@ -109,8 +134,24 @@ public struct GroupPillRow: View {
                     EmptyView()
                 }
                 // The same pill as the rest of the row, so they line up (mockup screen 1).
-                FilterPill("+", isSelected: false) { model.makingGroup = true }
-                    .accessibilityLabel("New group")
+                Menu {
+                    Button("New group", systemImage: "person.3") { model.makingGroup = true }
+                    Button("Join with a link", systemImage: "link") {
+                        incomingLinkInput = nil
+                        joiningWithLink = true
+                    }
+                } label: {
+                    Text("+")
+                        .font(Typeface.callout)
+                        .lineLimit(1)
+                        .fixedSize()
+                        .foregroundStyle(Theme.current.textSecondary.color)
+                        .padding(.horizontal, Space.s4)
+                        .padding(.vertical, Space.s2)
+                        .neumorphic(.subtle, in: Capsule())
+                        .contentShape(Capsule())
+                }
+                .accessibilityLabel("Add group")
             }
             .padding(Space.s2)
         }
@@ -172,19 +213,26 @@ struct GroupInvitesView: View {
                         EmptyCard("No invites", systemImage: "person.3")
                     } else {
                         ForEach(model.invites) { invite in
+                            let linkInvite = model.verifiedLinkInvites[invite]
+                            let verifiedRole = model.inviteRoles[invite]
+                            let partial = model.pendingChannels.contains(invite)
+                            let verified = verifiedRole != nil || linkInvite != nil
+                            let failed = partial || model.failedJoins.contains(invite) || !verified
                             VStack(spacing: Space.s3) {
-                                if let handle = invite.inviter, let role = model.inviteRoles[invite] {
+                                if let linkInvite {
+                                    Text("You're invited to \(linkInvite.groupName).")
+                                        .font(Typeface.headline)
+                                        .foregroundStyle(theme.textPrimary.color)
+                                } else if let handle = invite.inviter, let role = verifiedRole {
                                     Text("@\(handle) invited you · \(role.name)")
                                         .font(Typeface.headline)
                                         .foregroundStyle(theme.textPrimary.color)
                                 }
-                                let partial = model.pendingChannels.contains(invite)
-                                let failed = partial || model.failedJoins.contains(invite) || model.inviteRoles[invite] == nil
                                 if model.failedDecline == invite {
                                     StateBanner("Couldn’t decline this invitation.", systemImage: "exclamationmark.circle")
                                 } else if partial {
                                     StateBanner("Couldn’t finish joining the group and its channels.", systemImage: "exclamationmark.circle")
-                                } else if model.failedJoins.contains(invite), model.inviteRoles[invite] != nil {
+                                } else if model.failedJoins.contains(invite), verified {
                                     StateBanner("Couldn’t join this group.", systemImage: "exclamationmark.circle")
                                 } else if failed {
                                     StateBanner("Couldn’t verify this invitation.", systemImage: "exclamationmark.circle")
@@ -193,9 +241,10 @@ struct GroupInvitesView: View {
                                     if !partial {
                                         HeaderPill("Decline") { Task { await model.decline(invite) } }
                                     }
-                                    HeaderPill(failed ? "Try again" : "Accept", isProminent: true) {
+                                    let acceptLabel = failed ? "Try again" : (linkInvite != nil ? "Join" : "Accept")
+                                    HeaderPill(acceptLabel, isProminent: true) {
                                         Task {
-                                            if model.inviteRoles[invite] == nil && !partial {
+                                            if !verified && !partial {
                                                 await model.load()
                                             } else {
                                                 await model.accept(invite)
