@@ -970,6 +970,9 @@ begin
   return query select v_expired, v_del_req, v_del_lnk;
 end $$;
 
+-- A new owner needs CREATE on the schema while ownership moves; it's revoked right after.
+grant create on schema public to group_invite_routine;
+
 -- Assign routine ownership to the dedicated NOLOGIN NOBYPASSRLS role.
 alter function public.group_invite_create(
   uuid, uuid, smallint, bytea, text, text, text, integer, timestamptz, bigint, bytea, bytea, bytea, bytea, bytea, smallint
@@ -1024,4 +1027,5 @@ grant execute on function public.group_invite_request_target(uuid) to service_ro
 grant execute on function public.group_invite_cleanup() to service_role;
 
 -- Only needed while assigning ownership above.
+revoke create on schema public from group_invite_routine;
 revoke group_invite_routine from current_user;
