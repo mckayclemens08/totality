@@ -51,6 +51,18 @@ public struct ReaderGroupDocHost: GroupDocHosting, Sendable {
         return posts
     }
 
+    public func export(room: String, replay: GroupDocReplay) -> GroupDocExport? {
+        guard !replay.isVoided else { return nil }
+        let state = SharedDocState.build(room: room, history: replay.sanitizedHistory)
+        guard state.isComplete else { return nil }
+        let parts = GroupDocAttachmentCrypto.partition(state.visibleBlocks.map(\.text))
+        var text = "# \(state.displayTitle)\n\n" + parts.prose.joined(separator: "\n\n")
+        if !parts.attachments.isEmpty {
+            text += "\n\n" + parts.attachments.map { "- \($0.filename)" + ($0.caption.map { " — \($0)" } ?? "") }.joined(separator: "\n")
+        }
+        return GroupDocExport(title: state.displayTitle, fileExtension: "md", text: text + "\n", attachments: parts.attachments)
+    }
+
     public func initialPayloads(title: String, from ref: ContentRef?) async throws -> (docID: UUID, payloads: [String]) {
         var effectiveTitle = title
         var body = ""

@@ -40,6 +40,15 @@ public struct TasksGroupDocHost: GroupDocHosting, Sendable {
         return [try post.encoded()]
     }
 
+    public func export(room: String, replay: GroupDocReplay) -> GroupDocExport? {
+        guard !replay.isVoided else { return nil }
+        let state = SharedListState.build(room: room, history: replay.sanitizedHistory)
+        guard state.isComplete else { return nil }
+        let lines = state.liveTasks.map { "- [\($0.task.isCompleted ? "x" : " ")] \($0.task.title)" + ($0.assignee.map { " (@\($0))" } ?? "") }
+        let text = "# \(state.displayName)\n\n" + lines.joined(separator: "\n") + "\n"
+        return GroupDocExport(title: state.displayName, fileExtension: "md", text: text)
+    }
+
     public func initialPayloads(title: String, from ref: ContentRef?) async throws -> (docID: UUID, payloads: [String]) {
         var listTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
         var sourceTasks: [TaskItem] = []

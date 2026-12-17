@@ -319,3 +319,55 @@ private struct DocAccessNoGroup: Error {}
     @Test("Two-user live: private link request and approval", .disabled("Waits for the second account on another iPhone."))
     func live() {}
 }
+
+/// Batch 15: an admin's export holds only what that admin can read.
+@MainActor
+@Suite struct GroupExportTwoUserTests {
+    @Test("Admin export leaves out a doc the owner closed to them")
+    func adminExportSkipsUnreadableDoc() async throws {
+        let rooms = FakeRooms()
+        let owner = GroupsModel(rooms: rooms)
+        owner.docHosts = [.reader: StubGroupDocHost(docKind: .reader)]
+        let room = try #require(await owner.create(name: "Studio North", template: .empty, showStatus: false))
+        guard let g0 = owner.group(room) else { throw ExportTwoUserMissing() }
+        #expect(await owner.invite("ana", as: .admin, to: g0))
+        rooms.me = "ana"
+        try await rooms.accept(room)
+        rooms.me = "mckay"
+        await owner.load()
+        guard let g1 = owner.group(room) else { throw ExportTwoUserMissing() }
+        #expect(await owner.topUpDocPool(in: g1))
+        guard let g2 = owner.group(room) else { throw ExportTwoUserMissing() }
+        let open = try #require(await owner.createHostedDoc(kind: .reader, title: "Print guide", in: g2))
+        guard let g3 = owner.group(room) else { throw ExportTwoUserMissing() }
+        #expect(await owner.topUpDocPool(in: g3))
+        guard let g4 = owner.group(room) else { throw ExportTwoUserMissing() }
+        _ = try #require(await owner.createHostedDoc(
+            kind: .reader, title: "Salaries", restricted: true, grants: GroupDocGrants(userGrants: ["ana": .noAccess]), in: g4
+        ))
+
+        rooms.me = "ana"
+        try await rooms.accept(open)
+        let admin = GroupsModel(rooms: rooms)
+        admin.docHosts = owner.docHosts
+        await admin.load()
+        guard let adminGroup = admin.group(room) else { throw ExportTwoUserMissing() }
+        let file = try await admin.exportGroup(adminGroup, includeDocs: true, includeChat: false) { _, _ in }
+        defer { GroupsModel.removeUnsavedExports() }
+        let list = Process()
+        list.executableURL = URL(fileURLWithPath: "/usr/bin/unzip")
+        list.arguments = ["-Z1", file.url.path]
+        let pipe = Pipe()
+        list.standardOutput = pipe
+        try list.run()
+        list.waitUntilExit()
+        let names = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        #expect(names.contains("Print guide.md"))
+        #expect(!names.contains("Salaries"))
+    }
+
+    @Test("Two-user live: admin export on a phone", .disabled("Waits for the second account on another iPhone."))
+    func live() {}
+}
+
+private struct ExportTwoUserMissing: Error {}

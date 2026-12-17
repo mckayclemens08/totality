@@ -1,4 +1,5 @@
 import Foundation
+import TotalityCore
 
 /// Makes a Word file (.docx) on the device from an exported doc. Footnotes are Word's own, lists are
 /// numbered by Word, and the template's margins, spacing and page numbers are set in the file, so it

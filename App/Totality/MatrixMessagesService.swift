@@ -799,7 +799,7 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
         }
     }
 
-    func scanChannel(_ id: String, receive: @escaping @MainActor @Sendable ([TranscriptLine]) async throws -> Void) async throws {
+    func scanChannel(_ id: String, limit: Int, receive: @escaping @MainActor @Sendable ([TranscriptLine]) async throws -> Void) async throws {
         let room = try room(id)
         let info = try await room.roomInfo()
         guard room.membership() == .joined, await room.isEncrypted(),
@@ -813,7 +813,6 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
         let retention = try await room.stateEvents(eventType: .roomRetention).first { $0.stateKey.isEmpty }
         let setting = retention.map { Disappearing(stateJSON: $0.contentJson) } ?? .off
         let since = retention?.timestamp.map { Date(timeIntervalSince1970: Double($0) / 1000) }
-        let limit = 5_000
         var seen = Set<String>()
         var locked = Set<String>()
         var indexed = 0

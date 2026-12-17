@@ -647,6 +647,11 @@ struct StubGroupDocHost: GroupDocHosting, Sendable {
         )
     }
 
+    func export(room: String, replay: GroupDocReplay) -> GroupDocExport? {
+        let title = preview(room: room, replay: replay).title
+        return GroupDocExport(title: title, fileExtension: "md", text: "# \(title)\n")
+    }
+
     func snapshotPayloads(room: String, replay: GroupDocReplay) throws -> [String] {
         guard !replay.isVoided, replay.isComplete, !replay.isClosed, let id = replay.docID else {
             return []
