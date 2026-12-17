@@ -18,6 +18,7 @@ public struct HikingHomeView: View {
     @State private var monthDate = Date()
     @State private var openTrail: TrailChoice?
     @State private var openHike: Hike?
+    @State private var openBoard: Trail?
     @State private var showsRecording = false
     @State private var showsStatistics = false
     @State private var showsImporter = false
@@ -42,7 +43,7 @@ public struct HikingHomeView: View {
     }
 
     enum Section: String, CaseIterable, Hashable {
-        case nearby = "Nearby", saved = "Saved", hikes = "Hikes"
+        case nearby = "Nearby", saved = "Saved", hikes = "Hikes", ranked = "Ranked"
     }
 
     struct TrailChoice: Identifiable {
@@ -151,6 +152,9 @@ public struct HikingHomeView: View {
             TrailDetailView(model: model, trailID: choice.id) { openTrail = nil } onStart: {
                 openTrail = nil
             }
+        }
+        .sheet(item: $openBoard) { trail in
+            TrailBoardView(model: model, trail: trail) { openBoard = nil }
         }
         .sheet(item: $openHike) { hike in
             HikeDetailView(model: model, hike: hike) { openHike = nil }
@@ -305,6 +309,7 @@ public struct HikingHomeView: View {
                     }
                 case .saved: savedList
                 case .hikes: hikeList
+                case .ranked: RankedSection(model: model) { openBoard = $0 }
                 }
             }
             .padding(.horizontal, Space.s4)
@@ -317,6 +322,7 @@ public struct HikingHomeView: View {
         case .nearby: "Trails near you"
         case .saved: "Saved trails"
         case .hikes: "Your hikes"
+        case .ranked: "Ranked"
         }
     }
 
@@ -327,6 +333,7 @@ public struct HikingHomeView: View {
             ? nil : "Within \(model.units.distance(Double(OverpassTrails.radius))) · pull to refresh"
         case .saved: "Kept on this iPhone for offline use"
         case .hikes: "Sealed on this iPhone"
+        case .ranked: nil
         }
     }
 

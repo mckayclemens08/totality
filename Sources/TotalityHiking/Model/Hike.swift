@@ -13,6 +13,8 @@ public struct Hike: Codable, Hashable, Sendable, Identifiable {
     public var segments: [[GeoPoint]]
     /// The OpenStreetMap trail it was started from, if any.
     public var trailID: String?
+    /// Its "Fastest up" result, when it was recorded in Totality on a trail with a timed climb.
+    public var boardTime: BoardTime?
 
     public init(
         id: UUID = UUID(), title: String, startedAt: Date, endedAt: Date, seconds: TimeInterval,
