@@ -41,7 +41,7 @@ public enum GroupRole: Int, Codable, Sendable, Comparable, CaseIterable, Identif
 
     /// The roles this one can hand out. Guest waits for choosing a guest's channels one by one; until then a
     /// guest would either see nothing or everything.
-    public var grantable: [GroupRole] { Self.allCases.filter { $0 < self && $0 != .owner && $0 != .guest } }
+    public var grantable: [GroupRole] { Self.allCases.filter { $0 < self && $0 != .owner } }
 
     /// The level every room is made with: who may invite, remove, redact and change the room.
     public static let manageLevel = GroupRole.admin.rawValue

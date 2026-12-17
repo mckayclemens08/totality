@@ -1115,7 +1115,8 @@ public final class GroupsModel {
         var added = existing == nil
         do {
             if existing == nil { try await rooms.invite(handle, level: level, to: group.room) }
-            for channel in channels(of: group) {
+            // A Guest is added to channels one at a time, from their member page, never all at once.
+            for channel in channels(of: group) where level >= GroupRole.member.rawValue {
                 if channel.kind == .adminWiki && level < GroupRole.manageLevel { continue }
                 do {
                     let present = try await rooms.members(of: channel.room).contains { $0.username.lowercased() == handle }
@@ -1316,6 +1317,9 @@ public final class GroupsModel {
                 if inIt {
                     try await rooms.setLevel(role.rawValue, for: member.username, in: channel.room)
                     if role > member.role { raised.append(channel.room) }
+                } else if role == .guest {
+                    // Becoming a Guest keeps the channels they're in; others are added one at a time.
+                    continue
                 } else {
                     try await rooms.invite(member.username, level: role.rawValue, to: channel.room)
                     if role > member.role { raised.append(channel.room) }

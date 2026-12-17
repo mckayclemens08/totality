@@ -11,6 +11,7 @@ struct GroupMembersView: View {
     @State private var handle = ""
     @State private var role: GroupRole = .member
     @State private var removing: GroupMember?
+    @State private var guest: GroupMember?
 
     private var current: Group { model.group(group.room) ?? group }
     private var ownRole: GroupRole? { model.ownRole(in: current) }
@@ -53,6 +54,9 @@ struct GroupMembersView: View {
                 }
             } message: {
                 Text("They leave every channel. What they wrote stays.")
+            }
+            .sheet(item: $guest) { member in
+                GuestChannelsView(model: model, group: current, member: member) { guest = nil }
             }
         }
     }
@@ -111,6 +115,9 @@ struct GroupMembersView: View {
                         })) {
                             ForEach(own.grantable) { Text($0.name).tag($0) }
                         }
+                    }
+                    if own.manages, member.role == .guest, !member.isInvited {
+                        Button("Allowed channels", systemImage: "number") { guest = member }
                     }
                     Button(stillIn == nil ? "Remove" : "Try removing again", systemImage: "person.badge.minus", role: .destructive) {
                         removing = member
