@@ -266,6 +266,27 @@ dialog.msg-dialog h3 { margin: 8px 0 0; font-size: 14px; color: var(--text-secon
 button.link-btn { align-self: flex-start; }
 .send-preview { max-width: 100%; max-height: 320px; border-radius: 14px; align-self: center; }
 .media-view img, .media-view video { display: block; max-width: 100%; max-height: 70vh; margin: 0 auto; border-radius: 14px; }
+/* Groups (Batch 16): a rail of groups, the channel list, then the conversation. */
+.grp-split { display: flex; gap: 18px; align-items: stretch; }
+.grp-rail { flex: none; display: flex; flex-direction: column; gap: 10px; padding: 4px 0; }
+button.grp-mark { width: 48px; height: 48px; padding: 0; border-radius: 16px; display: inline-flex; align-items: center; justify-content: center; background: var(--surface); color: var(--text-primary); font-weight: 700; font-size: 14px; }
+button.grp-mark.on { background: var(--accent); color: var(--accent-on); }
+.grp-pane { flex: 0 1 260px; min-width: 220px; padding: 12px 8px; display: flex; flex-direction: column; gap: 4px; max-height: calc(100vh - 140px); overflow-y: auto; }
+.grp-pane .grp-name { margin: 0; padding: 0 10px; font-size: 18px; }
+.grp-pane > .chat-head-sub { padding: 0 10px 8px; display: flex; align-items: center; gap: 6px; }
+.grp-pane .panel-title { padding: 10px 10px 2px; }
+.grp-pane .status.small { padding: 0 10px; font-size: 12px; }
+button.grp-channel { padding: 8px 10px; gap: 8px; }
+.grp-count { flex: none; min-width: 22px; height: 22px; padding: 0 7px; border-radius: 11px; background: var(--accent); color: var(--accent-on); font-size: 12px; font-weight: 700; display: inline-flex; align-items: center; justify-content: center; }
+.grp-pane .card.empty, .grp-problem { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 18px 10px; }
+.grp-split .msg-chat { flex: 999 1 420px; }
+@media (max-width: 760px) {
+  .grp-split { flex-wrap: wrap; }
+  .grp-rail { flex-direction: row; overflow-x: auto; width: 100%; }
+  .grp-pane { flex: 1 1 100%; max-height: none; }
+  .grp-body.in-chat .grp-pane, .grp-body.in-chat .grp-rail { display: none; }
+  .grp-body:not(.in-chat) .grp-split .msg-chat { display: none; }
+}
 @media (max-width: 760px) {
   .msg-list { max-width: none; max-height: none; }
   .msg-body.in-chat .msg-list { display: none; }
