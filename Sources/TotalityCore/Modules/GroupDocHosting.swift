@@ -139,24 +139,33 @@ public typealias GroupDocEventPoster = @MainActor @Sendable (String) async throw
 public protocol GroupDocHosting: Sendable {
     var docKind: GroupDocKind { get }
 
-    /// Builds a preview from a validated doc room history (never stored outside the doc room).
-    func preview(room: String, history: SharedRoomHistory) -> GroupDocPreview
+    /// Builds a preview from a validated doc replay (never stored outside the doc room).
+    func preview(room: String, replay: GroupDocReplay) -> GroupDocPreview
 
     /// Produces encrypted payload strings for a full snapshot of the doc or list for late joiners.
-    func snapshotPayloads(room: String, history: SharedRoomHistory) throws -> [String]
+    func snapshotPayloads(room: String, replay: GroupDocReplay) throws -> [String]
 
     /// Produces initial encrypted payload strings when creating a blank doc/list or importing a `ContentRef`.
     func initialPayloads(title: String, from ref: ContentRef?) async throws -> (docID: UUID, payloads: [String])
+
+    /// Produces initial encrypted payload strings referencing an encrypted attachment inside the doc.
+    func initialPayloads(for attachment: GroupDocAttachment) async throws -> (docID: UUID, payloads: [String])
 
     /// Renders the embedded doc or task-list screen for a room.
     @MainActor
     func view(
         room: String,
         accessLevel: Int,
-        history: SharedRoomHistory,
+        replay: GroupDocReplay,
         postMutation: @escaping GroupDocEventPoster,
         postComment: @escaping GroupDocCommentPoster
     ) -> AnyView
+}
+
+public extension GroupDocHosting {
+    func initialPayloads(for attachment: GroupDocAttachment) async throws -> (docID: UUID, payloads: [String]) {
+        try await initialPayloads(title: attachment.filename, from: nil)
+    }
 }
 
 /// Group-level replay wrapper over doc/list room histories.

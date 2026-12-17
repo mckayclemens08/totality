@@ -76,6 +76,10 @@ public protocol GroupRooms: AnyObject {
     func isValidZeroPowerGroupInvite(for invite: SharedRoomInvite) async -> Bool
     /// Whether `room` is encrypted.
     func isRoomEncrypted(_ room: String) async -> Bool
+    /// Uploads already-encrypted ciphertext bytes from `file`, returning an opaque reference.
+    func uploadEncryptedBlob(_ file: URL, progress: @escaping @Sendable (Double) -> Void) async throws -> String
+    /// Downloads encrypted ciphertext bytes previously uploaded at `location`.
+    func downloadEncryptedBlob(from location: String) async throws -> Data
 }
 
 /// Authoritative server-side member and power state for link processing and recovery.
@@ -168,6 +172,14 @@ extension GroupRooms {
 
     public func isRoomEncrypted(_ room: String) async -> Bool {
         true
+    }
+
+    public func uploadEncryptedBlob(_ file: URL, progress: @escaping @Sendable (Double) -> Void) async throws -> String {
+        throw SharedRoomError.failed("Encrypted file uploads aren’t available right now.")
+    }
+
+    public func downloadEncryptedBlob(from location: String) async throws -> Data {
+        throw SharedRoomError.failed("Encrypted file downloads aren’t available right now.")
     }
 }
 

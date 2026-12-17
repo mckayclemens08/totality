@@ -9,6 +9,7 @@ public struct GroupView: View {
     @State private var sheet: Sheet?
     @State private var wikiRoom: String?
     @State private var calendarRoom: String?
+    @State private var docsRoom: String?
     @State private var addingChannel = false
     @State private var editingChannel: GroupChannel?
     @State private var confirmingLeave = false
@@ -55,12 +56,13 @@ public struct GroupView: View {
             .padding(.horizontal, Space.s1)
 
             HStack(spacing: Space.s5) {
-                ForEach(["Chat", "Forum", "Calendar", "Wiki"], id: \.self) { tab in
-                    let selected = tab == (model.showingForum == group.room ? "Forum" : calendarRoom == group.room ? "Calendar" : wikiRoom == group.room ? "Wiki" : "Chat")
+                ForEach(["Chat", "Forum", "Calendar", "Wiki", "Docs"], id: \.self) { tab in
+                    let selected = tab == (model.showingForum == group.room ? "Forum" : calendarRoom == group.room ? "Calendar" : wikiRoom == group.room ? "Wiki" : docsRoom == group.room ? "Docs" : "Chat")
                     Button(tab) {
                         model.showingForum = tab == "Forum" ? group.room : nil
                         wikiRoom = tab == "Wiki" ? group.room : nil
                         calendarRoom = tab == "Calendar" ? group.room : nil
+                        docsRoom = tab == "Docs" ? group.room : nil
                     }
                         .buttonStyle(SoftPress())
                         .font(Typeface.callout)
@@ -81,6 +83,8 @@ public struct GroupView: View {
                 GroupCalendarView(model: model, group: group).id(group.room)
             } else if wikiRoom == group.room {
                 WikiView(model: model, group: group).id(group.room)
+            } else if docsRoom == group.room {
+                GroupDocsView(model: model, group: group).id(group.room)
             } else {
                 channelList
             }

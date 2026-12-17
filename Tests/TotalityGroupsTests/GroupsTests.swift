@@ -54,11 +54,32 @@ final class FakeRooms: GroupRooms {
     var delayed: Set<String> = []
     var failListing: Set<String> = []
     var loseReceipt: Set<GroupPost.Kind> = []
+    var uploadedBlobs: [String: Data] = [:]
+    var uploadBlobHandler: (@Sendable (URL, @Sendable (Double) -> Void) async throws -> String)?
     private var made = 0
 
     init(me: String = "mckay") { self.me = me }
 
     var ownUsername: String? { get async { me } }
+
+    func uploadEncryptedBlob(_ file: URL, progress: @escaping @Sendable (Double) -> Void) async throws -> String {
+        try Task.checkCancellation()
+        if let uploadBlobHandler {
+            return try await uploadBlobHandler(file, progress)
+        }
+        let data = try Data(contentsOf: file)
+        progress(1)
+        let key = "mxc://usetotality.com/\(UUID().uuidString.lowercased())"
+        uploadedBlobs[key] = data
+        return key
+    }
+
+    func downloadEncryptedBlob(from location: String) async throws -> Data {
+        guard let data = uploadedBlobs[location] else {
+            throw SharedRoomError.notAllowed
+        }
+        return data
+    }
 
     private func power(_ who: String, in room: Room) -> Int { who == room.creator ? 100 : room.levels[who] ?? 0 }
 

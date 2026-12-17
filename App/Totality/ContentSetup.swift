@@ -331,7 +331,8 @@ enum ContentSetup {
             MusicModule(vault: musicVault),
             news,
             HealthModule(vault: healthVault),
-        ], profiles: AccountSetup.profiles, groupEvents: groupEvents, documentEditor: ReaderDocumentEditor(), groupTranscript: groupTranscript)
+        ], profiles: AccountSetup.profiles, groupEvents: groupEvents, documentEditor: ReaderDocumentEditor(), groupTranscript: groupTranscript,
+           groupDocHosts: [ReaderGroupDocHost(), TasksGroupDocHost()])
         #if canImport(HealthKit)
         let healthSource: (any HealthReading)? = HealthKitSource()
         #else

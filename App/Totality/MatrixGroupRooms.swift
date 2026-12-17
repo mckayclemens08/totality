@@ -370,7 +370,30 @@ final class MatrixGroupRooms: GroupRooms, GroupTranscript {
         if await isDocRoom(id) == true {
             return try await docHistory(of: id, requireFresh: true)
         }
-        return try await groupRooms.historyForAccessCheck(of: id)
+        let service = try await groupRooms.service()
+        let base = try await groupRooms.historyForAccessCheck(of: id)
+        do {
+            let info = try? await room(id).roomInfo()
+            let (members, freshCreators) = try await freshMembers(of: id, service: service, info: info)
+            let listed = (info?.creators ?? []).compactMap { MatrixTaskRooms.handle($0) }
+            let fallback = Array((base.openingCreators ?? [:]).keys)
+            let creators = !listed.isEmpty ? listed : (!freshCreators.isEmpty ? freshCreators : fallback)
+            let timeline = base.events.dropFirst(base.openingCreators == nil ? 0 : 1)
+            return SharedRoomHistory.reading(
+                timeline: Array(timeline),
+                creators: creators,
+                members: members,
+                reachedStart: base.reachedStart,
+                isEncrypted: base.isEncrypted,
+                messageTypes: base.messageTypes,
+                powerSettingsHistory: base.powerSettingsHistory,
+                touchedPinnedState: base.touchedPinnedState
+            )
+        } catch let error as SharedRoomError {
+            throw error
+        } catch {
+            throw MatrixTaskRooms.translate(error)
+        }
     }
 
     func publicationHistory(of id: String) async throws -> SharedRoomHistory {
@@ -794,6 +817,62 @@ final class MatrixGroupRooms: GroupRooms, GroupTranscript {
     func isRoomEncrypted(_ id: String) async -> Bool {
         guard let room = try? await room(id) else { return false }
         return await room.isEncrypted()
+    }
+
+    func uploadEncryptedBlob(_ file: URL, progress: @escaping @Sendable (Double) -> Void) async throws -> String {
+        let service = try await groupRooms.service()
+        let token = try service.client.session().accessToken
+        guard let url = URL(string: "\(MatrixMessagesService.homeserver)/_matrix/media/v3/upload?filename=\(UUID().uuidString.lowercased()).bin") else {
+            throw SharedRoomError.failed("Couldn’t upload file.")
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+
+        let config = URLSessionConfiguration.ephemeral
+        config.urlCache = nil
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        config.httpCookieStorage = nil
+        let delegate = UploadProgressDelegate(progress: progress)
+        let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
+        defer { session.finishTasksAndInvalidate() }
+
+        let (data, response) = try await session.upload(for: request, fromFile: file, delegate: delegate)
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let contentURI = json["content_uri"] as? String,
+              contentURI.hasPrefix("mxc://\(MatrixMessagesService.serverName)/") else {
+            throw SharedRoomError.failed("Couldn’t upload file.")
+        }
+        progress(1)
+        return contentURI
+    }
+
+    func downloadEncryptedBlob(from location: String) async throws -> Data {
+        let service = try await groupRooms.service()
+        return try await service.groupPhoto(location)
+    }
+}
+
+private final class UploadProgressDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    private let progress: @Sendable (Double) -> Void
+
+    init(progress: @escaping @Sendable (Double) -> Void) {
+        self.progress = progress
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        didSendBodyData bytesSent: Int64,
+        totalBytesSent: Int64,
+        totalBytesExpectedToSend: Int64
+    ) {
+        guard totalBytesExpectedToSend > 0 else { return }
+        let fraction = min(1, max(0, Double(totalBytesSent) / Double(totalBytesExpectedToSend)))
+        progress(fraction)
     }
 }
 #endif

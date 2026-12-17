@@ -110,6 +110,12 @@ public final class GroupsModel {
     @ObservationIgnored public var documents: (any ContentProvider)?
     @ObservationIgnored public var openReference: ((ContentRef, String) -> Bool)?
     @ObservationIgnored public var docHosts: [GroupDocKind: any GroupDocHosting] = [:]
+    public var docsLoadState: [String: GroupDocsListState] = [:]
+    public var docUploadState: [String: GroupDocUploadState] = [:]
+    @ObservationIgnored var docUploadTasks: [String: Task<String?, Never>] = [:]
+    @ObservationIgnored var poolTopUpTask: Task<Void, Never>?
+    var toppingUpPoolRooms: Set<String> = []
+    var pendingIncompleteDocs: [String: PendingIncompleteDoc] = [:]
 
     let rooms: any GroupRooms
     let inviteService: (any GroupInviteService)?
@@ -291,10 +297,11 @@ public final class GroupsModel {
 
     public func load() async {
         _ = await refresh(checking: nil)
+        scheduleOwnedDocPoolTopUps()
     }
 
     /// Only the newest refresh updates shared state. Creation still gets its own verified channels.
-    private func refresh(checking target: String?) async -> [GroupChannel]? {
+    func refresh(checking target: String?) async -> [GroupChannel]? {
         var result: [GroupChannel]?
         guard !closed else { return result }
         if groups.isEmpty && (phase != .ready || isIncomplete) { phase = .loading }
