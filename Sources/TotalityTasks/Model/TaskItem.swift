@@ -338,6 +338,10 @@ public struct TaskItem: Identifiable, Codable, Sendable, Hashable {
                 takeTheirs = theirs > mine
             } else if field == .completion {
                 takeTheirs = other.isCompleted && (!isCompleted || other.completedAt! > completedAt!)
+            } else if field == .links, links.isEmpty != other.links.isEmpty {
+                // A device that can't read links drops them but keeps their edit time. On a tie, the
+                // side that still has links is the one that knew about them.
+                takeTheirs = links.isEmpty
             } else {
                 // A tie on the clock: settle it the same way on both devices, by the bytes of the value.
                 takeTheirs = Self.tieBreak(field, self, other)

@@ -112,6 +112,10 @@ function moved(t: Raw, anchor: Day, next: Day, rule: Raw, id: string, now: numbe
   if (t.deadlineTime) copy.deadlineTime = structuredClone(t.deadlineTime);
   copy.repeatRule = rule;
   if (t.nagging) copy.nagging = structuredClone(t.nagging);
+  // Linked items repeat with the task, and so does being kept out of Ask (TaskRepeats.moved).
+  if (Array.isArray(t.links) && t.links.length) copy.links = structuredClone(t.links);
+  const calendarLinked = (Array.isArray(t.links) ? t.links : []).some((l) => (l as Raw)?.module === "calendar");
+  if (t.cameFromCalendar === true || (t.source as Raw | undefined)?.module === "calendar" || calendarLinked) copy.cameFromCalendar = true;
   copy.reminders = ((Array.isArray(t.reminders) ? t.reminders : []) as Raw[]).map((r) => {
     const at = (r.kind as Raw | undefined)?.at as { _0?: unknown; _1?: unknown } | undefined;
     const d = dayOf(at?._0);

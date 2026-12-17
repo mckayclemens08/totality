@@ -36,7 +36,8 @@ import TotalityCore
 
     @Test("A calendar link keeps the task out of Ask, even after it's removed")
     func calendarStaysOutOfAsk() async throws {
-        let model = TasksModel(vault: TaskVault(store: MemoryBlobs(), rootKey: try .generate()), calendar: denver, now: { agreed })
+        let ticks = Ticks()
+        let model = TasksModel(vault: TaskVault(store: MemoryBlobs(), rootKey: try .generate()), calendar: denver, now: { ticks.next() })
         await model.load()
         let task = try #require(await model.addTask(title: "Bring the map"))
         #expect(task.isAvailableToAsk)
@@ -68,5 +69,55 @@ import TotalityCore
         saved = try #require(model.tasks.first { $0.id == task.id })
         #expect(saved.links.isEmpty)
         #expect(saved.isAvailableToAsk)
+    }
+}
+
+@Suite @MainActor struct LinkedItemsReviewTests {
+    private let link = TaskSource(module: .mail, itemID: "thread-1", title: "Biopsy results", detail: "Dr. Lee")
+
+    @Test("Shared posts never carry a task's links")
+    func sharedPostsDropLinks() throws {
+        var task = TaskItem(title: "Call back", createdAt: agreed)
+        task.links = [link]
+        let encoded = try SharedPost(kind: .task, task: task).encoded()
+        #expect(!encoded.contains("Biopsy"))
+        #expect(!encoded.contains("links"))
+    }
+
+    @Test("A copy from a device that can't read links doesn't wipe them on a tie")
+    func olderDeviceTie() throws {
+        let base = TaskItem(title: "Call back", createdAt: agreed)
+        var linked = base
+        linked.links = [link]
+        linked.noteChanges(from: base, at: agreed.addingTimeInterval(60))
+        // An older build drops the links but keeps their edit time, then renames the task.
+        var older = linked
+        older.links = []
+        older.title = "Call back today"
+        older.edits["title"] = agreed.addingTimeInterval(120)
+        for merged in [linked.merged(with: older), older.merged(with: linked)] {
+            #expect(merged.links == [link])
+            #expect(merged.title == "Call back today")
+        }
+    }
+
+    @Test("The next copy of a repeating task keeps its links and stays out of Ask after a calendar link")
+    func repeatsKeepLinks() throws {
+        var task = TaskItem(title: "Weekly review", when: day(2026, 11, 16), createdAt: agreed)
+        task.repeatRule = RepeatRule(kind: .daily, start: day(2026, 11, 16))
+        task.links = [TaskSource(module: .calendar, itemID: "evt", title: "Review")]
+        task.completedAt = moment(2026, 11, 16)
+        let next = try #require(TaskRepeats.following(task, completedAt: moment(2026, 11, 16), in: denver))
+        #expect(next.links == task.links)
+        #expect(!next.isAvailableToAsk)
+    }
+}
+
+/// A clock that moves a second on each read, as a real one would between edits.
+final class Ticks: @unchecked Sendable {
+    private var seconds: TimeInterval = 0
+    func next() -> Date {
+        seconds += 1
+        return agreed.addingTimeInterval(seconds)
     }
 }

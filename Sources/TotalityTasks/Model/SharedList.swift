@@ -65,7 +65,11 @@ public struct SharedPost: Codable, Sendable, Equatable {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .millisecondsSince1970
         encoder.outputFormatting = .sortedKeys
-        return String(decoding: try encoder.encode(self), as: UTF8.self)
+        // Linked items are each person's own: their titles name private mail, chats and documents.
+        var outgoing = self
+        outgoing.task?.links = []
+        outgoing.snapshotTasks = snapshotTasks?.map { var item = $0; item.task.links = []; return item }
+        return String(decoding: try encoder.encode(outgoing), as: UTF8.self)
     }
 
     /// Nil for anything that isn't a post this version can read.
@@ -199,6 +203,7 @@ public struct SharedListState: Sendable, Equatable, Identifiable {
             incoming.reminders = []
             incoming.nagging = nil
             incoming.snoozedUntil = nil
+            incoming.links = []
             if var existing = tasks[incoming.id] {
                 guard !existing.removed else { return false }
                 let before = existing
@@ -251,6 +256,7 @@ public struct SharedListState: Sendable, Equatable, Identifiable {
                 item.task.reminders = []
                 item.task.nagging = nil
                 item.task.snoozedUntil = nil
+                item.task.links = []
                 if var existing = tasks[item.id] {
                     if !existing.removed {
                         existing.task = existing.task.merged(with: item.task)

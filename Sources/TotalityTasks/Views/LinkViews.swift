@@ -208,6 +208,11 @@ struct LinkedCard: View {
                     },
                     onClose: { adding = false }
                 )
+            } else {
+                EmptyCard("Search isn't ready", systemImage: "link", detail: "Try again in a moment.") {
+                    HeaderPill("Close") { adding = false }
+                }
+                .padding(Space.s4)
             }
         }
     }
