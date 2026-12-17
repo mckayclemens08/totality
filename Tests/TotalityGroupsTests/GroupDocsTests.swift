@@ -1,0 +1,599 @@
+import Foundation
+import Testing
+import TotalityCore
+@testable import TotalityGroups
+
+@MainActor
+@Suite("Group docs foundation")
+struct GroupDocsTests {
+    private let docID = UUID(uuidString: "A4E8F1B2-3C5D-4E6F-8A9B-0C1D2E3F4A5B")!
+
+    private func makeDocPayload(kind: String = "doc", id: UUID, title: String? = "Studio Lease Terms", text: String? = "Key pickup is Friday at 9 AM.") throws -> String {
+        var object: [String: Any] = ["v": 1, "kind": kind, "docID": id.uuidString]
+        if let title { object["title"] = title }
+        if let text {
+            object["blocks"] = [["id": UUID().uuidString, "order": 1.0, "text": text, "rev": 1, "deleted": false]]
+        }
+        return String(decoding: try JSONSerialization.data(withJSONObject: object, options: .sortedKeys), as: UTF8.self)
+    }
+
+    private func makeListPayload(kind: String = "list", id: UUID, name: String = "Move-in Checklist") throws -> String {
+        let nowMs = Int64(Date(timeIntervalSince1970: 1_800_000_000).timeIntervalSince1970 * 1000)
+        let list: [String: Any] = [
+            "id": id.uuidString,
+            "name": name,
+            "kind": "project",
+            "headings": [],
+            "status": "active",
+            "isPinned": false,
+            "order": 0,
+            "createdAt": nowMs,
+            "updatedAt": nowMs,
+        ]
+        let object: [String: Any] = ["v": 1, "kind": kind, "list": list]
+        return String(decoding: try JSONSerialization.data(withJSONObject: object, options: .sortedKeys), as: UTF8.self)
+    }
+
+    @Test func ownerPoolTopUpCreatesTwoAdminOnlyRoomsAndNonOwnerCannot() async throws {
+        let rooms = FakeRooms()
+        let owner = GroupsModel(rooms: rooms)
+        let room = try #require(await owner.create(name: "Studio North", template: .empty, showStatus: false))
+        #expect(await owner.invite("ana", as: .admin, to: try current(owner, room)))
+        #expect(await owner.invite("sam", as: .member, to: try current(owner, room)))
+
+        #expect(await owner.topUpDocPool(in: try current(owner, room)))
+        let group = try #require(owner.group(room))
+        #expect(group.docPool.count == 2)
+        #expect(group.docs.isEmpty)
+
+        for pool in group.docPool {
+            let r = try #require(rooms.rooms[pool.room])
+            #expect(r.kind == .doc)
+            #expect(r.levels == ["ana": 75])
+            #expect(!r.invited.contains("sam") && !r.joined.contains("sam"))
+            #expect(r.powerSettingsHistory.first?.eventsDefault == 25)
+            #expect(r.powerSettingsHistory.first?.events["m.room.join_rules"] == 100)
+            #expect(r.powerSettingsHistory.first?.events["m.room.history_visibility"] == 100)
+            #expect(r.powerSettingsHistory.first?.events["m.room.name"] == 100)
+            #expect(r.powerSettingsHistory.first?.events["m.room.topic"] == 100)
+            #expect(Group.binding(try await rooms.historyForAccessCheck(of: pool.room), to: room, owner: "mckay", target: .doc) == .bound)
+        }
+
+        // Non-owner cannot top up pool.
+        rooms.me = "ana"
+        try await rooms.accept(room)
+        let admin = GroupsModel(rooms: rooms)
+        await admin.load()
+        #expect(await admin.topUpDocPool(in: try current(admin, room)) == false)
+        #expect(admin.group(room)?.docPool.count == 2)
+    }
+
+    @Test func poolClaimRaceWinnerInTimelineOrderAndLoserTakesNextRoom() async throws {
+        let rooms = FakeRooms()
+        let owner = GroupsModel(rooms: rooms)
+        let room = try #require(await owner.create(name: "Studio North", template: .empty, showStatus: false))
+        #expect(await owner.invite("ana", as: .admin, to: try current(owner, room)))
+        #expect(await owner.invite("eli", as: .admin, to: try current(owner, room)))
+        #expect(await owner.invite("sam", as: .member, to: try current(owner, room)))
+        #expect(await owner.topUpDocPool(in: try current(owner, room)))
+
+        rooms.me = "ana"
+        try await rooms.accept(room)
+        let anaModel = GroupsModel(rooms: rooms)
+        await anaModel.load()
+
+        rooms.me = "eli"
+        try await rooms.accept(room)
+        let eliModel = GroupsModel(rooms: rooms)
+        await eliModel.load()
+
+        let poolRooms = try #require(owner.group(room)).docPool.map(\.room)
+        #expect(poolRooms.count == 2)
+
+        // When Ana tries to claim the first pool room, Eli's claim lands right before hers in timeline order.
+        let eliDocID = UUID()
+        var raced = false
+        rooms.beforeDocClaimPost = { targetRoom, post in
+            guard targetRoom == room, !raced, post.room == poolRooms[0] else { return }
+            raced = true
+            let eliClaim = GroupPost.doc(poolRooms[0], docKind: .list, restricted: false, order: 0, docID: eliDocID)
+            rooms.post(try! eliClaim.encoded(), to: room, as: "eli")
+        }
+
+        rooms.me = "ana"
+        let anaGroup = try #require(anaModel.group(room))
+        let anaWonRoomResult = await anaModel.createDoc(
+            kind: .reader,
+            restricted: false,
+            initialPayloads: { [self] id in [try makeDocPayload(id: id)] },
+            in: anaGroup
+        )
+        let anaWonRoom = try #require(anaWonRoomResult)
+
+        // Ana lost poolRooms[0] to Eli and automatically claimed poolRooms[1].
+        #expect(anaWonRoom == poolRooms[1])
+        #expect(rooms.rooms[anaWonRoom]?.sessionRotations == 1)
+        let updated = try #require(anaModel.group(room))
+        #expect(updated.docPool.isEmpty)
+        #expect(updated.docs.first(where: { $0.room == poolRooms[0] })?.docID == eliDocID)
+        #expect(updated.docs.first(where: { $0.room == poolRooms[0] })?.docKind == .list)
+        #expect(updated.docs.first(where: { $0.room == poolRooms[1] })?.docKind == .reader)
+
+        // Empty pool reports the owner-online message.
+        rooms.beforeDocClaimPost = nil
+        #expect(await anaModel.createDoc(kind: .reader, in: updated) == nil)
+        #expect(anaModel.notice == "New docs are ready again once the owner's phone is online.")
+    }
+
+    @Test func restrictedDocIsolatedFromInviteSetRoleAndDocDefault() async throws {
+        let rooms = FakeRooms()
+        let owner = GroupsModel(rooms: rooms)
+        let room = try #require(await owner.create(name: "Studio North", template: .empty, showStatus: false))
+        #expect(await owner.invite("priya", as: .member, to: try current(owner, room)))
+        #expect(await owner.topUpDocPool(in: try current(owner, room)))
+
+        let inheritedRoomResult = await owner.createDoc(
+            kind: .reader, restricted: false,
+            initialPayloads: { [self] id in [try makeDocPayload(id: id, title: "Shared Calendar Notes")] },
+            in: try current(owner, room)
+        )
+        let inheritedRoom = try #require(inheritedRoomResult)
+        let restrictedRoomResult = await owner.createDoc(
+            kind: .list, restricted: true,
+            grants: GroupDocGrants(userGrants: [:]),
+            initialPayloads: { [self] id in [try makeListPayload(id: id, name: "Founder Budget")] },
+            in: try current(owner, room)
+        )
+        let restrictedRoom = try #require(restrictedRoomResult)
+
+        // Inviting a new member and a new admin touches only the inherited doc, never the restricted doc.
+        #expect(await owner.invite("sam", as: .member, to: try current(owner, room)))
+        #expect(await owner.invite("dana", as: .admin, to: try current(owner, room)))
+        #expect(rooms.rooms[inheritedRoom]?.invited.contains("sam") == true)
+        #expect(rooms.rooms[inheritedRoom]?.invited.contains("dana") == true)
+        #expect(rooms.rooms[restrictedRoom]?.invited.contains("sam") == false)
+        #expect(rooms.rooms[restrictedRoom]?.invited.contains("dana") == false)
+        #expect(rooms.rooms[restrictedRoom]?.joined.contains("sam") == false)
+        #expect(rooms.rooms[restrictedRoom]?.joined.contains("dana") == false)
+
+        // Promoting priya to admin leaves the restricted doc untouched.
+        let priya = try #require(owner.group(room)?.members.first { $0.username == "priya" })
+        #expect(await owner.setRole(.admin, for: priya, in: try current(owner, room)))
+        #expect(rooms.rooms[inheritedRoom]?.levels["priya"] == 75)
+        #expect(rooms.rooms[restrictedRoom]?.invited.contains("priya") == false)
+        #expect(rooms.rooms[restrictedRoom]?.levels["priya"] == nil)
+
+        // Changing docDefault updates inherited doc for members, leaves restricted doc untouched.
+        #expect(await owner.setDocDefault(.comment, in: try current(owner, room)))
+        #expect(rooms.rooms[inheritedRoom]?.levels["sam"] == 25)
+        #expect(rooms.rooms[restrictedRoom]?.levels["sam"] == nil)
+
+        // Re-reading fresh group history skips a doc that was concurrently restricted right before invite.
+        let extra = try #require(await owner.topUpDocPool(in: try current(owner, room)) ? owner.group(room)?.docPool.first : nil)
+        let concurrentID = UUID()
+        let listing = GroupPost.doc(extra.room, docKind: .reader, restricted: false, order: 4, docID: concurrentID)
+        try await rooms.post(listing.encoded(), to: room)
+        await owner.load()
+        // Flip the listing to restricted right before invite reads fresh history for that doc.
+        let restrictedFlip = GroupPost.doc(extra.room, docKind: .reader, restricted: true, order: 4, docID: concurrentID)
+        rooms.post(try restrictedFlip.encoded(), to: room, as: "mckay")
+        #expect(await owner.invite("jordan", as: .member, to: try current(owner, room)))
+        #expect(rooms.rooms[extra.room]?.invited.contains("jordan") == false)
+    }
+
+    @Test func adminVsAdminRestrictAndSetDocAccessFailClosed() async throws {
+        let rooms = FakeRooms()
+        let owner = GroupsModel(rooms: rooms)
+        let room = try #require(await owner.create(name: "Studio North", template: .empty, showStatus: false))
+        #expect(await owner.invite("ana", as: .admin, to: try current(owner, room)))
+        #expect(await owner.invite("sam", as: .admin, to: try current(owner, room)))
+        #expect(await owner.topUpDocPool(in: try current(owner, room)))
+
+        let docRoomResult = await owner.createDoc(
+            kind: .reader, restricted: false,
+            initialPayloads: { [self] id in [try makeDocPayload(id: id)] },
+            in: try current(owner, room)
+        )
+        let docRoom = try #require(docRoomResult)
+
+        rooms.me = "ana"
+        try await rooms.accept(room)
+        try await rooms.accept(docRoom)
+        rooms.me = "sam"
+        try await rooms.accept(room)
+        try await rooms.accept(docRoom)
+
+        rooms.me = "ana"
+        let admin = GroupsModel(rooms: rooms)
+        await admin.load()
+        let group = try #require(admin.group(room))
+        let doc = try #require(group.docs.first { $0.room == docRoom })
+        let beforeTimeline = rooms.rooms[room]?.timeline
+
+        // Admin ana cannot restrict the doc in a way that removes or lowers admin sam.
+        let excludeSam = GroupDocGrants(userGrants: ["ana": .edit, "sam": .noAccess])
+        #expect(await admin.restrict(doc, grants: excludeSam, in: group) == false)
+        #expect(rooms.rooms[room]?.timeline == beforeTimeline)
+        #expect(rooms.rooms[docRoom]?.joined.contains("sam") == true)
+
+        let lowerSam = GroupDocGrants(userGrants: ["ana": .edit, "sam": .view])
+        #expect(await admin.restrict(doc, grants: lowerSam, in: group) == false)
+        #expect(rooms.rooms[docRoom]?.levels["sam"] == 75)
+
+        // Owner CAN restrict and exclude sam, and fails closed if kick doesn't stick.
+        rooms.me = "mckay"
+        await owner.load()
+        rooms.ignoreKick = ["sam"]
+        #expect(await owner.restrict(doc, grants: excludeSam, in: try current(owner, room)) == false)
+        #expect(owner.group(room)?.docs.first?.restricted == false)
+
+        rooms.ignoreKick = []
+        #expect(await owner.restrict(doc, grants: excludeSam, in: try current(owner, room)))
+        #expect(owner.group(room)?.docs.first?.restricted == true)
+        #expect(rooms.rooms[docRoom]?.joined.contains("sam") == false)
+        #expect((rooms.rooms[docRoom]?.sessionRotations ?? 0) >= 2)
+    }
+
+    @Test func guestsAreKickedBeforeRestoringInheritance() async throws {
+        let rooms = FakeRooms()
+        let owner = GroupsModel(rooms: rooms)
+        let room = try #require(await owner.create(name: "Studio North", template: .empty, showStatus: false))
+        // Invite Lee directly as a guest in the group room.
+        try await rooms.invite("lee", level: GroupRole.guest.rawValue, to: room)
+        rooms.me = "lee"
+        try await rooms.accept(room)
+        rooms.me = "mckay"
+        #expect(await owner.topUpDocPool(in: try current(owner, room)))
+
+        let grants = GroupDocGrants(userGrants: ["lee": .comment])
+        let docRoomResult = await owner.createDoc(
+            kind: .reader, restricted: true, grants: grants,
+            initialPayloads: { [self] id in [try makeDocPayload(id: id)] },
+            in: try current(owner, room)
+        )
+        let docRoom = try #require(docRoomResult)
+        rooms.me = "lee"
+        try await rooms.accept(docRoom)
+        rooms.me = "mckay"
+        await owner.load()
+        let doc = try #require(owner.group(room)?.docs.first { $0.room == docRoom })
+        #expect(rooms.rooms[docRoom]?.levels["lee"] == 25)
+
+        // If kicking the guest fails, restoreInheritance fails closed before posting restricted: false or any snapshot.
+        rooms.failKick = [docRoom]
+        let groupTimelineBefore = rooms.rooms[room]?.timeline
+        let docTimelineBefore = rooms.rooms[docRoom]?.timeline
+        #expect(await owner.restoreInheritance(doc, snapshotPayloads: { _ in ["snap"] }, in: try current(owner, room)) == false)
+        #expect(rooms.rooms[room]?.timeline == groupTimelineBefore)
+        #expect(rooms.rooms[docRoom]?.timeline == docTimelineBefore)
+
+        rooms.failKick = []
+        let restoredGroup = try current(owner, room)
+        let restored = await owner.restoreInheritance(doc, snapshotPayloads: { _ in
+            [try makeDocPayload(kind: "snapshot", id: doc.docID ?? docID)]
+        }, in: restoredGroup)
+        #expect(restored)
+        #expect(rooms.rooms[docRoom]?.joined.contains("lee") == false)
+        #expect(owner.group(room)?.docs.first?.restricted == false)
+    }
+
+    @Test func forgedPowerLevelOrPinnedStateVoidsDoc() async throws {
+        let rooms = FakeRooms()
+        let owner = GroupsModel(rooms: rooms)
+        let room = try #require(await owner.create(name: "Studio North", template: .empty, showStatus: false))
+        #expect(await owner.invite("sam", as: .member, to: try current(owner, room)))
+        #expect(await owner.topUpDocPool(in: try current(owner, room)))
+
+        let docRoomResult = await owner.createDoc(
+            kind: .reader, restricted: false,
+            initialPayloads: { [self] id in [try makeDocPayload(id: id)] },
+            in: try current(owner, room)
+        )
+        let docRoom = try #require(docRoomResult)
+        let group = try #require(owner.group(room))
+        let doc = try #require(group.docs.first { $0.room == docRoom })
+
+        // Valid before tampering.
+        let valid = try await owner.readDoc(doc, in: group)
+        #expect(!valid.isVoided)
+
+        // Case 1: changing events_default away from 25 voids the doc.
+        var badSettings = rooms.rooms[docRoom]!.powerSettingsHistory.last!
+        badSettings.eventsDefault = 0
+        rooms.rooms[docRoom]!.powerSettingsHistory.append(badSettings)
+        await #expect(throws: SharedRoomError.failed(GroupDocReplay.voidMessage)) {
+            _ = try await owner.readDoc(doc, in: group)
+        }
+
+        // Case 2: unpinning join_rules from 100 voids the doc.
+        rooms.rooms[docRoom]!.powerSettingsHistory.removeLast()
+        var unpinned = rooms.rooms[docRoom]!.powerSettingsHistory.last!
+        unpinned.events["m.room.join_rules"] = 50
+        rooms.rooms[docRoom]!.powerSettingsHistory.append(unpinned)
+        await #expect(throws: SharedRoomError.failed(GroupDocReplay.voidMessage)) {
+            _ = try await owner.readDoc(doc, in: group)
+        }
+
+        // Case 3: giving a Member 75 (exceeding roster) voids the doc.
+        rooms.rooms[docRoom]!.powerSettingsHistory.removeLast()
+        var raisedMember = rooms.rooms[docRoom]!.powerSettingsHistory.last!
+        raisedMember.users["sam"] = 75
+        rooms.rooms[docRoom]!.powerSettingsHistory.append(raisedMember)
+        await #expect(throws: SharedRoomError.failed(GroupDocReplay.voidMessage)) {
+            _ = try await owner.readDoc(doc, in: group)
+        }
+
+        // Case 4: touching join_rules / history_visibility / name / topic voids the doc.
+        rooms.rooms[docRoom]!.powerSettingsHistory.removeLast()
+        rooms.rooms[docRoom]!.touchedPinnedState = true
+        await #expect(throws: SharedRoomError.failed(GroupDocReplay.voidMessage)) {
+            _ = try await owner.readDoc(doc, in: group)
+        }
+    }
+
+    @Test func cutShortHistoryAuthorityAndPostGapSnapshotRule() throws {
+        // Without reachedStart, non-creator levels before the first real .roles event have no authority.
+        let create = try makeDocPayload(id: docID, title: "Quarterly Plan")
+        var cutShort = SharedRoomHistory.reading(
+            timeline: [
+                .post(id: "e1", sender: "ana", date: .now, body: create),
+            ],
+            creators: ["mckay"],
+            members: [SharedRoomMember(username: "mckay", level: 100), SharedRoomMember(username: "ana", level: 75)],
+            reachedStart: false
+        )
+        cutShort.reachedStart = false
+        let beforeRealRoles = GroupDocReplay.replay(cutShort, owner: "mckay")
+        #expect(!beforeRealRoles.isComplete)
+        #expect(beforeRealRoles.refused == 1)
+
+        // Creator's post before the first real .roles event counts.
+        let ownerCutShort = SharedRoomHistory.reading(
+            timeline: [
+                .post(id: "e1", sender: "mckay", date: .now, body: create),
+            ],
+            creators: ["mckay"],
+            members: [SharedRoomMember(username: "mckay", level: 100), SharedRoomMember(username: "ana", level: 75)],
+            reachedStart: false
+        )
+        let ownerAccepted = GroupDocReplay.replay(ownerCutShort, owner: "mckay")
+        #expect(ownerAccepted.isComplete)
+        #expect(ownerAccepted.docID == docID)
+
+        // After a gap (.unreadable), an editor's (50) snapshot and edits are dropped until a >= 75 snapshot lands.
+        let editorSnap = try makeDocPayload(kind: "snapshot", id: docID, title: "Editor copy", text: "From editor")
+        let adminSnap = try makeDocPayload(kind: "snapshot", id: docID, title: "Admin copy", text: "From admin")
+        let edit = try makeDocPayload(kind: "blocks", id: docID, title: nil, text: "After gap edit")
+        let gapHistory = SharedRoomHistory(
+            events: [
+                .roles(["mckay": 100, "ana": 75, "sam": 50]),
+                .unreadable(id: "u1", sender: "mckay", date: .now),
+                .post(id: "p1", sender: "sam", date: .now, body: edit),
+                .post(id: "p2", sender: "sam", date: .now, body: editorSnap),
+                .post(id: "p3", sender: "ana", date: .now, body: adminSnap),
+                .post(id: "p4", sender: "sam", date: .now, body: edit),
+            ],
+            members: [],
+            isEncrypted: true
+        )
+        let replayed = GroupDocReplay.replay(gapHistory, expectedDocID: docID, owner: "mckay")
+        #expect(replayed.acceptedEventIDs == ["p3", "p4"])
+        #expect(replayed.refused == 2)
+    }
+
+    @Test func exactNumericLevelsAndDocIDBinding() throws {
+        let otherID = UUID()
+        let createWrong = try makeDocPayload(id: otherID, title: "Wrong doc")
+        let createRight = try makeDocPayload(id: docID, title: "Engineering RFC")
+        let edit = try makeDocPayload(kind: "blocks", id: docID, title: nil, text: "Updated architecture section.")
+        let comment = try GroupDocCommentPost(targetID: docID, text: "Looks ready for review.").encoded()
+        let ask = #"{"v":1,"kind":"askForCopy"}"#
+        let close = #"{"v":1,"kind":"close","docID":"\#(docID.uuidString)"}"#
+
+        var history = SharedRoomHistory(
+            events: [
+                .roles(["mckay": 100, "ana": 75, "sam": 50, "nia": 25, "eli": 0]),
+                .post(id: "c_sam", sender: "sam", date: .now, body: createRight), // 50 cannot create
+                .post(id: "c_wrong", sender: "ana", date: .now, body: createWrong), // mismatches bound docID
+                .post(id: "c_ana", sender: "ana", date: .now, body: createRight), // 75 creates
+                .post(id: "e_eli", sender: "eli", date: .now, body: edit), // 0 does nothing
+                .post(id: "m_eli", sender: "eli", date: .now, body: comment), // 0 cannot comment
+                .post(id: "a_eli", sender: "eli", date: .now, body: ask), // 0 cannot askForCopy
+                .post(id: "e_nia", sender: "nia", date: .now, body: edit), // 25 cannot edit
+                .post(id: "m_nia", sender: "nia", date: .now, body: comment), // 25 comments
+                .post(id: "e_sam", sender: "sam", date: .now, body: edit), // 50 edits
+                .post(id: "x_sam", sender: "sam", date: .now, body: close), // 50 cannot close
+                .post(id: "x_ana", sender: "ana", date: .now, body: close), // 75 closes
+            ],
+            members: [],
+            isEncrypted: true
+        )
+        history.messageTypes = [
+            "m_eli": SharedRoomMarker.groupDocComment,
+            "m_nia": SharedRoomMarker.groupDocComment,
+        ]
+        let replayed = GroupDocReplay.replay(history, expectedDocID: docID, owner: "mckay")
+        #expect(replayed.isComplete)
+        #expect(replayed.isClosed)
+        #expect(replayed.comments.count == 1)
+        #expect(replayed.comments.first?.author == "nia")
+        #expect(replayed.acceptedEventIDs == ["c_ana", "m_nia", "e_sam", "x_ana"])
+        #expect(replayed.refused == 7)
+    }
+
+    @Test func noTitlesInGroupRoomPostsAndCacheKeyIncludesRestricted() throws {
+        // GroupPost.doc rejects any title/name field.
+        let withName = #"{"v":1,"kind":"doc","room":"!doc:totality","name":"Secret Roadmap","order":0,"docKind":"reader","restricted":true}"#
+        #expect(GroupPost.decode(withName) == nil)
+
+        let doc = GroupDoc(room: "!doc:totality", docKind: .reader, restricted: false, pool: false, order: 0, docID: docID)
+        let restrictedDoc = GroupDoc(room: "!doc:totality", docKind: .reader, restricted: true, pool: false, order: 0, docID: docID)
+        let poolDoc = GroupDoc(room: "!doc:totality", docKind: nil, restricted: false, pool: true, order: 0)
+        #expect(GroupsModel.docPair("!g:totality", doc) != GroupsModel.docPair("!g:totality", restrictedDoc))
+        #expect(GroupsModel.docPair("!g:totality", doc) != GroupsModel.docPair("!g:totality", poolDoc))
+
+        let group = Group(
+            room: "!g:totality", name: "Studio North", template: .empty, showStatus: false,
+            channels: [], members: [], docs: [restrictedDoc], docPool: [poolDoc]
+        )
+        let encodedSnapshot = try GroupPost.snapshot(of: group).encoded()
+        #expect(!encodedSnapshot.contains("Secret"))
+        let decoded = try #require(GroupPost.decode(encodedSnapshot))
+        #expect(decoded.docs?.count == 2)
+    }
+
+    @Test func removalLeaveAndSetRoleCoverDocAndPoolRooms() async throws {
+        let rooms = FakeRooms()
+        let owner = GroupsModel(rooms: rooms)
+        let room = try #require(await owner.create(name: "Studio North", template: .empty, showStatus: false))
+        #expect(await owner.invite("ana", as: .admin, to: try current(owner, room)))
+        #expect(await owner.invite("sam", as: .member, to: try current(owner, room)))
+        #expect(await owner.topUpDocPool(in: try current(owner, room)))
+
+        let poolRooms = try #require(owner.group(room)).docPool.map(\.room)
+        let docRoomResult = await owner.createDoc(
+            kind: .reader, restricted: false,
+            initialPayloads: { [self] id in [try makeDocPayload(id: id)] },
+            in: try current(owner, room)
+        )
+        let docRoom = try #require(docRoomResult)
+        let remainingPool = poolRooms[1]
+
+        // Demoting ana from admin to member kicks ana from the remaining pool room.
+        let ana = try #require(owner.group(room)?.members.first { $0.username == "ana" })
+        #expect(await owner.setRole(.member, for: ana, in: try current(owner, room)))
+        #expect(rooms.rooms[remainingPool]?.invited.contains("ana") == false)
+
+        // Promoting sam from member to admin invites sam to the remaining pool room.
+        let sam = try #require(owner.group(room)?.members.first { $0.username == "sam" })
+        #expect(await owner.setRole(.admin, for: sam, in: try current(owner, room)))
+        #expect(rooms.rooms[remainingPool]?.invited.contains("sam") == true)
+
+        // Failing kick in docRoom blocks removing sam from the group room.
+        rooms.failKick = [docRoom]
+        #expect(await owner.remove(sam, from: try current(owner, room)) == false)
+        #expect(rooms.rooms[room]?.invited.contains("sam") == true)
+        rooms.failKick = []
+        #expect(await owner.remove(sam, from: try current(owner, room)))
+        #expect(rooms.rooms[docRoom]?.invited.contains("sam") == false)
+        #expect(rooms.rooms[remainingPool]?.invited.contains("sam") == false)
+
+        // Leaving covers doc rooms too.
+        rooms.me = "ana"
+        try await rooms.accept(room)
+        try await rooms.accept(docRoom)
+        let anaModel = GroupsModel(rooms: rooms)
+        await anaModel.load()
+        rooms.failLeave = [docRoom]
+        #expect(await anaModel.leave(try current(anaModel, room)) == false)
+        #expect(rooms.membership(in: room) == .joined)
+        rooms.failLeave = []
+        #expect(await anaModel.leave(try current(anaModel, room)))
+        #expect(rooms.membership(in: docRoom) == .left)
+        #expect(rooms.membership(in: room) == .left)
+    }
+
+    @Test func historyForAccessCheckFailsClosedOffline() async throws {
+        let rooms = FakeRooms()
+        let owner = GroupsModel(rooms: rooms)
+        let room = try #require(await owner.create(name: "Studio North", template: .empty, showStatus: false))
+        #expect(await owner.topUpDocPool(in: try current(owner, room)))
+        let docRoomResult = await owner.createDoc(
+            kind: .reader, restricted: false,
+            initialPayloads: { [self] id in [try makeDocPayload(id: id)] },
+            in: try current(owner, room)
+        )
+        let docRoom = try #require(docRoomResult)
+        let group = try #require(owner.group(room))
+        let doc = try #require(group.docs.first { $0.room == docRoom })
+
+        rooms.offline = true
+        await #expect(throws: SharedRoomError.unavailable("Offline")) {
+            _ = try await owner.readDoc(doc, in: group)
+        }
+        rooms.offline = false
+        let live = try await owner.readDoc(doc, in: group)
+        #expect(live.docID == doc.docID)
+        #expect(rooms.accessCheckReads.contains(docRoom))
+    }
+}
+
+@MainActor
+@Suite("Group docs: two users")
+struct GroupDocsTwoUserTests {
+    @Test("Owner creates inherited and restricted docs; member access enforces view, comment, edit, and removal")
+    func twoUserAccessProgression() async throws {
+        let rooms = FakeRooms()
+        let owner = GroupsModel(rooms: rooms)
+        let room = try #require(await owner.create(name: "Field Research", template: .empty, showStatus: false))
+        #expect(await owner.topUpDocPool(in: try current(owner, room)))
+
+        let inheritedID = UUID()
+        let restrictedID = UUID()
+        let inheritedInit = #"{"v":1,"kind":"doc","docID":"\#(inheritedID.uuidString)","title":"Trail Conditions","blocks":[{"id":"\#(UUID().uuidString)","order":1.0,"text":"North ridge is clear.","rev":1,"deleted":false}]}"#
+        let restrictedInit = #"{"v":1,"kind":"list","list":{"id":"\#(restrictedID.uuidString)","name":"Permit Fees","kind":"project","headings":[],"status":"active","isPinned":false,"order":0,"createdAt":1800000000000,"updatedAt":1800000000000}}"#
+
+        let inheritedRoomResult = await owner.createDoc(kind: .reader, restricted: false, initialPayloads: { _ in [inheritedInit] }, in: try current(owner, room))
+        let inheritedRoom = try #require(inheritedRoomResult)
+        let restrictedRoomResult = await owner.createDoc(kind: .list, restricted: true, grants: GroupDocGrants(), initialPayloads: { _ in [restrictedInit] }, in: try current(owner, room))
+        let restrictedRoom = try #require(restrictedRoomResult)
+
+        // User 2 joins as Member: opens inherited doc, cannot open restricted doc.
+        #expect(await owner.invite("priya", as: .member, to: try current(owner, room)))
+        rooms.me = "priya"
+        try await rooms.accept(room)
+        let member = GroupsModel(rooms: rooms)
+        await member.load()
+        let memberGroup = try #require(member.group(room))
+        #expect(member.docs(of: memberGroup).map(\.room) == [inheritedRoom])
+        let restrictedListing = try #require(memberGroup.docs.first { $0.room == restrictedRoom })
+        await #expect(throws: SharedRoomError.notAllowed) {
+            _ = try await member.readDoc(restrictedListing, in: memberGroup)
+        }
+
+        // Owner grants User 2 View only (0) on restricted doc: reads doc, comment & edit fail on wire.
+        rooms.me = "mckay"
+        await owner.load()
+        #expect(await owner.setDocAccess(restrictedListing, grants: GroupDocGrants(userGrants: ["priya": .view]), in: try current(owner, room)))
+        rooms.me = "priya"
+        await member.load()
+        let viewState = try await member.readDoc(restrictedListing, in: try current(member, room))
+        #expect(!viewState.isVoided)
+        await #expect(throws: SharedRoomError.notAllowed) {
+            try await member.postDocComment("Can I reimburse parking?", in: restrictedListing, group: try current(member, room))
+        }
+
+        // Owner promotes User 2 to Can comment (25): comment succeeds, edits still rejected by replay.
+        rooms.me = "mckay"
+        await owner.load()
+        #expect(await owner.setDocAccess(restrictedListing, grants: GroupDocGrants(userGrants: ["priya": .comment]), in: try current(owner, room)))
+        rooms.me = "priya"
+        await member.load()
+        try await member.postDocComment("Receipt uploaded for trail permit.", in: restrictedListing, group: try current(member, room))
+        let afterComment = try await member.readDoc(restrictedListing, in: try current(member, room))
+        #expect(afterComment.comments.map(\.text) == ["Receipt uploaded for trail permit."])
+
+        // Owner promotes to Can edit (50), then removes User 2 -> loses access.
+        rooms.me = "mckay"
+        await owner.load()
+        #expect(await owner.setDocAccess(restrictedListing, grants: GroupDocGrants(userGrants: ["priya": .edit]), in: try current(owner, room)))
+        #expect(rooms.rooms[restrictedRoom]?.levels["priya"] == 50)
+        #expect(await owner.setDocAccess(restrictedListing, grants: GroupDocGrants(userGrants: ["priya": .noAccess]), in: try current(owner, room)))
+        rooms.me = "priya"
+        await member.load()
+        await #expect(throws: SharedRoomError.notAllowed) {
+            _ = try await member.readDoc(restrictedListing, in: try current(member, room))
+        }
+    }
+
+    @Test("Two-user live: group docs access progression and isolation",
+          .disabled("Waits for the second account on another iPhone."))
+    func live() {}
+}
+
+private struct MissingGroup: Error {}
+
+@MainActor private func current(_ model: GroupsModel, _ room: String) throws -> Group {
+    guard let group = model.group(room) else { throw MissingGroup() }
+    return group
+}

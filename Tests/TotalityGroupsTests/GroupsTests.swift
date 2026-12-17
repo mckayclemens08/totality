@@ -14,13 +14,21 @@ final class FakeRooms: GroupRooms {
         var joined: Set<String>
         var invited: Set<String>
         var timeline: [SharedRoomEvent]
+        var messageTypes: [String: String] = [:]
+        var powerSettingsHistory: [RoomPowerSettings] = []
+        var touchedPinnedState = false
+        var sessionRotations = 0
+        var reachedStart = true
     }
 
     var me: String
     var rooms: [String: Room] = [:]
     var unavailableReason: String?
+    var offline = false
     var changes: [String: [String: GroupMembershipChange]] = [:]
     var historyReads: [String] = []
+    var accessCheckReads: [String] = []
+    var beforeDocClaimPost: (@MainActor (String, GroupPost) async -> Void)?
 
     func membershipChange(in room: String) async -> GroupMembershipChange? {
         changes[me]?[room]
@@ -72,7 +80,26 @@ final class FakeRooms: GroupRooms {
         if let limit = failCreateAfter, made >= limit { throw SharedRoomError.failed("No more rooms.") }
         made += 1
         let id = "!r\(made):totality"
-        rooms[id] = Room(kind: kind, creator: me, levels: people, joined: [me], invited: Set(people.keys), timeline: [.roles(people.merging([me: 100]) { a, _ in a })])
+        let settings: [RoomPowerSettings] = kind == .doc ? [
+            RoomPowerSettings(
+                usersDefault: 0, eventsDefault: 25, stateDefault: 75,
+                invite: 75, kick: 75, ban: 75, redact: 75,
+                users: people,
+                events: [
+                    "m.room.join_rules": 100,
+                    "m.room.history_visibility": 100,
+                    "m.room.name": 100,
+                    "m.room.topic": 100,
+                    "m.room.encrypted": 25,
+                ],
+                sender: me
+            )
+        ] : []
+        rooms[id] = Room(
+            kind: kind, creator: me, levels: people, joined: [me], invited: Set(people.keys),
+            timeline: [.roles(people.merging([me: 100]) { a, _ in a })],
+            powerSettingsHistory: settings
+        )
         return GroupRoomAllocation(id: id, arrived: !delayed.contains(id))
     }
 
@@ -82,6 +109,12 @@ final class FakeRooms: GroupRooms {
         r.levels[username] = level
         r.invited.insert(username)
         r.timeline.append(.roles(r.levels.merging([r.creator: 100]) { a, _ in a }))
+        if r.kind == .doc {
+            var next = r.powerSettingsHistory.last ?? RoomPowerSettings()
+            next.users = r.levels
+            next.sender = me
+            r.powerSettingsHistory.append(next)
+        }
         rooms[room] = r
     }
 
@@ -90,6 +123,12 @@ final class FakeRooms: GroupRooms {
         guard var r = rooms[room], power(me, in: r) >= 75, power(username, in: r) < power(me, in: r) else { throw SharedRoomError.notAllowed }
         r.levels[username] = newLevel
         r.timeline.append(.roles(r.levels.merging([r.creator: 100]) { a, _ in a }))
+        if r.kind == .doc {
+            var next = r.powerSettingsHistory.last ?? RoomPowerSettings()
+            next.users = r.levels
+            next.sender = me
+            r.powerSettingsHistory.append(next)
+        }
         rooms[room] = r
     }
 
@@ -139,7 +178,7 @@ final class FakeRooms: GroupRooms {
     }
 
     func channelOccupants(_ room: String) async throws -> Set<String> {
-        guard locked.contains(room) else { throw SharedRoomError.notAllowed }
+        guard locked.contains(room) || rooms[room]?.kind == .doc else { throw SharedRoomError.notAllowed }
         let result = Set(try await members(of: room).map(\.username))
         rosterReads += 1
         if rosterReads == 2 { await afterRoster?() }
@@ -160,9 +199,16 @@ final class FakeRooms: GroupRooms {
             .map { SharedRoomInvite(room: $0.key, inviter: inviters[$0.key] ?? $0.value.creator, date: nil) }
     }
 
+    func docInvites() async throws -> [SharedRoomInvite] {
+        rooms.filter { $0.value.kind == .doc && $0.value.invited.contains(me) }
+            .map { SharedRoomInvite(room: $0.key, inviter: inviters[$0.key] ?? $0.value.creator, date: nil) }
+    }
+
     func inviter(of room: String) async -> String? { inviters[room] ?? rooms[room]?.creator }
 
     func isChannelRoom(_ room: String) async -> Bool? { rooms[room].map { $0.kind == .channel } }
+
+    func isDocRoom(_ room: String) async -> Bool? { rooms[room].map { $0.kind == .doc } }
 
     func members(of room: String) async throws -> [SharedRoomMember] {
         guard let r = rooms[room], r.joined.contains(me) else { throw SharedRoomError.notAllowed }
@@ -174,7 +220,18 @@ final class FakeRooms: GroupRooms {
     func history(of room: String) async throws -> SharedRoomHistory {
         historyReads.append(room)
         guard let r = rooms[room] else { throw SharedRoomError.failed("No room.") }
-        return SharedRoomHistory(events: r.timeline, members: try await members(of: room), isEncrypted: true)
+        var history = SharedRoomHistory(events: r.timeline, members: try await members(of: room), isEncrypted: true)
+        history.reachedStart = r.reachedStart
+        history.messageTypes = r.messageTypes
+        history.powerSettingsHistory = r.powerSettingsHistory
+        history.touchedPinnedState = r.touchedPinnedState
+        return history
+    }
+
+    func historyForAccessCheck(of room: String) async throws -> SharedRoomHistory {
+        if offline { throw SharedRoomError.unavailable("Offline") }
+        accessCheckReads.append(room)
+        return try await history(of: room)
     }
 
     var incompleteHistory: Set<String> = []
@@ -194,10 +251,27 @@ final class FakeRooms: GroupRooms {
         if post?.kind == .channel, let id = post?.room, failListing.contains(id) {
             throw SharedRoomError.failed("Listing failed.")
         }
+        if let post, post.kind == .doc {
+            await beforeDocClaimPost?(room, post)
+        }
         if failPostTo.contains(room) { throw SharedRoomError.failed("Couldn’t publish room.") }
         guard rooms[room] != nil else { throw SharedRoomError.failed("No room.") }
-        rooms[room]!.timeline.append(.post(id: UUID().uuidString, sender: me, date: .now, body: body))
+        let eid = UUID().uuidString
+        rooms[room]!.timeline.append(.post(id: eid, sender: me, date: .now, body: body))
         if let kind = post?.kind, loseReceipt.remove(kind) != nil { throw SharedRoomError.deliveryUnknown }
+    }
+
+    func post(_ body: String, msgtype: String, to room: String) async throws {
+        if failPostTo.contains(room) { throw SharedRoomError.failed("Couldn’t publish room.") }
+        guard let r = rooms[room], r.joined.contains(me) else { throw SharedRoomError.notAllowed }
+        if r.kind == .doc, power(me, in: r) < 25 { throw SharedRoomError.notAllowed }
+        let eid = UUID().uuidString
+        rooms[room]!.messageTypes[eid] = msgtype
+        rooms[room]!.timeline.append(.post(id: eid, sender: me, date: .now, body: body))
+    }
+
+    func rotateSession(in room: String) async {
+        rooms[room]?.sessionRotations += 1
     }
 
     var redactions: [String] = []

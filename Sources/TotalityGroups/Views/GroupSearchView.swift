@@ -289,7 +289,7 @@ struct GroupSearchView: View {
                             await refresh()
                         }
                         locked = false
-                    case .voice: locked = false
+                    case .voice, .doc: locked = false
                     }
                 } catch {
                     await worker.finish()

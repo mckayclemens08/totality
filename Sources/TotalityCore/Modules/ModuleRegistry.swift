@@ -31,6 +31,7 @@ public protocol ModuleRefresher: ContentHandler {
 public enum ModuleRegistryError: Error, Equatable {
     case duplicateModule(ModuleID)
     case duplicateKind(ContentKind)
+    case duplicateGroupDocKind(GroupDocKind)
 }
 
 /// Resolves a `ContentRef` to the module that handles it. Built once at launch and never changed.
@@ -43,13 +44,23 @@ public struct ModuleRegistry: Sendable {
     public let documentEditor: (any DocumentEditing)?
     public let groupTranscript: (any GroupTranscript)?
     public let groupEvents: (any GroupEventSource)?
+    public let groupDocHosts: [GroupDocKind: any GroupDocHosting]
 
     public init(handlers: [any ContentHandler], profiles: (any ProfileDirectory)? = nil, groupEvents: (any GroupEventSource)? = nil,
-                documentEditor: (any DocumentEditing)? = nil, groupTranscript: (any GroupTranscript)? = nil) throws {
+                documentEditor: (any DocumentEditing)? = nil, groupTranscript: (any GroupTranscript)? = nil,
+                groupDocHosts: [any GroupDocHosting] = []) throws {
         self.groupTranscript = groupTranscript
         self.documentEditor = documentEditor
         self.groupEvents = groupEvents
         self.profiles = profiles
+        var hosts: [GroupDocKind: any GroupDocHosting] = [:]
+        for host in groupDocHosts {
+            guard hosts[host.docKind] == nil else {
+                throw ModuleRegistryError.duplicateGroupDocKind(host.docKind)
+            }
+            hosts[host.docKind] = host
+        }
+        self.groupDocHosts = hosts
         var modules = Set<ModuleID>()
         var byKind: [ContentKind: any ContentHandler] = [:]
         for handler in handlers {
@@ -63,6 +74,10 @@ public struct ModuleRegistry: Sendable {
         }
         self.byKind = byKind
         self.handlers = handlers
+    }
+
+    public func groupDocHost(for kind: GroupDocKind) -> (any GroupDocHosting)? {
+        groupDocHosts[kind]
     }
 
     /// Nil means nothing installed can open this, so callers show the preview chip alone.

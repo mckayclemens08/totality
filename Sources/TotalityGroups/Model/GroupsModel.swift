@@ -35,11 +35,11 @@ public final class GroupsModel {
 
     /// Channels you're in whose own history names their group, as "group channel" pairs. A room listed by
     /// one group never counts for another, and nothing here changes a room that isn't in this set.
-    private var verified: Set<String> = []
+    var verified: Set<String> = []
     /// Groups whose latest history didn't load, so what's shown may be out of date.
-    private var stale: Set<String> = []
+    var stale: Set<String> = []
     /// Listed rooms whose history, fully read, binds them to some other group or none. Not this group's.
-    private var mismatched: Set<String> = []
+    var mismatched: Set<String> = []
     /// True when some group or channel didn't load, so Home can offer to try again.
     public private(set) var isIncomplete = false
     var makingGroup = false
@@ -57,7 +57,7 @@ public final class GroupsModel {
     public private(set) var unfinishedRoles: [String: [String: [String]]] = [:]
     public var notice: String?
     /// Busy making, inviting or removing; buttons wait.
-    public private(set) var isWorking = false
+    public var isWorking = false
 
     /// Opens a channel's chat, with its name. The app sets it, so Groups never imports Messages.
     @ObservationIgnored public var openChannel: ((String, String) -> Void)?
@@ -104,6 +104,7 @@ public final class GroupsModel {
     @ObservationIgnored var reminderTask: Task<Void, Never>?
     @ObservationIgnored public var documents: (any ContentProvider)?
     @ObservationIgnored public var openReference: ((ContentRef, String) -> Bool)?
+    @ObservationIgnored public var docHosts: [GroupDocKind: any GroupDocHosting] = [:]
 
     let rooms: any GroupRooms
     struct Removal: Identifiable {
@@ -176,10 +177,36 @@ public final class GroupsModel {
         group + (channel.kind == .adminWiki ? " admin " : " ") + channel.room
     }
 
+    static func docPair(_ group: String, _ doc: GroupDoc) -> String {
+        // Verification cache key separates pool, inherited, and restricted docs.
+        let scope = doc.pool ? "pool" : (doc.restricted ? "restricted" : "inherited")
+        return "\(group) doc:\(scope) \(doc.room)"
+    }
+
     /// The channels of a group you can open: joined, and bound to this group.
     public func channels(of group: Group) -> [GroupChannel] {
         let removed = Set(tombstones[group.room] ?? [])
         return group.channels.filter { !removed.contains($0.room) && verified.contains(Self.pair(group.room, $0)) }
+    }
+
+    /// The docs of a group you can open: joined, and bound to this group.
+    public func docs(of group: Group) -> [GroupDoc] {
+        let removed = Set(tombstones[group.room] ?? [])
+        return group.docs.filter {
+            !removed.contains($0.room)
+                && verified.contains(Self.docPair(group.room, $0))
+                && rooms.membership(in: $0.room) == .joined
+        }
+    }
+
+    /// Unclaimed owner-allocated pool rooms you belong to.
+    public func poolDocs(of group: Group) -> [GroupDoc] {
+        let removed = Set(tombstones[group.room] ?? [])
+        return group.docPool.filter {
+            !removed.contains($0.room)
+                && verified.contains(Self.docPair(group.room, $0))
+                && rooms.membership(in: $0.room) == .joined
+        }
     }
 
     /// Listed channels this device couldn't check, so a change can't be said to have reached them.
@@ -353,6 +380,37 @@ public final class GroupsModel {
                         break
                     }
                 }
+                for doc in group.docs + group.docPool + group.retiredDocs {
+                    if doc.pool && group.role(of: own)?.manages != true { continue }
+                    switch rooms.membership(in: doc.room) {
+                    case .joined:
+                        switch await docBinding(doc, in: group) {
+                        case .bound: checked.insert(Self.docPair(group.room, doc))
+                        case .unknown: trouble = true
+                        case .notBound: elsewhere.insert(Self.docPair(group.room, doc))
+                        }
+                    case .invited:
+                        guard !group.retiredDocs.contains(where: { $0.room == doc.room }),
+                              await rooms.isDocRoom(doc.room) == true,
+                              let inviter = await rooms.inviter(of: doc.room),
+                              group.role(of: inviter)?.manages == true else { continue }
+                        do {
+                            try await rooms.accept(doc.room)
+                        } catch {
+                            trouble = true
+                            continue
+                        }
+                        switch await docBinding(doc, in: group) {
+                        case .bound: checked.insert(Self.docPair(group.room, doc))
+                        case .unknown: trouble = true
+                        case .notBound:
+                            elsewhere.insert(Self.docPair(group.room, doc))
+                            try? await rooms.leave(doc.room)
+                        }
+                    case .left, nil:
+                        break
+                    }
+                }
             }
             if let target, !behind.contains(target), let group = read.first(where: { $0.room == target }) {
                 result = group.channels.filter { checked.contains(Self.pair(target, $0)) }
@@ -486,7 +544,7 @@ public final class GroupsModel {
 
     /// The group as it is right now, read straight from its room, for a change to act on. A refresh that
     /// another load overtook never stands in for it. Nil, with `notice` saying so, when it can't be read.
-    private func current(_ shown: Group) async -> Group? {
+    func current(_ shown: Group) async -> Group? {
         await load()
         guard let history = try? await rooms.history(of: shown.room), let group = readGroup(history, room: shown.room) else {
             notice = "\(shown.name) didn't load just now. Try again in a moment."
@@ -496,7 +554,7 @@ public final class GroupsModel {
     }
 
     /// Bindings already checked on this device, by group and channel. A binding never goes away.
-    private var bound: Set<String> = []
+    var bound: Set<String> = []
 
     private func binding(_ listed: GroupChannel, in group: Group) async -> Group.Binding {
         let channel = listed.room
@@ -510,6 +568,20 @@ public final class GroupsModel {
         }
         guard let history = try? await rooms.history(of: channel) else { return .unknown }
         let result = Group.binding(history, to: group.room, owner: group.owner, adminsOnly: adminsOnly)
+        if result == .bound { bound.insert(key) }
+        return result
+    }
+
+    func docBinding(_ listed: GroupDoc, in group: Group) async -> Group.Binding {
+        let key = Self.docPair(group.room, listed)
+        if bound.contains(key) { return .bound }
+        switch await rooms.isDocRoom(listed.room) {
+        case false?: return .notBound
+        case nil: return .unknown
+        case true?: break
+        }
+        guard let history = try? await rooms.historyForAccessCheck(of: listed.room) else { return .unknown }
+        let result = Group.binding(history, to: group.room, owner: group.owner, target: .doc)
         if result == .bound { bound.insert(key) }
         return result
     }
@@ -714,7 +786,7 @@ public final class GroupsModel {
     // Keep only room IDs. A stale offline replay must never undo a known removal.
     private var tombstones: [String: [String]] = [:]
 
-    private func readGroup(_ history: SharedRoomHistory, room: String) -> Group? {
+    func readGroup(_ history: SharedRoomHistory, room: String) -> Group? {
         let known = Set(tombstones[room] ?? [])
         guard let group = Group.reading(history, room: room, knownRemoved: known) else { return nil }
         if group.removedRooms != known {
@@ -1017,7 +1089,45 @@ public final class GroupsModel {
                     failure = failure ?? error
                 }
             }
-            if !unchecked(in: group).isEmpty { failure = failure ?? SharedRoomError.failed("Some channels haven't loaded on this phone.") }
+            if level >= GroupRole.manageLevel {
+                for pool in poolDocs(of: group) {
+                    do {
+                        let present = try await rooms.members(of: pool.room).contains { $0.username.lowercased() == handle }
+                        if !present {
+                            try await rooms.invite(handle, level: GroupRole.admin.rawValue, to: pool.room)
+                            added = true
+                        }
+                        try await rooms.post(GroupPost.docBinding(to: group.room).encoded(), to: pool.room)
+                    } catch {
+                        failure = failure ?? error
+                    }
+                }
+            }
+            for doc in docs(of: group) where !doc.restricted {
+                // Re-read fresh group history before every doc invite and skip if restricted concurrently.
+                do {
+                    let freshHistory = try await rooms.historyForAccessCheck(of: group.room)
+                    guard let latestGroup = readGroup(freshHistory, room: group.room),
+                          let latestDoc = latestGroup.docs.first(where: { $0.room == doc.room }),
+                          !latestDoc.pool, !latestDoc.restricted else { continue }
+                    guard level >= GroupRole.member.rawValue else { continue }
+                    guard let docLevel = level >= GroupRole.manageLevel
+                        ? GroupRole.admin.rawValue
+                        : latestGroup.docDefault.powerLevel else { continue }
+                    let present = try await rooms.members(of: doc.room).contains { $0.username.lowercased() == handle }
+                    if !present {
+                        try await rooms.invite(handle, level: docLevel, to: doc.room)
+                        added = true
+                    }
+                    try await rooms.post(GroupPost.docBinding(to: group.room).encoded(), to: doc.room)
+                    try await postDocSnapshotIfPossible(latestDoc, in: latestGroup)
+                } catch {
+                    failure = failure ?? error
+                }
+            }
+            if !unchecked(in: group).isEmpty || !uncheckedInheritedOrPoolDocs(in: group, forLevel: level).isEmpty {
+                failure = failure ?? SharedRoomError.failed("Some channels haven't loaded on this phone.")
+            }
             // If they were removed or left on another phone meanwhile, the channel invites are taken back.
             let now = try await rooms.members(of: group.room)
             if let person = now.first(where: { $0.username.lowercased() == handle }) {
@@ -1025,10 +1135,14 @@ public final class GroupsModel {
                     for channel in channels(of: group) where channel.kind == .adminWiki {
                         _ = await removeAndCheck(handle, from: channel.room)
                     }
+                    for pool in poolDocs(of: group) {
+                        _ = await removeAndCheck(handle, from: pool.room)
+                    }
                     failure = failure ?? SharedRoomError.notAllowed
                 }
             } else {
                 for channel in channels(of: group) { _ = await removeAndCheck(handle, from: channel.room) }
+                for doc in docs(of: group) + poolDocs(of: group) { _ = await removeAndCheck(handle, from: doc.room) }
                 failure = failure ?? SharedRoomError.failed("@\(handle) isn't in the group any more.")
             }
             try await repostDetails(of: group, includeAdmins: level >= GroupRole.manageLevel)
@@ -1124,11 +1238,14 @@ public final class GroupsModel {
         defer { isWorking = false }
         let handle = member.username.lowercased()
         var missed = unchecked(in: group).map(\.name)
+            + uncheckedInheritedOrPoolDocs(in: group, forLevel: max(role.rawValue, member.role.rawValue)).map { _ in "docs" }
         if group.hasUnreadable { missed.append("channels this phone can't read yet") }
         if stale.contains(group.room) { missed.append("channels added on another phone") }
         var raised: [String] = []
         if !role.manages {
             missed += await revokeAdminWikis(handle, in: group)
+            missed += await revokePoolRooms(handle, in: group)
+            missed += await capRestrictedAdminDocs(handle, to: role, in: group)
         }
         for channel in channels(of: group) where channel.kind != .adminWiki {
             do {
@@ -1145,9 +1262,45 @@ public final class GroupsModel {
                 missed.append(channel.name)
             }
         }
+        for doc in docs(of: group) where !doc.restricted {
+            do {
+                let freshHistory = try await rooms.historyForAccessCheck(of: group.room)
+                guard let latestGroup = readGroup(freshHistory, room: group.room),
+                      let latestDoc = latestGroup.docs.first(where: { $0.room == doc.room }),
+                      !latestDoc.pool, !latestDoc.restricted else { continue }
+                let docMembers = try await rooms.members(of: doc.room)
+                let inIt = docMembers.contains { $0.username.lowercased() == handle }
+                if role == .guest {
+                    if inIt, !(await removeAndCheck(handle, from: doc.room)) {
+                        missed.append("doc \(doc.room)")
+                    }
+                    continue
+                }
+                guard let docLevel = role.manages
+                    ? GroupRole.admin.rawValue
+                    : latestGroup.docDefault.powerLevel else {
+                    if inIt, !(await removeAndCheck(handle, from: doc.room)) {
+                        missed.append("doc \(doc.room)")
+                    }
+                    continue
+                }
+                if inIt {
+                    try await rooms.setLevel(docLevel, for: member.username, in: doc.room)
+                    if role > member.role { raised.append(doc.room) }
+                } else {
+                    try await rooms.invite(member.username, level: docLevel, to: doc.room)
+                    if role > member.role { raised.append(doc.room) }
+                    try await rooms.post(GroupPost.docBinding(to: group.room).encoded(), to: doc.room)
+                    try await postDocSnapshotIfPossible(latestDoc, in: latestGroup)
+                }
+            } catch {
+                missed.append("doc \(doc.room)")
+            }
+        }
         // If they were removed on another phone meanwhile, any channel invite just sent is taken back.
         if let now = try? await rooms.members(of: group.room), !now.contains(where: { $0.username.lowercased() == handle }) {
             for channel in channels(of: group) { _ = await removeAndCheck(handle, from: channel.room) }
+            for doc in docs(of: group) + poolDocs(of: group) { _ = await removeAndCheck(handle, from: doc.room) }
             notice = "@\(handle) isn't in \(group.name) any more."
             await load()
             return false
@@ -1173,15 +1326,30 @@ public final class GroupsModel {
                     missed.append(channel.name)
                 }
             }
+            for pool in poolDocs(of: group) {
+                do {
+                    let members = try await rooms.members(of: pool.room)
+                    if !members.contains(where: { $0.username.lowercased() == handle }) {
+                        try await rooms.invite(handle, level: role.rawValue, to: pool.room)
+                    }
+                    try await rooms.post(GroupPost.docBinding(to: group.room).encoded(), to: pool.room)
+                } catch {
+                    missed.append("doc pool")
+                }
+            }
         }
         var rollbackBlocked = false
         if !missed.isEmpty, role > member.role {
-            let retained = await revokeAdminWikis(handle, in: group)
+            let wikis = await revokeAdminWikis(handle, in: group)
+            let retained = wikis + (await revokePoolRooms(handle, in: group))
             missed += retained
             // Keep the promotion in place until restricted membership is confirmed gone.
             rollbackBlocked = !retained.isEmpty && raised.contains(group.room)
             for room in raised where !rollbackBlocked {
-                guard (try? await rooms.setLevel(member.role.rawValue, for: member.username, in: room)) == nil else { continue }
+                let rollbackLevel = (docs(of: group).contains { $0.room == room } && !member.role.manages)
+                    ? (group.docDefault.powerLevel ?? member.role.rawValue)
+                    : member.role.rawValue
+                guard (try? await rooms.setLevel(rollbackLevel, for: member.username, in: room)) == nil else { continue }
                 let name = group.channels.first(where: { $0.room == room })?.name ?? group.name
                 missed.append("\(name) (still raised)")
             }
@@ -1214,10 +1382,14 @@ public final class GroupsModel {
         defer { isWorking = false }
         let handle = member.username.lowercased()
         var stillIn = (unchecked(in: group) + uncheckedRetired(in: group)).map(\.name)
+            + uncheckedDocsForRemoval(in: group).map { $0.pool ? "doc pool" : "doc" }
         if group.hasUnreadable { stillIn.append("channels this phone can't read yet") }
         if stale.contains(group.room) { stillIn.append("channels added on another phone") }
         for channel in channels(of: group) + retiredChannels(of: group) {
             if !(await removeAndCheck(handle, from: channel.room)) { stillIn.append(channel.name) }
+        }
+        for doc in docs(of: group) + poolDocs(of: group) + retiredDocs(of: group) {
+            if !(await removeAndCheck(handle, from: doc.room)) { stillIn.append(doc.pool ? "doc pool" : "doc") }
         }
         if stillIn.isEmpty, !(await removeAndCheck(handle, from: group.room)) { stillIn.append(group.name) }
         var unfinished = unfinishedRemovals[group.room] ?? [:]
@@ -1244,7 +1416,7 @@ public final class GroupsModel {
         return missed
     }
 
-    private func removeAndCheck(_ handle: String, from room: String) async -> Bool {
+    func removeAndCheck(_ handle: String, from room: String) async -> Bool {
         let present = { (members: [SharedRoomMember]) in members.contains { $0.username.lowercased() == handle } }
         guard let before = try? await rooms.members(of: room) else { return false }
         if !present(before) { return true }
@@ -1266,7 +1438,8 @@ public final class GroupsModel {
         defer { isWorking = false }
         // Every channel first, checked, so nobody leaves the group while a channel still sends to them.
         let rechecked = await recheck(group)
-        var stuck = rechecked.unknown.map { "#\($0.name)" }
+        let recheckedDocs = await recheckDocs(group)
+        var stuck = rechecked.unknown.map { "#\($0.name)" } + recheckedDocs.unknown.map { _ in "a doc" }
         // Leaving only needs a complete list of channels, which a later snapshot can supply.
         if group.listingIncomplete { stuck.append("channels this phone can't read yet") }
         // Only channels bound to this group: a room some admin merely listed is never left on its say-so.
@@ -1274,6 +1447,10 @@ public final class GroupsModel {
         for channel in channels(of: group) + retiredChannels(of: group) + rechecked.bound {
             try? await rooms.leave(channel.room)
             if rooms.membership(in: channel.room) != .left { stuck.append("#\(channel.name)") }
+        }
+        for doc in docs(of: group) + poolDocs(of: group) + retiredDocs(of: group) + recheckedDocs.bound {
+            try? await rooms.leave(doc.room)
+            if rooms.membership(in: doc.room) != .left { stuck.append(doc.pool ? "doc pool" : "a doc") }
         }
         guard stuck.isEmpty else {
             notice = "You're still in \(stuck.formatted(.list(type: .and))). Check your connection and try leaving again."
@@ -1350,6 +1527,12 @@ public final class GroupsModel {
             for channel in channels where channel.inviter?.lowercased() == inviter && !listed.contains(channel.room) {
                 try? await rooms.leave(channel.room)
             }
+            if let docInvites = try? await rooms.docInvites() {
+                let listedDocs = Set(groups.flatMap { $0.docs + $0.docPool + $0.retiredDocs }.map(\.room))
+                for doc in docInvites where doc.inviter?.lowercased() == inviter && !listedDocs.contains(doc.room) {
+                    try? await rooms.leave(doc.room)
+                }
+            }
         }
         await load()
     }
@@ -1368,7 +1551,10 @@ public final class GroupsModel {
             return false
         }
         do {
-            try await rooms.post(GroupPost.group(name: name, template: group.template, showStatus: showStatus, adminTags: adminTags ?? group.adminTags).encoded(), to: group.room)
+            try await rooms.post(GroupPost.group(
+                name: name, template: group.template, showStatus: showStatus,
+                adminTags: adminTags ?? group.adminTags, docDefault: group.docDefault
+            ).encoded(), to: group.room)
         } catch {
             notice = Self.describe(error)
             return false
@@ -1379,7 +1565,7 @@ public final class GroupsModel {
 
     // MARK: Helpers
 
-    static func handle(_ typed: String) -> String {
+    nonisolated static func handle(_ typed: String) -> String {
         var text = typed.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         while text.hasPrefix("@") { text.removeFirst() }
         if let colon = text.firstIndex(of: ":") { text = String(text[..<colon]) }
