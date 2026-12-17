@@ -49,8 +49,7 @@ final class MessagesSender: PersonSender {
                 pendingNote = nil
                 do {
                     let model = try await messages.open(chat)
-                    model.draft = note
-                    await model.send()
+                    await model.sendShareCard(note)
                     model.close()
                 } catch {
                     // The photos still go. Only the album's name is missing.

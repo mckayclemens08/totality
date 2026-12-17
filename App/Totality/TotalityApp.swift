@@ -9,6 +9,7 @@ struct TotalityIntentPackage: AppIntentsPackage {
     static let includedPackages: [any AppIntentsPackage.Type] = [ClockIntentPackage.self]
 }
 #endif
+import TotalityMessages
 import TotalityPhotos
 import TotalityTasks
 import TotalityUI
@@ -23,6 +24,12 @@ struct TotalityApp: App {
     init() {
         // Geist and Geist Serif, before the first screen draws.
         BundledFonts.register()
+        MessagesStorePaths.sweepVideoStaging()
+        let files = FileManager.default
+        for name in (try? files.contentsOfDirectory(atPath: files.temporaryDirectory.path)) ?? []
+            where name.hasPrefix("chooser-movie-") {
+            try? files.removeItem(at: files.temporaryDirectory.appendingPathComponent(name))
+        }
         #if canImport(UIKit)
         SystemAppearance.apply()
         #endif

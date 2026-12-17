@@ -1,0 +1,278 @@
+import CryptoKit
+import Foundation
+import Observation
+
+enum ChannelCommand: String, CaseIterable {
+    case mute = "/mute", unmute = "/unmute"
+
+    static func parse(_ text: String) -> Self? {
+        return Self(rawValue: text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+    }
+
+    static func suggestions(_ text: String) -> [Self] {
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard text.first == "/" else { return [] }
+        return allCases.filter { $0.rawValue.hasPrefix(text.lowercased()) }
+    }
+}
+
+/// The account store supplies the key and directory. Room and thread IDs never become paths.
+public struct ComposerStore: Sendable {
+    // All room and thread stores share one revocation boundary with account deletion.
+    private final class Session: @unchecked Sendable {
+        let lock = NSLock()
+        let root: URL
+        var revoked = false
+        init(_ root: URL) { self.root = root }
+    }
+    private var session: Session
+    private let directory: URL
+    private let key: SymmetricKey
+
+    public init(directory: URL, storeKey: Data) {
+        session = Session(directory)
+        self.directory = directory
+        key = HKDF<SHA256>.deriveKey(inputKeyMaterial: SymmetricKey(data: storeKey),
+                                    info: Data("totality.messages.composer.v1".utf8), outputByteCount: 32)
+    }
+
+    func scoped(room: String, thread: String?) -> ComposerStore {
+        let scope = Data((room + "\0" + (thread ?? "")).utf8)
+        let name = SHA256.hash(data: scope).map { String(format: "%02x", $0) }.joined()
+        var child = ComposerStore(directory: directory.appendingPathComponent(name),
+                             storeKey: Data(HMAC<SHA256>.authenticationCode(for: scope, using: key)))
+        child.session = session
+        return child
+    }
+
+    func revoke() throws {
+        try session.lock.withLock {
+            session.revoked = true
+            if FileManager.default.fileExists(atPath: session.root.path) {
+                try FileManager.default.removeItem(at: session.root)
+            }
+        }
+    }
+
+    private func authorized<T>(_ operation: () throws -> T) throws -> T {
+        try session.lock.withLock {
+            guard !session.revoked else { throw MessagesError.notSignedIn }
+            return try operation()
+        }
+    }
+
+    private var staging: URL { session.root.appendingPathComponent("staging", isDirectory: true) }
+
+    public func sweepStaging() throws {
+        try authorized {
+            if FileManager.default.fileExists(atPath: staging.path) {
+                try FileManager.default.removeItem(at: staging)
+            }
+        }
+    }
+
+    private func prepareStaging() throws {
+        try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
+        VideoFiles.protect(staging)
+    }
+
+    func takeVideo(_ source: URL) throws -> URL {
+        try authorized {
+            try prepareStaging()
+            let url = staging.appendingPathComponent(UUID().uuidString).appendingPathExtension(source.pathExtension)
+            try FileManager.default.moveItem(at: source, to: url)
+            VideoFiles.protect(url)
+            return url
+        }
+    }
+
+    func stageVideo(_ id: UUID) throws -> URL {
+        let bytes = try payload(id)
+        return try authorized {
+            try prepareStaging()
+            return try VideoFiles.playable(bytes, in: staging)
+        }
+    }
+
+    func payload(_ id: UUID) throws -> Data {
+        guard let data = try read(id.uuidString) else { throw CocoaError(.fileReadUnknown) }
+        return data
+    }
+
+    func read(_ name: String) throws -> Data? {
+        try authorized {
+            let url = directory.appendingPathComponent(name)
+            guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+            let box = try AES.GCM.SealedBox(combined: Data(contentsOf: url))
+            return try AES.GCM.open(box, using: key, authenticating: Data(name.utf8))
+        }
+    }
+
+    func write(_ data: Data?, as name: String) throws {
+        try authorized {
+            let url = directory.appendingPathComponent(name)
+            guard let data else {
+                if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
+                return
+            }
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let box = try AES.GCM.seal(data, using: key, authenticating: Data(name.utf8))
+            guard let bytes = box.combined else { throw CocoaError(.fileWriteUnknown) }
+            try bytes.write(to: url, options: .atomic)
+        }
+    }
+}
+
+public enum ComposerUpload: Sendable {
+    case photo(OutgoingPhoto), video(OutgoingVideo), file(Data, name: String, mime: String)
+}
+
+struct DraftAttachment: Identifiable, Codable, Sendable {
+    enum Kind: Codable, Sendable {
+        case photo, video, file(String)
+
+        var limit: Int {
+            switch self {
+            case .photo: 10 * 1024 * 1024
+            case .video, .file: 100 * 1024 * 1024
+            }
+        }
+
+        func validate(_ count: Int) throws {
+            guard count <= limit else {
+                throw MessagesError.failed("Choose an attachment up to \(limit / 1024 / 1024) MB.")
+            }
+        }
+    }
+    let id: UUID
+    let name: String
+    let byteCount: Int
+    let kind: Kind
+    var failure: String?
+    var mayHaveSent = false
+    var needsKeys = false
+}
+
+@MainActor @Observable
+final class ComposerDelivery {
+    private(set) var items: [DraftAttachment] = []
+    var sendableItems: [DraftAttachment] { items.filter { !$0.mayHaveSent } }
+    private(set) var active: UUID?
+    private(set) var progress: Double?
+    private(set) var cancellation = UUID()
+    private var task: Task<Void, Error>?
+    let store: ComposerStore?
+    var storageError: String?
+
+    init(store: ComposerStore?) {
+        self.store = store
+        do {
+            if let index = try store?.read("index") {
+                items = try JSONDecoder().decode([DraftAttachment].self, from: index)
+            }
+        } catch { storageError = "Couldn’t reopen all attachments." }
+    }
+
+    private func save() {
+        do { try store?.write(items.isEmpty ? nil : JSONEncoder().encode(items), as: "index") }
+        catch { storageError = "Couldn’t save the attachment draft." }
+    }
+
+    @discardableResult
+    func add(name: String, data: Data, kind: DraftAttachment.Kind) -> UUID? {
+        guard let store else {
+            storageError = "Attachment storage is unavailable."
+            return nil
+        }
+        let item = DraftAttachment(id: UUID(), name: name, byteCount: data.count, kind: kind)
+        do {
+            try kind.validate(data.count)
+            try store.write(data, as: item.id.uuidString)
+            do { try store.write(JSONEncoder().encode(items + [item]), as: "index") }
+            catch {
+                try? store.write(nil, as: item.id.uuidString)
+                throw error
+            }
+            items.append(item)
+            return item.id
+        } catch {
+            storageError = (error as? MessagesError)?.message ?? "Couldn’t save the attachment draft."
+            return nil
+        }
+    }
+
+    func discard(_ id: UUID) {
+        guard active != id else { return }
+        items.removeAll { $0.id == id }
+        save()
+        do { try store?.write(nil, as: id.uuidString) }
+        catch { storageError = "Couldn’t remove the saved attachment." }
+    }
+
+    func cancel() {
+        cancellation = UUID()
+        task?.cancel()
+    }
+
+    func deliver(_ id: UUID, channel: any ChatChannel, reply: String?, disappearing: Bool) async -> Bool {
+        guard let store, active == nil, let index = items.firstIndex(where: { $0.id == id && !$0.mayHaveSent }) else { return false }
+        let item = items[index]
+        items[index].failure = nil
+        active = id
+        progress = nil
+        let attempt = Task {
+            try Task.checkCancellation()
+            let upload: ComposerUpload
+            var temporary: [URL] = []
+            defer { for file in temporary { VideoFiles.remove(file) } }
+            switch item.kind {
+            case .photo:
+                var photo = try await Task.detached { try PhotoPrep.prepare(store.payload(id)) }.value
+                photo.disappearingAtSend = disappearing
+                upload = .photo(photo)
+            case .video:
+                let original = try store.stageVideo(id)
+                temporary.append(original)
+                let video = try await VideoPrep.prepare(original, outputDirectory: original.deletingLastPathComponent())
+                temporary.append(video.file)
+                upload = .video(video)
+            case .file(let mime):
+                upload = .file(try store.payload(id), name: item.name, mime: mime)
+            }
+            try Task.checkCancellation()
+            // Reopening while the SDK owns the send must never enable a duplicate.
+            guard let current = items.firstIndex(where: { $0.id == id }) else { throw CancellationError() }
+            items[current].mayHaveSent = true
+            items[current].failure = "May have sent"
+            try store.write(JSONEncoder().encode(items), as: "index")
+            try Task.checkCancellation()
+            try await channel.upload(upload, replyingTo: reply) { [weak self] fraction in
+                Task { @MainActor in
+                    if self?.active == id { self?.progress = fraction }
+                }
+            }
+        }
+        task = attempt
+        let result = await attempt.result
+        task = nil
+        active = nil
+        switch result {
+        case .success:
+            discard(id)
+            return true
+        case .failure(let error):
+            if let i = items.firstIndex(where: { $0.id == id }) {
+                if error as? MessagesError == .deliveryUnknown {
+                    items[i].mayHaveSent = true
+                    items[i].failure = "May have sent"
+                } else {
+                    items[i].needsKeys = error as? MessagesError == .missingKeys
+                    items[i].mayHaveSent = false
+                    items[i].failure = attempt.isCancelled ? "Upload cancelled" : MessagesModel.describe(error)
+                }
+                save()
+            }
+            return false
+        }
+    }
+}

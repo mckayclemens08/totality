@@ -334,11 +334,14 @@ private func waitSync() async {
     }
 
     @Test func openOnceVideosAreCutAt15SecondsWhileRegularVideosKeep60sLimit() async throws {
-        VideoFiles.emptyFolder()
+        // Its own folder: other suites reset the shared video folder when Messages connects.
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
         let longVideo = try await makeSilentMP4(seconds: 20)
         defer { try? FileManager.default.removeItem(at: longVideo) }
 
-        let oncePrepared = try await VideoPrep.prepareOnce(longVideo)
+        let oncePrepared = try await VideoPrep.prepareOnce(longVideo, outputDirectory: folder)
         defer { VideoFiles.remove(oncePrepared.file) }
         #expect(oncePrepared.viewOnce)
         #expect(oncePrepared.seconds <= VideoPrep.onceLongest + 0.1)
@@ -347,7 +350,7 @@ private func waitSync() async {
         #expect(exportedSeconds <= VideoPrep.onceLongest + 0.35, "Expected open-once export cut at 15s, got \(exportedSeconds)s")
 
         // Regular chat videos keep their 60s limit and are not cut at 15s.
-        let regularPrepared = try await VideoPrep.prepare(longVideo)
+        let regularPrepared = try await VideoPrep.prepare(longVideo, outputDirectory: folder)
         defer { VideoFiles.remove(regularPrepared.file) }
         let regularSeconds = try await AVURLAsset(url: regularPrepared.file).load(.duration).seconds
         #expect(regularSeconds > 16)

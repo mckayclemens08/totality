@@ -17,6 +17,7 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
     /// Shared task lists reach it from `MatrixTaskRooms`, in the app.
     let client: Client
     private let sync: SyncService
+    let composerStore: ComposerStore?
     private let edits: MatrixEditStore
     private var needsSuppression = true
     private var cleaning = false
@@ -35,7 +36,8 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
     private var registeringPusher = false
     private var isOnline = false
 
-    private init(account: String, client: Client, sync: SyncService, edits: MatrixEditStore) throws {
+    private init(account: String, client: Client, sync: SyncService, edits: MatrixEditStore, composerStore: ComposerStore) throws {
+        self.composerStore = composerStore
         self.edits = edits
         self.account = account
         self.client = client
@@ -83,7 +85,9 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
             }
             let sync = try await client.syncService().withOfflineMode().finish()
             let edits = try MatrixEditStore(file: paths.data.appendingPathComponent("edits.sealed"), storeKey: storeKey)
-            let service = try MatrixMessagesService(account: account, client: client, sync: sync, edits: edits)
+            let drafts = ComposerStore(directory: paths.data.appendingPathComponent("drafts"), storeKey: storeKey)
+            try drafts.sweepStaging()
+            let service = try MatrixMessagesService(account: account, client: client, sync: sync, edits: edits, composerStore: drafts)
             service.watchEdits(in: client.rooms().filter { $0.membership() == .joined })
             await sync.start()
             Task { await service.retryRedactions() }
@@ -811,7 +815,7 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
                 timeline = try await room.timeline()
             }
             let chat = MatrixChat(
-                edits: edits, cleanup: { [weak self] in Task { await self?.retryRedactions() } },
+                composerStore: composerStore, edits: edits, cleanup: { [weak self] in Task { await self?.retryRedactions() } },
                 client: client, room: room, timeline: timeline, title: title, ownUserID: userID,
                 isGroup: isGroup, otherPerson: other, extraPeople: extra, photo: isGroup ? info?.avatarUrl : nil,
                 channelAccess: Self.channelAccess(of: room, info: info), channelOwner: info?.creators?.first,
@@ -902,12 +906,14 @@ final class MatrixChat: ChatChannel, @unchecked Sendable {
     private var items: [TimelineItem] = []
     /// What each shown message is to the SDK, so actions on it reach the right event.
     private var editableEvents: Set<String> = []
+    let composerStore: ComposerStore?
     private let edits: MatrixEditStore
     private let cleanup: @Sendable () -> Void
     private var sendIDs: [String: EventOrTransactionId] = [:]
     private var photoSources: [String: (full: MediaSource, thumbnail: MediaSource?)] = [:]
     private var copyablePhotoEvents: [String: String] = [:]
     private var redacting: Set<String> = []
+    private var fileSources: [String: MediaSource] = [:]
     private var videoSources: [String: MediaSource] = [:]
     private var handles: [TaskHandle] = []
     private var closed = false
@@ -937,11 +943,12 @@ final class MatrixChat: ChatChannel, @unchecked Sendable {
     var isManaged = false
 
     init(
-        edits: MatrixEditStore, cleanup: @escaping @Sendable () -> Void,
+        composerStore: ComposerStore?, edits: MatrixEditStore, cleanup: @escaping @Sendable () -> Void,
         client: Client, room: Room, timeline: Timeline, title: String, ownUserID: String, isGroup: Bool, otherPerson: String?,
         extraPeople: [String], photo: String?, channelAccess: ChannelAccess? = nil, channelOwner: String? = nil, channelMembers: Int = 0,
         channelInvited: Int = 0
     ) {
+        self.composerStore = composerStore
         self.edits = edits
         self.cleanup = cleanup
         self.channelInvited = channelInvited
@@ -1094,7 +1101,9 @@ final class MatrixChat: ChatChannel, @unchecked Sendable {
                 default: changed = []
                 }
                 for item in changed {
-                    guard let event = item.asEvent(), case .eventId(let id) = event.eventOrTransactionId,
+                    guard let event = item.asEvent() else { continue }
+                    observeUpload(event)
+                    guard case .eventId(let id) = event.eventOrTransactionId,
                           case .msgLike(let like) = event.content else { continue }
                     switch like.kind {
                     case .redacted:
@@ -1224,6 +1233,7 @@ final class MatrixChat: ChatChannel, @unchecked Sendable {
             body = LockedMessage.placeholder(isOwn: event.isOwn)
         case .redacted:
             photoSources.removeValue(forKey: id)
+            fileSources.removeValue(forKey: id)
             videoSources.removeValue(forKey: id)
             if let onceMedia {
                 viewOnce = true
@@ -1244,6 +1254,9 @@ final class MatrixChat: ChatChannel, @unchecked Sendable {
             } else if case .text = content.msgType {
                 plainText = true
                 body = content.body
+            } else if case .file(let file) = content.msgType {
+                fileSources[id] = file.source
+                body = file.caption ?? file.filename
             } else if case .image(let image) = content.msgType {
                 kind = .photo(width: image.info?.width.map { Int(clamping: $0) }, height: image.info?.height.map { Int(clamping: $0) })
                 body = "Photo"
@@ -1254,6 +1267,8 @@ final class MatrixChat: ChatChannel, @unchecked Sendable {
                     photoSources[id] = (image.source, nil)
                 } else {
                     sentWithoutPhotoRestriction = image.filename == OutgoingPhoto.copyableFilename
+                        || (UUID(uuidString: String(image.filename.prefix(36))) != nil
+                            && image.filename.dropFirst(36) == "-" + OutgoingPhoto.copyableFilename)
                     photoSources[id] = (image.source, image.info?.thumbnailSource)
                 }
             } else if case .video(let video) = content.msgType {
@@ -1291,10 +1306,14 @@ final class MatrixChat: ChatChannel, @unchecked Sendable {
             guard let text = MatrixMessagesService.preview(event.content) else { return nil }
             body = text
         }
+        let encryptionFailed: Bool
+        if case .sendingFailed(let error, _) = event.localSendState {
+            encryptionFailed = Self.encryptionFailure(error)
+        } else { encryptionFailed = false }
         let state: ChatMessage.State = switch event.localSendState {
         case nil, .sent: .sent
         case .notSentYet: .sending
-        case .sendingFailed(_, let recoverable): .failed(canRetry: recoverable)
+        case .sendingFailed(_, let recoverable): .failed(canRetry: recoverable || encryptionFailed)
         }
         var openedBy = openedEvents
         if let legacy = event.reactions.first(where: { $0.key == ViewOnce.openedKey }) {
@@ -1322,6 +1341,8 @@ final class MatrixChat: ChatChannel, @unchecked Sendable {
             }(),
             sentWithoutPhotoRestriction: sentWithoutPhotoRestriction, isEdited: edited, isPlainText: plainText
         )
+        result.encryptionFailed = encryptionFailed
+        if fileSources[id] != nil { result.attachmentName = body }
         result.threadRoot = like.threadRoot
         if let summary = like.threadSummary {
             var latest: Date?
@@ -1371,7 +1392,7 @@ final class MatrixChat: ChatChannel, @unchecked Sendable {
             dateDividerMode: .daily, trackReadReceipts: .allEvents, reportUtds: true
         ))
         let chat = MatrixChat(
-            edits: edits, cleanup: cleanup, client: client, room: room, timeline: focused,
+            composerStore: composerStore, edits: edits, cleanup: cleanup, client: client, room: room, timeline: focused,
             title: "Thread", ownUserID: ownUserID, isGroup: true, otherPerson: nil,
             extraPeople: [], photo: nil, channelAccess: channelAccess, channelOwner: channelOwner,
             channelMembers: channelMembers, channelInvited: channelInvited
@@ -1496,6 +1517,7 @@ final class MatrixChat: ChatChannel, @unchecked Sendable {
     }
 
     func send(_ text: String, replyingTo: String?) async throws {
+        guard await room.isEncrypted() else { throw MessagesError.notEncrypted }
         do {
             if !room.isSendQueueEnabled() { room.enableSendQueue(enable: true) }
             let content = try textContent(text)
@@ -1510,6 +1532,7 @@ final class MatrixChat: ChatChannel, @unchecked Sendable {
     }
 
     func sendSharedText(_ text: String) async throws {
+        guard await room.isEncrypted() else { throw MessagesError.notEncrypted }
         guard room.membership() == .joined else { throw MessagesError.failed("You can no longer send to this chat.") }
         let content = try messageEventContentNew(msgtype: .text(content: TextMessageContent(body: text, formatted: nil)))
         if !room.isSendQueueEnabled() { room.enableSendQueue(enable: true) }
@@ -1520,6 +1543,137 @@ final class MatrixChat: ChatChannel, @unchecked Sendable {
             throw MessagesError.deliveryUnknown
         } catch {
             throw MessagesError.deliveryUnknown
+        }
+    }
+
+    private static func encryptionFailure(_ error: QueueWedgeError) -> Bool {
+        switch error {
+        case .insecureDevices, .identityViolations, .crossVerificationRequired: return true
+        case .genericApiError(let reason): return MatrixFailure.isEncryptionFailure(reason)
+        default: return false
+        }
+    }
+
+    // Joining the SDK task alone only confirms queue admission. Follow the local echo
+    // through upload and server acknowledgement, even if the room has other senders.
+    private struct UploadWatch {
+        let events: AsyncThrowingStream<EventSendState, Error>.Continuation
+        var transaction: EventOrTransactionId?
+    }
+    private var uploads: [String: UploadWatch] = [:]
+
+    // Called under the timeline lock.
+    private func observeUpload(_ event: EventTimelineItem) {
+        guard !uploads.isEmpty, event.isOwn, case .msgLike(let like) = event.content,
+              case .message(let message) = like.kind else { return }
+        let filename: String
+        switch message.msgType {
+        case .image(let image): filename = image.filename
+        case .video(let video): filename = video.filename
+        case .file(let file): filename = file.filename
+        default: return
+        }
+        guard let watch = uploads[filename] else { return }
+        if let state = event.localSendState {
+            uploads[filename]?.transaction = event.eventOrTransactionId
+            watch.events.yield(state)
+        } else if event.isRemote {
+            watch.events.finish()
+        }
+    }
+
+    func upload(_ attachment: ComposerUpload, replyingTo: String?,
+                progress: @escaping @Sendable (Double) -> Void) async throws {
+        guard await room.isEncrypted() else { throw MessagesError.notEncrypted }
+        guard room.membership() == .joined, channelAccess?.canPost != false else {
+            throw MessagesError.failed("You can no longer send to this chat.")
+        }
+        let token = UUID().uuidString
+        let filename: String
+        let bytes: Data
+        let caption: String?
+        let kind: AttachmentKind
+        switch attachment {
+        case .file(let data, let name, let mime):
+            // Only an opaque identifier goes to the upload endpoint. The original
+            // name travels as the caption inside the encrypted room event.
+            filename = token + ".bin"
+            bytes = data
+            caption = name
+            kind = .file(fileInfo: FileInfo(mimetype: mime, size: UInt64(data.count),
+                                           thumbnailInfo: nil, thumbnailSource: nil))
+        case .photo(let photo):
+            let retention = try? await room.stateEvents(eventType: .roomRetention)
+            let off = retention.map { events in
+                events.first(where: { $0.stateKey.isEmpty }).map { Disappearing(stateJSON: $0.contentJson) == .off } ?? true
+            } == true
+            filename = token + "-" + (!photo.disappearingAtSend && off
+                ? OutgoingPhoto.copyableFilename : OutgoingPhoto.restrictedFilename)
+            bytes = photo.data
+            caption = photo.caption
+            kind = .image(imageInfo: ImageInfo(
+                height: UInt64(photo.height), width: UInt64(photo.width), mimetype: "image/jpeg",
+                size: UInt64(bytes.count), thumbnailInfo: ThumbnailInfo(height: UInt64(photo.thumbnailHeight),
+                    width: UInt64(photo.thumbnailWidth), mimetype: "image/jpeg", size: UInt64(photo.thumbnail.count)),
+                thumbnailSource: nil, blurhash: nil, isAnimated: false),
+                          thumbnailSource: .data(bytes: photo.thumbnail, filename: "thumbnail.jpg"))
+        case .video(let video):
+            filename = token + ".mp4"
+            bytes = try Data(contentsOf: video.file)
+            caption = video.caption
+            let info = VideoInfo(duration: video.seconds, height: UInt64(video.height), width: UInt64(video.width),
+                                 mimetype: "video/mp4", size: UInt64(bytes.count),
+                                 thumbnailInfo: ThumbnailInfo(height: UInt64(video.thumbnailHeight),
+                                    width: UInt64(video.thumbnailWidth), mimetype: "image/jpeg",
+                                    size: UInt64(video.thumbnail.count)), thumbnailSource: nil, blurhash: nil)
+            kind = .video(videoInfo: info, thumbnailSource: .data(bytes: video.thumbnail, filename: "thumbnail.jpg"))
+        }
+        try Task.checkCancellation()
+        let params = UploadParameters(source: .data(bytes: bytes, filename: filename), caption: caption,
+                                      formattedCaption: nil, mentions: nil, inReplyTo: replyingTo.flatMap(eventID))
+        let (stream, events) = AsyncThrowingStream<EventSendState, Error>.makeStream()
+        lock.withLock { uploads[filename] = UploadWatch(events: events) }
+        defer { lock.withLock { uploads[filename] = nil } }
+        client.enableSendQueueUploadProgress(enable: true)
+        if !room.isSendQueueEnabled() { room.enableSendQueue(enable: true) }
+        var admitted = false
+        do {
+            let handle = try timeline.sendAttachment(params: params, attachment: kind)
+            admitted = true
+            try await withTaskCancellationHandler {
+                // The SDK task and timeline callbacks can overlap. Consume progress
+                // immediately, and propagate preparation errors even without an echo.
+                let joining = Task {
+                    do { try await handle.join() }
+                    catch { events.finish(throwing: error) }
+                }
+                defer { joining.cancel() }
+                for try await state in stream {
+                    switch state {
+                    case .sent: return
+                    case .sendingFailed(let error, _):
+                        if Self.encryptionFailure(error) { throw MessagesError.missingKeys }
+                        throw MessagesError.failed("Attachment not sent.")
+                    case .notSentYet(let update):
+                        if let p = update?.progress, p.total > 0 {
+                            progress(min(1, Double(p.current) / Double(p.total)))
+                        }
+                    }
+                }
+                // Only the remote echo finishes normally. Cancellation also ends iteration.
+                try Task.checkCancellation()
+            } onCancel: { handle.cancel() }
+        } catch {
+            if let id = lock.withLock({ uploads[filename]?.transaction }) {
+                // Remove the queued copy before offering another upload.
+                let timeline = self.timeline
+                let removed = await Task.detached { try? await timeline.abortSend(itemId: id, target: .event) }.value
+                guard removed == true else { throw MessagesError.deliveryUnknown }
+            } else if admitted {
+                // Cancelling the SDK task doesn't prove the queue dropped its copy before echo.
+                throw MessagesError.deliveryUnknown
+            }
+            throw MatrixMessagesService.translate(error)
         }
     }
 
@@ -1761,6 +1915,14 @@ final class MatrixChat: ChatChannel, @unchecked Sendable {
         }
     }
 
+    func downloadFile(_ message: String) async throws -> Data {
+        guard let source = lock.withLock({ fileSources[message] }) else {
+            throw MessagesError.failed("That file isn’t here any more.")
+        }
+        do { return try await client.getMediaContent(mediaSource: source) }
+        catch { throw MatrixMessagesService.translate(error) }
+    }
+
     func video(_ message: String) async throws -> Data {
         guard let source = lock.withLock({ videoSources[message] }) else { throw MessagesError.failed("That video isn't here any more.") }
         do { return try await client.getMediaContent(mediaSource: source) } catch { throw MatrixMessagesService.translate(error) }
@@ -1849,6 +2011,7 @@ final class MatrixChat: ChatChannel, @unchecked Sendable {
     }
 
     func retry(_ message: String) async throws {
+        guard await room.isEncrypted() else { throw MessagesError.notEncrypted }
         guard let id = lock.withLock({ sendIDs[message] }) else { return }
         do {
             room.enableSendQueue(enable: true)

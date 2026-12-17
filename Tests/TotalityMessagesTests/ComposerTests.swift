@@ -1,0 +1,187 @@
+import Foundation
+import Testing
+@testable import TotalityMessages
+
+@MainActor
+struct ComposerTests {
+    private let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    private let content = Data("Uncoated paper, second proof".utf8)
+
+    private func storedChannel() -> FakeChannel {
+        let channel = FakeChannel()
+        channel.composerStore = ComposerStore(directory: folder, storeKey: Data(UUID().uuidString.utf8))
+        return channel
+    }
+
+    private func proof(_ chat: ChatModel, _ name: String = "Cover B.txt") throws -> DraftAttachment {
+        let id = try #require(chat.delivery.add(name: name, data: content, kind: .file("text/plain")))
+        return try #require(chat.delivery.items.first { $0.id == id })
+    }
+
+    @Test func encryptedDraftSurvivesReopeningAndStaysInItsRoomAndThread() async throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let channel = FakeChannel()
+        let store = ComposerStore(directory: folder, storeKey: Data(UUID().uuidString.utf8))
+        channel.composerStore = store
+        let chat = ChatModel(channel: channel)
+        chat.draft = "The second cover looks sharper."
+        let file = try proof(chat)
+        channel.uploadAction = { _ in throw MessagesError.offline }
+        await chat.sendAttachments([file.id], reply: nil)
+        chat.close()
+
+        let reopened = ChatModel(channel: channel)
+        #expect(reopened.draft == chat.draft)
+        #expect(try store.scoped(room: channel.id, thread: nil).payload(file.id) == content)
+        #expect(reopened.delivery.items.first?.failure == MessagesError.offline.message)
+        #expect(ChatModel(channel: channel, threadRoot: "$proofs").draft.isEmpty)
+        #expect(try store.scoped(room: "!studio", thread: nil).read("text") == nil)
+        let files = try FileManager.default.subpathsOfDirectory(atPath: folder.path)
+        for path in files where ["text", "index", file.id.uuidString].contains((path as NSString).lastPathComponent) {
+            let bytes = try Data(contentsOf: folder.appendingPathComponent(path))
+            for plaintext in [Data(chat.draft.utf8), Data(file.name.utf8), content] {
+                #expect(bytes.range(of: plaintext) == nil)
+            }
+        }
+        channel.uploadAction = nil
+        await reopened.sendAttachments([file.id], reply: nil)
+        #expect(await reopened.send())
+        let empty = ChatModel(channel: channel)
+        #expect(empty.draft.isEmpty && empty.delivery.items.isEmpty)
+    }
+
+    @Test func retryOnlyFailedFileAndDiscardRemainingDraft() async throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let channel = storedChannel()
+        let chat = ChatModel(channel: channel)
+        let files = try [proof(chat, "Paper stock.txt"), proof(chat), proof(chat, "Print schedule.txt")]
+        channel.uploadAction = { upload in
+            if case .file(_, "Cover B.txt", _) = upload { throw MessagesError.notEncrypted }
+        }
+        await chat.sendAttachments(files.map(\.id), reply: nil)
+        #expect(chat.delivery.items.map(\.id) == [files[1].id, files[2].id])
+        #expect(chat.delivery.items.first?.failure == MessagesError.notEncrypted.message)
+        channel.uploadAction = nil
+        await chat.sendAttachments([files[1].id], reply: nil)
+        #expect(chat.delivery.items.map(\.id) == [files[2].id])
+        chat.delivery.discard(files[2].id)
+        #expect(chat.delivery.items.isEmpty)
+    }
+
+    @Test func cancelStopsTheBatchAndRetainsBytes() async throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let channel = storedChannel()
+        let chat = ChatModel(channel: channel)
+        let file = try proof(chat)
+        let next = try proof(chat, "Studio hours.txt")
+        let (started, signal) = AsyncStream<Void>.makeStream()
+        channel.uploadAction = { _ in
+            signal.yield(())
+            try await Task.sleep(for: .seconds(30))
+        }
+        let sending = Task { await chat.sendAttachments([file.id, next.id], reply: nil) }
+        for await _ in started { break }
+        #expect(chat.delivery.active == file.id)
+        chat.delivery.cancel()
+        await sending.value
+        #expect(chat.delivery.active == nil)
+        #expect(try channel.composerStore?.scoped(room: channel.id, thread: nil).payload(file.id) == content)
+        #expect(chat.delivery.items.first?.failure == "Upload cancelled")
+        #expect(chat.delivery.items.last?.failure == nil)
+    }
+
+    @Test func unconfirmedUploadIsDiscardOnlyEvenAfterReopening() async throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let channel = storedChannel()
+        let chat = ChatModel(channel: channel)
+        let file = try proof(chat)
+        channel.uploadAction = { _ in throw MessagesError.deliveryUnknown }
+        await chat.sendAttachments([file.id], reply: nil)
+        let reopened = ChatModel(channel: channel)
+        #expect(reopened.delivery.items.first?.failure == "May have sent")
+        #expect(reopened.delivery.sendableItems.isEmpty)
+        channel.uploadAction = { _ in Issue.record("Unconfirmed upload retried") }
+        await reopened.sendAttachments([file.id], reply: nil)
+        #expect(reopened.delivery.items.count == 1)
+        reopened.delivery.discard(file.id)
+        #expect(ChatModel(channel: channel).delivery.items.isEmpty)
+    }
+
+    @Test func disconnectRevokesPendingImportsAndDeletesRoomAndThreadDrafts() async throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let service = FakeService(account: "studio", user: "studio", chats: [])
+        service.composerStore = storedChannel().composerStore
+        let messages = MessagesModel(account: { "studio" }, connector: { _ in service })
+        await messages.connect()
+        let chat = try await messages.open("!chat")
+        chat.draft = "Proof for Monday"
+        _ = try proof(chat)
+        let thread = try #require(service.composerStore?.scoped(room: "!chat", thread: "$proof"))
+        try thread.write(content, as: "text")
+        #expect(FileManager.default.fileExists(atPath: folder.path))
+        await messages.disconnect()
+        #expect(!FileManager.default.fileExists(atPath: folder.path))
+        chat.draft = "Late edit"
+        chat.attachPhoto(content)
+        #expect(chat.delivery.items.count == 1)
+        #expect(throws: MessagesError.notSignedIn) { try thread.write(content, as: "text") }
+        #expect(!FileManager.default.fileExists(atPath: folder.path))
+    }
+
+    @Test func acknowledgementAfterCancelDoesNotStartNextAttachment() async throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let channel = storedChannel()
+        let chat = ChatModel(channel: channel)
+        let first = try proof(chat)
+        let next = try proof(chat, "Next.txt")
+        channel.uploadAction = { upload in
+            if case .file(_, "Next.txt", _) = upload { Issue.record("Started next upload") }
+            await chat.delivery.cancel()
+            // The server acknowledged this upload despite cancellation.
+        }
+        await chat.sendAttachments([first.id, next.id], reply: nil)
+        #expect(chat.delivery.items.map(\.id) == [next.id])
+        #expect(chat.delivery.items.first?.failure == nil)
+    }
+
+    @Test func commandsAreExactAndNeverSentAsText() async {
+        #expect(ChannelCommand.suggestions("/") == [.mute, .unmute])
+        #expect(ChannelCommand.suggestions("/u") == [.unmute])
+        #expect(ChannelCommand.parse("/MUTE ") == .mute)
+        #expect(ChannelCommand.parse("/unmute") == .unmute)
+        #expect(ChannelCommand.parse(" \n /MuTe ") == .mute)
+        #expect(ChannelCommand.suggestions("  /u") == [.unmute])
+        for text in ["/pin", "/thread", "/ask", "/mute later", "Try /mute"] {
+            #expect(ChannelCommand.parse(text) == nil)
+        }
+        let channel = FakeChannel()
+        let chat = ChatModel(channel: channel)
+        chat.manage(title: "#proofs")
+        chat.draft = "  /mute"
+        #expect(await chat.send() == false)
+        #expect(channel.sent.isEmpty)
+        let direct = ChatModel(channel: channel)
+        direct.draft = "/mute"
+        #expect(await direct.send() == false)
+        #expect(channel.sent.isEmpty)
+    }
+
+    @Test func encryptionFailureRetainsTextUntilRetry() async throws {
+        let service = FakeService(account: "studio", user: "studio", chats: [])
+        let messages = MessagesModel(account: { "studio" }, connector: { _ in service })
+        await messages.connect()
+        let chat = try await messages.open("!chat")
+        let channel = try #require(service.openedChannels.first)
+        let checks = service.secretsSeen.count
+        chat.draft = "Meet at the print table at eleven."
+        channel.sendError = MatrixFailure.fromSDK("Missing room key").error
+        #expect(await chat.send() == false)
+        #expect(chat.sendFailure?.contains("encrypt") == true)
+        #expect(channel.sent.isEmpty)
+        channel.sendError = nil
+        #expect(await chat.send())
+        #expect(service.secretsSeen.count == checks + 1)
+        #expect(channel.sent == ["Meet at the print table at eleven."])
+        #expect(chat.sendFailure == nil)
+    }
+}

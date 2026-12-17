@@ -17,6 +17,12 @@ public enum MatrixFailure: Equatable, Sendable {
         isNetwork(message) ? .offline : .sdk(message)
     }
 
+    public static func isEncryptionFailure(_ message: String) -> Bool {
+        let lower = message.lowercased()
+        return ["missing room key", "missing key", "room_key", "room key", "megolm",
+                "not encrypted", "encryption", "missingroomkey", "missing session"].contains { lower.contains($0) }
+    }
+
     public var error: MessagesError {
         switch self {
         case .offline:
@@ -29,6 +35,7 @@ public enum MatrixFailure: Equatable, Sendable {
             default: return .failed("That didn't go through (\(code)).")
             }
         case .sdk(let message):
+            if Self.isEncryptionFailure(message) { return .missingKeys }
             return .failed("That didn't go through (\(Self.code(message))).")
         }
     }
