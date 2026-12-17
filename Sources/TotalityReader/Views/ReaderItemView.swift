@@ -36,6 +36,7 @@ struct ReaderItemView: View {
     @State private var readingSection: String?
     @State private var chatShare: ShareRequest?
     @State private var preparingShare = false
+    @State private var remindDraft: RemindMeDraft?
     @Environment(\.chatSharePresenter) private var chatSharePresenter
 
     private var isBook: Bool { item.kind == .file && BookPage.opens(item.mime) }
@@ -111,6 +112,9 @@ struct ReaderItemView: View {
                 }
                 ToolbarItem(placement: .primaryAction) {
                     HeaderMenu("More reading actions", systemImage: "ellipsis") { readerActions }
+                    .sheet(item: $remindDraft) { draft in
+                        RemindMeSheet(draft: draft) { remindDraft = nil }
+                    }
                 }
                 if item.kind != .note, item.mime != "application/pdf" {
                     ToolbarItem(placement: .primaryAction) {
@@ -130,6 +134,14 @@ struct ReaderItemView: View {
         }
         Button("Listen", systemImage: "headphones") {
             Task { await model.startListening(to: item.id) }
+        }
+        if item.journal == nil {
+            Button("Remind me", systemImage: "bell") {
+                remindDraft = RemindMeDraft(
+                    target: NotificationTarget(module: .reader, kind: "item", item: item.id.uuidString),
+                    title: item.title.isEmpty ? "Untitled" : item.title, source: "Reader"
+                )
+            }
         }
         if chatSharePresenter != nil, item.journal == nil, item.kind == .note || item.kind == .file,
            model.items.contains(where: { $0.id == item.id }) {

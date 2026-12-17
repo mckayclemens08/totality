@@ -1683,7 +1683,7 @@ struct RootView: View {
             PushSetup.shared.start()
             NotificationsSetup.connect(messages: messages)
             NotificationsSetup.connect(calendar: content.calendar)
-            NotificationsSetup.connect(tasks: content.tasks, clock: content.clock, weather: content.weather)
+            NotificationsSetup.connect(tasks: content.tasks, clock: content.clock, weather: content.weather, reader: content.reader)
             #endif
             // A pull also brings in the person's other devices. The app already syncs with them on
             // opening and on coming back, so the minute-by-minute refresh leaves it out.
@@ -2017,6 +2017,8 @@ struct RootView: View {
         if let previous = followedAccount, previous != now, let id = UUID(uuidString: previous) {
             clearGroupSearch(for: previous)
             GroupsModel.discardNames(for: id)
+            // The previous account's reminders leave this phone with it.
+            RemindMe.shared.erase(owner: previous)
         }
         ContentSetup.follow(account: now)
         followedAccount = now

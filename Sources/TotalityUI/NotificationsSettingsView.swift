@@ -36,6 +36,10 @@ public struct NotificationsSettingsView: View {
                     permissionCard
                 }
 
+                SnoozedView { target in
+                    Task { await hub.respond(to: target, action: nil, text: nil) }
+                }
+
                 VStack(alignment: .leading, spacing: Space.s3) {
                     Text("Alerts by module")
                         .font(Typeface.caption)

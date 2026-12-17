@@ -303,7 +303,9 @@ public final class NotificationHub: NSObject {
     }
 
     private func snoozeCalendar(_ target: NotificationTarget, box: NotificationCenterBox) async {
-        guard target.module == .calendar, target.owner != nil || acceptsLegacyResponses else { return }
+        // Calendar's alerts and Remind me's, which point at the item's own module.
+        let remindMe = box.request.identifier.hasPrefix(RemindMe.prefix)
+        guard target.module == .calendar || remindMe, target.owner != nil || acceptsLegacyResponses else { return }
         if owner == nil {
             pendingCalendarSnoozes.append((target, box))
             return

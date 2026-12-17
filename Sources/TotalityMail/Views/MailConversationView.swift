@@ -14,6 +14,7 @@ struct MailConversationView: View {
 
     @State private var open = Set<UUID>()
     @State private var confirmingDelete = false
+    @State private var remindDraft: RemindMeDraft?
     @Environment(\.dynamicTypeSize) private var typeSize
 
     private var conversation: MailConversation? {
@@ -98,7 +99,19 @@ struct MailConversationView: View {
                         Divider()
                     }
                 }
+                if !conversation.isUnreadable {
+                    Button("Remind me", systemImage: "bell") {
+                        let from = conversation.latest.from
+                        remindDraft = RemindMeDraft(
+                            target: NotificationTarget(module: .mail, kind: "conversation", item: conversation.id.uuidString),
+                            title: conversation.subject, source: "Mail · " + (from.name.isEmpty ? from.address : from.name)
+                        )
+                    }
+                }
                 MailActionButtons(model: model, conversations: [conversation]) { confirmingDelete = true }
+            }
+            .sheet(item: $remindDraft) { draft in
+                RemindMeSheet(draft: draft) { remindDraft = nil }
             }
         }
         .padding(.horizontal, Space.s4)
