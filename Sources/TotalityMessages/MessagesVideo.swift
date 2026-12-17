@@ -27,8 +27,8 @@ public enum VideoPrep {
     public static let onceLongest: Double = 15
 
     /// Re-exports an open-once video at medium quality, cutting at 15 seconds if longer.
-    public static func prepareOnce(_ original: URL) async throws -> OutgoingVideo {
-        var prepared = try await prepare(original, maxSeconds: onceLongest, trimToLimit: true)
+    public static func prepareOnce(_ original: URL, outputDirectory: URL? = nil) async throws -> OutgoingVideo {
+        var prepared = try await prepare(original, maxSeconds: onceLongest, trimToLimit: true, outputDirectory: outputDirectory)
         prepared.viewOnce = true
         return prepared
     }
