@@ -10,7 +10,7 @@ import { showMail, stopMail } from "./mail/view";
 import { showMessages, showGroups, stopMessages, endMessages } from "./messages/view";
 import { showWeather, stopWeather } from "./weather/view";
 import { showClock, stopClock } from "./clock/view";
-import { closeCommandBar, showCommandBar } from "./commandbar";
+import { closeCommandBar, forgetCommandBar, showCommandBar } from "./commandbar";
 
 interface Module { id: string; name: string; icon: string[]; ready: boolean; blurb: string }
 const MODULES: Module[] = [
@@ -38,6 +38,7 @@ export function teardownShell(): void {
   if (keys) removeEventListener("keydown", keys);
   keys = null;
   closeCommandBar();
+  forgetCommandBar();
   stopReader();
   stopCalendar();
   stopTasks();
@@ -56,6 +57,8 @@ export function renderShell(into: HTMLElement, ctx: Ctx & { ownComputer: boolean
   const openBar = () => showCommandBar(ctx, [{ title: "Home", detail: "Open", href: "#/home" },
     ...MODULES.filter((m) => m.ready).map((m) => ({ title: m.name, detail: "Open", href: `#/${m.id}` }))]);
   keys = (e: KeyboardEvent) => {
+    // An editor that uses ⌘K itself (the Reader's link prompt) has already handled it.
+    if (e.defaultPrevented) return;
     if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "k") { e.preventDefault(); openBar(); }
   };
   addEventListener("keydown", keys);

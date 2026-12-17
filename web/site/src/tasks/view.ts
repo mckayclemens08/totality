@@ -37,10 +37,16 @@ export const stopTasks = (): void => {
 interface Ui { view: string; taskId: string | null; selecting: boolean; selected: Set<string>; lingering: Set<string>; done: { id: string; title: string; timer: ReturnType<typeof setTimeout> } | null }
 const ui: Ui = { view: "today", taskId: null, selecting: false, selected: new Set(), lingering: new Set(), done: null };
 
-// The command bar searches task titles here, in this browser, and can add one to the Inbox.
-registerSearch({ module: "tasks", list: async (ctx) => {
+// The command bar searches task titles here, in this browser, and can add one. It uses the store Tasks already
+// opened, when there is one, so a new task shows at once and nothing is decrypted twice.
+async function barStore(ctx: Ctx): Promise<TasksStore> {
+  if (cache && cache.ctx === ctx) return cache.store;
   const store = new TasksStore(ctx);
   await store.load();
+  return store;
+}
+registerSearch({ module: "tasks", list: async (ctx) => {
+  const store = await barStore(ctx);
   const today = localToday();
   return store.allTasks.filter((t) => bucketOf(t, today) !== "logbook").map((t) => ({
     title: t.title || "Untitled task", detail: "Tasks", href: `#/tasks/${bucketOf(t, today)}/${t.id}`,
@@ -49,10 +55,11 @@ registerSearch({ module: "tasks", list: async (ctx) => {
 registerAction({
   label: (q) => `Create task “${q}”`,
   run: async (ctx, q) => {
-    const store = new TasksStore(ctx);
-    await store.load();
-    const [id] = await store.add(q, "inbox");
-    return id ? `#/tasks/inbox/${id}` : null;
+    const store = await barStore(ctx);
+    // One task, titled with the first line; quick-add words such as "tomorrow" still apply.
+    const [id] = await store.add(q.split("\n")[0] ?? q, "inbox");
+    const made = id ? store.allTasks.find((t) => t.id === id) : undefined;
+    return made ? `#/tasks/${bucketOf(made, localToday())}/${made.id}` : null;
   },
 });
 
