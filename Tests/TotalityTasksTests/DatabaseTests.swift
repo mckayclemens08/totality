@@ -1,0 +1,253 @@
+import Foundation
+import Testing
+import TotalityCore
+@testable import TotalityTasks
+
+private let title = DBProperty(name: "Title", kind: .text)
+private let status = DBProperty(name: "Status", kind: .select, options: ["Planned", "In progress", "Done"])
+private let start = DBProperty(name: "Start", kind: .date)
+private let due = DBProperty(name: "Due", kind: .date)
+private let owner = DBProperty(name: "Owner", kind: .person)
+private let assets = DBProperty(name: "Assets", kind: .number)
+private let approved = DBProperty(name: "Approved", kind: .checkbox)
+private let props = [title, status, start, due, owner, assets, approved]
+
+private func row(_ name: String, _ order: Double, status s: String? = nil, start st: String? = nil, due d: String? = nil,
+                 owner o: String? = nil, assets a: String? = nil, approved ok: Bool = false) -> DBRow {
+    var values = [title.id.uuidString: name]
+    if let s { values[status.id.uuidString] = s }
+    if let st { values[start.id.uuidString] = st }
+    if let d { values[due.id.uuidString] = d }
+    if let o { values[owner.id.uuidString] = o }
+    if let a { values[assets.id.uuidString] = a }
+    if ok { values[approved.id.uuidString] = "true" }
+    return DBRow(order: order, values: values)
+}
+
+private let tracker = [
+    row("Press kit", 1, status: "Done", start: "2026-12-10", due: "2026-12-14", owner: "ana", assets: "6", approved: true),
+    row("Launch film", 2, status: "In progress", start: "2026-12-14", due: "2026-12-16", owner: "jordan", assets: "4"),
+    row("Store listing", 3, status: "In progress", due: "2026-12-17", owner: "priya"),
+    row("Partner email", 4, status: "Planned", due: "2026-12-21", owner: "sam"),
+    row("Photo selects", 5, status: "Planned", owner: "ana"),
+]
+
+private func names(_ rows: [DBRow]) -> [String] { rows.map { $0.value(title) ?? "" } }
+
+@Suite struct DatabaseQueryTests {
+    @Test func filtersMatchAllOrAny() {
+        var view = DBView(name: "Due by Friday", filters: [
+            DBFilter(property: status.id, op: .isNot, value: "Done"),
+            DBFilter(property: due.id, op: .onOrBefore, value: "2026-12-18"),
+        ])
+        #expect(names(DatabaseQuery.rows(tracker, view: view, properties: props)) == ["Launch film", "Store listing"])
+        view.matchAll = false
+        #expect(DatabaseQuery.rows(tracker, view: view, properties: props).count == 5)
+    }
+
+    @Test func eachKindFilters() {
+        func only(_ filter: DBFilter) -> [String] {
+            names(DatabaseQuery.rows(tracker, view: DBView(name: "x", filters: [filter]), properties: props))
+        }
+        #expect(only(DBFilter(property: title.id, op: .contains, value: "LIST")) == ["Store listing"])
+        #expect(only(DBFilter(property: due.id, op: .isEmpty)) == ["Photo selects"])
+        #expect(only(DBFilter(property: due.id, op: .onOrAfter, value: "2026-12-17")) == ["Store listing", "Partner email"])
+        #expect(only(DBFilter(property: assets.id, op: .greaterThan, value: "5")) == ["Press kit"])
+        #expect(only(DBFilter(property: assets.id, op: .is, value: "4.0")) == ["Launch film"])
+        #expect(only(DBFilter(property: approved.id, op: .isChecked)) == ["Press kit"])
+        #expect(only(DBFilter(property: owner.id, op: .is, value: "ANA")) == ["Press kit", "Photo selects"])
+        // Nothing typed yet hides nothing; a filter on a removed property is ignored.
+        #expect(only(DBFilter(property: title.id, op: .contains, value: " ")).count == 5)
+        #expect(only(DBFilter(property: UUID(), op: .is, value: "x")).count == 5)
+    }
+
+    @Test func sortingKeepsEmptyValuesLast() {
+        let byDue = DBView(name: "x", sort: DBSort(property: due.id, ascending: false))
+        #expect(names(DatabaseQuery.rows(tracker, view: byDue, properties: props)).last == "Photo selects")
+        #expect(names(DatabaseQuery.rows(tracker, view: byDue, properties: props)).first == "Partner email")
+        let byStatus = DBView(name: "x", sort: DBSort(property: status.id))
+        #expect(names(DatabaseQuery.rows(tracker, view: byStatus, properties: props)) ==
+            ["Partner email", "Photo selects", "Launch film", "Store listing", "Press kit"])
+        let byAssets = DBView(name: "x", sort: DBSort(property: assets.id))
+        #expect(names(DatabaseQuery.rows(tracker, view: byAssets, properties: props)).prefix(2) == ["Launch film", "Press kit"])
+    }
+
+    @Test func groupsFollowSelectOrderAndHideEmpty() {
+        var view = DBView(name: "x", groupBy: status.id)
+        let all = DatabaseQuery.groups(tracker, view: view, properties: props)
+        #expect(all.map(\.key) == ["Planned", "In progress", "Done"])
+        view.filters = [DBFilter(property: status.id, op: .isNot, value: "Done")]
+        let open = DatabaseQuery.rows(tracker, view: view, properties: props)
+        #expect(DatabaseQuery.groups(open, view: view, properties: props).map(\.key) == ["Planned", "In progress", "Done"])
+        view.hideEmptyGroups = true
+        #expect(DatabaseQuery.groups(open, view: view, properties: props).map(\.key) == ["Planned", "In progress"])
+        let byOwner = DatabaseQuery.groups(tracker, view: DBView(name: "x", groupBy: owner.id), properties: props)
+        #expect(byOwner.map(\.key) == ["ana", "jordan", "priya", "sam"])
+        #expect(byOwner[0].rows.count == 2)
+    }
+
+    @Test func calendarAndTimelinePlaceRowsByDate() {
+        let days = DatabaseQuery.byDay(tracker, property: due)
+        #expect(names(days["2026-12-16"] ?? []) == ["Launch film"])
+        #expect(days.count == 4)
+        let spans = DatabaseQuery.spans(tracker, start: start, end: due)
+        #expect(spans.map { $0.row.value(title) } == ["Press kit", "Launch film", "Store listing", "Partner email"])
+        #expect(spans[0].start == "2026-12-10" && spans[0].end == "2026-12-14")
+        #expect(spans[2].start == "2026-12-17" && spans[2].end == "2026-12-17")
+        let backwards = DatabaseQuery.spans([row("Oops", 1, start: "2026-12-20", due: "2026-12-18")], start: start, end: due)
+        #expect(backwards[0].start == "2026-12-18" && backwards[0].end == "2026-12-20")
+        #expect(DBDay.parse("2026-13-01") == nil && DBDay.parse("12/16/2026") == nil)
+    }
+
+    @Test func choicesReadOnlyOnSave() {
+        #expect(DBProperty.options(" Planned, In progress ,, Done, Done ,") == ["Planned", "In progress", "Done"])
+    }
+
+    @Test func viewSummaryAndDroppedProperties() {
+        let view = DBView(name: "x", filters: [DBFilter(property: status.id, op: .isNot, value: "Done"),
+                                               DBFilter(property: due.id, op: .isEmpty)],
+                          sort: DBSort(property: due.id), groupBy: owner.id)
+        #expect(view.summary(props) == "2 filters · Due first · By owner")
+        let trimmed = view.droppingMissing([title, status])
+        #expect(trimmed.filters.count == 1 && trimmed.sort == nil && trimmed.groupBy == nil)
+    }
+}
+
+@Suite struct DatabaseStateTests {
+    let docID = UUID()
+
+    func history(_ posts: [DatabasePost], sender: String = "mckay") throws -> SharedRoomHistory {
+        SharedRoomHistory(events: try posts.enumerated().map { .post(id: "e\($0.offset)", sender: sender, date: .now, body: try $0.element.encoded()) },
+                          members: [], isEncrypted: true)
+    }
+
+    @Test func rowsViewsAndSchemaReplayInOrder() throws {
+        var schema = DBSchema.starter(title: "Launch tracker")
+        let a = DBRow(order: 1, values: [schema.properties[0].id.uuidString: "Press kit"])
+        var b = DBRow(order: 2, values: [schema.properties[0].id.uuidString: "Launch film"])
+        let view = DBView(name: "Due by Friday", layout: .calendar)
+        let opening = DatabasePost(kind: .doc, docID: docID, schema: schema)
+        b.values[schema.properties[0].id.uuidString] = "Launch film v2"
+        schema.title = "Launch tracker 2"
+        let state = DatabaseState.build(history: try history([
+            opening,
+            DatabasePost(kind: .dbRow, docID: docID, row: a),
+            DatabasePost(kind: .dbRow, docID: docID, row: DBRow(id: b.id, order: 2)),
+            DatabasePost(kind: .dbRow, docID: docID, row: b),
+            DatabasePost(kind: .dbView, docID: docID, view: view),
+            DatabasePost(kind: .dbSchema, docID: docID, schema: DBSchema(title: schema.title, properties: schema.properties, views: [])),
+            DatabasePost(kind: .dbRemoveRow, docID: docID, rowID: a.id),
+            DatabasePost(kind: .dbRow, docID: UUID(), row: DBRow(order: 9)),
+        ]))
+        #expect(state.title == "Launch tracker 2")
+        #expect(state.rows == [b])
+        // A schema change keeps the views: they change one at a time.
+        #expect(state.schema?.views.map(\.name) == ["All rows", "Due by Friday"])
+        #expect(state.refused == 1)
+
+        var echoed = state
+        echoed.apply(DatabasePost(kind: .dbRemoveView, docID: docID, viewID: view.id))
+        #expect(echoed.schema?.views.count == 1)
+        #expect(echoed.rows == state.rows)
+
+        let rebuilt = DatabaseState.build(history: try history(state.snapshot()))
+        #expect(rebuilt.rows == state.rows && rebuilt.schema == state.schema)
+    }
+
+    @Test func oversizedOrMalformedPostsAreRefused() throws {
+        let schema = DBSchema.starter(title: "T")
+        var big = DBRow(order: 1)
+        big.values[schema.properties[0].id.uuidString] = String(repeating: "x", count: DBLimits.value + 1)
+        #expect(throws: (any Error).self) { try DatabasePost(kind: .dbRow, docID: docID, row: big).encoded() }
+        var dupes = schema
+        dupes.properties.append(dupes.properties[0])
+        #expect(throws: (any Error).self) { try DatabasePost(kind: .doc, docID: docID, schema: dupes).encoded() }
+        #expect(DatabasePost.decode(#"{"v":2,"kind":"dbRow","docID":"\#(docID.uuidString)"}"#) == nil)
+        var badKey = DBRow(order: 1)
+        badKey.values["not-a-uuid"] = "x"
+        #expect(throws: (any Error).self) { try DatabasePost(kind: .dbRow, docID: docID, row: badKey).encoded() }
+    }
+
+    @Test func aLargeDatabaseSnapshotsInPostsThatFit() throws {
+        let schema = DBSchema.starter(title: "Big")
+        var state = DatabaseState.build(history: try history([DatabasePost(kind: .doc, docID: docID, schema: schema)]))
+        for index in 0..<600 {
+            state.apply(DatabasePost(kind: .dbRow, docID: docID, row: DBRow(order: Double(index), values: [
+                schema.properties[0].id.uuidString: "Row \(index) " + String(repeating: "words ", count: 40),
+            ])))
+        }
+        let posts = state.snapshot()
+        #expect(posts.count > 1)
+        #expect(posts.first?.kind == .snapshot && posts.dropFirst().allSatisfy { $0.kind == .dbRows })
+        let bodies = try posts.map { try $0.encoded() }
+        #expect(bodies.allSatisfy { $0.utf8.count <= DatabasePost.maxBytes })
+        let rebuilt = DatabaseState.build(history: try history(posts))
+        #expect(rebuilt.rows == state.rows)
+
+        var tooLong = DBRow(order: 1)
+        for _ in 0..<(DBLimits.rowText / DBLimits.value + 1) { tooLong.values[UUID().uuidString] = String(repeating: "x", count: DBLimits.value) }
+        #expect(throws: (any Error).self) { try DatabasePost(kind: .dbRow, docID: docID, row: tooLong).encoded() }
+        var dupes = schema
+        dupes.properties[1].options = ["Done", "Done"]
+        #expect(throws: (any Error).self) { try DatabasePost(kind: .dbSchema, docID: docID, schema: dupes).encoded() }
+    }
+
+    @Test func csvEscapesAndNeutralisesFormulas() throws {
+        let schema = DBSchema(title: "T", properties: [title, assets], views: [])
+        var state = DatabaseState.build(history: try history([DatabasePost(kind: .doc, docID: docID, schema: schema)]))
+        state.apply(DatabasePost(kind: .dbRow, docID: docID, row: DBRow(order: 1, values: [title.id.uuidString: "=HYPERLINK(\"x\")", assets.id.uuidString: "3"])))
+        state.apply(DatabasePost(kind: .dbRow, docID: docID, row: DBRow(order: 2, values: [title.id.uuidString: "Kit, \"v2\""])))
+        #expect(state.csv() == "Title,Assets\n\"'=HYPERLINK(\"\"x\"\")\",3\n\"Kit, \"\"v2\"\"\",\n")
+    }
+
+    @Test func hostPreviewSnapshotAndExport() async throws {
+        let host = DatabaseGroupDocHost()
+        let made = try await host.initialPayloads(title: "  Launch tracker ", from: nil)
+        #expect(made.payloads.count == 1)
+        let body = try DatabasePost(kind: .dbRow, docID: made.docID, row: DBRow(order: 1)).encoded()
+        let replay = GroupDocReplay.replay(SharedRoomHistory.reading(
+            timeline: [.post(id: "e1", sender: "mckay", date: .now, body: made.payloads[0]),
+                       .post(id: "e2", sender: "mckay", date: .now, body: body)],
+            creators: ["mckay"], members: [SharedRoomMember(username: "mckay", level: 100)], reachedStart: true
+        ), expectedDocID: made.docID, owner: "mckay")
+        let preview = host.preview(room: "!r:usetotality.com", replay: replay)
+        #expect(preview.title == "Launch tracker" && preview.excerpt == "1 row" && preview.isComplete)
+        #expect(try host.snapshotPayloads(room: "", replay: replay).count == 1)
+        #expect(host.export(room: "", replay: replay)?.fileExtension == "csv")
+    }
+}
+
+/// Two people in one database room: what an editor, a commenter and a viewer can change.
+@Suite struct DatabaseTwoUserTests {
+    @Test func onlyEditorsChangeRowsAndOnlyAdminsStartIt() async throws {
+        let host = DatabaseGroupDocHost()
+        let made = try await host.initialPayloads(title: "Launch tracker", from: nil)
+        let docID = made.docID
+        let schema = try #require(DatabasePost.decode(made.payloads[0])?.schema)
+        func add(_ name: String) throws -> String {
+            try DatabasePost(kind: .dbRow, docID: docID, row: DBRow(order: 1, values: [schema.properties[0].id.uuidString: name])).encoded()
+        }
+        func replay(_ timeline: [SharedRoomEvent], ana level: Int) -> DatabaseState {
+            let history = SharedRoomHistory.reading(
+                timeline: [.roles(["mckay": 100, "ana": level])] + timeline, creators: ["mckay"],
+                members: [SharedRoomMember(username: "mckay", level: 100), SharedRoomMember(username: "ana", level: level)],
+                reachedStart: true
+            )
+            return DatabaseState.build(history: GroupDocReplay.replay(history, expectedDocID: docID, owner: "mckay").sanitizedHistory)
+        }
+        let opening = SharedRoomEvent.post(id: "e1", sender: "mckay", date: .now, body: made.payloads[0])
+        let anaRow = SharedRoomEvent.post(id: "e2", sender: "ana", date: .now, body: try add("From Ana"))
+
+        #expect(replay([opening, anaRow], ana: 50).rows.count == 1, "an editor adds rows")
+        #expect(replay([opening, anaRow], ana: 25).rows.isEmpty, "a commenter can't")
+        #expect(replay([opening, anaRow], ana: 0).rows.isEmpty, "a viewer can't")
+
+        // An editor can't start a database or replace it from scratch; that's the Admin's opening post.
+        let anaOpening = SharedRoomEvent.post(id: "e0", sender: "ana", date: .now, body: made.payloads[0])
+        #expect(!replay([anaOpening, anaRow], ana: 50).isComplete)
+
+        // A row for another database, even from the owner, isn't taken.
+        let other = try DatabasePost(kind: .dbRow, docID: UUID(), row: DBRow(order: 1)).encoded()
+        #expect(replay([opening, .post(id: "e3", sender: "mckay", date: .now, body: other)], ana: 50).rows.isEmpty)
+    }
+}

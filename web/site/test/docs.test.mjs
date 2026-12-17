@@ -111,3 +111,29 @@ test("own requests: pending until a manager answers that exact request", () => {
   assert.equal(after.pending.size, 0);
   assert.deepEqual([...after.approved], [R]);
 });
+
+test("a database replays its properties and rows; viewers and other databases don't change it", () => {
+  const P1 = "AAAAAAAA-0000-0000-0000-000000000001", P2 = "AAAAAAAA-0000-0000-0000-000000000002";
+  const R1 = "BBBBBBBB-0000-0000-0000-000000000001", R2 = "BBBBBBBB-0000-0000-0000-000000000002";
+  const schema = { title: "Launch tracker", properties: [{ id: P1, name: "Title", kind: "text", options: [] }, { id: P2, name: "Done", kind: "checkbox", options: [] }], views: [] };
+  const h = history([
+    { type: "roles", levels: { ana: 100, mia: 50, sam: 0 } }, binding,
+    post("ana", { kind: "doc", docID: ID, schema }),
+    post("mia", { kind: "dbRow", docID: ID, row: { id: R1, order: 1, values: { [P1]: "Press kit", [P2]: "true" } } }),
+    post("mia", { kind: "dbRow", docID: ID, row: { id: R2, order: 2, values: { [P1]: "Launch film" } } }),
+    post("sam", { kind: "dbRow", docID: ID, row: { id: R1, order: 1, values: { [P1]: "hijack" } } }),
+    post("mia", { kind: "dbRow", docID: "00000000-0000-0000-0000-000000000000", row: { id: R1, order: 1, values: { [P1]: "other" } } }),
+    post("mia", { kind: "dbRemoveRow", docID: ID, rowID: R2 }),
+    post("mia", { kind: "dbRow", docID: ID, row: { id: R2, order: 2, values: { "not-an-id": "x" } } }),
+    post("mia", { kind: "dbSchema", docID: ID, schema: { ...schema, title: "Launch tracker v2" } }),
+  ], [{ username: "ana", level: 100, invited: false }, { username: "mia", level: 50, invited: false }],
+  [pinned({ ana: 100, mia: 50, sam: 0 })]);
+  const state = D.docRoomState(h, group, { ...doc(false), docKind: "database" }, "ana");
+  assert.equal(state.binding, "bound");
+  const b = D.readDatabase(state.replay.events);
+  assert.equal(b.complete, true);
+  assert.equal(b.title, "Launch tracker v2");
+  assert.deepEqual(b.properties.map((p) => p.name), ["Title", "Done"]);
+  assert.deepEqual(b.rows.map((r) => r.values[P1]), ["Press kit"]);
+  assert.equal(b.rows[0].values[P2], "true");
+});

@@ -364,3 +364,9 @@ button.grp-channel { padding: 8px 10px; gap: 8px; }
 .cmd-row.on .cmd-detail { color: inherit; }
 .cmd-open { border: 0; background: transparent; color: inherit; font: inherit; cursor: pointer; width: 100%; text-align: start; }
 .cmd-kbd { margin-inline-start: auto; font: inherit; font-size: .75rem; color: var(--text-tertiary); }
+
+/* Group databases, read-only on the web */
+.db-wrap { overflow-x: auto; }
+.db-table { border-collapse: collapse; font-size: .9rem; min-width: 100%; }
+.db-table th, .db-table td { text-align: start; padding: .45rem .7rem; border-bottom: 1px solid var(--shadow-dark); white-space: nowrap; }
+.db-table th { color: var(--text-secondary); font-weight: 600; }

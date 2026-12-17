@@ -1,0 +1,445 @@
+import SwiftUI
+import TotalityCore
+import TotalityUI
+
+/// Edit a row (mockup screen 4): one field per property, in the property's own kind.
+struct DatabaseRowEditor: View {
+    enum Action { case save(DBRow), remove(UUID) }
+
+    @State var row: DBRow
+    let properties: [DBProperty]
+    let members: [SharedRoomMember]
+    let canEdit: Bool
+    let isNew: Bool
+    let onAction: (Action) async -> Bool
+    @Environment(\.dismiss) private var dismiss
+    @State private var isBusy = false
+    @State private var confirmingRemove = false
+
+    var body: some View {
+        let theme = Theme.current
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: Space.s3) {
+                    ForEach(properties) { property in
+                        VStack(alignment: .leading, spacing: Space.s1) {
+                            Text("\(property.name) · \(property.kind.name)")
+                                .font(Typeface.tileLabel)
+                                .foregroundStyle(theme.textSecondary.color)
+                                .padding(.horizontal, Space.s1)
+                            field(property)
+                        }
+                    }
+                    if canEdit, !isNew {
+                        HeaderPill("Delete row", systemImage: "trash") { confirmingRemove = true }
+                            .padding(.top, Space.s3)
+                    }
+                }
+                .padding(Space.s4)
+                .disabled(!canEdit || isBusy)
+            }
+            .background(Backdrop())
+            .navigationTitle(isNew ? "New row" : "Edit row")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button(canEdit ? "Cancel" : "Done") { dismiss() } }
+                if canEdit {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Save") { Task { await run(.save(row)) } }.disabled(isBusy)
+                    }
+                }
+            }
+            .confirmationDialog("Delete this row?", isPresented: $confirmingRemove, titleVisibility: .visible) {
+                Button("Delete row", role: .destructive) { Task { await run(.remove(row.id)) } }
+            } message: {
+                Text("Everyone with access to this database loses it.")
+            }
+        }
+        .interactiveDismissDisabled(isBusy)
+    }
+
+    private func run(_ action: Action) async {
+        isBusy = true
+        defer { isBusy = false }
+        if await onAction(action) { dismiss() }
+    }
+
+    private func text(_ property: DBProperty) -> Binding<String> {
+        Binding {
+            row.values[property.id.uuidString] ?? ""
+        } set: {
+            let clipped = String($0.prefix(DBLimits.value))
+            row.values[property.id.uuidString] = clipped.isEmpty ? nil : clipped
+        }
+    }
+
+    @ViewBuilder
+    private func field(_ property: DBProperty) -> some View {
+        let theme = Theme.current
+        switch property.kind {
+        case .text, .link, .number:
+            TextField("", text: text(property), prompt: Text(property.name).foregroundStyle(theme.textTertiary.color))
+                .font(Typeface.body)
+                #if os(iOS)
+                .keyboardType(property.kind == .number ? .decimalPad : property.kind == .link ? .URL : .default)
+                .textInputAutocapitalization(property.kind == .text ? .sentences : .never)
+                #endif
+                .raisedField()
+        case .select:
+            Menu {
+                Button("None") { text(property).wrappedValue = "" }
+                ForEach(property.options, id: \.self) { option in
+                    Button(option) { text(property).wrappedValue = option }
+                }
+            } label: {
+                menuLabel(row.value(property) ?? "None")
+            }
+        case .person:
+            Menu {
+                Button("No one") { text(property).wrappedValue = "" }
+                ForEach(members) { member in
+                    Button("@\(member.username)") { text(property).wrappedValue = member.username }
+                }
+            } label: {
+                menuLabel(row.value(property).map { "@\($0)" } ?? "Choose a member")
+            }
+        case .date:
+            HStack {
+                if let date = DBDay.date(row.value(property)) {
+                    DatePicker(property.name, selection: Binding {
+                        date
+                    } set: {
+                        text(property).wrappedValue = DBDay.text($0)
+                    }, displayedComponents: .date)
+                    .labelsHidden()
+                    Spacer()
+                    HeaderButton("Clear \(property.name)", systemImage: "xmark") { text(property).wrappedValue = "" }
+                } else {
+                    HeaderPill("Add date", systemImage: "calendar") { text(property).wrappedValue = DBDay.text(Date()) }
+                    Spacer()
+                }
+            }
+        case .checkbox:
+            Toggle(property.name, isOn: Binding {
+                row.value(property) == "true"
+            } set: {
+                text(property).wrappedValue = $0 ? "true" : ""
+            })
+            .toggleStyle(GlassToggleStyle())
+            .font(Typeface.callout)
+            .padding(.vertical, Space.s2)
+            .padding(.horizontal, Space.s4)
+            .itemCard()
+        }
+    }
+
+    private func menuLabel(_ text: String) -> some View {
+        HStack {
+            Text(text).font(Typeface.body).foregroundStyle(Theme.current.textPrimary.color)
+            Spacer()
+            Image(systemName: "chevron.up.chevron.down").font(Typeface.caption).foregroundStyle(Theme.current.textSecondary.color)
+        }
+        .raisedField()
+    }
+}
+
+/// Manage properties (mockup screen 5): rename, change a select's choices, add and remove.
+struct DatabasePropertiesSheet: View {
+    @State var properties: [DBProperty]
+    let canEdit: Bool
+    let onSave: ([DBProperty]) async -> Bool
+    @Environment(\.dismiss) private var dismiss
+    @State private var isBusy = false
+    @State private var adding = false
+    @State private var newName = ""
+    @State private var newKind = DBProperty.Kind.text
+    /// Choices as typed, read into each select's options only on Save, so spaces and commas can be typed.
+    @State private var choices: [UUID: String] = [:]
+
+    init(properties: [DBProperty], canEdit: Bool, onSave: @escaping ([DBProperty]) async -> Bool) {
+        _properties = State(initialValue: properties)
+        _choices = State(initialValue: Dictionary(uniqueKeysWithValues: properties.map { ($0.id, $0.options.joined(separator: ", ")) }))
+        self.canEdit = canEdit
+        self.onSave = onSave
+    }
+
+    var body: some View {
+        let theme = Theme.current
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: Space.s3) {
+                    ForEach($properties) { $property in
+                        VStack(alignment: .leading, spacing: Space.s2) {
+                            HStack {
+                                TextField("", text: $property.name, prompt: Text("Name").foregroundStyle(theme.textTertiary.color))
+                                    .font(Typeface.headline)
+                                Text(property.kind.name).font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
+                                if properties.count > 1, !(property.kind == .text && properties.filter { $0.kind == .text }.count == 1) {
+                                    HeaderButton("Remove \(property.name)", systemImage: "minus.circle") {
+                                        properties.removeAll { $0.id == property.id }
+                                    }
+                                }
+                            }
+                            if property.kind == .select {
+                                TextField("", text: Binding {
+                                    choices[property.id] ?? ""
+                                } set: {
+                                    choices[property.id] = $0
+                                }, prompt: Text("Choices, separated by commas").foregroundStyle(theme.textTertiary.color))
+                                .font(Typeface.callout)
+                            }
+                        }
+                        .itemCard()
+                    }
+                    if properties.count < DBLimits.properties {
+                        HeaderPill("Property", systemImage: "plus") { adding = true }
+                    }
+                }
+                .padding(Space.s4)
+                .disabled(!canEdit || isBusy)
+            }
+            .background(Backdrop())
+            .navigationTitle("Properties")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") {
+                        Task {
+                            isBusy = true
+                            defer { isBusy = false }
+                            let clean = properties.map { p in
+                                var p = p
+                                p.name = String(p.name.trimmingCharacters(in: .whitespaces).prefix(DBLimits.name))
+                                if p.kind == .select { p.options = DBProperty.options(choices[p.id] ?? "") }
+                                return p
+                            }
+                            if await onSave(clean) { dismiss() }
+                        }
+                    }
+                    .disabled(isBusy || properties.contains { $0.name.trimmingCharacters(in: .whitespaces).isEmpty })
+                }
+            }
+            .alert("New property", isPresented: $adding) {
+                TextField("Name", text: $newName)
+                ForEach(DBProperty.Kind.allCases, id: \.self) { kind in
+                    Button(kind.name) {
+                        let name = newName.trimmingCharacters(in: .whitespaces)
+                        let added = DBProperty(name: name.isEmpty ? kind.name : String(name.prefix(DBLimits.name)), kind: kind,
+                                               options: kind == .select ? ["Planned", "Done"] : [])
+                        properties.append(added)
+                        choices[added.id] = added.options.joined(separator: ", ")
+                        newName = ""
+                    }
+                }
+                Button("Cancel", role: .cancel) { newName = "" }
+            }
+        }
+        .interactiveDismissDisabled(isBusy)
+    }
+}
+
+/// Filter, sort and group (mockup screen 6). Changes show at once; Save view keeps them.
+struct DatabaseViewSettings: View {
+    @Binding var view: DBView
+    let properties: [DBProperty]
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        let theme = Theme.current
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: Space.s4) {
+                    section("Filters") {
+                        if view.filters.count > 1 {
+                            Toggle("Match all filters", isOn: $view.matchAll).toggleStyle(GlassToggleStyle()).font(Typeface.callout)
+                        }
+                        ForEach($view.filters) { $filter in filterRow($filter) }
+                        if view.filters.count < DBLimits.filters, let first = properties.first {
+                            HeaderPill("Filter", systemImage: "plus") {
+                                view.filters.append(DBFilter(property: first.id, op: DBFilter.Op.choices(for: first.kind)[0]))
+                            }
+                        }
+                    }
+                    section("Sort by") {
+                        picker("Sort by", selection: Binding { view.sort?.property } set: { id in
+                            view.sort = id.map { DBSort(property: $0, ascending: view.sort?.ascending ?? true) }
+                        }, none: "Order added")
+                        if view.sort != nil {
+                            FilterPills([true, false], selection: Binding { view.sort?.ascending ?? true } set: { view.sort?.ascending = $0 }) {
+                                $0 ? "Earliest first" : "Latest first"
+                            }
+                        }
+                    }
+                    section("Group by") {
+                        picker("Group by", selection: $view.groupBy, none: "No grouping",
+                               only: [.select, .person, .checkbox, .text])
+                        if view.groupBy != nil {
+                            Toggle("Hide empty groups", isOn: $view.hideEmptyGroups).toggleStyle(GlassToggleStyle()).font(Typeface.callout)
+                        }
+                    }
+                    section("Dates") {
+                        picker("Calendar date", selection: $view.dateProperty, none: "First date", only: [.date])
+                        picker("Timeline start", selection: $view.startProperty, none: "Same as the date", only: [.date])
+                    }
+                }
+                .padding(Space.s4)
+                .foregroundStyle(theme.textPrimary.color)
+            }
+            .background(Backdrop())
+            .navigationTitle("View settings")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+            }
+        }
+    }
+
+    private func section(_ title: String, @ViewBuilder content: () -> some View) -> some View {
+        VStack(alignment: .leading, spacing: Space.s2) {
+            Text(title).font(Typeface.tileLabel).foregroundStyle(Theme.current.textSecondary.color).padding(.horizontal, Space.s1)
+            VStack(alignment: .leading, spacing: Space.s3) { content() }
+                .padding(Space.s4)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
+        }
+    }
+
+    private func picker(_ title: String, selection: Binding<UUID?>, none: String, only kinds: Set<DBProperty.Kind>? = nil) -> some View {
+        let choices = properties.filter { kinds?.contains($0.kind) ?? true }
+        return Menu {
+            Button(none) { selection.wrappedValue = nil }
+            ForEach(choices) { property in Button(property.name) { selection.wrappedValue = property.id } }
+        } label: {
+            HStack {
+                Text(title).font(Typeface.callout)
+                Spacer()
+                Text(choices.first { $0.id == selection.wrappedValue }?.name ?? none)
+                    .font(Typeface.callout)
+                    .foregroundStyle(Theme.current.textSecondary.color)
+            }
+        }
+    }
+
+    private func filterRow(_ filter: Binding<DBFilter>) -> some View {
+        let property = properties.first { $0.id == filter.wrappedValue.property }
+        let ops = DBFilter.Op.choices(for: property?.kind ?? .text)
+        return VStack(alignment: .leading, spacing: Space.s2) {
+            HStack(spacing: Space.s2) {
+                Menu(property?.name ?? "Property") {
+                    ForEach(properties) { p in
+                        Button(p.name) { filter.wrappedValue = DBFilter(id: filter.wrappedValue.id, property: p.id, op: DBFilter.Op.choices(for: p.kind)[0]) }
+                    }
+                }
+                Menu(filter.wrappedValue.op.name) {
+                    ForEach(ops, id: \.self) { op in Button(op.name) { filter.wrappedValue.op = op } }
+                }
+                Spacer()
+                HeaderButton("Remove filter", systemImage: "minus.circle") {
+                    view.filters.removeAll { $0.id == filter.wrappedValue.id }
+                }
+            }
+            .font(Typeface.callout)
+            if filter.wrappedValue.op.needsValue {
+                if property?.kind == .date {
+                    DatePicker("Date", selection: Binding {
+                        DBDay.date(filter.wrappedValue.value) ?? Date()
+                    } set: {
+                        filter.wrappedValue.value = DBDay.text($0)
+                    }, displayedComponents: .date)
+                    .font(Typeface.callout)
+                    .onAppear { if filter.wrappedValue.value.isEmpty { filter.wrappedValue.value = DBDay.text(Date()) } }
+                } else if property?.kind == .select, let property {
+                    Menu(filter.wrappedValue.value.isEmpty ? "Choose" : filter.wrappedValue.value) {
+                        ForEach(property.options, id: \.self) { option in Button(option) { filter.wrappedValue.value = option } }
+                    }
+                    .font(Typeface.callout)
+                } else {
+                    TextField("", text: filter.value, prompt: Text("Value").foregroundStyle(Theme.current.textTertiary.color))
+                        .font(Typeface.callout)
+                        .raisedField()
+                }
+            }
+        }
+    }
+}
+
+/// Save a view (mockup screen 7): as a new view or over the one open, for everyone or only you.
+struct DatabaseSaveView: View {
+    let view: DBView
+    let properties: [DBProperty]
+    let canShare: Bool
+    let updating: DBView?
+    /// Whether the view being updated is shared already; a view kept only for you stays that way unless you share it.
+    let updatingShared: Bool
+    let onSave: (DBView, Bool) async -> Bool
+    @Environment(\.dismiss) private var dismiss
+    @State private var name = ""
+    @State private var asNew = true
+    @State private var shared = false
+    @State private var isBusy = false
+
+    var body: some View {
+        let theme = Theme.current
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: Space.s4) {
+                    if updating != nil {
+                        FilterPills([true, false], selection: $asNew) { $0 ? "New view" : "Update current" }
+                    }
+                    TextField("", text: $name, prompt: Text("View name").foregroundStyle(theme.textTertiary.color))
+                        .font(Typeface.body)
+                        .raisedField()
+                    VStack(alignment: .leading, spacing: Space.s1) {
+                        Text(view.layout.name).font(Typeface.headline)
+                        Text(view.summary(properties)).font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
+                    }
+                    .itemCard()
+                    if canShare {
+                        Toggle("Share with database editors", isOn: $shared).toggleStyle(GlassToggleStyle()).font(Typeface.callout)
+                    }
+                }
+                .padding(Space.s4)
+                .foregroundStyle(theme.textPrimary.color)
+                .disabled(isBusy)
+            }
+            .background(Backdrop())
+            .navigationTitle("Save view")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save view") {
+                        Task {
+                            isBusy = true
+                            defer { isBusy = false }
+                            var next = view
+                            next.id = asNew || updating == nil ? UUID() : updating!.id
+                            next.name = String(name.trimmingCharacters(in: .whitespaces).prefix(DBLimits.name))
+                            if await onSave(next, shared) { dismiss() }
+                        }
+                    }
+                    .disabled(isBusy || name.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+        .onAppear {
+            name = updating?.name ?? view.name
+            asNew = updating == nil
+            shared = canShare && !asNew && updatingShared
+        }
+        .onChange(of: asNew) { _, new in
+            name = new ? "" : (updating?.name ?? view.name)
+            shared = canShare && !new && updatingShared
+        }
+    }
+}

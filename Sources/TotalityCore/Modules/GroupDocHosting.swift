@@ -1,10 +1,64 @@
 import Foundation
 import SwiftUI
 
-/// Which module backs a group doc room.
-public enum GroupDocKind: String, Codable, Sendable, CaseIterable, Hashable {
-    case reader
-    case list
+/// Which module backs a group doc room. A string rather than an enum, so a kind added by a newer build reads
+/// on an older one as a doc it can't open, and survives being posted again in a snapshot, instead of failing the
+/// whole group post.
+public struct GroupDocKind: RawRepresentable, Codable, Sendable, Hashable {
+    public let rawValue: String
+
+    public init(rawValue: String) {
+        self.rawValue = rawValue
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        guard !raw.isEmpty, raw.count <= 32, raw.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber) }) else {
+            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "Bad doc kind"))
+        }
+        self.init(rawValue: raw)
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
+
+    public static let reader = GroupDocKind(rawValue: "reader")
+    public static let list = GroupDocKind(rawValue: "list")
+    /// A database with views (TotalityTasks).
+    public static let database = GroupDocKind(rawValue: "database")
+
+    /// The kinds this build can make and open.
+    public static let allCases: [GroupDocKind] = [.reader, .list, .database]
+    public var isKnown: Bool { Self.allCases.contains(self) }
+
+    public var systemImage: String {
+        switch self {
+        case .reader: "doc.text"
+        case .list: "checklist"
+        case .database: "tablecells"
+        default: "questionmark.square.dashed"
+        }
+    }
+
+    public var newHeading: String {
+        switch self {
+        case .reader: "New document"
+        case .list: "New list"
+        case .database: "New database"
+        default: "New"
+        }
+    }
+
+    public static func fallbackTitle(_ kind: GroupDocKind) -> String {
+        switch kind {
+        case .reader: "Untitled"
+        case .list: "Shared list"
+        case .database: "Database"
+        default: "Needs a newer Totality"
+        }
+    }
 }
 
 /// Access level for a group doc (group defaults and per-doc grants).
@@ -385,7 +439,7 @@ public struct GroupDocReplay: Equatable, Sendable {
                     accepted.insert(eventID)
                     sanitizedEvents.append(event)
 
-                case "blocks", "title", "task", "removeTask":
+                case "blocks", "title", "task", "removeTask", "dbSchema", "dbRow", "dbRows", "dbRemoveRow", "dbView", "dbRemoveView":
                     guard senderLevel >= 50, !hasUncoveredGap, let existing = docID else {
                         refused += 1
                         continue

@@ -4,7 +4,7 @@ import { h, svg } from "../dom";
 import type { Ctx } from "../reader/view";
 import type { Engine, ChatSummary, KeysState } from "./engine";
 import { handle as handleOf, ownerOf, type Group, type Doc } from "../groups/rules";
-import { accessLabel, docRoomState, docTitle, ownAccess, ownRequests, readList, readerDoc, requestBody, VOID_MESSAGE, type Access, type ReadList, type ReaderDoc } from "../groups/docs";
+import { accessLabel, docRoomState, docTitle, ownAccess, ownRequests, readDatabase, readList, readerDoc, requestBody, VOID_MESSAGE, type Access, type ReadDatabase, type ReadList, type ReaderDoc } from "../groups/docs";
 import { blobUrl, revoke, revokeAll, preparePhoto, prepareVideo, prepareGroupPhoto } from "./media";
 import { cancelConnecting } from "./session";
 import { searchMessages } from "../groups/channel";
@@ -724,7 +724,7 @@ function settings(e: Engine, roomId: string): void {
 // It shares Messages' connection, so the keys settle once per unlock. Only channels the group lists, that you've
 // joined, and whose own history names the group show (the iPhone's rule).
 
-const GROUP_ICONS = { doc: ["M5 2h9l5 5v15H5z", "M14 2v6h5M9 12h6M9 16h5"], list: ["M9 6h12M9 12h12M9 18h12M3 6l1 1 2-2M3 12l1 1 2-2M3 18l1 1 2-2"], hash: ["M5 9h15M4 15h15M10 4 7 20M17 4l-3 16"], people: ["M15 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0", "M3 21v-2a6 5 0 0 1 6-5h4a6 5 0 0 1 6 5v2"] };
+const GROUP_ICONS = { doc: ["M5 2h9l5 5v15H5z", "M14 2v6h5M9 12h6M9 16h5"], list: ["M9 6h12M9 12h12M9 18h12M3 6l1 1 2-2M3 12l1 1 2-2M3 18l1 1 2-2"], table: ["M3 4h18v16H3z", "M3 10h18M3 15h18M9 4v16"], hash: ["M5 9h15M4 15h15M10 4 7 20M17 4l-3 16"], people: ["M15 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0", "M3 21v-2a6 5 0 0 1 6-5h4a6 5 0 0 1 6 5v2"] };
 const initials = (name: string): string => {
   const words = name.trim().split(/\s+/u).filter(Boolean);
   const letters = words.length > 1 ? words.slice(0, 2).map((w) => [...w][0] ?? "") : [...(words[0] ?? "?")].slice(0, 2);
@@ -747,8 +747,8 @@ export async function showGroups(into: HTMLElement, ctx: MessagesCtx, groupId: s
 type Loaded<T> = { kind: "loading" } | { kind: "failed" } | { kind: "ready"; value: T; trouble: boolean };
 
 interface DocRow {
-  doc: Doc; kind: "reader" | "list"; status: "open" | "noAccess" | "pending" | "voided"; title: string; access: Access;
-  reader?: ReaderDoc; list?: ReadList; comments: { author: string; text: string }[];
+  doc: Doc; kind: "reader" | "list" | "database"; status: "open" | "noAccess" | "pending" | "voided"; title: string; access: Access;
+  reader?: ReaderDoc; list?: ReadList; database?: ReadDatabase; comments: { author: string; text: string }[];
 }
 
 /** An attachment block in a group doc: its name and size, from the fenced block the iPhone writes. */
@@ -901,6 +901,7 @@ function groupsScreen(body: HTMLElement, e: Engine, startGroup: string | null, s
         if (st.replay.voided) { rows.push({ doc: d, kind: d.docKind, status: "voided", title: "", access: "noAccess", comments: [] }); continue; }
         const access = ownAccess(st, e.ownLevel(d.room));
         if (d.docKind === "reader") { const r = readerDoc(st.replay.events); rows.push({ doc: d, kind: "reader", status: "open", title: docTitle(r), access, reader: r, comments }); }
+        else if (d.docKind === "database") { const b = readDatabase(st.replay.events); rows.push({ doc: d, kind: "database", status: "open", title: b.title || "Database", access, database: b, comments }); }
         else { const l = readList(st.replay.events); rows.push({ doc: d, kind: "list", status: "open", title: l.name, access, list: l, comments }); }
         if (st.replay.unreadable) trouble = true;
       }
@@ -936,7 +937,7 @@ function groupsScreen(body: HTMLElement, e: Engine, startGroup: string | null, s
     if (mode !== "docs" || mine !== run) return;
     // A refresh that changed nothing leaves the open doc (and where it's scrolled to) alone.
     const shownRow = docs.kind === "ready" ? docs.value.find((r) => r.doc.room === openDoc) : undefined;
-    const key = JSON.stringify([docs.kind, openDoc, asking.get(openDoc ?? ""), shownRow ? [shownRow.status, shownRow.title, shownRow.access, shownRow.reader, shownRow.list, shownRow.comments] : null]);
+    const key = JSON.stringify([docs.kind, openDoc, asking.get(openDoc ?? ""), shownRow ? [shownRow.status, shownRow.title, shownRow.access, shownRow.reader, shownRow.list, shownRow.database, shownRow.comments] : null]);
     if (!force && key === shownDocKey) return;
     shownDocKey = key;
     body.classList.toggle("in-chat", !!openDoc);
@@ -973,6 +974,20 @@ function groupsScreen(body: HTMLElement, e: Engine, startGroup: string | null, s
       for (const t of row.list.tasks) content.append(h("div", { class: "chat-row static" + (t.done ? " done" : "") },
         h("span", { class: "task-box" + (t.done ? " on" : ""), "aria-label": t.done ? "Done" : "Not done" }, t.done ? icon(ICONS.check, 14) : null),
         h("span", { class: "grow" }, h("span", { class: "chat-title" }, t.title), t.assignee ? h("span", { class: "chat-sub" }, `@${t.assignee}`) : null)));
+    }
+    else if (row.database) {
+      const b = row.database;
+      if (!b.complete) content.append(h("p", { class: "status" }, "Waiting for a copy"));
+      else if (!b.rows.length) content.append(h("p", { class: "status" }, "No rows yet"));
+      else {
+        const cell = (p: { id: string; kind: string }, r: { values: Record<string, string> }) => {
+          const v = r.values[p.id] ?? "";
+          return p.kind === "checkbox" ? (v === "true" ? "Yes" : "") : p.kind === "person" && v ? `@${v}` : v;
+        };
+        content.append(h("div", { class: "db-wrap" }, h("table", { class: "db-table" },
+          h("thead", {}, h("tr", {}, ...b.properties.map((p) => h("th", { scope: "col" }, p.name)))),
+          h("tbody", {}, ...b.rows.map((r) => h("tr", {}, ...b.properties.map((p) => h("td", {}, cell(p, r)))))))));
+      }
     }
     if (row.comments.length) content.append(h("div", { class: "panel-title" }, "Comments"), ...row.comments.map((c) => h("div", { class: "msg" }, h("span", { class: "msg-who" }, c.author === me ? "You" : `@${c.author}`), h("span", { class: "bubble static" }, c.text))));
     chatPane.replaceChildren(head, content);
@@ -1015,7 +1030,7 @@ function groupsScreen(body: HTMLElement, e: Engine, startGroup: string | null, s
       else if (!docs.value.length) rows = [h("div", { class: "card empty" }, icon(GROUP_ICONS.doc, 22), h("p", { class: "status" }, "No documents yet"))];
       else rows = [h("div", { class: "panel-title" }, "Documents"), ...docs.value.map((r) =>
         h("button", { type: "button", class: "chat-row grp-channel" + (r.doc.room === openDoc ? " on" : ""), ...(r.doc.room === openDoc ? { "aria-current": "true" } : {}), onclick: () => { openDoc = r.doc.room; place(); showDoc(); draw(); } },
-          icon(r.status === "open" ? (r.kind === "list" ? GROUP_ICONS.list : GROUP_ICONS.doc) : ICONS.lock, 16),
+          icon(r.status === "open" ? (r.kind === "list" ? GROUP_ICONS.list : r.kind === "database" ? GROUP_ICONS.table : GROUP_ICONS.doc) : ICONS.lock, 16),
           h("span", { class: "grow chat-title" }, r.status === "open" ? r.title : r.status === "voided" ? "Document" : "Private document"),
           r.status === "pending" ? h("span", { class: "chat-sub" }, "Requested") : null))];
       if (docs.kind === "ready" && docs.trouble) rows.unshift(h("p", { class: "status small" }, "Some documents couldn't be read yet."));
