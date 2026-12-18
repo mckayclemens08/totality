@@ -2,7 +2,7 @@
 // source doc's room. It stays in the text, so saving keeps its block, but the page shows it as a card with
 // the source's text, which Swift supplies and refreshes. The fence itself can't be edited, only removed
 // whole; Swift changes it (unlink) through `replaceSynced`.
-import { EditorState, StateEffect, StateField, RangeSetBuilder } from "@codemirror/state";
+import { EditorState, StateEffect, StateField, RangeSetBuilder, Transaction } from "@codemirror/state";
 import { Decoration, EditorView, WidgetType } from "@codemirror/view";
 
 export const referencePattern = /^```totality-synced\n(![^\s`]{1,254})\n```$/;
@@ -11,7 +11,10 @@ export function reference(room) {
   return "```totality-synced\n" + room + "\n```";
 }
 
-/// Each reference in the text: where it starts and ends, and its room. A reference is exactly three lines.
+const blank = (doc, number) => number < 1 || number > doc.lines || doc.line(number).text.trim() === "";
+
+/// Each reference in the text: where it starts and ends, and its room. A reference is exactly three lines with
+/// a blank line (or the doc's edge) on each side, the way saving splits blocks, so a card is always a block.
 export function findReferences(doc) {
   const found = [];
   for (let number = 1; number + 2 <= doc.lines; number++) {
@@ -20,10 +23,16 @@ export function findReferences(doc) {
     const room = doc.line(number + 1);
     const close = doc.line(number + 2);
     if (close.text !== "```" || !/^![^\s`]{1,254}$/.test(room.text)) continue;
+    if (!blank(doc, number - 1) || !blank(doc, number + 3)) continue;
     found.push({ from: open.from, to: close.to, room: room.text });
     number += 2;
   }
   return found;
+}
+
+/// The rooms referenced, in order, each once: what Swift fetches cards for.
+export function referencedRooms(doc) {
+  return [...new Set(findReferences(doc).map((ref) => ref.room))];
 }
 
 /// What Swift says about each source: { name, text, state: "ready" | "unavailable" | "deleted" | "loading" }.
@@ -36,19 +45,20 @@ const info = StateField.define({
   },
 });
 
-let openSynced = () => {};
+let openSynced = (room, index) => {};
 export function onSyncedTap(handler) {
   openSynced = handler;
 }
 
 class SyncedWidget extends WidgetType {
-  constructor(room, details) {
+  constructor(room, index, details) {
     super();
     this.room = room;
+    this.index = index;
     this.details = details || { state: "loading" };
   }
   eq(other) {
-    return other.room === this.room && JSON.stringify(other.details) === JSON.stringify(this.details);
+    return other.room === this.room && other.index === this.index && JSON.stringify(other.details) === JSON.stringify(this.details);
   }
   toDOM() {
     const card = document.createElement("div");
@@ -70,7 +80,7 @@ class SyncedWidget extends WidgetType {
     card.setAttribute("aria-label", head.textContent.replace("⟲ ", ""));
     const tap = (event) => {
       event.preventDefault();
-      openSynced(this.room);
+      openSynced(this.room, this.index);
     };
     card.addEventListener("mousedown", (event) => event.preventDefault());
     card.addEventListener("click", tap);
@@ -85,8 +95,11 @@ class SyncedWidget extends WidgetType {
 function build(state) {
   const builder = new RangeSetBuilder();
   const known = state.field(info);
+  const seen = {};
   for (const ref of findReferences(state.doc)) {
-    builder.add(ref.from, ref.to, Decoration.replace({ widget: new SyncedWidget(ref.room, known[ref.room]), block: true }));
+    // Which copy of this block it is, so unlinking acts on the one tapped.
+    const index = seen[ref.room] = (seen[ref.room] ?? -1) + 1;
+    builder.add(ref.from, ref.to, Decoration.replace({ widget: new SyncedWidget(ref.room, index, known[ref.room]), block: true }));
   }
   return builder.finish();
 }
@@ -100,21 +113,42 @@ const cards = StateField.define({
   provide: (field) => [EditorView.decorations.from(field), EditorView.atomicRanges.of((view) => view.state.field(field))],
 });
 
-/// A change may remove a reference whole, but never edit inside one. Swift's own changes are marked.
+/// A change may remove a reference whole, but never edit inside one or break the blank lines that keep it a
+/// block of its own. Typing or pasting at a card's edge goes into a new paragraph beside it. Swift's own
+/// changes are marked and pass.
 export const keepReferences = EditorState.transactionFilter.of((transaction) => {
   if (!transaction.docChanged || transaction.isUserEvent("synced")) return transaction;
   const refs = findReferences(transaction.startState.doc);
   if (!refs.length) return transaction;
-  let touchesInside = false;
-  transaction.changes.iterChangedRanges((fromA, toA) => {
+  let inside = false;
+  let removed = 0;
+  const changes = [];
+  transaction.changes.iterChanges((fromA, toA, fromB, toB, inserted) => {
+    changes.push({ fromA, toA, text: inserted.toString() });
     for (const ref of refs) {
-      const overlaps = fromA < ref.to && toA > ref.from;
-      const whole = fromA <= ref.from && toA >= ref.to;
-      const insideInsert = fromA === toA && fromA > ref.from && fromA < ref.to;
-      if ((overlaps && !whole) || insideInsert) touchesInside = true;
+      if (fromA <= ref.from && toA >= ref.to) removed += 1;
+      else if (fromA < ref.to && toA > ref.from) inside = true;
+      else if (fromA === toA && fromA > ref.from && fromA < ref.to) inside = true;
     }
   });
-  return touchesInside ? [] : transaction;
+  if (inside) return [];
+  // Typing or pasting at a card's edge: put it in its own paragraph instead.
+  if (changes.length === 1 && changes[0].fromA === changes[0].toA && changes[0].text) {
+    const { fromA: at, text } = changes[0];
+    const edge = refs.find((ref) => ref.from === at || ref.to === at);
+    if (edge) {
+      const after = at === edge.to;
+      const glue = after ? (text.startsWith("\n\n") ? "" : text.startsWith("\n") ? "\n" : "\n\n")
+        : (text.endsWith("\n\n") ? "" : text.endsWith("\n") ? "\n" : "\n\n");
+      const insert = after ? glue + text : text + glue;
+      const cursor = after ? at + insert.length : at + text.length;
+      return { changes: { from: at, insert }, selection: { anchor: cursor },
+               annotations: Transaction.userEvent.of(transaction.annotation(Transaction.userEvent) || "input"), scrollIntoView: true };
+    }
+  }
+  // Nothing may turn a card back into plain text except removing it whole.
+  if (findReferences(transaction.newDoc).length < refs.length - removed) return [];
+  return transaction;
 });
 
 export const synced = [info, cards, keepReferences];
@@ -160,14 +194,14 @@ export function syncedTools(getView) {
       view.dispatch({ changes: { from: start, to: end, insert }, userEvent: "synced.place", scrollIntoView: true });
       return true;
     },
-    /// Swaps every reference to `room` for plain `text` (unlink).
-    replaceSynced: ({ room, text } = {}) => {
+    /// Swaps one reference to `room`, the `index`th copy, for plain `text` (unlink), or removes it when `text`
+    /// is empty.
+    replaceSynced: ({ room, index, text } = {}) => {
       const view = getView();
       if (!view || typeof room !== "string" || typeof text !== "string") return false;
-      const changes = findReferences(view.state.doc).filter((ref) => ref.room === room)
-        .map((ref) => ({ from: ref.from, to: ref.to, insert: text }));
-      if (!changes.length) return false;
-      view.dispatch({ changes, userEvent: "synced.unlink" });
+      const ref = findReferences(view.state.doc).filter((r) => r.room === room)[Number.isInteger(index) ? index : 0];
+      if (!ref) return false;
+      view.dispatch({ changes: { from: ref.from, to: ref.to, insert: text }, userEvent: "synced.unlink" });
       return true;
     },
   };

@@ -242,8 +242,9 @@ private struct ReaderGroupDocView: View {
     @State private var errorMessage: String?
     /// Selected text the picker will turn into a synced block, and where it was.
     @State private var pickerSelection: (from: Int, to: Int, text: String)?
-    /// A synced block tapped in the editor, open in its detail sheet.
+    /// A synced block tapped in the editor, open in its detail sheet, and which copy of it was tapped.
     @State private var tappedBlock: SyncedBlockInfo?
+    @State private var tappedIndex = 0
     @State private var showingBlockPicker = false
     @State private var showingPublish = false
 
@@ -289,12 +290,6 @@ private struct ReaderGroupDocView: View {
         }
     }
 
-    /// The sources the editor's text refers to now, for their cards.
-    private var editorSyncedRooms: [String] {
-        _ = editor.revision
-        return SyncedBlockText.referencedRooms(inBlocks: DocBlocks.split(editor.text))
-    }
-
     /// Keeps each card's name and text current, so edits made in other docs show up while this one is open.
     private func refreshEditorBlocks(_ rooms: [String]) async {
         guard !rooms.isEmpty else { return }
@@ -309,9 +304,16 @@ private struct ReaderGroupDocView: View {
         }
     }
 
-    /// Opens the picker, making a block from the selection when there is one.
+    /// Opens the picker, making a block from the selection when there is one. A selection longer than a block
+    /// can hold is refused, so nothing past the limit is lost when the block takes its place.
     private func openPicker() async {
-        pickerSelection = await editor.selection()
+        let picked = await editor.selection()
+        if let picked, picked.text.trimmingCharacters(in: .whitespacesAndNewlines).count > SyncedBlockText.textLimit {
+            errorMessage = "A synced block holds up to \(SyncedBlockText.textLimit.formatted()) characters. Select less text."
+            return
+        }
+        errorMessage = nil
+        pickerSelection = picked
         showingBlockPicker = true
     }
 
@@ -325,7 +327,8 @@ private struct ReaderGroupDocView: View {
         return await editor.placeSynced(source)
     }
 
-    private func openTapped(_ source: String) async {
+    private func openTapped(_ source: String, index: Int) async {
+        tappedIndex = index
         tappedBlock = await blocks?()?.syncedBlock(source, near: room) ?? .unavailable(source)
     }
 
@@ -360,11 +363,11 @@ private struct ReaderGroupDocView: View {
         return parts.joined(separator: "\n\n").trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    /// Swaps the reference for a plain copy that stops receiving edits. It's an ordinary edit: the reference's
-    /// block takes the copy's text when the editor saves.
-    private func unlink(_ source: String, keeping text: String) async -> Bool {
-        guard canEdit, !text.isEmpty else { return false }
-        return await editor.replaceSynced(source, with: text)
+    /// Swaps the tapped reference for a plain copy that stops receiving edits, or removes it when the block is
+    /// gone or can't be read. It's an ordinary edit: the reference's block changes when the editor saves.
+    private func unlink(_ info: SyncedBlockInfo) async -> Bool {
+        guard canEdit else { return false }
+        return await editor.replaceSynced(info.room, index: tappedIndex, with: info.state == .ready ? info.text : "")
     }
 
     var body: some View {
@@ -462,10 +465,10 @@ private struct ReaderGroupDocView: View {
         }
         .sheet(item: $tappedBlock) { info in
             SyncedBlockDetail(info: info, docRoom: room, canEditDoc: canEdit, lookup: blocks) { current in
-                await unlink(current.room, keeping: current.text)
+                await unlink(current)
             }
         }
-        .task(id: editorSyncedRooms) { await refreshEditorBlocks(editorSyncedRooms) }
+        .task(id: editor.syncedRooms) { await refreshEditorBlocks(editor.syncedRooms) }
         .sheet(isPresented: $showingPublish) {
             if let publishing, let docID = docState.docID {
                 PublishPageSheet(
@@ -592,7 +595,7 @@ private struct ReaderGroupDocView: View {
         guard canEdit, !accessLost else { return }
         let prose = visibleProseBlocks
         let text = DocBlocks.join(prose.map(\.text))
-        editor.onSynced = { source in Task { await openTapped(source) } }
+        editor.onSynced = { source, index in Task { await openTapped(source, index: index) } }
         editor.load(text, docs: [])
         baseProse = prose
         savedRevision = editor.revision

@@ -11,7 +11,7 @@ import { tags } from "@lezer/highlight";
 import { Strikethrough, Subscript, Superscript, Table, TaskList } from "@lezer/markdown";
 import { livePreview, setCitationText, refreshCitations, setWikiDocs, setNotePhotos } from "./livePreview.js";
 import { wikiSyntax, wikiInsert, docSet, titleKey } from "./wiki.js";
-import { synced, syncedTools, onSyncedTap } from "./synced.js";
+import { synced, syncedTools, onSyncedTap, referencedRooms } from "./synced.js";
 import { exportModel } from "./exportModel.js";
 import { scholarlySyntax, scholarlyIndex, bibliography, setBibliography, footnotes, labels } from "./scholarly.js";
 import { styles, styleOf, styleChange, citedKeys, cleanItems } from "./cite.js";
@@ -306,6 +306,7 @@ function create(text, options) {
       EditorView.contentAttributes.of({ "aria-label": "Doc", autocapitalize: "sentences", spellcheck: "true", autocorrect: "on" }),
       EditorView.updateListener.of((update) => {
         if (update.docChanged) {
+          sendRooms(update.state);
           revision += 1;
           post({ type: "changed", revision });
           clearTimeout(sendTimer);
@@ -354,6 +355,8 @@ function create(text, options) {
   });
   if (view) view.destroy();
   view = new EditorView({ state, parent: document.getElementById("editor") });
+  lastRooms = null;
+  sendRooms(state);
 }
 
 const formatting = {
@@ -370,7 +373,17 @@ const formatting = {
 };
 
 /// Commands that act on the view and answer Swift with a result.
-onSyncedTap((room) => post({ type: "synced", room }));
+onSyncedTap((room, index) => post({ type: "synced", room, index }));
+
+/// The rooms the doc refers to, sent when they change, so Swift fetches only those cards.
+let lastRooms = null;
+function sendRooms(state) {
+  const rooms = referencedRooms(state.doc);
+  const key = rooms.join("\n");
+  if (key === lastRooms) return;
+  lastRooms = key;
+  post({ type: "syncedRooms", rooms });
+}
 
 const tools = {
   ...syncedTools(() => view),

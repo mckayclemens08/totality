@@ -26,7 +26,21 @@ test("typing inside a reference is refused; removing it whole or editing around 
   assert.equal(state.update({ changes: { from: ref.from + 3, to: ref.to } }).state.doc.toString(), doc);
   assert.equal(state.update({ changes: { from: ref.from, to: ref.to } }).state.doc.toString(), doc.slice(0, ref.from) + doc.slice(ref.to));
   assert.equal(state.update({ changes: { from: 0, insert: "New " } }).state.doc.toString(), "New " + doc);
-  assert.equal(state.update({ changes: { from: ref.to, insert: "!" } }).state.doc.toString().includes("```!"), true);
+  // Typing at a card's edge goes into its own paragraph, never onto the fence.
+  const after = state.update({ changes: { from: ref.to, insert: "!" } }).state;
+  assert.equal(findReferences(after.doc).length, 1);
+  assert.equal(after.doc.toString(), doc.slice(0, ref.to) + "\n\n!" + doc.slice(ref.to));
+  const before = state.update({ changes: { from: ref.from, insert: "Hi" } }).state;
+  assert.equal(findReferences(before.doc).length, 1);
+  // Removing the blank line that keeps it a block is refused.
+  assert.equal(state.update({ changes: { from: ref.to, to: ref.to + 1 } }).state.doc.toString(), doc);
+  assert.equal(state.update({ changes: { from: ref.from - 1, to: ref.from } }).state.doc.toString(), doc);
+});
+
+test("a fence glued to text isn't a card, as saving wouldn't make it a block", () => {
+  assert.equal(findReferences(make(`Text\n${reference("!a:b")}`).doc).length, 0);
+  assert.equal(findReferences(make(`${reference("!a:b")}\nText`).doc).length, 0);
+  assert.equal(findReferences(make(reference("!a:b")).doc).length, 1);
 });
 
 test("placing a reference over a selection keeps it its own paragraph, only if the text is unchanged", () => {
@@ -46,10 +60,11 @@ test("selection refuses ranges that touch a reference", () => {
   assert.deepEqual(syncedTools(() => fakeView(state.update({ selection: EditorSelection.range(0, 4) }).state)).selection(), { from: 0, to: 4, text: "Kiln" });
 });
 
-test("unlink swaps every reference to a room for its text", () => {
+test("unlink swaps only the tapped copy for its text", () => {
   const view = fakeView(make(`${doc}\n\n${reference("!src:usetotality.com")}`));
-  assert.equal(syncedTools(() => view).replaceSynced({ room: "!src:usetotality.com", text: "Fire at nine." }), true);
-  assert.equal(view.state.doc.toString(), "Kiln schedule\n\nFire at nine.\n\nBring your own glaze.\n\nFire at nine.");
+  assert.equal(syncedTools(() => view).replaceSynced({ room: "!src:usetotality.com", index: 1, text: "Fire at nine." }), true);
+  assert.equal(view.state.doc.toString(), `${doc}\n\nFire at nine.`);
+  assert.equal(syncedTools(() => view).replaceSynced({ room: "!src:usetotality.com", index: 3, text: "x" }), false);
   assert.equal(syncedTools(() => view).replaceSynced({ room: "!other:x", text: "x" }), false);
 });
 

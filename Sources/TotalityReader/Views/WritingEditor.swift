@@ -44,8 +44,10 @@ final class WritingEditorController: NSObject {
 
     /// Where links the page asks to open go. They've already been checked.
     @ObservationIgnored var onOpen: ((URL) -> Void)?
-    /// Where a tapped synced block goes: its source's room.
-    @ObservationIgnored var onSynced: ((String) -> Void)?
+    /// Where a tapped synced block goes: its source's room, and which copy of it in the doc.
+    @ObservationIgnored var onSynced: ((String, Int) -> Void)?
+    /// The synced blocks' source rooms the doc refers to now.
+    private(set) var syncedRooms: [String] = []
     /// Where a followed wiki link goes: the title it names and the heading, if any.
     @ObservationIgnored var onWikiLink: ((String, String) -> Void)?
     /// Where the person is: the cursor's place in the text, and how far down, from 0 to 1.
@@ -234,9 +236,9 @@ final class WritingEditorController: NSObject {
         return await call("placeSynced", argument) as? Bool ?? false
     }
 
-    /// Swaps every reference to `room` for plain text.
-    func replaceSynced(_ room: String, with text: String) async -> Bool {
-        await call("replaceSynced", ["room": room, "text": text]) as? Bool ?? false
+    /// Swaps the `index`th reference to `room` for plain text, or removes it when the text is empty.
+    func replaceSynced(_ room: String, index: Int, with text: String) async -> Bool {
+        await call("replaceSynced", ["room": room, "index": index, "text": text]) as? Bool ?? false
     }
 
     func run(_ command: String, _ argument: Any? = nil) {
@@ -395,8 +397,10 @@ final class WritingEditorController: NSObject {
             matches = found
         case .wiki(let target, let heading):
             onWikiLink?(target, heading)
-        case .synced(let room):
-            onSynced?(room)
+        case .synced(let room, let index):
+            onSynced?(room, index)
+        case .syncedRooms(let rooms):
+            if rooms != syncedRooms { syncedRooms = rooms }
         case .place(let cursor, let scroll):
             onPlace?(cursor, scroll)
         case .slash(let state):
