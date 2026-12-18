@@ -507,11 +507,7 @@ struct RootView: View {
                 Task { await tasks?.planReminders() }
             }
         }
-        // Widgets follow what Tasks, Messages and Groups show.
-        .onChange(of: tasks?.tasks) { WidgetSetup.schedule(tasks: tasks, messages: messages, groups: groups) }
-        .onChange(of: tasks?.phase == .ready) { WidgetSetup.schedule(tasks: tasks, messages: messages, groups: groups) }
-        .onChange(of: messages.chats) { WidgetSetup.schedule(tasks: tasks, messages: messages, groups: groups) }
-        .onChange(of: groups?.widgetGroups) { WidgetSetup.schedule(tasks: tasks, messages: messages, groups: groups) }
+        .modifier(WidgetFollower(tasks: tasks, messages: messages, groups: groups, hiking: hiking))
         // The share sheet lists the channels these groups have, for this account only.
         .onChange(of: groups?.groups, initial: true) { _, groups in
             if let groups { ShareSetup.writeDirectory(groups) }
@@ -1683,6 +1679,10 @@ struct RootView: View {
             health = content.health
             // Trips from templates reach the Calendar and Tasks through these, never by import.
             content.hiking.eventMaker = content.calendar
+            #if os(iOS)
+            HikeActivitySetup.wire(content.hiking)
+            SiriMessages.model = messages
+            #endif
             content.hiking.taskMaker = content.registry.taskMaker
             content.hiking.onHikesChanged = { [weak model = content.health] in
                 guard let model, health === model, contentSession != nil else { return }

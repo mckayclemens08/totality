@@ -1,4 +1,6 @@
 import Foundation
+import SwiftUI
+import TotalityHiking
 import TotalityCore
 import TotalityGroups
 import TotalityMessages
@@ -63,4 +65,25 @@ enum WidgetLink: Equatable {
             return nil
         }
     }
+}
+
+/// Widgets follow what Tasks, Messages and Groups show; the hike card follows the recording.
+struct WidgetFollower: ViewModifier {
+    let tasks: TasksModel?
+    let messages: MessagesModel
+    let groups: GroupsModel?
+    let hiking: HikingModel?
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: tasks?.tasks) { schedule() }
+            .onChange(of: tasks?.phase == .ready) { schedule() }
+            .onChange(of: messages.chats) { schedule() }
+            .onChange(of: groups?.widgetGroups) { schedule() }
+            #if os(iOS)
+            .onChange(of: hiking?.recording) { HikeActivitySetup.follow(hiking) }
+            #endif
+    }
+
+    private func schedule() { WidgetSetup.schedule(tasks: tasks, messages: messages, groups: groups) }
 }
