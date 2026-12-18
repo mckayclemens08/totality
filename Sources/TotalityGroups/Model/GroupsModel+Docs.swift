@@ -1234,7 +1234,10 @@ extension GroupsModel {
             evictDocFromListState(doc.room, in: shown.room)
             throw SharedRoomError.notAllowed
         }
-        guard member.level >= 50 else {
+        // A form response needs only comment access; every other change needs edit access. The replay checks
+        // the same on every device.
+        let needed = Self.isFormResponse(body) ? 25 : 50
+        guard member.level >= needed else {
             updateDocAccessLevelInListState(doc.room, to: member.level, in: shown.room)
             throw SharedRoomError.notAllowed
         }
@@ -1249,6 +1252,11 @@ extension GroupsModel {
             }
             throw error
         }
+    }
+
+    static func isFormResponse(_ body: String) -> Bool {
+        struct Kind: Decodable { let kind: String? }
+        return (try? JSONDecoder().decode(Kind.self, from: Data(body.utf8)))?.kind == "dbResponse"
     }
 
     /// Posts a comment (`SharedRoomMarker.groupDocComment`) from a host view, supporting either encoded

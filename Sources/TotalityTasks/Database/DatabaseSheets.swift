@@ -75,12 +75,22 @@ struct DatabaseRowEditor: View {
         }
     }
 
-    @ViewBuilder
     private func field(_ property: DBProperty) -> some View {
+        DBValueField(property: property, value: text(property), members: members)
+    }
+}
+
+/// One property's value, typed by its kind. Shared by the row editor and forms.
+struct DBValueField: View {
+    let property: DBProperty
+    @Binding var value: String
+    let members: [SharedRoomMember]
+
+    var body: some View {
         let theme = Theme.current
         switch property.kind {
         case .text, .link, .number:
-            TextField("", text: text(property), prompt: Text(property.name).foregroundStyle(theme.textTertiary.color))
+            TextField("", text: $value, prompt: Text(property.name).foregroundStyle(theme.textTertiary.color))
                 .font(Typeface.body)
                 #if os(iOS)
                 .keyboardType(property.kind == .number ? .decimalPad : property.kind == .link ? .URL : .default)
@@ -89,43 +99,43 @@ struct DatabaseRowEditor: View {
                 .raisedField()
         case .select:
             Menu {
-                Button("None") { text(property).wrappedValue = "" }
+                Button("None") { value = "" }
                 ForEach(property.options, id: \.self) { option in
-                    Button(option) { text(property).wrappedValue = option }
+                    Button(option) { value = option }
                 }
             } label: {
-                menuLabel(row.value(property) ?? "None")
+                menuLabel(value.isEmpty ? "None" : value)
             }
         case .person:
             Menu {
-                Button("No one") { text(property).wrappedValue = "" }
+                Button("No one") { value = "" }
                 ForEach(members) { member in
-                    Button("@\(member.username)") { text(property).wrappedValue = member.username }
+                    Button("@\(member.username)") { value = member.username }
                 }
             } label: {
-                menuLabel(row.value(property).map { "@\($0)" } ?? "Choose a member")
+                menuLabel(value.isEmpty ? "Choose a member" : "@\(value)")
             }
         case .date:
             HStack {
-                if let date = DBDay.date(row.value(property)) {
+                if let date = DBDay.date(value) {
                     DatePicker(property.name, selection: Binding {
                         date
                     } set: {
-                        text(property).wrappedValue = DBDay.text($0)
+                        value = DBDay.text($0)
                     }, displayedComponents: .date)
                     .labelsHidden()
                     Spacer()
-                    HeaderButton("Clear \(property.name)", systemImage: "xmark") { text(property).wrappedValue = "" }
+                    HeaderButton("Clear \(property.name)", systemImage: "xmark") { value = "" }
                 } else {
-                    HeaderPill("Add date", systemImage: "calendar") { text(property).wrappedValue = DBDay.text(Date()) }
+                    HeaderPill("Add date", systemImage: "calendar") { value = DBDay.text(Date()) }
                     Spacer()
                 }
             }
         case .checkbox:
             Toggle(property.name, isOn: Binding {
-                row.value(property) == "true"
+                value == "true"
             } set: {
-                text(property).wrappedValue = $0 ? "true" : ""
+                value = $0 ? "true" : ""
             })
             .toggleStyle(GlassToggleStyle())
             .font(Typeface.callout)

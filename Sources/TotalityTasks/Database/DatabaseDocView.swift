@@ -27,6 +27,17 @@ struct DatabaseDocView: View {
     @State var showingSettings = false
     @State var showingSave = false
     @State var month: Date = Date()
+    @State var showingForms = false
+    @State var showingAutomations = false
+    @State var buildingForm: FormDraft?
+    @State var responding: DBForm?
+    /// The row the last response made, so "View row" can open it.
+    @State var lastResponse: DBRow?
+
+    struct FormDraft: Identifiable {
+        let id = UUID()
+        let form: DBForm?
+    }
     @State var selectedDay: String?
 
     init(room: String, accessLevel: Int, replay: GroupDocReplay, post: @escaping GroupDocEventPoster,
@@ -101,6 +112,38 @@ struct DatabaseDocView: View {
                 await saveProperties(next)
             }
         }
+        .sheet(isPresented: $showingAutomations) {
+            if let docID = state.docID, let schema = state.schema {
+                DatabaseAutomationsSheet(docID: docID, room: room, schema: schema, rows: state.rows)
+            }
+        }
+        // Rules on this iPhone look at each change it sees, and draft posts for approval.
+        .onChange(of: state.rows, initial: true) {
+            if let docID = state.docID { DatabaseAutomations.shared.observe(docID: docID, rows: state.rows, properties: properties) }
+        }
+        .sheet(isPresented: $showingForms) {
+            DatabaseFormsSheet(state: state, canEdit: canEdit, canRespond: canComment,
+                               onNew: { later { buildingForm = FormDraft(form: nil) } },
+                               onEdit: { form in later { buildingForm = FormDraft(form: form) } },
+                               onRespond: { form in later { responding = form } })
+        }
+        .sheet(item: $buildingForm) { draft in
+            if let schema = state.schema {
+                DatabaseFormBuilder(schema: schema, members: state.members, editing: draft.form) { form in
+                    await save(form: form)
+                }
+            }
+        }
+        .sheet(item: $responding) { form in
+            if let schema = state.schema {
+                DatabaseFormResponder(form: form, schema: schema, groupName: state.title, members: state.members,
+                                      onSubmit: { form, values in await respond(to: form, with: values) },
+                                      onViewRow: {
+                                          guard let made = lastResponse else { return }
+                                          later { editing = state.rows.first { $0.id == made.id } ?? made }
+                                      })
+            }
+        }
         .sheet(isPresented: $showingSettings) {
             DatabaseViewSettings(view: $current, properties: properties)
         }
@@ -139,6 +182,12 @@ struct DatabaseDocView: View {
                         Button("Save view…", systemImage: "square.and.arrow.down") { showingSave = true }
                         if canEdit {
                             Button("Properties…", systemImage: "slider.horizontal.3") { showingProperties = true }
+                        }
+                        if canEdit || (canComment && !state.forms.isEmpty) {
+                            Button("Forms…", systemImage: "list.bullet.rectangle") { showingForms = true }
+                        }
+                        if canEdit {
+                            Button("Automations…", systemImage: "bolt") { showingAutomations = true }
                         }
                         if let saved, isRemovable(saved) {
                             Button("Delete “\(saved.name)”", systemImage: "trash", role: .destructive) {
@@ -241,6 +290,36 @@ struct DatabaseDocView: View {
             }
             return false
         }
+    }
+
+    /// Opens the next sheet once the one closing has gone.
+    private func later(_ open: @escaping () -> Void) {
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(450))
+            open()
+        }
+    }
+
+    func save(form: DBForm) async -> Bool {
+        guard canEdit, let docID = state.docID else { return false }
+        return await send(DatabasePost(kind: .dbForm, docID: docID, form: form))
+    }
+
+    /// Sends one response. Nil when it went; otherwise what to tell the person.
+    func respond(to form: DBForm, with values: [String: String]) async -> String? {
+        guard canComment, let docID = state.docID, let schema = state.schema else {
+            return "You can’t respond to this form."
+        }
+        let id = UUID()
+        guard let row = form.row(from: values, id: id, order: state.nextOrder, schema: schema) else {
+            return "Check the required fields and try again."
+        }
+        let fields = Set(form.fields.map { $0.property.uuidString })
+        let post = DatabasePost(kind: .dbResponse, docID: docID, rowID: id, formID: form.id,
+                                values: values.filter { fields.contains($0.key) })
+        guard await send(post) else { return "Your answers are still on this phone. Check your connection and retry." }
+        lastResponse = row
+        return nil
     }
 
     func save(row action: DatabaseRowEditor.Action) async -> Bool {

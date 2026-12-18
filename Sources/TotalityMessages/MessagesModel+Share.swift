@@ -154,3 +154,13 @@ extension MessagesModel {
             : "Delivery couldn’t be confirmed. Check the chat."
     }
 }
+
+extension MessagesModel {
+    /// Posts one approved line of text to a group channel, as the person. Throws when it didn't go.
+    public func postApproved(_ text: String, to room: String) async throws {
+        guard let service else { throw MessagesError.notSignedIn }
+        let chat = try await service.openChat(room)
+        defer { chat.close() }
+        try await chat.send(text, replyingTo: nil)
+    }
+}
