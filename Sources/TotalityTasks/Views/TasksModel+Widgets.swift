@@ -39,16 +39,25 @@ extension TasksModel {
         return nil
     }
 
-    /// "Friday · 6:00 PM", or just the day, or nothing.
-    static func widgetDetail(_ task: TaskItem, in calendar: Calendar) -> String {
+    /// "Friday · 6:00 PM" within the coming week, "Today", "Tomorrow", a short date further off, and
+    /// "Overdue · …" once it has passed. Nothing when the task has no date.
+    static func widgetDetail(_ task: TaskItem, in calendar: Calendar, now: Date = Date()) -> String {
         let day = task.deadline ?? task.when
         let time = task.deadline != nil ? task.deadlineTime : task.time
         guard let day else { return "" }
-        var style = Date.FormatStyle(date: .omitted, time: .omitted).weekday(.wide)
+        let date = day.date(at: time ?? TaskTime(hour: 12)!, in: calendar)
+        let ahead = TaskDay(now, in: calendar).days(to: day, in: calendar)
+        var style: Date.FormatStyle = (0..<7).contains(ahead)
+            ? Date.FormatStyle(date: .omitted, time: .omitted).weekday(.wide)
+            : Date.FormatStyle(date: .omitted, time: .omitted).month(.abbreviated).day()
         style.calendar = calendar
         style.timeZone = calendar.timeZone
-        let date = day.date(at: time ?? TaskTime(hour: 12)!, in: calendar)
-        let name = date.formatted(style)
+        var name = switch ahead {
+        case 0: "Today"
+        case 1: "Tomorrow"
+        default: date.formatted(style)
+        }
+        if ahead < 0 { name = "Overdue · " + name }
         guard let time else { return name }
         var clock = Date.FormatStyle(date: .omitted, time: .shortened)
         clock.calendar = calendar

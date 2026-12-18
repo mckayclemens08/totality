@@ -17,15 +17,23 @@ enum WidgetSetup {
 
     static func schedule(tasks: TasksModel?, messages: MessagesModel, groups: GroupsModel?) {
         pending?.cancel()
-        pending = Task { [weak tasks, weak groups] in
+        // The account these models belong to now; a write for an account that has since changed is dropped.
+        guard let account = SharedContainer.signedInAccount else { return }
+        pending = Task { [weak tasks, weak groups, weak messages] in
             try? await Task.sleep(for: .seconds(1))
-            guard !Task.isCancelled else { return }
-            write(tasks: tasks, messages: messages, groups: groups)
+            guard !Task.isCancelled, let messages else { return }
+            write(tasks: tasks, messages: messages, groups: groups, for: account)
         }
     }
 
-    static func write(tasks: TasksModel?, messages: MessagesModel, groups: GroupsModel?) {
-        guard let store = WidgetStore.shared, let account = SharedContainer.signedInAccount else { return }
+    /// On sign-out or a change of account.
+    static func cancel() {
+        pending?.cancel()
+        pending = nil
+    }
+
+    static func write(tasks: TasksModel?, messages: MessagesModel, groups: GroupsModel?, for account: String) {
+        guard let store = WidgetStore.shared, SharedContainer.signedInAccount == account else { return }
         // Until Tasks has opened, the counts would read zero: wait rather than show a wrong empty list.
         guard let tasks, tasks.phase == .ready else { return }
         let snapshot = WidgetSnapshot(

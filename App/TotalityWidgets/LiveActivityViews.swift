@@ -13,7 +13,7 @@ struct HikeLiveActivity: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: HikeActivityAttributes.self) { context in
             HikeCard(title: context.attributes.title, state: context.state)
-                .padding(16)
+                .padding(Space.s4)
                 .widgetURL(URL(string: "totality://open/hiking"))
         } dynamicIsland: { context in
             DynamicIsland {
@@ -54,7 +54,7 @@ private struct HikeClock: View {
 private struct HikeButtons: View {
     let state: HikeActivityAttributes.ContentState
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: Space.s3) {
             Button(intent: ToggleHikePauseIntent()) {
                 Label(state.isPaused ? "Resume" : "Pause", systemImage: state.isPaused ? "play.fill" : "pause.fill")
                     .font(Typeface.tileDetail.weight(.medium))
@@ -76,7 +76,7 @@ private struct HikeCard: View {
 
     var body: some View {
         let theme: Theme = scheme == .dark ? .dark : .light
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: Space.s2) {
             HStack {
                 Text((state.isPaused ? "Paused" : "Recording").uppercased())
                     .font(Typeface.tileLabel)
@@ -90,7 +90,7 @@ private struct HikeCard: View {
                 }
             }
             Text(title).font(Typeface.headline).foregroundStyle(theme.textPrimary.color).lineLimit(1)
-            HStack(alignment: .firstTextBaseline, spacing: 20) {
+            HStack(alignment: .firstTextBaseline, spacing: Space.s5) {
                 Text(state.distance).font(Typeface.statNumber)
                 HikeClock(state: state).font(Typeface.statNumber)
             }
@@ -107,7 +107,7 @@ struct ClockTimerLiveActivity: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: AlarmAttributes<ClockAlarmMetadata>.self) { context in
             TimerCard(context: context)
-                .padding(16)
+                .padding(Space.s4)
                 .widgetURL(URL(string: "totality://open/clock"))
         } dynamicIsland: { context in
             DynamicIsland {
@@ -120,7 +120,7 @@ struct ClockTimerLiveActivity: Widget {
             } compactLeading: {
                 Image(systemName: "timer")
             } compactTrailing: {
-                TimerText(mode: context.state.mode).font(Typeface.tileDetail).frame(maxWidth: 52)
+                TimerText(mode: context.state.mode).font(Typeface.tileDetail).frame(maxWidth: Space.s8)
             } minimal: {
                 Image(systemName: "timer")
             }
@@ -142,7 +142,7 @@ private struct TimerText: View {
     var body: some View {
         switch mode {
         case .countdown(let countdown):
-            Text(timerInterval: Date.now...countdown.fireDate, countsDown: true).monospacedDigit()
+            Text(timerInterval: Date.now...max(Date.now, countdown.fireDate), countsDown: true).monospacedDigit()
         case .paused(let paused):
             let left = max(0, paused.totalCountdownDuration - paused.previouslyElapsedDuration)
             Text(Duration.seconds(left).formatted(.time(pattern: .minuteSecond))).monospacedDigit()
@@ -160,7 +160,7 @@ private struct TimerCard: View {
     var body: some View {
         let theme: Theme = scheme == .dark ? .dark : .light
         let paused = if case .paused = context.state.mode { true } else { false }
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: Space.s2) {
             Text((paused ? "Paused" : "Timer").uppercased())
                 .font(Typeface.tileLabel)
                 .tracking(Typeface.tileLabelTracking)

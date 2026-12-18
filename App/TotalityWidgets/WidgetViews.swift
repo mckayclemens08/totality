@@ -49,7 +49,7 @@ private struct StateView: View {
 
     var body: some View {
         let palette = Palette(scheme)
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: Space.s1) {
             Text(title).font(Typeface.headline).foregroundStyle(palette.primary)
             if !compact, let detail {
                 Text(detail).font(Typeface.caption).foregroundStyle(palette.secondary)
@@ -58,7 +58,9 @@ private struct StateView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
     }
 
-    private var title: String {
+    private var title: String { Self.title(for: read) }
+
+    static func title(for read: WidgetRead) -> String {
         switch read {
         case .signedOut: "Signed out"
         case .lockedAfterRestart: "Open Totality to unlock"
@@ -90,7 +92,7 @@ struct CountsView: View {
             case .accessoryCircular:
                 Image(systemName: "lock").font(.title3)
             case .accessoryInline:
-                Text(entry.read == .signedOut ? "Totality · Signed out" : "Totality · Open to unlock")
+                Text("Totality · " + StateView.title(for: entry.read))
             default:
                 StateView(read: entry.read, compact: family != .systemSmall)
             }
@@ -109,13 +111,13 @@ struct CountsView: View {
         case .accessoryInline:
             Text("\(snapshot.tasksToday) tasks · \(snapshot.unreadMessages) messages")
         case .accessoryRectangular:
-            HStack(spacing: 16) {
+            HStack(spacing: Space.s4) {
                 count(snapshot.tasksToday, "Tasks")
                 count(snapshot.unreadMessages, "Messages")
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         default:
-            VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: Space.s2) {
                 count(snapshot.tasksToday, "Tasks today")
                 count(snapshot.unreadMessages, "Unread messages")
             }
@@ -169,11 +171,12 @@ struct ListView: View {
         let palette = Palette(scheme)
         let chosen = entry.config.list?.id ?? WidgetSnapshot.todayID
         if let list = snapshot.lists.first(where: { $0.id == chosen }) {
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: Space.s2) {
                 HStack(alignment: .firstTextBaseline) {
-                    VStack(alignment: .leading, spacing: 2) {
+                    VStack(alignment: .leading, spacing: Space.s1/2) {
                         label("Tasks · \(list.left) left")
-                        Text(list.name)
+                        // Counts only, unless content is on: even a list's name can be private.
+                        Text(entry.config.showContent ? list.name : "Tasks")
                             .font(Typeface.headline)
                             .foregroundStyle(palette.primary)
                             .privacySensitive(entry.config.hideWhileLocked)
@@ -185,7 +188,7 @@ struct ListView: View {
                     Text("No tasks left").font(Typeface.caption).foregroundStyle(palette.secondary)
                 } else if entry.config.showContent, rows > 0 {
                     ForEach(Array(list.items.prefix(rows).enumerated()), id: \.offset) { _, item in
-                        VStack(alignment: .leading, spacing: 1) {
+                        VStack(alignment: .leading, spacing: Space.s1/4) {
                             Text(item.title).font(Typeface.tileRow).foregroundStyle(palette.primary).lineLimit(1)
                             if !item.detail.isEmpty {
                                 Text(item.detail).font(Typeface.tileDetail).foregroundStyle(palette.secondary)
@@ -206,7 +209,7 @@ struct ListView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .widgetURL(URL(string: "totality://open/tasks"))
         } else {
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: Space.s1) {
                 label("Tasks")
                 Text("This list is gone").font(Typeface.headline).foregroundStyle(palette.primary)
             }
@@ -218,12 +221,18 @@ struct ListView: View {
     @ViewBuilder
     private func group(_ snapshot: WidgetSnapshot) -> some View {
         let palette = Palette(scheme)
-        if let group = snapshot.groups.first(where: { $0.id == entry.config.group?.id }) ?? snapshot.groups.first {
-            VStack(alignment: .leading, spacing: 8) {
+        // A group that was chosen and has since gone shows as gone, never as some other group.
+        let shown: WidgetSnapshot.Group? = if let picked = entry.config.group {
+            snapshot.groups.first { $0.id == picked.id }
+        } else {
+            snapshot.groups.first
+        }
+        if let group = shown {
+            VStack(alignment: .leading, spacing: Space.s2) {
                 HStack(alignment: .firstTextBaseline) {
-                    VStack(alignment: .leading, spacing: 2) {
+                    VStack(alignment: .leading, spacing: Space.s1/2) {
                         label("Groups · \(group.unread) unread")
-                        Text(group.name)
+                        Text(entry.config.showContent ? group.name : "Group")
                             .font(Typeface.headline)
                             .foregroundStyle(palette.primary)
                             .privacySensitive(entry.config.hideWhileLocked)
@@ -244,9 +253,10 @@ struct ListView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .widgetURL(URL(string: "totality://open/groups?item=\(group.id.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "")"))
         } else {
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: Space.s1) {
                 label("Groups")
-                Text("No groups yet").font(Typeface.headline).foregroundStyle(palette.primary)
+                Text(entry.config.group == nil ? "No groups yet" : "This group is gone")
+                    .font(Typeface.headline).foregroundStyle(palette.primary)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .widgetURL(URL(string: "totality://open/groups"))

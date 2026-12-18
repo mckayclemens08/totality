@@ -147,10 +147,16 @@ final class Ticks: @unchecked Sendable {
         var sooner = TaskItem(title: "Pack traction cleats", place: .inbox, order: 2, createdAt: agreed)
         sooner.deadline = TaskDay(year: 2026, month: 11, day: 20)
         sooner.deadlineTime = TaskTime(hour: 18)
-        let detail = TasksModel.widgetDetail(sooner, in: calendar).replacingOccurrences(of: "\u{202F}", with: " ")
-        #expect(detail == "Friday · 6:00 PM")
+        let monday = calendar.date(from: DateComponents(year: 2026, month: 11, day: 16, hour: 9))!
+        func detail(_ task: TaskItem, _ now: Date) -> String {
+            TasksModel.widgetDetail(task, in: calendar, now: now).replacingOccurrences(of: "\u{202F}", with: " ")
+        }
+        #expect(detail(sooner, monday) == "Friday · 6:00 PM")
+        #expect(detail(sooner, calendar.date(byAdding: .day, value: 4, to: monday)!) == "Today · 6:00 PM")
+        #expect(detail(sooner, calendar.date(byAdding: .day, value: 7, to: monday)!).hasPrefix("Overdue · "))
+        #expect(detail(sooner, calendar.date(byAdding: .day, value: -14, to: monday)!) == "Nov 20 · 6:00 PM")
         #expect(TasksModel.widgetDue(sooner, in: calendar)! < TasksModel.widgetDue(later, in: calendar)!)
         let plain = TaskItem(title: "Someday", place: .inbox, order: 3, createdAt: agreed)
-        #expect(TasksModel.widgetDetail(plain, in: calendar).isEmpty)
+        #expect(TasksModel.widgetDetail(plain, in: calendar, now: monday).isEmpty)
     }
 }

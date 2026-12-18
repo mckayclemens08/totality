@@ -64,6 +64,8 @@ public struct TrackBuilder: Sendable, Equatable {
     public private(set) var isPaused = false
     private var lastTime: Date?
     public private(set) var lastFix: GeoPoint?
+    /// When the last good fix came in, kept through pauses.
+    public private(set) var lastFixAt: Date?
 
     public init() {}
 
@@ -74,6 +76,7 @@ public struct TrackBuilder: Sendable, Equatable {
         if let lastTime { movingSeconds += max(0, min(time.timeIntervalSince(lastTime), 60)) }
         lastTime = time
         lastFix = point
+        lastFixAt = time
         if let previous = segments[segments.count - 1].last, previous.distance(to: point) < Self.spacing { return false }
         segments[segments.count - 1].append(point)
         return true

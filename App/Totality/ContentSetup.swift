@@ -437,6 +437,8 @@ final class SignedInAccount: @unchecked Sendable {
                 SharedContainer.signedInAccount = newValue
                 ShareHandoff.shared?.clearDirectory()
                 // Widgets never show the last account's counts or titles.
+                // A write still pending is also dropped by its account check, should it run first.
+                Task { @MainActor in WidgetSetup.cancel() }
                 WidgetStore.shared?.clear()
                 WidgetSetup.reload()
             }
