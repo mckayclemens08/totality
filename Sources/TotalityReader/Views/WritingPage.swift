@@ -1,6 +1,7 @@
 import CryptoKit
 import Foundation
 import Network
+import TotalityCore
 import TotalityUI
 import WebKit
 
@@ -133,6 +134,8 @@ enum WritingMessage: Equatable {
     case slash(WritingSlashState)
     /// An "@" being typed: the picker shows while it's active.
     case mention(WritingSlashState)
+    /// A synced block's card was tapped: the source's room.
+    case synced(room: String)
 
     /// A doc can be as large as an imported file, and no larger.
     static let maxText = ReaderVault.maxTextBytes
@@ -176,6 +179,10 @@ enum WritingMessage: Equatable {
             return .find
         case "matches":
             return .matches(WritingMatches(message))
+        case "synced":
+            guard let room = message["room"] as? String, SyncedBlockText.referencedRoom(SyncedBlockText.reference(room: room)) == room
+            else { return nil }
+            return .synced(room: room)
         case "wiki":
             let heading = message["heading"] as? String ?? ""
             guard let target = message["target"] as? String,

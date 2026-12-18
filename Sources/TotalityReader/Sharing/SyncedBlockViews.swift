@@ -219,6 +219,8 @@ struct SyncedBlockPicker: View {
     let docRoom: String
     let lookup: SyncedBlockLookup?
     let onInsert: (String) async -> Bool
+    /// Text selected in the doc: the picker opens on making a block from it, which then takes its place.
+    var selectedText: String?
     @Environment(\.dismiss) private var dismiss
     @State private var blocks: [SyncedBlockInfo]?
     @State private var query = ""
@@ -306,6 +308,14 @@ struct SyncedBlockPicker: View {
                 }
             }
             .task { blocks = await lookup?()?.syncedBlocks(near: docRoom) ?? [] }
+            .onAppear {
+                guard let selected = selectedText?.trimmingCharacters(in: .whitespacesAndNewlines), !selected.isEmpty,
+                      !making else { return }
+                making = true
+                text = String(selected.prefix(SyncedBlockText.textLimit))
+                let firstLine = selected.split(separator: "\n").first.map(String.init) ?? selected
+                name = String(firstLine.trimmingCharacters(in: CharacterSet(charactersIn: "#*_> ")).prefix(40))
+            }
         }
         .foregroundStyle(theme.textPrimary.color)
         .interactiveDismissDisabled(isBusy)

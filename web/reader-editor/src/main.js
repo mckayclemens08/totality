@@ -11,6 +11,7 @@ import { tags } from "@lezer/highlight";
 import { Strikethrough, Subscript, Superscript, Table, TaskList } from "@lezer/markdown";
 import { livePreview, setCitationText, refreshCitations, setWikiDocs, setNotePhotos } from "./livePreview.js";
 import { wikiSyntax, wikiInsert, docSet, titleKey } from "./wiki.js";
+import { synced, syncedTools, onSyncedTap } from "./synced.js";
 import { exportModel } from "./exportModel.js";
 import { scholarlySyntax, scholarlyIndex, bibliography, setBibliography, footnotes, labels } from "./scholarly.js";
 import { styles, styleOf, styleChange, citedKeys, cleanItems } from "./cite.js";
@@ -294,6 +295,7 @@ function create(text, options) {
       syntaxHighlighting(highlight),
       pageTheme,
       preview.of(settings.source ? [] : livePreview),
+      synced,
       folding,
       findSupport,
       focusing.of(settings.focus ? focusMode : []),
@@ -368,7 +370,10 @@ const formatting = {
 };
 
 /// Commands that act on the view and answer Swift with a result.
+onSyncedTap((room) => post({ type: "synced", room }));
+
 const tools = {
+  ...syncedTools(() => view),
   undo: () => undo(view),
   redo: () => redo(view),
   find: (options) => {

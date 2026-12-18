@@ -75,4 +75,16 @@ import Testing
         #expect(export.text.contains("The first run includes two prints."))
         #expect(host.preview(room: "!d:x", replay: state).excerpt == "The first run includes two prints.")
     }
+
+    @Test func editingAroundAReferenceLeavesItAloneAndUnlinkKeepsItsBlock() {
+        let ref = SyncedBlockText.reference(room: "!src:usetotality.com")
+        let base = [SharedBlock(order: 1, text: "Kiln schedule"), SharedBlock(order: 2, text: ref), SharedBlock(order: 3, text: "Bring glaze.")]
+        let current = Dictionary(uniqueKeysWithValues: base.map { ($0.id, $0) })
+        let typed = DocBlocks.changes(from: base, to: DocBlocks.join(["Kiln schedule, week 2", ref, "Bring glaze and gloves."]), current: current)
+        #expect(typed.count == 2 && !typed.contains { $0.id == base[1].id })
+        let unlinked = DocBlocks.changes(from: base, to: DocBlocks.join(["Kiln schedule", "Fire at nine.", "Bring glaze."]), current: current)
+        #expect(unlinked.count == 1 && unlinked[0].id == base[1].id && unlinked[0].text == "Fire at nine.")
+        let removed = DocBlocks.changes(from: base, to: DocBlocks.join(["Kiln schedule", "Bring glaze."]), current: current)
+        #expect(removed.count == 1 && removed[0].id == base[1].id && removed[0].deleted)
+    }
 }

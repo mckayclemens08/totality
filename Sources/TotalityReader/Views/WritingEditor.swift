@@ -44,6 +44,8 @@ final class WritingEditorController: NSObject {
 
     /// Where links the page asks to open go. They've already been checked.
     @ObservationIgnored var onOpen: ((URL) -> Void)?
+    /// Where a tapped synced block goes: its source's room.
+    @ObservationIgnored var onSynced: ((String) -> Void)?
     /// Where a followed wiki link goes: the title it names and the heading, if any.
     @ObservationIgnored var onWikiLink: ((String, String) -> Void)?
     /// Where the person is: the cursor's place in the text, and how far down, from 0 to 1.
@@ -202,6 +204,41 @@ final class WritingEditorController: NSObject {
         run("mention", ["from": place.from, "to": place.to, "query": place.query, "text": Self.docText(picked)])
     }
 
+    // MARK: Synced blocks
+
+    /// What each source in the doc says now, for its card: name, text and state.
+    func useSyncedBlocks(_ blocks: [String: SyncedBlockInfo]) {
+        let value: [String: [String: String]] = blocks.mapValues { info in
+            let state = switch info.state {
+            case .ready: "ready"
+            case .deleted: "deleted"
+            case .unavailable: "unavailable"
+            }
+            return ["name": info.name, "text": info.text, "state": state]
+        }
+        run("syncedInfo", value)
+    }
+
+    /// The selected text and where it is, unless nothing is selected or it touches a synced block.
+    func selection() async -> (from: Int, to: Int, text: String)? {
+        guard let reply = await call("selection") as? [String: Any], let from = reply["from"] as? Int,
+              let to = reply["to"] as? Int, let text = reply["text"] as? String else { return nil }
+        return (from, to, text)
+    }
+
+    /// Puts a reference to `room` in place of `from`–`to` if that text is still `expected`, or at the cursor.
+    func placeSynced(_ room: String, from: Int? = nil, to: Int? = nil, expected: String? = nil) async -> Bool {
+        var argument: [String: Any] = ["room": room]
+        if let from, let to { argument["from"] = from; argument["to"] = to }
+        if let expected { argument["expected"] = expected }
+        return await call("placeSynced", argument) as? Bool ?? false
+    }
+
+    /// Swaps every reference to `room` for plain text.
+    func replaceSynced(_ room: String, with text: String) async -> Bool {
+        await call("replaceSynced", ["room": room, "text": text]) as? Bool ?? false
+    }
+
     func run(_ command: String, _ argument: Any? = nil) {
         Task { _ = await call(command, argument) }
     }
@@ -358,6 +395,8 @@ final class WritingEditorController: NSObject {
             matches = found
         case .wiki(let target, let heading):
             onWikiLink?(target, heading)
+        case .synced(let room):
+            onSynced?(room)
         case .place(let cursor, let scroll):
             onPlace?(cursor, scroll)
         case .slash(let state):
