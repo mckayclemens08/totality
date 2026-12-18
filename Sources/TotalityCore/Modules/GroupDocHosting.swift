@@ -208,6 +208,18 @@ public protocol GroupDocHosting: Sendable {
     /// The doc's readable content for a decrypted export, or nil if it can't be read in full.
     func export(room: String, replay: GroupDocReplay) -> GroupDocExport?
 
+    /// The block a synced-block source holds, or nil when the doc isn't one.
+    func syncedBlock(room: String, replay: GroupDocReplay) -> SyncedBlockContent?
+
+    /// The first posts of a new synced-block source.
+    func initialPayloads(syncedBlock name: String, text: String) throws -> (docID: UUID, payloads: [String])
+
+    /// Posts that change a source's text, or mark it deleted everywhere.
+    func syncedBlockEdit(room: String, replay: GroupDocReplay, text: String?, deleted: Bool) throws -> [String]
+
+    /// Source rooms the doc's reference blocks name.
+    func referencedSyncedBlocks(room: String, replay: GroupDocReplay) -> [String]
+
     /// Renders the embedded doc or task-list screen for a room.
     @MainActor
     func view(
@@ -225,6 +237,16 @@ public extension GroupDocHosting {
     }
 
     func export(room: String, replay: GroupDocReplay) -> GroupDocExport? { nil }
+
+    func syncedBlock(room: String, replay: GroupDocReplay) -> SyncedBlockContent? { nil }
+
+    func initialPayloads(syncedBlock name: String, text: String) throws -> (docID: UUID, payloads: [String]) {
+        throw SharedRoomError.failed("Synced blocks aren’t ready right now.")
+    }
+
+    func syncedBlockEdit(room: String, replay: GroupDocReplay, text: String?, deleted: Bool) throws -> [String] { [] }
+
+    func referencedSyncedBlocks(room: String, replay: GroupDocReplay) -> [String] { [] }
 }
 
 /// A doc's readable content for a decrypted export, made on the phone and never sent anywhere by Totality.

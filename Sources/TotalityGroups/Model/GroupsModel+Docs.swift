@@ -245,7 +245,7 @@ extension GroupsModel {
         )
     }
 
-    private func createDocImpl(
+    func createDocImpl(
         kind: GroupDocKind,
         docID preferredDocID: UUID?,
         restricted: Bool,
@@ -1101,6 +1101,12 @@ extension GroupsModel {
                     guard let level = memberLevel, level >= 0 else { continue }
                     if state.replay.isComplete {
                         pendingIncompleteDocs[doc.room] = nil
+                    }
+                    // A synced block's source isn't a document of its own; docs show it where it's used. Admins
+                    // still see sources here, so they can change who has access or close one.
+                    if let kind = doc.docKind, let host = docHosts[kind], host.syncedBlock(room: doc.room, replay: state.replay) != nil,
+                       !(own.flatMap { liveGroup.role(of: $0)?.manages } ?? false) {
+                        continue
                     }
                     let preview: GroupDocPreview
                     if let kind = doc.docKind, let host = docHosts[kind] {

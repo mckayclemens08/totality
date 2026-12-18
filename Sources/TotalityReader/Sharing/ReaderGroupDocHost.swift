@@ -8,14 +8,36 @@ import UniformTypeIdentifiers
 public struct ReaderGroupDocHost: GroupDocHosting, Sendable {
     public let docKind: GroupDocKind = .reader
     private let loadContent: (@Sendable (ContentRef) async throws -> (title: String, body: String)?)?
+    private let syncedBlocks: SyncedBlockLookup?
 
-    public init(loadContent: (@Sendable (ContentRef) async throws -> (title: String, body: String)?)? = nil) {
+    public init(loadContent: (@Sendable (ContentRef) async throws -> (title: String, body: String)?)? = nil,
+                syncedBlocks: SyncedBlockLookup? = nil) {
         self.loadContent = loadContent
+        self.syncedBlocks = syncedBlocks
+    }
+
+    /// Blocks a reader sees as text: not attachments, synced-block references or a source's marker.
+    static func proseText(_ blocks: [SharedBlock]) -> [String] {
+        blocks.map(\.text).filter {
+            SyncedBlockText.referencedRoom($0) == nil && !SyncedBlockText.sourceMark($0).isSource
+        }
+    }
+
+    /// Whether the doc was made as a synced-block source: its owner's opening post starts with the marker.
+    /// An editor adding a marker later can't turn an ordinary doc into one.
+    static func isSource(_ replay: GroupDocReplay) -> Bool {
+        for event in replay.sanitizedHistory.events {
+            guard case .post(_, _, _, let body) = event, let post = SharedDocPost.decode(body), post.kind == .doc else { continue }
+            let first = (post.blocks ?? []).filter { !$0.deleted }
+                .min { $0.order == $1.order ? $0.id.uuidString < $1.id.uuidString : $0.order < $1.order }
+            return first.map { SyncedBlockText.sourceMark($0.text).isSource } ?? false
+        }
+        return false
     }
 
     public func preview(room: String, replay: GroupDocReplay) -> GroupDocPreview {
         let state = SharedDocState.build(room: room, history: replay.sanitizedHistory)
-        let parts = GroupDocAttachmentCrypto.partition(state.visibleBlocks.map(\.text))
+        let parts = GroupDocAttachmentCrypto.partition(Self.proseText(state.visibleBlocks))
         let excerpt: String? = if let firstLine = parts.prose
             .flatMap({ $0.components(separatedBy: .newlines) })
             .map({ $0.trimmingCharacters(in: .whitespacesAndNewlines) })
@@ -55,7 +77,8 @@ public struct ReaderGroupDocHost: GroupDocHosting, Sendable {
         guard !replay.isVoided else { return nil }
         let state = SharedDocState.build(room: room, history: replay.sanitizedHistory)
         guard state.isComplete else { return nil }
-        let parts = GroupDocAttachmentCrypto.partition(state.visibleBlocks.map(\.text))
+        // References name another room; the export holds only this doc's own text.
+        let parts = GroupDocAttachmentCrypto.partition(Self.proseText(state.visibleBlocks))
         var text = "# \(state.displayTitle)\n\n" + parts.prose.joined(separator: "\n\n")
         if !parts.attachments.isEmpty {
             text += "\n\n" + parts.attachments.map { "- \($0.filename)" + ($0.caption.map { " — \($0)" } ?? "") }.joined(separator: "\n")
@@ -100,6 +123,76 @@ public struct ReaderGroupDocHost: GroupDocHosting, Sendable {
         return (docID, posts)
     }
 
+    public func syncedBlock(room: String, replay: GroupDocReplay) -> SyncedBlockContent? {
+        guard !replay.isVoided, Self.isSource(replay) else { return nil }
+        let state = SharedDocState.build(room: room, history: replay.sanitizedHistory)
+        guard state.isComplete, let first = state.visibleBlocks.first else { return nil }
+        let mark = SyncedBlockText.sourceMark(first.text)
+        guard mark.isSource else { return nil }
+        let text = state.visibleBlocks.dropFirst().map(\.text).joined(separator: "\n\n")
+        return SyncedBlockContent(name: state.displayTitle, text: mark.deleted ? "" : text, deleted: mark.deleted)
+    }
+
+    public func initialPayloads(syncedBlock name: String, text: String) throws -> (docID: UUID, payloads: [String]) {
+        let cleanName = String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(SyncedBlockText.nameLimit))
+        let cleanText = String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(SyncedBlockText.textLimit))
+        guard !cleanName.isEmpty, !cleanText.isEmpty else { throw SharedRoomError.failed("Add a name and some text.") }
+        let docID = UUID()
+        let blocks = [SharedBlock(order: 1, text: SyncedBlockText.sourceMarker()), SharedBlock(order: 2, text: cleanText)]
+        let first = SharedDocPost(kind: .doc, docID: docID, title: cleanName, titleRev: 1)
+        guard let posts = try SharedDocPost.chunked(blocks, first: first, rest: .blocks) else {
+            throw SharedRoomError.failed("This block is too long.")
+        }
+        return (docID, posts)
+    }
+
+    public func syncedBlockEdit(room: String, replay: GroupDocReplay, text: String?, deleted: Bool) throws -> [String] {
+        guard Self.isSource(replay) else { throw SharedRoomError.notAllowed }
+        let state = SharedDocState.build(room: room, history: replay.sanitizedHistory)
+        guard let docID = state.docID, state.isComplete, let marker = state.visibleBlocks.first,
+              SyncedBlockText.sourceMark(marker.text).isSource else { throw SharedRoomError.notAllowed }
+        var changed: [SharedBlock] = []
+        let body = Array(state.visibleBlocks.dropFirst())
+        if deleted {
+            var mark = marker
+            mark.text = SyncedBlockText.sourceMarker(deleted: true)
+            mark.rev += 1
+            changed.append(mark)
+            for var block in body {
+                block.deleted = true
+                block.rev += 1
+                changed.append(block)
+            }
+        } else if let text {
+            let clean = String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(SyncedBlockText.textLimit))
+            guard !clean.isEmpty else { throw SharedRoomError.failed("A synced block needs some text.") }
+            if var main = body.first {
+                guard main.text != clean || body.count > 1 else { return [] }
+                main.text = clean
+                main.rev += 1
+                changed.append(main)
+                for var extra in body.dropFirst() {
+                    extra.deleted = true
+                    extra.rev += 1
+                    changed.append(extra)
+                }
+            } else {
+                changed.append(SharedBlock(order: marker.order + 1, text: clean))
+            }
+        }
+        guard !changed.isEmpty else { return [] }
+        guard let posts = try SharedDocPost.chunked(changed, first: SharedDocPost(kind: .blocks, docID: docID), rest: .blocks) else {
+            throw SharedRoomError.failed("This block is too long.")
+        }
+        return posts
+    }
+
+    public func referencedSyncedBlocks(room: String, replay: GroupDocReplay) -> [String] {
+        guard !replay.isVoided else { return [] }
+        let state = SharedDocState.build(room: room, history: replay.sanitizedHistory)
+        return SyncedBlockText.referencedRooms(inBlocks: state.visibleBlocks.map(\.text))
+    }
+
     @MainActor
     public func view(
         room: String,
@@ -110,6 +203,7 @@ public struct ReaderGroupDocHost: GroupDocHosting, Sendable {
     ) -> AnyView {
         AnyView(ReaderGroupDocView(
             room: room,
+            blocks: syncedBlocks,
             accessLevel: accessLevel,
             replay: replay,
             postMutation: postMutation,
@@ -120,6 +214,7 @@ public struct ReaderGroupDocHost: GroupDocHosting, Sendable {
 
 private struct ReaderGroupDocView: View {
     let room: String
+    let blocks: SyncedBlockLookup?
     let accessLevel: Int
     let postMutation: GroupDocEventPoster
     let postComment: GroupDocCommentPoster
@@ -141,15 +236,20 @@ private struct ReaderGroupDocView: View {
     @State private var commentDraft = ""
     @State private var isPostingComment = false
     @State private var errorMessage: String?
+    /// Reference blocks this device added, unlinked or replaced, until the room shows them.
+    @State private var refOverrides: [UUID: SharedBlock] = [:]
+    @State private var showingBlockPicker = false
 
     init(
         room: String,
+        blocks: SyncedBlockLookup?,
         accessLevel: Int,
         replay: GroupDocReplay,
         postMutation: @escaping GroupDocEventPoster,
         postComment: @escaping GroupDocCommentPoster
     ) {
         self.room = room
+        self.blocks = blocks
         self.accessLevel = accessLevel
         self.postMutation = postMutation
         self.postComment = postComment
@@ -175,7 +275,75 @@ private struct ReaderGroupDocView: View {
     }
 
     private var visibleProseBlocks: [SharedBlock] {
-        docState.visibleBlocks.filter { GroupDocAttachmentCrypto.parseBlock($0.text) == nil }
+        docState.visibleBlocks.filter {
+            GroupDocAttachmentCrypto.parseBlock($0.text) == nil && SyncedBlockText.referencedRoom($0.text) == nil
+        }
+    }
+
+    /// Synced blocks in this doc, in order, with this device's own changes on top.
+    private var syncedRefs: [(block: SharedBlock, room: String)] {
+        var map = Dictionary(uniqueKeysWithValues: docState.visibleBlocks.map { ($0.id, $0) })
+        for (id, block) in refOverrides { map[id] = block }
+        return map.values
+            .filter { !$0.deleted }
+            .sorted { $0.order == $1.order ? $0.id.uuidString < $1.id.uuidString : $0.order < $1.order }
+            .compactMap { block in SyncedBlockText.referencedRoom(block.text).map { (block, $0) } }
+    }
+
+    @ViewBuilder private var syncedStrip: some View {
+        let refs = syncedRefs
+        if !refs.isEmpty {
+            VStack(alignment: .leading, spacing: Space.s2) {
+                ForEach(refs, id: \.block.id) { ref in
+                    SyncedBlockCard(source: ref.room, docRoom: room, canEditDoc: canEdit, lookup: blocks) { info in
+                        await unlink(ref.block, keeping: info.text)
+                    }
+                }
+            }
+        }
+    }
+
+    /// Adds a reference block after the doc's last block.
+    private func insertSynced(_ source: String) async -> Bool {
+        guard canEdit, let docID = docState.docID else { return false }
+        let last = (docState.visibleBlocks + Array(refOverrides.values)).map(\.order).max() ?? 0
+        let block = SharedBlock(order: last + 1, text: SyncedBlockText.reference(room: source))
+        do {
+            try await postMutation(SharedDocPost(kind: .blocks, docID: docID, blocks: [block]).encoded())
+            refOverrides[block.id] = block
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    /// Replaces the reference with a plain copy that stops receiving edits.
+    private func unlink(_ reference: SharedBlock, keeping text: String) async -> Bool {
+        guard canEdit, let docID = docState.docID else { return false }
+        // Save typing first: the editor reloads with the copy in it. Wait out a save already sending, and
+        // refuse while anything typed is still unsaved, so nothing is lost or posted twice.
+        while isSaving { try? await Task.sleep(for: .milliseconds(100)) }
+        await flushAll()
+        while isSaving { try? await Task.sleep(for: .milliseconds(100)) }
+        guard editor.revision == savedRevision else { return false }
+        var copy = reference
+        copy.text = text
+        copy.rev += 1
+        do {
+            try await postMutation(SharedDocPost(kind: .blocks, docID: docID, blocks: [copy]).encoded())
+            refOverrides[copy.id] = copy
+            if var base = baseProse {
+                // The copy becomes ordinary text in the editor.
+                base.append(copy)
+                base.sort { $0.order == $1.order ? $0.id.uuidString < $1.id.uuidString : $0.order < $1.order }
+                baseProse = base
+                editor.load(DocBlocks.join(base.map(\.text)), docs: [])
+                savedRevision = editor.revision
+            }
+            return true
+        } catch {
+            return false
+        }
     }
 
     var body: some View {
@@ -217,6 +385,8 @@ private struct ReaderGroupDocView: View {
                         attachmentStrip
                             .padding(.horizontal, Space.s4)
                     }
+                    syncedStrip
+                        .padding(.horizontal, Space.s4)
                     WritingEditorView(controller: editor, webView: editor.webView)
                         .frame(maxHeight: .infinity)
                         .overlay {
@@ -241,6 +411,7 @@ private struct ReaderGroupDocView: View {
                         if !visibleAttachments.isEmpty {
                             attachmentStrip
                         }
+                        syncedStrip
                         ForEach(visibleProseBlocks) { block in
                             SharedBlockText(text: block.text)
                         }
@@ -262,6 +433,9 @@ private struct ReaderGroupDocView: View {
         .background(Backdrop())
         .sheet(isPresented: $showingComments) {
             commentsSheet
+        }
+        .sheet(isPresented: $showingBlockPicker) {
+            SyncedBlockPicker(docRoom: room, lookup: blocks) { source in await insertSynced(source) }
         }
         .task {
             await openEditorIfNeeded()
@@ -290,6 +464,7 @@ private struct ReaderGroupDocView: View {
                 .foregroundStyle(theme.textSecondary.color)
             Spacer(minLength: 0)
             if canEdit {
+                HeaderPill("Synced block", systemImage: "arrow.triangle.2.circlepath") { showingBlockPicker = true }
                 HeaderPill(
                     comments.isEmpty ? "Comments" : "Comments (\(comments.count))",
                     systemImage: "bubble.left"
