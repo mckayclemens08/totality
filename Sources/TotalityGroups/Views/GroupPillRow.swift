@@ -35,38 +35,6 @@ public struct GroupPillRow: View {
                     .itemCard()
                 }
             }
-            if model.groups.isEmpty {
-                switch model.phase {
-                case .loading:
-                    HStack(spacing: Space.s3) {
-                        ProgressView()
-                        Text("Checking your groups…").font(Typeface.body)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .itemCard()
-                case .ready where !model.isIncomplete:
-                    if model.invites.isEmpty {
-                        EmptyCard("No groups yet", systemImage: "person.3") {
-                            VStack(spacing: Space.s2) {
-                                HeaderPill("Create a group", isProminent: true) { model.makingGroup = true }
-                                Button {
-                                    incomingLinkInput = nil
-                                    joiningWithLink = true
-                                } label: {
-                                    Label("Join with a link", systemImage: "link")
-                                        .font(Typeface.callout)
-                                        .foregroundStyle(Theme.current.textPrimary.color)
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                    }
-                case .ready, .unavailable:
-                    EmptyCard("Couldn’t check your groups", systemImage: "wifi.slash") {
-                        HeaderPill("Try again") { Task { await model.load() } }
-                    }
-                }
-            }
         }
         .foregroundStyle(Theme.current.textPrimary.color)
         .confirmationDialog("Show on Home", isPresented: $model.showingHidden, titleVisibility: .visible) {
@@ -123,14 +91,15 @@ public struct GroupPillRow: View {
                     }
                 }
                 switch model.phase {
-                case .unavailable(let reason) where !model.groups.isEmpty:
+                case .unavailable(let reason):
                     FilterPill("Groups unavailable", isSelected: false) { explaining = reason }
-                case .ready where model.isIncomplete && !model.groups.isEmpty:
+                case .ready where model.isIncomplete:
                     FilterPill("Didn't fully load", isSelected: false) {
                         explaining = "Some groups or channels didn’t load."
                     }
                 case .loading, .ready, .unavailable:
-                    // Groups appear once Messages has connected; until then the row is Home and +.
+                    // Groups appear once Messages has connected; until then the row is Home and +, which makes
+                    // or joins a group, so there's no empty-state tile (owner, 2026-12-18).
                     EmptyView()
                 }
                 // The same pill as the rest of the row, so they line up (mockup screen 1).
