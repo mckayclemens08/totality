@@ -35,7 +35,7 @@ public struct HomeView: View {
     private static let topID = "home.top"
 
     public init(
-        modules: [ModuleEntry] = ModuleEntry.all,
+        modules: [ModuleEntry] = ModuleEntry.onHome,
         glances: [ModuleID: ModuleGlance] = [:],
         bigTile: @escaping (ModuleID, TileSize) -> AnyView? = { _, _ in nil },
         lineLink: @escaping (ModuleID, Int) -> (@MainActor () -> Void)? = { _, _ in nil },

@@ -20,6 +20,10 @@ public struct ModuleEntry: Identifiable, Sendable, Equatable {
 
     // SF Symbols stand in until the owner decides SF Symbols vs Lucide (proposal §11-E). The order
     // is a placeholder too.
+    /// Home's tiles: every module but Groups, which lives in the pill row at the top of Home instead
+    /// (owner, 2026-12-18: the Groups tile is redundant). Saved layouts drop its tile on their own.
+    public static var onHome: [ModuleEntry] { all.filter { $0.id != .groups } }
+
     public static let all: [ModuleEntry] = [
         .init(id: .messages, name: "Messages", systemImage: "bubble.left",
               summary: "End-to-end encrypted chats and groups.", keeps: "Your chats"),
