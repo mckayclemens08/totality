@@ -444,6 +444,37 @@ private struct ExportTwoUserMissing: Error {}
 /// Two people's phones: one asks, the other answers once, then always, then takes it back.
 @MainActor
 @Suite struct GroupAgentsTwoUserTests {
+    @Test("Written updates: the owner asks, the member replies once, the owner reads it")
+    func writtenUpdateRoundTrip() async throws {
+        let rooms = FakeRooms()
+        let owner = GroupsModel(rooms: rooms)
+        let room = try #require(await owner.create(name: "Studio North", template: .empty, showStatus: false))
+        #expect(await owner.invite("priya", as: .member, to: try #require(owner.group(room))))
+        rooms.me = "priya"
+        let member = GroupsModel(rooms: rooms)
+        await member.load()
+        await member.accept(try #require(member.invites.first))
+
+        rooms.me = "mckay"
+        await owner.load()
+        let group = try #require(owner.group(room))
+        await owner.setAskOn(true, in: group)
+        try await owner.askForUpdate("What changed this week?", people: ["priya"], in: group)
+        #expect(owner.updateJobs(in: group).first?.question == "What changed this week?")
+
+        rooms.me = "priya"
+        await member.load()
+        let theirs = try #require(member.group(room))
+        let asked = try #require(member.updateRequests(in: theirs).first)
+        try await member.reply(to: asked, with: "The mobile proofs are ready.", in: theirs)
+        #expect(member.updateRequests(in: theirs).isEmpty)
+        await #expect(throws: (any Error).self) { try await member.reply(to: asked, with: "Again", in: theirs) }
+
+        rooms.me = "mckay"
+        await owner.load()
+        #expect(owner.updateJobs(in: group).first?.answers == ["priya": "The mobile proofs are ready."])
+    }
+
     @Test("Free/busy search: approve once, find a time, invite; standing grant answers; revoke stops it")
     func searchAnswerInviteAndGrant() async throws {
         let rooms = FakeRooms()

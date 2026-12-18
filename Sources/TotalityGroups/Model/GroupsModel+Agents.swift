@@ -137,8 +137,10 @@ extension GroupsModel {
     }
 
     /// Sends this person's written answer, after they approved it. Only this text leaves the phone.
-    public func reply(to job: UpdateJob, with text: String, in shown: Group) async throws {
-        guard let group = group(shown.room), let own = ownUsername, job.to.contains(own), !job.hasAnswered(own),
+    public func reply(to asked: UpdateJob, with text: String, in shown: Group) async throws {
+        // The live request, not the copy on screen, decides whether a reply is still allowed.
+        guard let group = group(shown.room), let job = agentBoards[group.room]?.updates[asked.id],
+              let own = ownUsername, job.to.contains(own), !job.hasAnswered(own),
               job.isOpen(at: Date()) else { throw SharedRoomError.notAllowed }
         let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !words.isEmpty else { throw SharedRoomError.failed("Write a reply first.") }
@@ -153,8 +155,9 @@ extension GroupsModel {
         await reloadAgents(in: group)
     }
 
-    public func decline(_ job: UpdateJob, in shown: Group) async throws {
-        guard let group = group(shown.room), let own = ownUsername, job.to.contains(own), !job.hasAnswered(own) else {
+    public func decline(_ asked: UpdateJob, in shown: Group) async throws {
+        guard let group = group(shown.room), let job = agentBoards[group.room]?.updates[asked.id],
+              let own = ownUsername, job.to.contains(own), !job.hasAnswered(own) else {
             throw SharedRoomError.notAllowed
         }
         let post = AgentPost(kind: .upDecline, id: job.id)

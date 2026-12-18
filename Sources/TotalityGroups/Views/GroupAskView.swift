@@ -23,6 +23,7 @@ struct GroupAskView: View {
     @State private var question = ""
     @State private var asked: String?
     @State private var phase = Phase.idle
+    @State private var runToken: UUID?
     @State private var task: Task<Void, Never>?
     @State private var citation: Citation?
 
@@ -176,28 +177,36 @@ struct GroupAskView: View {
         }
         phase = .starting
         let chosen = picked
+        let token = UUID()
+        runToken = token
         task = Task { @MainActor in
+            // A newer question owns the screen; an older run that ends late changes nothing.
+            func settle(_ next: Phase, restore: Bool = false) {
+                guard runToken == token else { return }
+                phase = next
+                if restore { question = words }
+            }
             do {
                 // Access is checked again here, so a doc someone lost access to since picking isn't read.
                 let sources = try await model.openAskSources(chosen, in: group)
                 let answer = try await answering.answer(words, from: sources) { step in
+                    guard runToken == token else { return }
                     switch step {
                     case .starting: phase = .starting
                     case .reading(let index, let count, let title): phase = .reading("Reading \(title) · \(index) of \(count)")
                     }
                 }
-                guard !Task.isCancelled else { return }
-                phase = .answered(answer, sources)
+                guard !Task.isCancelled else { return settle(.idle, restore: true) }
+                settle(.answered(answer, sources))
             } catch is CancellationError {
-                phase = .idle
-                question = words
+                settle(.idle, restore: true)
             } catch SourceAnsweringError.unavailable(let detail) {
-                phase = .failed(title: "Ask couldn’t start", detail: detail)
+                settle(.failed(title: "Ask couldn’t start", detail: detail))
             } catch SourceAnsweringError.nothingFound {
-                phase = .failed(title: "Not in these sources", detail: "Choose other sources or ask another way.")
+                settle(.failed(title: "Not in these sources", detail: "Choose other sources or ask another way."))
             } catch {
-                guard !Task.isCancelled else { phase = .idle; return }
-                phase = .failed(title: "Ask couldn’t answer", detail: GroupsModel.describe(error))
+                guard !Task.isCancelled else { return settle(.idle, restore: true) }
+                settle(.failed(title: "Ask couldn’t answer", detail: GroupsModel.describe(error)))
             }
         }
     }

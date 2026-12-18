@@ -31,7 +31,7 @@ extension GroupsModel {
     public func askSourceOptions(in shown: Group) async -> [AskSourceOption] {
         guard let group = group(shown.room) else { return [] }
         var options: [AskSourceOption] = []
-        if case .ready(let rows) = docsLoadState[group.room] {
+        if case .ready(let rows) = await loadedDocRows(in: group) {
             for row in rows where row.problem == nil && row.accessLevel > 0 {
                 options.append(AskSourceOption(kind: .doc(room: row.doc.room), title: row.title, detail: "\(group.name) · Doc"))
             }
@@ -60,7 +60,7 @@ extension GroupsModel {
             try Task.checkCancellation()
             switch option.kind {
             case .doc(let room):
-                guard let doc = docRows(in: group).first(where: { $0.doc.room == room })?.doc,
+                guard let doc = await docRows(in: group).first(where: { $0.doc.room == room })?.doc,
                       let kind = doc.docKind, let host = docHosts[kind],
                       let opened = try? await openDocState(doc, in: group), opened.accessLevel > 0,
                       let export = host.export(room: doc.room, replay: opened.state.replay) else { continue }
@@ -79,16 +79,26 @@ extension GroupsModel {
                     .suffix(Self.askChatMessages)
                 guard !rows.isEmpty else { continue }
                 // One passage per message, so a citation points at the message it came from.
-                let text = rows.map { "@\($0.author): \($0.text)" }.joined(separator: "\n\n")
-                sources.append(AskSource(id: option.id, title: option.title, detail: option.detail, text: text))
+                let parts = rows.map { "@\($0.author): \($0.text)" }
+                sources.append(AskSource(id: option.id, title: option.title, detail: option.detail,
+                                         text: parts.joined(separator: "\n\n"), parts: parts))
             }
         }
         guard !sources.isEmpty else { throw SharedRoomError.failed("None of those sources can be opened right now.") }
         return sources
     }
 
-    private func docRows(in group: Group) -> [GroupDocRowItem] {
-        if case .ready(let rows) = docsLoadState[group.room] { return rows }
+    /// The group's doc list, loading it first when the Docs tab hasn't this session.
+    private func loadedDocRows(in group: Group) async -> GroupDocsListState? {
+        switch docsLoadState[group.room] {
+        case .ready, .empty: break
+        default: await loadDocs(in: group)
+        }
+        return docsLoadState[group.room]
+    }
+
+    private func docRows(in group: Group) async -> [GroupDocRowItem] {
+        if case .ready(let rows) = await loadedDocRows(in: group) { return rows }
         return []
     }
 }

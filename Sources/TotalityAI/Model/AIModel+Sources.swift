@@ -25,8 +25,11 @@ extension AIModel: SourceAnswering {
             output = try await passageText(prompt.system, prompt.user)
         } catch is CancellationError {
             throw CancellationError()
-        } catch {
+        } catch where Self.isOutOfSpace(error) {
             throw SourceAnsweringError.unavailable("Free up space on this phone, then try again. Your question is saved.")
+        } catch {
+            // The model couldn't run; the passages' own words still answer, each cited.
+            return CitedAnswer(lines: AICitations.extract(best))
         }
         guard let output else {
             throw SourceAnsweringError.unavailable("Download Ask’s model in Ask Totality, then try again. Your question is saved.")
@@ -38,5 +41,11 @@ extension AIModel: SourceAnswering {
         let lines = AICitations.lines(from: output, passages: best)
         // A reply with no line a passage backs up falls back to the passages' own words, each cited.
         return CitedAnswer(lines: lines.isEmpty ? AICitations.extract(best) : lines)
+    }
+
+    nonisolated static func isOutOfSpace(_ error: Error) -> Bool {
+        let ns = error as NSError
+        return (ns.domain == NSCocoaErrorDomain && ns.code == NSFileWriteOutOfSpaceError)
+            || (ns.domain == NSPOSIXErrorDomain && ns.code == Int(ENOSPC))
     }
 }

@@ -58,3 +58,27 @@ struct AICitationsTests {
         #expect(lines.first?.passage == passages[1])
     }
 }
+
+@Suite struct AICitationsReviewFixTests {
+    @Test func aHeadingWithItsParagraphRightUnderneathKeepsBoth() {
+        let passages = AICitations.passages([AskSource(id: "a", title: "Wiki", detail: "", text: "# Launch\nShip on Friday.")])
+        #expect(passages.map(\.text) == ["Ship on Friday."])
+        #expect(passages.first?.heading == "Launch")
+    }
+
+    @Test func formsOfAWordEndingInEMeet() {
+        #expect(AICitations.stem("scheduled") == AICitations.stem("schedule"))
+        #expect(AICitations.stem("updates") == AICitations.stem("update"))
+        #expect(AICitations.stem("changed") == AICitations.stem("change"))
+    }
+
+    @Test func quotesDontStopAtADecimalPoint() {
+        let passage = AskPassage(source: 0, paragraph: 0, heading: nil, text: "Ship version 2.5 on Friday. Then rest.")
+        #expect(AICitations.extract([passage]).first?.text == "Ship version 2.5 on Friday.")
+    }
+
+    @Test func partsAreOnePassageEach() {
+        let source = AskSource(id: "c", title: "#general", detail: "", text: "", parts: ["@mia: Plan A\n\nPlan B is cancelled", "@ana: ok"])
+        #expect(AICitations.passages([source]).count == 2)
+    }
+}

@@ -794,11 +794,13 @@ function groupsScreen(body: HTMLElement, e: Engine, startGroup: string | null, s
 
   const place = () => history.replaceState(null, "", !current ? "#/groups"
     : mode === "docs" ? `#/groups/${encodeURIComponent(current)}/doc${openDoc ? `/${encodeURIComponent(openDoc)}` : ""}`
+    : mode === "ask" ? `#/groups/${encodeURIComponent(current)}`
     : `#/groups/${encodeURIComponent(current)}${channel ? `/${encodeURIComponent(channel)}` : ""}`);
   const group = (): Group | null => (groups.kind === "ready" ? groups.value.find((g) => g.room === current) ?? null : null);
 
   const openChannel = (id: string | null) => {
-    if (mode === "docs") { channel = id; return; }
+    // In Docs or Ask no chat opens; the channel is kept for when Chat comes back.
+    if (mode === "docs" || mode === "ask") { channel = id; return; }
     leaveChat?.(); leaveChat = null; chat = null;
     channel = id;
     place();
@@ -860,6 +862,7 @@ function groupsScreen(body: HTMLElement, e: Engine, startGroup: string | null, s
     current = id; channel = null; channels = { kind: "loading" }; autoOpen = true;
     docs = { kind: "loading" }; openDoc = null; docAutoOpen = true;
     if (mode === "docs") { place(); showDoc(); draw(); void loadDocs(); }
+    else if (mode === "ask") { place(); draw(); }
     else openChannel(null);
     void loadChannels();
   };
@@ -999,7 +1002,7 @@ function groupsScreen(body: HTMLElement, e: Engine, startGroup: string | null, s
     if (mode === next) return;
     if (next === "ask") {
       leaveChat?.(); leaveChat = null; chat = null;
-      mode = "ask"; place(); chatPane.replaceChildren(); draw();
+      mode = "ask"; place(); chatPane.replaceChildren(); body.classList.remove("in-chat"); draw();
     } else if (next === "docs") {
       leaveChat?.(); leaveChat = null; chat = null;
       mode = "docs"; place(); showDoc(); draw(); void loadDocs();

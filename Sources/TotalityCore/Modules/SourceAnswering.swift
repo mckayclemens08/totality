@@ -7,12 +7,15 @@ public struct AskSource: Identifiable, Sendable, Equatable {
     /// Where it lives, like "Studio North · Doc".
     public let detail: String
     public let text: String
+    /// When set, each entry is one passage as it stands, such as one chat message each.
+    public let parts: [String]?
 
-    public init(id: String, title: String, detail: String, text: String) {
+    public init(id: String, title: String, detail: String, text: String, parts: [String]? = nil) {
         self.id = id
         self.title = title
         self.detail = detail
         self.text = text
+        self.parts = parts
     }
 }
 

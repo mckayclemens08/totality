@@ -7,13 +7,22 @@ enum AICitations {
     static let maxLines = 6
     static let maxPassageCharacters = 700
 
-    /// Paragraphs of each source, with the heading above each. Headings are Markdown `#` lines or short lines
-    /// ending without a full stop that come right before a paragraph.
+    /// Paragraphs of each source, with the Markdown `#` heading above each. A source given as parts, like
+    /// chat messages, is one passage per part.
     static func passages(_ sources: [AskSource]) -> [AskPassage] {
         var result: [AskPassage] = []
         for (index, source) in sources.enumerated() {
             var heading: String?
             var paragraph = 0
+            if let parts = source.parts {
+                for (paragraph, part) in parts.enumerated() {
+                    var text = part.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !text.isEmpty else { continue }
+                    if text.count > maxPassageCharacters { text = String(text.prefix(maxPassageCharacters)) + "…" }
+                    result.append(AskPassage(source: index, paragraph: paragraph, heading: nil, text: text))
+                }
+                continue
+            }
             let blocks = source.text.replacingOccurrences(of: "\r\n", with: "\n")
                 .components(separatedBy: "\n\n")
                 .flatMap { block -> [String] in
@@ -26,8 +35,12 @@ enum AICitations {
                 var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !text.isEmpty else { continue }
                 if text.hasPrefix("#") {
-                    heading = text.drop { $0 == "#" }.trimmingCharacters(in: .whitespaces)
-                    continue
+                    // The heading is the first line; a paragraph right under it is still a passage.
+                    let lines = text.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false)
+                    heading = lines[0].drop { $0 == "#" }.trimmingCharacters(in: .whitespaces)
+                    guard lines.count > 1 else { continue }
+                    text = lines[1].trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !text.isEmpty else { continue }
                 }
                 for prefix in ["- ", "* "] where text.hasPrefix(prefix) { text = String(text.dropFirst(prefix.count)) }
                 if text.count > maxPassageCharacters { text = String(text.prefix(maxPassageCharacters)) + "…" }
@@ -51,12 +64,16 @@ enum AICitations {
             .filter { $0.count > 1 && !stopWords.contains($0) }
     }
 
-    /// A light stem, so "proofs" finds "proof" and "exporting" finds "export".
+    /// A light stem, so "proofs" finds "proof", "exporting" finds "export" and "scheduled" finds "schedule".
+    /// A trailing e goes too, so every form of a word ending in e meets at one root.
     static func stem(_ word: String) -> String {
+        var root = word
         for suffix in ["ing", "ed", "es", "s"] where word.count > suffix.count + 3 && word.hasSuffix(suffix) {
-            return String(word.dropLast(suffix.count))
+            root = String(word.dropLast(suffix.count))
+            break
         }
-        return word
+        if root.count > 3, root.hasSuffix("e") { root.removeLast() }
+        return root
     }
 
     /// The passages that share the most rare words with the question, best first.
@@ -111,9 +128,13 @@ enum AICitations {
     /// Without a usable model reply: each best passage's first sentence, cited to itself.
     static func extract(_ passages: [AskPassage]) -> [CitedAnswer.Line] {
         passages.prefix(3).enumerated().map { index, passage in
-            let sentence = passage.text.split(omittingEmptySubsequences: true) { ".!?".contains($0) }.first.map(String.init) ?? passage.text
-            let ending = passage.text.dropFirst(sentence.count).first.map(String.init) ?? ""
-            return CitedAnswer.Line(id: index, text: sentence.trimmingCharacters(in: .whitespaces) + ending, passage: passage)
+            var sentence: String?
+            passage.text.enumerateSubstrings(in: passage.text.startIndex..., options: .bySentences) { substring, _, _, stop in
+                sentence = substring
+                stop = true
+            }
+            let text = (sentence ?? passage.text).trimmingCharacters(in: .whitespacesAndNewlines)
+            return CitedAnswer.Line(id: index, text: text.isEmpty ? passage.text : text, passage: passage)
         }
     }
 }
