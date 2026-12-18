@@ -507,6 +507,11 @@ struct RootView: View {
                 Task { await tasks?.planReminders() }
             }
         }
+        // Widgets follow what Tasks, Messages and Groups show.
+        .onChange(of: tasks?.tasks) { WidgetSetup.schedule(tasks: tasks, messages: messages, groups: groups) }
+        .onChange(of: tasks?.phase == .ready) { WidgetSetup.schedule(tasks: tasks, messages: messages, groups: groups) }
+        .onChange(of: messages.chats) { WidgetSetup.schedule(tasks: tasks, messages: messages, groups: groups) }
+        .onChange(of: groups?.widgetGroups) { WidgetSetup.schedule(tasks: tasks, messages: messages, groups: groups) }
         // The share sheet lists the channels these groups have, for this account only.
         .onChange(of: groups?.groups, initial: true) { _, groups in
             if let groups { ShareSetup.writeDirectory(groups) }
@@ -585,6 +590,22 @@ struct RootView: View {
 
     /// Routes incoming files and links to the module that opens them.
     private func openURL(_ url: URL) {
+        if let link = WidgetLink(url) {
+            guard isSignedIn, !launching, contentSession != nil else { return }
+            switch link {
+            case .open(let module, let item):
+                if module == .groups, let item, groups?.group(item) != nil {
+                    open = nil
+                    homeGroup = item
+                } else {
+                    bringUp(module)
+                }
+            case .newTask(let list):
+                open = nil
+                newTaskRequest = NewTaskRequest(title: "", list: list)
+            }
+            return
+        }
         if url.host == InviteLink.host {
             if launching || !isSignedIn {
                 launchInviteURL = url
@@ -1240,7 +1261,7 @@ struct RootView: View {
             }
             .sheet(item: Binding(get: { isTop ? newTaskRequest : nil }, set: { newTaskRequest = $0 })) { request in
                 if let tasks {
-                    NewTaskSheet(model: tasks, title: request.title) { _ in newTaskRequest = nil }
+                    NewTaskSheet(model: tasks, title: request.title, list: request.list) { _ in newTaskRequest = nil }
                 } else {
                     contentMessage { newTaskRequest = nil }
                 }
@@ -3065,6 +3086,7 @@ private enum SearchCreateRequest {
 private struct NewTaskRequest: Identifiable {
     let id = UUID()
     let title: String
+    var list: UUID?
 }
 
 #if os(iOS) && canImport(MatrixRustSDK) && canImport(WebRTC)

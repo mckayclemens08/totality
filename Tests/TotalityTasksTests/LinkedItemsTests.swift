@@ -135,3 +135,21 @@ final class Ticks: @unchecked Sendable {
         #expect(task.when == nil)
     }
 }
+
+@Suite @MainActor struct TasksWidgetTests {
+    @Test("A widget list shows open tasks soonest first, with day and time")
+    func lists() async throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "America/Denver")!
+        var later = TaskItem(title: "Pick up the map", place: .inbox, order: 1, createdAt: agreed)
+        later.deadline = TaskDay(year: 2026, month: 11, day: 21)
+        later.deadlineTime = TaskTime(hour: 7)
+        var sooner = TaskItem(title: "Pack traction cleats", place: .inbox, order: 2, createdAt: agreed)
+        sooner.deadline = TaskDay(year: 2026, month: 11, day: 20)
+        sooner.deadlineTime = TaskTime(hour: 18)
+        #expect(TasksModel.widgetDetail(sooner, in: calendar) == "Friday · 6:00 PM")
+        #expect(TasksModel.widgetDue(sooner, in: calendar)! < TasksModel.widgetDue(later, in: calendar)!)
+        let plain = TaskItem(title: "Someday", place: .inbox, order: 3, createdAt: agreed)
+        #expect(TasksModel.widgetDetail(plain, in: calendar).isEmpty)
+    }
+}

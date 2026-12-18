@@ -436,6 +436,9 @@ final class SignedInAccount: @unchecked Sendable {
             if SharedContainer.signedInAccount != newValue {
                 SharedContainer.signedInAccount = newValue
                 ShareHandoff.shared?.clearDirectory()
+                // Widgets never show the last account's counts or titles.
+                WidgetStore.shared?.clear()
+                WidgetSetup.reload()
             }
         }
     }

@@ -14,10 +14,11 @@ public struct NewTaskSheet: View {
     @State private var problem: String?
     @FocusState private var focused: Bool
 
-    public init(model: TasksModel, title: String, onDone: @escaping (TaskItem?) -> Void) {
+    public init(model: TasksModel, title: String, list: UUID? = nil, onDone: @escaping (TaskItem?) -> Void) {
         self.model = model
         self.onDone = onDone
         _title = State(initialValue: String(title.prefix(500)))
+        _list = State(initialValue: list.flatMap { id in model.activeProjects.contains { $0.id == id } ? id : nil })
         let calendar = Calendar.current
         let tomorrow = calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: Date())) ?? Date()
         _due = State(initialValue: calendar.date(bySettingHour: 18, minute: 0, second: 0, of: tomorrow) ?? tomorrow)
