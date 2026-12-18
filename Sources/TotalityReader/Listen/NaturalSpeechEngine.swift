@@ -389,8 +389,8 @@ final class NaturalSpeechEngine: SpeechEngine {
 @available(iOS 18, macOS 15, *)
 final class KokoroSynthesizer: VoiceSynthesizer {
     private static let voice = "am_michael"
-    /// FluidAudio rewrites these two every time, so they can't be links into the read-only app.
-    private static let rewritten: Set<String> = ["manifest.json", "base-index-v3.json"]
+    /// FluidAudio rewrites these every time, so they can't be links into the read-only app.
+    private static let rewritten: Set<String> = ["manifest.json", "base-index-v3.json", "vocoder-v2-index-v3.json"]
     /// Below this, a load that fails is put down to storage. Core ML writes each model's compiled form to disk.
     private static let storageNeeded: Int64 = 1_000_000_000
     /// Between them these run every model: the two short routes and the one for longer sentences.
@@ -411,7 +411,9 @@ final class KokoroSynthesizer: VoiceSynthesizer {
         ModelRegistry.baseURL = "https://voice.invalid"
         self.pack = pack
         self.directory = directory
-        manager = KokoroAneManager(directory: directory, version: .v3)
+        // Never the GPU: iOS kills an app that uses it in the background, which is where Listen keeps
+        // reading once the phone locks. The folded generator would need 525 MB more in the app.
+        manager = KokoroAneManager(directory: directory, computeUnits: .aneTailCpu, version: .v3, foldedGenerator: false)
     }
 
     func prepare() async throws {

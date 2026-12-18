@@ -2,9 +2,9 @@
 # Xcode runs this to put Michael's voice in the app. The pack is too big for the repo, so it's a release
 # asset, checked against the hash here and cached between builds. Needs `gh` signed in the first time.
 set -eu
-tag=voice-pack-1
+tag=voice-pack-2
 file=voice-pack.tar.gz
-hash=e17ba562491a1645defa1c3ed4eec43447d1501e684ff1664bab0ccc0f7a5735
+hash=124499d0da45b1dce7b22e492a6916f9a3a9d681f9ab1ca77f00413307d74ec1
 cache="$HOME/Library/Caches/app.totality/voice-pack/$hash"
 
 if [ ! -d "$cache/Voice" ]; then

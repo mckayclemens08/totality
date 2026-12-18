@@ -29,7 +29,7 @@ let package = Package(
     dependencies: [
         .package(url: "https://github.com/jedisct1/swift-sodium.git", exact: "0.9.1"),
         .package(url: "https://github.com/supabase/supabase-swift.git", exact: "2.49.0"),
-        .package(url: "https://github.com/FluidInference/FluidAudio.git", exact: "0.18.0"),
+        .package(url: "https://github.com/FluidInference/FluidAudio.git", exact: "0.18.7"),
     ],
     targets: [
         .binaryTarget(
