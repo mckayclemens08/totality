@@ -18,11 +18,18 @@ public struct SharedPage: Equatable, Sendable {
     public var hasSomething: Bool { url != nil || !(selection ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 }
 
+public enum SharePostingError: Error, Equatable {
+    /// This iPhone's copy of the channel is behind the server: who's in it, or who may post.
+    case outOfDate
+    /// You can no longer post in the room.
+    case noAccess
+}
+
 /// Posting from the share sheet. The extension does it with the app's encrypted Matrix session.
 public protocol SharePosting: Sendable {
     /// Whether this account can still post in the room.
     func canPost(in room: String) async throws -> Bool
-    /// Sends the note, if any, then the link, end-to-end encrypted.
+    /// Sends the note, if any, and the link as one end-to-end encrypted message.
     func post(note: String, link: URL, in room: String) async throws
 }
 
@@ -39,7 +46,7 @@ public final class SafariShareModel {
         case finished(String)
     }
 
-    public enum Checking: Equatable { case idle, checking, failed }
+    public enum Checking: Equatable { case idle, checking, failed, outOfDate }
 
     public private(set) var step: Step
     public private(set) var checking = Checking.idle
@@ -89,6 +96,8 @@ public final class SafariShareModel {
             let allowed = try await poster.canPost(in: chosen.room)
             checking = .idle
             step = allowed ? .approve(chosen) : .accessLost(chosen)
+        } catch SharePostingError.outOfDate {
+            checking = .outOfDate
         } catch {
             checking = .failed
         }
@@ -106,12 +115,12 @@ public final class SafariShareModel {
         problem = nil
         defer { posting = false }
         do {
-            guard try await poster.canPost(in: channel.room) else {
-                step = .accessLost(channel)
-                return
-            }
             try await poster.post(note: note.trimmingCharacters(in: .whitespacesAndNewlines), link: link, in: channel.room)
             step = .finished("Posted to #\(channel.name)")
+        } catch SharePostingError.outOfDate {
+            problem = "It wasn’t posted. Open Totality so #\(channel.name) is up to date, then share again."
+        } catch SharePostingError.noAccess {
+            step = .accessLost(channel)
         } catch {
             problem = "It wasn’t posted. Check your connection and try again."
         }

@@ -6,10 +6,13 @@ import TotalityUI
 public struct SafariShareView: View {
     @Bindable var model: SafariShareModel
     let onClose: () -> Void
+    let onFinish: () -> Void
 
-    public init(model: SafariShareModel, onClose: @escaping () -> Void) {
+    /// `onClose` cancels the share; `onFinish` ends it once something was posted or saved.
+    public init(model: SafariShareModel, onClose: @escaping () -> Void, onFinish: @escaping () -> Void) {
         self.model = model
         self.onClose = onClose
+        self.onFinish = onFinish
     }
 
     public var body: some View {
@@ -33,7 +36,7 @@ public struct SafariShareView: View {
             if case .finished = step {
                 Task {
                     try? await Task.sleep(for: .milliseconds(900))
-                    onClose()
+                    onFinish()
                 }
             }
         }
@@ -76,7 +79,7 @@ public struct SafariShareView: View {
         case .approve(let channel):
             approve(channel)
         case .accessLost(let channel):
-            EmptyCard("You can’t post here now", systemImage: "lock", detail: "Your draft for #\(channel.name) is still here. Choose another channel.") {
+            EmptyCard("You can’t post in #\(channel.name) now", systemImage: "lock", detail: "Your draft is still here.") {
                 HeaderPill("Change channel") { model.changeChannel() }
                 HeaderPill("Save link to Reader") { model.saveToReader() }
             }
@@ -100,6 +103,12 @@ public struct SafariShareView: View {
         } else if model.checking == .failed {
             EmptyCard("Couldn’t check access", systemImage: "exclamationmark.triangle") {
                 HeaderPill("Try again") { Task { await model.preview() } }
+                HeaderPill("Change channel") { model.changeChannel() }
+                HeaderPill("Save link to Reader") { model.saveToReader() }
+            }
+        } else if model.checking == .outOfDate {
+            EmptyCard("Open Totality to update this channel", systemImage: "arrow.triangle.2.circlepath") {
+                HeaderPill("Change channel") { model.changeChannel() }
                 HeaderPill("Save link to Reader") { model.saveToReader() }
             }
         } else if model.channels.isEmpty || !model.canPostLink {

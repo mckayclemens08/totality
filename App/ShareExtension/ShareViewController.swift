@@ -13,12 +13,16 @@ final class ShareViewController: UIViewController {
         BundledFonts.register()
         Task { @MainActor in
             let page = await Self.page(from: extensionContext?.inputItems as? [NSExtensionItem] ?? [])
-            let account = SharedContainer.account
+            // Reader needs only the signed-in account; posting also needs Messages connected for it.
+            let account = SharedContainer.signedInAccount
+            let messages = SharedContainer.account
             let model = SafariShareModel(
                 page: page, account: account, handoff: ShareHandoff.shared,
-                poster: account.map { MatrixSharePoster(account: $0) }
+                poster: account != nil && messages == account ? MatrixSharePoster(account: messages!) : nil
             )
             let host = UIHostingController(rootView: SafariShareView(model: model) { [weak self] in
+                self?.extensionContext?.cancelRequest(withError: NSError(domain: NSCocoaErrorDomain, code: NSUserCancelledError))
+            } onFinish: { [weak self] in
                 self?.extensionContext?.completeRequest(returningItems: nil)
             })
             addChild(host)

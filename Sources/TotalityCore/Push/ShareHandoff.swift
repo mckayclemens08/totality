@@ -133,6 +133,18 @@ public struct ShareHandoff: Sendable {
         .sorted { $0.savedAt < $1.savedAt }
     }
 
+    /// Deletes link files that can no longer be opened (a lost key, a damaged file), so none lingers.
+    public func pruneUnreadable() {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
+        for name in names where name.hasSuffix(Self.linkSuffix) {
+            guard let id = UUID(uuidString: String(name.dropLast(Self.linkSuffix.count))),
+                  read(SharedLink.self, id: id, name: name) != nil else {
+                try? FileManager.default.removeItem(at: folder.appendingPathComponent(name))
+                continue
+            }
+        }
+    }
+
     public func remove(_ id: UUID) {
         try? FileManager.default.removeItem(at: folder.appendingPathComponent(id.uuidString.lowercased() + Self.linkSuffix))
     }
@@ -142,9 +154,4 @@ public struct ShareHandoff: Sendable {
         try? FileManager.default.removeItem(at: folder.appendingPathComponent("channels"))
     }
 
-    /// The folder and its key go, so nothing left behind can be opened.
-    public func clear() {
-        try? FileManager.default.removeItem(at: folder)
-        try? keys.delete(Self.keyName)
-    }
 }

@@ -17,6 +17,7 @@ private final class FakePoster: SharePosting, @unchecked Sendable {
     var posts: [(note: String, link: URL, room: String)] = []
     func canPost(in room: String) async throws -> Bool { allowed }
     func post(note: String, link: URL, in room: String) async throws {
+        if !allowed { throw SharePostingError.noAccess }
         if fails { throw MessagesError.offline }
         posts.append((note, link, room))
     }
@@ -105,5 +106,39 @@ private final class FakePoster: SharePosting, @unchecked Sendable {
         #expect(signedOut.channels.isEmpty)
         let otherAccount = SafariShareModel(page: page, account: "a2", handoff: try handoff(), poster: nil)
         #expect(otherAccount.channels.isEmpty)
+    }
+}
+
+@MainActor @Suite struct SafariShareReviewTests {
+    @Test("An out-of-date channel says to open Totality, and Change channel is always there")
+    func outOfDate() async throws {
+        final class Stale: SharePosting, @unchecked Sendable {
+            func canPost(in room: String) async throws -> Bool { throw SharePostingError.outOfDate }
+            func post(note: String, link: URL, in room: String) async throws { throw SharePostingError.outOfDate }
+        }
+        let channel = ShareChannel(room: "!chat:x", group: "Boulder crew", name: "chat", members: 8)
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("safari-\(UUID().uuidString)")
+        let handoff = ShareHandoff(folder: folder, keys: ShareKeys())
+        try handoff.writeDirectory(ShareDirectory(account: "a1", channels: [channel]))
+        let model = SafariShareModel(page: SharedPage(url: URL(string: "https://example.com"), title: "Page", selection: nil),
+                                     account: "a1", handoff: handoff, poster: Stale())
+        model.chosen = channel
+        await model.preview()
+        #expect(model.checking == .outOfDate)
+        model.changeChannel()
+        #expect(model.checking == .idle)
+        #expect(model.step == .channels)
+    }
+
+    @Test("A link Reader can't open is deleted; links for another account stay")
+    func prune() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("safari-\(UUID().uuidString)")
+        let handoff = ShareHandoff(folder: folder, keys: ShareKeys())
+        try handoff.enqueue(SharedLink(account: "a2", url: nil, title: "Theirs", selection: "words"))
+        try Data("garbage".utf8).write(to: folder.appendingPathComponent(UUID().uuidString.lowercased() + ".link"))
+        handoff.pruneUnreadable()
+        let names = try FileManager.default.contentsOfDirectory(atPath: folder.path).filter { $0.hasSuffix(".link") }
+        #expect(names.count == 1)
+        #expect(handoff.pendingLinks(account: "a2").map(\.title) == ["Theirs"])
     }
 }

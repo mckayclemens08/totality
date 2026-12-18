@@ -40,7 +40,7 @@ private final class Keys: KeyStore, @unchecked Sendable {
         #expect(handoff.pendingLinks(account: "a2").isEmpty)
     }
 
-    @Test("Removing a link drops it; clearing takes the key, so nothing left can be opened")
+    @Test("Removing a link drops it; clearing the directory leaves other accounts' saved links")
     func removeAndClear() throws {
         let (handoff, folder) = handoff()
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -48,10 +48,11 @@ private final class Keys: KeyStore, @unchecked Sendable {
         try handoff.enqueue(link)
         handoff.remove(link.id)
         #expect(handoff.pendingLinks(account: "a1").isEmpty)
+        try handoff.enqueue(SharedLink(account: "a1", url: nil, title: "Kept", selection: "words"))
         try handoff.writeDirectory(ShareDirectory(account: "a1", channels: []))
-        handoff.clear()
+        handoff.clearDirectory()
         #expect(handoff.directory(account: "a1") == nil)
-        #expect(!FileManager.default.fileExists(atPath: folder.path))
+        #expect(handoff.pendingLinks(account: "a1").map(\.title) == ["Kept"])
     }
 
     @Test("A saved page's note holds the link and the selected words as a quote")
