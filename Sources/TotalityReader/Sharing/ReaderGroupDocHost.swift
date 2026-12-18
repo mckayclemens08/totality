@@ -240,8 +240,11 @@ private struct ReaderGroupDocView: View {
     @State private var commentDraft = ""
     @State private var isPostingComment = false
     @State private var errorMessage: String?
-    /// Reference blocks this device added, unlinked or replaced, until the room shows them.
-    @State private var refOverrides: [UUID: SharedBlock] = [:]
+    /// Selected text the picker will turn into a synced block, and where it was.
+    @State private var pickerSelection: (from: Int, to: Int, text: String)?
+    /// A synced block tapped in the editor, open in its detail sheet, and which copy of it was tapped.
+    @State private var tappedBlock: SyncedBlockInfo?
+    @State private var tappedIndex = 0
     @State private var showingBlockPicker = false
     @State private var showingPublish = false
 
@@ -283,45 +286,50 @@ private struct ReaderGroupDocView: View {
 
     private var visibleProseBlocks: [SharedBlock] {
         docState.visibleBlocks.filter {
-            GroupDocAttachmentCrypto.parseBlock($0.text) == nil && SyncedBlockText.referencedRoom($0.text) == nil
+            GroupDocAttachmentCrypto.parseBlock($0.text) == nil && !SyncedBlockText.sourceMark($0.text).isSource
         }
     }
 
-    /// Synced blocks in this doc, in order, with this device's own changes on top.
-    private var syncedRefs: [(block: SharedBlock, room: String)] {
-        var map = Dictionary(uniqueKeysWithValues: docState.visibleBlocks.map { ($0.id, $0) })
-        for (id, block) in refOverrides { map[id] = block }
-        return map.values
-            .filter { !$0.deleted }
-            .sorted { $0.order == $1.order ? $0.id.uuidString < $1.id.uuidString : $0.order < $1.order }
-            .compactMap { block in SyncedBlockText.referencedRoom(block.text).map { (block, $0) } }
-    }
-
-    @ViewBuilder private var syncedStrip: some View {
-        let refs = syncedRefs
-        if !refs.isEmpty {
-            VStack(alignment: .leading, spacing: Space.s2) {
-                ForEach(refs, id: \.block.id) { ref in
-                    SyncedBlockCard(source: ref.room, docRoom: room, canEditDoc: canEdit, lookup: blocks) { info in
-                        await unlink(ref.block, keeping: info.text)
-                    }
-                }
+    /// Keeps each card's name and text current, so edits made in other docs show up while this one is open.
+    private func refreshEditorBlocks(_ rooms: [String]) async {
+        guard !rooms.isEmpty else { return }
+        while !Task.isCancelled {
+            var found: [String: SyncedBlockInfo] = [:]
+            for source in rooms {
+                found[source] = await blocks?()?.syncedBlock(source, near: room) ?? .unavailable(source)
             }
+            guard !Task.isCancelled else { return }
+            editor.useSyncedBlocks(found)
+            try? await Task.sleep(for: .seconds(15))
         }
     }
 
-    /// Adds a reference block after the doc's last block.
-    private func insertSynced(_ source: String) async -> Bool {
-        guard canEdit, let docID = docState.docID else { return false }
-        let last = (docState.visibleBlocks + Array(refOverrides.values)).map(\.order).max() ?? 0
-        let block = SharedBlock(order: last + 1, text: SyncedBlockText.reference(room: source))
-        do {
-            try await postMutation(SharedDocPost(kind: .blocks, docID: docID, blocks: [block]).encoded())
-            refOverrides[block.id] = block
-            return true
-        } catch {
-            return false
+    /// Opens the picker, making a block from the selection when there is one. A selection longer than a block
+    /// can hold is refused, so nothing past the limit is lost when the block takes its place.
+    private func openPicker() async {
+        let picked = await editor.selection()
+        if let picked, picked.text.trimmingCharacters(in: .whitespacesAndNewlines).count > SyncedBlockText.textLimit {
+            errorMessage = "A synced block holds up to \(SyncedBlockText.textLimit.formatted()) characters. Select less text."
+            return
         }
+        errorMessage = nil
+        pickerSelection = picked
+        showingBlockPicker = true
+    }
+
+    /// Puts the block where the selection was, if it's unchanged, or at the cursor. The editor's save posts it.
+    private func insertSynced(_ source: String) async -> Bool {
+        guard canEdit else { return false }
+        if let picked = pickerSelection {
+            pickerSelection = nil
+            if await editor.placeSynced(source, from: picked.from, to: picked.to, expected: picked.text) { return true }
+        }
+        return await editor.placeSynced(source)
+    }
+
+    private func openTapped(_ source: String, index: Int) async {
+        tappedIndex = index
+        tappedBlock = await blocks?()?.syncedBlock(source, near: room) ?? .unavailable(source)
     }
 
     /// Replaces the reference with a plain copy that stops receiving edits.
@@ -341,7 +349,6 @@ private struct ReaderGroupDocView: View {
         } else {
             prose = visibleProseBlocks
         }
-        prose += syncedRefs.map(\.block)
         prose.sort { $0.order == $1.order ? $0.id.uuidString < $1.id.uuidString : $0.order < $1.order }
         var parts: [String] = []
         for block in prose where !block.deleted && GroupDocAttachmentCrypto.parseBlock(block.text) == nil
@@ -356,32 +363,11 @@ private struct ReaderGroupDocView: View {
         return parts.joined(separator: "\n\n").trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private func unlink(_ reference: SharedBlock, keeping text: String) async -> Bool {
-        guard canEdit, let docID = docState.docID else { return false }
-        // Save typing first: the editor reloads with the copy in it. Wait out a save already sending, and
-        // refuse while anything typed is still unsaved, so nothing is lost or posted twice.
-        while isSaving { try? await Task.sleep(for: .milliseconds(100)) }
-        await flushAll()
-        while isSaving { try? await Task.sleep(for: .milliseconds(100)) }
-        guard editor.revision == savedRevision else { return false }
-        var copy = reference
-        copy.text = text
-        copy.rev += 1
-        do {
-            try await postMutation(SharedDocPost(kind: .blocks, docID: docID, blocks: [copy]).encoded())
-            refOverrides[copy.id] = copy
-            if var base = baseProse {
-                // The copy becomes ordinary text in the editor.
-                base.append(copy)
-                base.sort { $0.order == $1.order ? $0.id.uuidString < $1.id.uuidString : $0.order < $1.order }
-                baseProse = base
-                editor.load(DocBlocks.join(base.map(\.text)), docs: [])
-                savedRevision = editor.revision
-            }
-            return true
-        } catch {
-            return false
-        }
+    /// Swaps the tapped reference for a plain copy that stops receiving edits, or removes it when the block is
+    /// gone or can't be read. It's an ordinary edit: the reference's block changes when the editor saves.
+    private func unlink(_ info: SyncedBlockInfo) async -> Bool {
+        guard canEdit else { return false }
+        return await editor.replaceSynced(info.room, index: tappedIndex, with: info.state == .ready ? info.text : "")
     }
 
     var body: some View {
@@ -423,8 +409,6 @@ private struct ReaderGroupDocView: View {
                         attachmentStrip
                             .padding(.horizontal, Space.s4)
                     }
-                    syncedStrip
-                        .padding(.horizontal, Space.s4)
                     WritingEditorView(controller: editor, webView: editor.webView)
                         .frame(maxHeight: .infinity)
                         .overlay {
@@ -449,9 +433,12 @@ private struct ReaderGroupDocView: View {
                         if !visibleAttachments.isEmpty {
                             attachmentStrip
                         }
-                        syncedStrip
                         ForEach(visibleProseBlocks) { block in
-                            SharedBlockText(text: block.text)
+                            if let source = SyncedBlockText.referencedRoom(block.text) {
+                                SyncedBlockCard(source: source, docRoom: room, canEditDoc: false, lookup: blocks) { _ in false }
+                            } else {
+                                SharedBlockText(text: block.text)
+                            }
                         }
                         commentsSection
                     }
@@ -473,8 +460,15 @@ private struct ReaderGroupDocView: View {
             commentsSheet
         }
         .sheet(isPresented: $showingBlockPicker) {
-            SyncedBlockPicker(docRoom: room, lookup: blocks) { source in await insertSynced(source) }
+            SyncedBlockPicker(docRoom: room, lookup: blocks, onInsert: { source in await insertSynced(source) },
+                              selectedText: pickerSelection?.text)
         }
+        .sheet(item: $tappedBlock) { info in
+            SyncedBlockDetail(info: info, docRoom: room, canEditDoc: canEdit, lookup: blocks) { current in
+                await unlink(current)
+            }
+        }
+        .task(id: editor.syncedRooms) { await refreshEditorBlocks(editor.syncedRooms) }
         .sheet(isPresented: $showingPublish) {
             if let publishing, let docID = docState.docID {
                 PublishPageSheet(
@@ -510,7 +504,7 @@ private struct ReaderGroupDocView: View {
                 .foregroundStyle(theme.textSecondary.color)
             Spacer(minLength: 0)
             if canEdit {
-                HeaderPill("Synced block", systemImage: "arrow.triangle.2.circlepath") { showingBlockPicker = true }
+                HeaderPill("Synced block", systemImage: "arrow.triangle.2.circlepath") { Task { await openPicker() } }
             }
             if publishing != nil, docState.docID != nil, !docState.isClosed, !isVoided, !accessLost {
                 HeaderPill(canPublish ? "Publish" : "Web", systemImage: "globe") { showingPublish = true }
@@ -601,6 +595,7 @@ private struct ReaderGroupDocView: View {
         guard canEdit, !accessLost else { return }
         let prose = visibleProseBlocks
         let text = DocBlocks.join(prose.map(\.text))
+        editor.onSynced = { source, index in Task { await openTapped(source, index: index) } }
         editor.load(text, docs: [])
         baseProse = prose
         savedRevision = editor.revision

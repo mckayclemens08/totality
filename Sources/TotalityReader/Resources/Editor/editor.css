@@ -247,3 +247,8 @@ body {
   text-indent: -2em;
   margin-bottom: var(--tl-s2);
 }
+
+/* Synced blocks: a card where the reference sits. */
+.cm-tl-synced { margin: var(--tl-s2) 0; padding: var(--tl-s3); border-radius: var(--tl-radius-sm); border: var(--tl-hairline) solid var(--tl-shadow-dark); color: var(--tl-text); cursor: pointer; }
+.cm-tl-synced-head { font-size: .8em; color: var(--tl-text2); margin-bottom: var(--tl-s1); }
+.cm-tl-synced-body { white-space: pre-wrap; }

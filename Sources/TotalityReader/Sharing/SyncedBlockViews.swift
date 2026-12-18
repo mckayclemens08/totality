@@ -119,6 +119,10 @@ struct SyncedBlockDetail: View {
                             Text("Edits appear in every linked document.")
                                 .font(Typeface.caption)
                                 .foregroundStyle(theme.textSecondary.color)
+                        } else if info.state == .deleted {
+                            Text("This block was deleted everywhere.").font(Typeface.callout)
+                        } else if info.state == .unavailable {
+                            Text("You can’t open this block’s source document.").font(Typeface.callout)
                         } else {
                             SharedBlockText(text: info.text)
                         }
@@ -139,8 +143,9 @@ struct SyncedBlockDetail: View {
                     }
                     if canEditDoc {
                         VStack(alignment: .leading, spacing: Space.s1) {
-                            HeaderPill("Unlink here", expands: true) { Task { await unlink() } }
-                            Text("Keep a plain copy in this document. It will stop receiving edits.")
+                            HeaderPill(info.state == .ready ? "Unlink here" : "Remove here", expands: true) { Task { await unlink() } }
+                            Text(info.state == .ready ? "Keep a plain copy in this document. It will stop receiving edits."
+                                 : "Take this block out of this document.")
                                 .font(Typeface.caption)
                                 .foregroundStyle(theme.textSecondary.color)
                         }
@@ -198,7 +203,7 @@ struct SyncedBlockDetail: View {
     private func unlink() async {
         isBusy = true
         defer { isBusy = false }
-        if await onUnlink(info) { dismiss() } else { problem = "The block is still linked. Anything you typed may not be saved yet. Check your connection and try again." }
+        if await onUnlink(info) { dismiss() } else { problem = "Couldn’t change this document. Try again." }
     }
 
     private func deleteEverywhere() async {
@@ -219,6 +224,8 @@ struct SyncedBlockPicker: View {
     let docRoom: String
     let lookup: SyncedBlockLookup?
     let onInsert: (String) async -> Bool
+    /// Text selected in the doc: the picker opens on making a block from it, which then takes its place.
+    var selectedText: String?
     @Environment(\.dismiss) private var dismiss
     @State private var blocks: [SyncedBlockInfo]?
     @State private var query = ""
@@ -306,6 +313,14 @@ struct SyncedBlockPicker: View {
                 }
             }
             .task { blocks = await lookup?()?.syncedBlocks(near: docRoom) ?? [] }
+            .onAppear {
+                guard let selected = selectedText?.trimmingCharacters(in: .whitespacesAndNewlines), !selected.isEmpty,
+                      !making else { return }
+                making = true
+                text = String(selected.prefix(SyncedBlockText.textLimit))
+                let firstLine = selected.split(separator: "\n").first.map(String.init) ?? selected
+                name = String(firstLine.trimmingCharacters(in: CharacterSet(charactersIn: "#*_> ")).prefix(40))
+            }
         }
         .foregroundStyle(theme.textPrimary.color)
         .interactiveDismissDisabled(isBusy)
