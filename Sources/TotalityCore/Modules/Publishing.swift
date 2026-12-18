@@ -62,6 +62,7 @@ public protocol PublishingService: Sendable {
     func page(doc: UUID) async throws -> PublishedPageStatus?
     func publish(doc: UUID, slug: String, title: String, groupName: String, body: String) async throws
     func updatePage(doc: UUID, title: String, groupName: String, body: String) async throws
+    /// Takes a doc's page down, whoever published it.
     func unpublish(doc: UUID) async throws
 
     func form(_ form: UUID) async throws -> PublicFormStatus?
@@ -109,12 +110,26 @@ public enum Publishing {
         return out.isEmpty ? fallback : out
     }
 
+    /// A page title within the server's 1–300 characters.
+    public static func cleanTitle(_ title: String) -> String {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "Untitled" : String(trimmed.prefix(300))
+    }
+
+    /// A group name within the server's 1–80 characters.
+    public static func cleanGroup(_ name: String?) -> String {
+        let trimmed = (name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "Group" : String(trimmed.prefix(80))
+    }
+
     /// `<group>/<name>`, with a short random suffix on the name when `suffixed`, for when the plain one is taken.
     public static func slug(group: String, name: String, suffixed: Bool = false) -> String {
         var tail = slugPart(name, fallback: "page")
         if suffixed {
             let chars = Array("abcdefghjkmnpqrstuvwxyz23456789")
-            tail = String(tail.prefix(55)) + "-" + String((0..<4).map { _ in chars.randomElement()! })
+            var head = String(tail.prefix(55))
+            while head.hasSuffix("-") { head.removeLast() }
+            tail = head + "-" + String((0..<4).map { _ in chars.randomElement()! })
         }
         return slugPart(group, fallback: "group") + "/" + tail
     }
@@ -175,13 +190,14 @@ public final class RestPublishing: PublishingService {
 
     public func updatePage(doc: UUID, title: String, groupName: String, body: String) async throws {
         let data = try await send("rest/v1/published_pages?doc_id=eq.\(doc.uuidString)", method: "PATCH", body: [
-            "title": title, "group_name": groupName, "body": body, "published_at": ISO8601DateFormatter().string(from: Date()),
+            "title": title, "group_name": groupName, "body": body,
         ], prefer: "return=representation")
         if (try? JSONSerialization.jsonObject(with: data) as? [Any])?.isEmpty == true { throw PublishingError.rejected }
     }
 
+    /// Takes the page down. Any member who knows the doc's ID can, so a page no admin made can't get stuck.
     public func unpublish(doc: UUID) async throws {
-        _ = try await send("rest/v1/published_pages?doc_id=eq.\(doc.uuidString)", method: "DELETE", prefer: "return=minimal")
+        _ = try await send("rest/v1/rpc/unpublish_page_for_doc", body: ["p_doc": doc.uuidString])
     }
 
     public func form(_ form: UUID) async throws -> PublicFormStatus? {

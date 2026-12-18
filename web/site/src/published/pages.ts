@@ -25,7 +25,9 @@ async function page(shell: HTMLElement, status: HTMLElement, slug: string): Prom
   if (!found) { status.textContent = "This page is unavailable."; return; }
   status.remove();
   document.title = `${found.title} · ${found.group_name}`;
-  const stamp = new Date(found.published_at).toLocaleDateString(undefined, { dateStyle: "medium" });
+  const day = (iso: string) => new Date(iso).toLocaleDateString(undefined, { dateStyle: "medium" });
+  const updated = day(found.updated_at) !== day(found.published_at) ? ` · Updated ${day(found.updated_at)}` : "";
+  const stamp = day(found.published_at) + updated;
   shell.append(
     h("header", {}, h("h1", {}, found.title), h("p", { class: "public-article-byline" }, `${found.group_name} · Published by @${found.handle} · ${stamp}`)),
     h("article", {}, ...blocks(found.body)),

@@ -406,7 +406,8 @@ export async function publicPage(slug: string): Promise<PublicPage | undefined> 
   const rows = await anonRpc("public_page", { p_slug: slug });
   const row = Array.isArray(rows) ? rows[0] : undefined;
   return row && typeof row.title === "string" && typeof row.body === "string" && typeof row.group_name === "string"
-    && typeof row.published_at === "string" && typeof row.handle === "string" ? row as PublicPage : undefined;
+    && typeof row.published_at === "string" && typeof row.updated_at === "string" && typeof row.handle === "string"
+    ? row as PublicPage : undefined;
 }
 
 export async function publicForm(slug: string): Promise<PublicFormRow | undefined> {

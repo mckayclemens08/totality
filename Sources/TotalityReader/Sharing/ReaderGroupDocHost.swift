@@ -478,7 +478,7 @@ private struct ReaderGroupDocView: View {
         .sheet(isPresented: $showingPublish) {
             if let publishing, let docID = docState.docID {
                 PublishPageSheet(
-                    docID: docID, title: postedTitle, groupName: publishing.groupName(room) ?? "Group",
+                    docID: docID, title: Publishing.cleanTitle(postedTitle), groupName: Publishing.cleanGroup(publishing.groupName(room)),
                     canPublish: canPublish, service: publishing.service
                 ) { await publicBody() }
             }

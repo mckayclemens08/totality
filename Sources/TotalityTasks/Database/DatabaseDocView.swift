@@ -5,6 +5,8 @@ import TotalityUI
 /// A group database (step 6 mockup, Databases screens 1–8): Gallery, Calendar and Timeline, rows, properties,
 /// filters, sorting, grouping and saved views. Views shared with the database live in its room; a view kept
 /// only for yourself stays on this iPhone.
+enum PublicImport: Equatable { case added, unfit, failed }
+
 struct DatabaseDocView: View {
     let room: String
     let accessLevel: Int
@@ -35,6 +37,12 @@ struct DatabaseDocView: View {
     /// The row the last response made, so "View row" can open it.
     @State var lastResponse: DBRow?
     @State var publicForm: DBForm?
+    @State var importingPublic = false
+
+    struct PublicSyncKey: Equatable {
+        let forms: [DBForm]
+        let schema: DBSchema?
+    }
 
     struct FormDraft: Identifiable {
         let id = UUID()
@@ -137,7 +145,7 @@ struct DatabaseDocView: View {
                                 service: publishing.service) { answer in await importPublic(answer, into: form) }
             }
         }
-        .task(id: state.forms.map(\.id)) { await importAllPublic() }
+        .task(id: PublicSyncKey(forms: state.forms, schema: state.schema)) { await importAllPublic() }
         .sheet(item: $buildingForm) { draft in
             if let schema = state.schema {
                 DatabaseFormBuilder(schema: schema, members: state.members, editing: draft.form) { form in
@@ -317,11 +325,11 @@ struct DatabaseDocView: View {
     }
 
     /// Sends one response. Nil when it went; otherwise what to tell the person.
-    func respond(to form: DBForm, with values: [String: String]) async -> String? {
+    func respond(to form: DBForm, with values: [String: String], rowID: UUID = UUID()) async -> String? {
         guard canComment, let docID = state.docID, let schema = state.schema else {
             return "You can’t respond to this form."
         }
-        let id = UUID()
+        let id = rowID
         guard let row = form.row(from: values, id: id, order: state.nextOrder, schema: schema) else {
             return "Check the required fields and try again."
         }
@@ -333,26 +341,45 @@ struct DatabaseDocView: View {
         return nil
     }
 
-    /// Moves one answer sent through a public link into the encrypted database. True when it's dealt with:
-    /// added, or one that can never fit this form. The server copy is deleted either way.
-    func importPublic(_ answer: PublicFormAnswer, into form: DBForm) async -> Bool {
-        guard canEdit, let publishing, let schema = state.schema else { return false }
+    /// Moves one answer sent through a public link into the encrypted database, then deletes the server copy.
+    /// The row's ID is the answer's own ID, so importing the same answer twice (from two paths, two devices or a
+    /// retry after a failed delete) makes only one row. An answer that doesn't fit the form now is kept on the
+    /// server for the publisher to look at, never deleted unseen.
+    func importPublic(_ answer: PublicFormAnswer, into form: DBForm) async -> PublicImport {
+        guard canEdit, let publishing, let schema = state.schema else { return .failed }
+        guard let live = state.forms.first(where: { $0.id == form.id }), live.accepting else { return .failed }
         let values = Dictionary(uniqueKeysWithValues: answer.answers.map { ($0.key.uuidString, $0.value) })
-        if form.row(from: values, id: UUID(), order: state.nextOrder, schema: schema) != nil {
-            guard await respond(to: form, with: values) == nil else { return false }
+        if state.rows.contains(where: { $0.id == answer.id }) == false {
+            guard live.row(from: values, id: answer.id, order: state.nextOrder, schema: schema) != nil else { return .unfit }
+            guard await respond(to: live, with: values, rowID: answer.id) == nil else { return .failed }
         }
-        do { try await publishing.service.deleteAnswer(answer.id) } catch { return false }
-        return true
+        do { try await publishing.service.deleteAnswer(answer.id) } catch { return .failed }
+        return .added
     }
 
-    /// On open, the publisher's phone adds answers waiting on the server, so plaintext sits there only briefly.
+    /// Keeps the public copy of a form's questions in step with the form and its properties.
+    func syncPublic(_ form: DBForm) async {
+        guard canEdit, let publishing, let schema = state.schema,
+              let status = try? await publishing.service.form(form.id), status.mine else { return }
+        let questions = PublicFormSheet.questions(form, schema)
+        guard !questions.isEmpty else { return }
+        try? await publishing.service.updateForm(form.id, title: PublicFormSheet.cleanTitle(form.title),
+                                                 groupName: PublicFormSheet.cleanGroup(publishing.groupName(room)),
+                                                 questions: questions, accepting: status.accepting && form.accepting)
+    }
+
+    /// On open and whenever a form or the properties change, the publisher's phone updates the public questions
+    /// and adds waiting answers, so plaintext sits on the server only briefly.
     func importAllPublic() async {
-        guard canEdit, let publishing, !isClosed, !isVoided else { return }
+        guard canEdit, let publishing, !isClosed, !isVoided, !importingPublic else { return }
+        importingPublic = true
+        defer { importingPublic = false }
         for form in state.forms {
-            guard let status = try? await publishing.service.form(form.id), status.mine, (status.waiting ?? 0) > 0,
-                  let answers = try? await publishing.service.waitingAnswers(form.id) else { continue }
+            guard let status = try? await publishing.service.form(form.id), status.mine else { continue }
+            await syncPublic(form)
+            guard (status.waiting ?? 0) > 0, let answers = try? await publishing.service.waitingAnswers(form.id) else { continue }
             for answer in answers {
-                guard await importPublic(answer, into: form) else { break }
+                if await importPublic(answer, into: form) == .failed { break }
             }
         }
     }

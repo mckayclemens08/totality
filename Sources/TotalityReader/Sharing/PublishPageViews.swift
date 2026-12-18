@@ -103,8 +103,11 @@ struct PublishPageSheet: View {
                 Task { await update() }
             }
             HeaderPill("Unpublish", systemImage: "eye.slash", expands: true) { confirmingUnpublish = true }
+        } else if canPublish {
+            consequence("Someone else published this page. You can unpublish it, then publish it again yourself.")
+            HeaderPill("Unpublish", systemImage: "eye.slash", expands: true) { confirmingUnpublish = true }
         } else {
-            consequence("Another admin published this page. Only they can update or unpublish it.")
+            consequence("Another member published this page. Admins can unpublish it.")
         }
     }
 

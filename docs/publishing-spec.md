@@ -20,12 +20,15 @@ step, the form's public link toggle, and the public form page before anyone send
 
 ## Pages
 
-- **Who publishes:** a doc's admins (power level 75 or more in the doc room). The publisher owns the row,
-  and only they can update or unpublish it. Another admin can publish again only after the publisher
-  unpublishes. That's v1; a group-wide takedown follows if needed.
+- **Who publishes:** a doc's admins (power level 75 or more in the doc room). The publisher owns the row, and
+  only they can update it.
+- **Takedown:** any member who knows the doc's random ID can take its page down
+  (`unpublish_page_for_doc`), and the phone offers that to admins. A page published by someone who isn't an
+  admin can't get stuck, and an admin can then publish the real one.
 - **Limit:** the server can't see group roles; they live in end-to-end encrypted rooms. So the phone checks
   "admins only". A member who isn't an admin could still publish through the API by using the doc's random
-  `docID`, but only text they can already read. Each account can have at most 100 pages and 25 public forms.
+  `docID`, with any text. Their @username shows on it, and admins can take it down. Each account can have at
+  most 100 pages and 25 public forms.
 - **What's copied:**
   - The doc's title and text, on the publisher's phone.
   - Synced blocks, as their text at publish time. The preview says that a synced block's text goes public
@@ -53,12 +56,16 @@ step, the form's public link toggle, and the public form page before anyone send
 - The public page shows the questions. Before anyone sends, it says: "Answers you send are stored on
   Totality's server without end-to-end encryption until the form's owner adds them to their database."
 - **Answers:** stored in `public_form_responses`, readable only by the publisher. The publisher's phone
-  imports each answer as a row in the encrypted database (a `dbRow` post, which needs edit access), then
-  deletes the server copy. So plaintext sits on the server only until the publisher's phone is next online.
+  imports each answer as a row in the encrypted database, using the answer's own ID as the row's ID so a
+  repeat import makes no second row, then deletes the server copy. An answer that no longer fits the form is
+  kept and shown to the publisher, who can delete it. The public questions are updated whenever the form or
+  its properties change. So plaintext sits on the server only until the publisher's phone is next online.
 - **Limits** (anti-abuse): enforced inside the one function that accepts answers.
   - answers up to 8 KB
   - only the form's own questions
   - required questions present
+  - at most 5 answers per sender per form in 10 minutes. The sender is a hash of the form and the sender's IP
+    address as the API gateway saw it, kept for an hour in a private table
   - at most 30 answers a minute per form
   - at most 500 waiting answers per form
   

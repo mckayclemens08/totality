@@ -29,8 +29,30 @@ create policy published_pages_update on public.published_pages for update to aut
   using (owner_id = auth.uid()) with check (owner_id = auth.uid());
 create policy published_pages_delete on public.published_pages for delete to authenticated using (owner_id = auth.uid());
 revoke all on public.published_pages from public, anon, authenticated;
-grant select, insert (doc_id, slug, title, group_name, body), update (title, group_name, body, published_at), delete
+grant select, insert (doc_id, slug, title, group_name, body), update (title, group_name, body), delete
   on public.published_pages to authenticated;
+
+-- Each question: a uuid id, a name of 1–200 characters, a known kind, a boolean required and up to 50 short options.
+create function private.valid_public_questions(q jsonb) returns boolean
+language sql immutable set search_path = '' as $$
+  select jsonb_typeof(q) = 'array' and jsonb_array_length(q) between 1 and 40
+    and octet_length(q::text) <= 20000
+    and not exists (
+      select 1 from jsonb_array_elements(q) x
+      where jsonb_typeof(x) <> 'object'
+         or jsonb_typeof(x -> 'id') is distinct from 'string'
+         or (x ->> 'id') !~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
+         or jsonb_typeof(x -> 'name') is distinct from 'string' or char_length(x ->> 'name') not between 1 and 200
+         or (x ->> 'kind') is null or (x ->> 'kind') not in ('text', 'number', 'select', 'date', 'person', 'link', 'checkbox')
+         or jsonb_typeof(x -> 'required') is distinct from 'boolean'
+         or jsonb_typeof(x -> 'options') is distinct from 'array' or jsonb_array_length(x -> 'options') > 50
+         or exists (select 1 from jsonb_array_elements(x -> 'options') o
+                    where jsonb_typeof(o) <> 'string' or char_length(o #>> '{}') > 200))
+    and (select count(distinct x ->> 'id') from jsonb_array_elements(q) x) = jsonb_array_length(q);
+$$;
+revoke all on function private.valid_public_questions(jsonb) from public, anon;
+-- The CHECK below runs as the signed-in caller; the function only reads its argument.
+grant execute on function private.valid_public_questions(jsonb) to authenticated;
 
 -- A form's questions, published for a public link. Holds no database rows.
 create table public.public_forms (
@@ -42,9 +64,8 @@ create table public.public_forms (
              check (char_length(slug) <= 121 and slug ~ '^[a-z0-9]+(-[a-z0-9]+)*/[a-z0-9]+(-[a-z0-9]+)*$'),
   title      text not null check (char_length(title) between 1 and 120),
   group_name text not null check (char_length(group_name) between 1 and 80),
-  -- [{ "id": uuid, "name": text, "kind": text, "required": bool, "options": [text] }], checked below.
-  questions  jsonb not null check (jsonb_typeof(questions) = 'array' and jsonb_array_length(questions) between 1 and 40
-                                   and octet_length(questions::text) <= 20000),
+  -- [{ "id": uuid, "name": text, "kind": text, "required": bool, "options": [text] }]
+  questions  jsonb not null check (private.valid_public_questions(questions)),
   accepting  boolean not null default true,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
@@ -82,6 +103,16 @@ create policy public_form_responses_update on public.public_form_responses for u
 create policy public_form_responses_delete on public.public_form_responses for delete to authenticated using (owner_id = auth.uid());
 revoke all on public.public_form_responses from public, anon, authenticated;
 grant select, delete on public.public_form_responses to authenticated;
+
+-- Who sent answers lately, as a keyed hash of their IP address per form, for the per-sender limit. Rows go
+-- after an hour. Never exposed: no role but the submit function can touch it.
+create table private.public_form_senders (
+  sender  bytea not null,
+  form_id uuid not null,
+  sent_at timestamptz not null default now()
+);
+create index public_form_senders_idx on private.public_form_senders (form_id, sender, sent_at);
+revoke all on private.public_form_senders from public, anon, authenticated;
 
 -- Signed-out reads and the one signed-out write.
 -- Pages and forms show who published them: a group name alone could be anyone's, so readers see the @username.
@@ -134,6 +165,8 @@ declare
   key text;
   value jsonb;
   ids text[];
+  sender_ip text;
+  sender_hash bytea;
 begin
   select * into f from public.public_forms where slug = lower(p_slug) for share;
   if not found or not f.accepting then return 'closed'; end if;
@@ -144,7 +177,7 @@ begin
   select array_agg(x ->> 'id') into ids from jsonb_array_elements(f.questions) x;
   -- Only this form's questions, each a short string.
   for key, value in select * from jsonb_each(p_answers) loop
-    if not (key = any (ids)) or jsonb_typeof(value) <> 'string' or char_length(value #>> '{}') > 2000 then
+    if not coalesce(key = any (ids), false) or jsonb_typeof(value) <> 'string' or char_length(value #>> '{}') > 2000 then
       return 'invalid';
     end if;
   end loop;
@@ -154,12 +187,26 @@ begin
       return 'invalid';
     end if;
   end loop;
+  -- At most 5 answers per sender per form in 10 minutes, by the address the API gateway saw.
+  sender_ip := split_part(coalesce(current_setting('request.headers', true)::jsonb ->> 'cf-connecting-ip',
+                                   current_setting('request.headers', true)::jsonb ->> 'x-forwarded-for', ''), ',', 1);
+  if btrim(sender_ip) <> '' then
+    sender_hash := sha256(convert_to(f.form_id::text || '|' || btrim(sender_ip), 'UTF8'));
+    delete from private.public_form_senders where sent_at < now() - interval '1 hour';
+    if (select count(*) from private.public_form_senders s
+        where s.form_id = f.form_id and s.sender = sender_hash and s.sent_at > now() - interval '10 minutes') >= 5 then
+      return 'busy';
+    end if;
+  end if;
   if (select count(*) from public.public_form_responses r
       where r.form_id = f.form_id and r.created_at > now() - interval '1 minute') >= 30
      or (select count(*) from public.public_form_responses r where r.form_id = f.form_id) >= 500 then
     return 'busy';
   end if;
   insert into public.public_form_responses (owner_id, form_id, answers) values (f.owner_id, f.form_id, p_answers);
+  if sender_hash is not null then
+    insert into private.public_form_senders (sender, form_id) values (sender_hash, f.form_id);
+  end if;
   return 'sent';
 end
 $$;
@@ -170,6 +217,13 @@ returns table(slug text, published_at timestamptz, updated_at timestamptz, mine 
 language sql stable security definer set search_path = '' as $$
   select p.slug, p.published_at, p.updated_at, p.owner_id = auth.uid()
   from public.published_pages p where p.doc_id = p_doc;
+$$;
+
+-- Any member who knows the doc's random ID can take its page down, so a page an admin didn't make can't
+-- get stuck; the phone offers this to admins. Publishing again is up to an admin.
+create function public.unpublish_page_for_doc(p_doc uuid) returns void
+language sql volatile security definer set search_path = '' as $$
+  delete from public.published_pages where doc_id = p_doc;
 $$;
 
 create function public.public_form_for_form(p_form uuid)
@@ -186,8 +240,10 @@ revoke all on function public.public_form(text) from public;
 revoke all on function public.public_form_submit(text, jsonb, text) from public;
 revoke all on function public.published_page_for_doc(uuid) from public, anon;
 revoke all on function public.public_form_for_form(uuid) from public, anon;
+revoke all on function public.unpublish_page_for_doc(uuid) from public, anon;
 grant execute on function public.public_page(text) to anon, authenticated;
 grant execute on function public.public_form(text) to anon, authenticated;
 grant execute on function public.public_form_submit(text, jsonb, text) to anon, authenticated;
 grant execute on function public.published_page_for_doc(uuid) to authenticated;
 grant execute on function public.public_form_for_form(uuid) to authenticated;
+grant execute on function public.unpublish_page_for_doc(uuid) to authenticated;

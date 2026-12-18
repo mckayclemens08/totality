@@ -205,10 +205,14 @@ describe('contact requests', () => {
     // Article reads honor blocks or return only already-public content. Post submission is author-scoped.
     // submit_hike_time writes only the caller's own time; hike_board and flag_hike_time hide blocks both ways
     // and show contacts times only to approved followers (hike-boards.test.js).
+    // public_page, public_form and public_form_submit serve only what was published to everyone, signed out too;
+    // published_page_for_doc, public_form_for_form and unpublish_page_for_doc need a doc's or form's random ID,
+    // which only its group's members know, and name no person but the publisher of a public page (publishing.test.js).
     assert.deepEqual(names, ['accept_contact', 'article_mail', 'article_subscription', 'block_contact', 'browser_check_in', 'browser_forget',
                              'browser_set_matrix_device', 'claim_handle', 'export_my_data', 'flag_hike_time', 'hike_board',
                              'message_my_reach', 'message_reach', 'message_request_answer', 'message_request_send',
-                             'message_requests_accepted', 'message_requests_incoming', 'message_set_reach', 'my_browsers', 'public_article',
+                             'message_requests_accepted', 'message_requests_incoming', 'message_set_reach', 'my_browsers', 'public_article', 'public_form',
+                             'public_form_for_form', 'public_form_submit', 'public_page', 'published_page_for_doc',
                              'redeem_invite', 'remove_browser', 'request_contact', 'save_home_layout', 'set_profile_background', 'social_activity', 'social_approve_follower',
                              'social_comments_of', 'social_follow', 'social_follow_requests', 'social_following_feed',
                              'social_for_you', 'social_friends', 'social_mark_seen', 'social_my_settings',
@@ -216,7 +220,8 @@ describe('contact requests', () => {
                              'social_remove_follower', 'social_report', 'social_repost_stats',
                              'social_reposts_by', 'social_reposts_feed', 'social_saved', 'social_search_people',
                              'social_set_settings', 'social_stories', 'social_story_viewers', 'social_submit_post', 'social_top_tags',
-                             'social_unfollow', 'social_unpublish_article', 'social_view_story', 'submit_hike_time'])
+                             'social_unfollow', 'social_unpublish_article', 'social_view_story', 'submit_hike_time',
+                             'unpublish_page_for_doc'])
   })
 
   // Issue 118: Messages shows the other person's photo and name, read the way the app reads them.

@@ -10,8 +10,8 @@ struct PublicFormSheet: View {
     let schema: DBSchema
     let groupName: String
     let service: any PublishingService
-    /// Adds one waiting answer to the database and deletes the server copy. True when done.
-    let importAnswer: (PublicFormAnswer) async -> Bool
+    /// Adds one waiting answer to the database and deletes the server copy.
+    let importAnswer: (PublicFormAnswer) async -> PublicImport
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
@@ -20,16 +20,30 @@ struct PublicFormSheet: View {
     @State private var isBusy = false
     @State private var problem: String?
     @State private var confirmingOff = false
+    @State private var confirmingDiscard = false
     @State private var copied = false
+    /// Waiting answers that don't fit the form as it is now; kept until the publisher deletes them.
+    @State private var unfit: [PublicFormAnswer] = []
 
     var questions: [PublicFormQuestion] { Self.questions(form, schema) }
 
     static func questions(_ form: DBForm, _ schema: DBSchema) -> [PublicFormQuestion] {
-        form.shownFields(in: schema).map { field, property in
+        form.shownFields(in: schema).prefix(40).map { field, property in
             PublicFormQuestion(id: property.id, name: property.name, kind: property.kind.rawValue,
                                required: field.required, options: property.kind == .select ? property.options : [])
         }
     }
+
+    /// Fits the server's limits: titles 1–120 characters, group names 1–80.
+    static func cleanTitle(_ title: String) -> String {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "Form" : String(trimmed.prefix(120))
+    }
+
+    static func cleanGroup(_ name: String?) -> String { Publishing.cleanGroup(name) }
+
+    private var title: String { Self.cleanTitle(form.title) }
+    private var group: String { Self.cleanGroup(groupName) }
 
     var body: some View {
         NavigationStack {
@@ -60,22 +74,32 @@ struct PublicFormSheet: View {
             } message: {
                 Text("The link will stop working. Answers not yet added to the database are deleted.")
             }
+            .confirmationDialog("Delete answers that don’t fit?", isPresented: $confirmingDiscard, titleVisibility: .visible) {
+                Button("Delete \(unfit.count)", role: .destructive) { Task { await discardUnfit() } }
+            } message: {
+                Text("They can’t be recovered.")
+            }
         }
         .task { await load() }
     }
 
     @ViewBuilder private var off: some View {
         VStack(alignment: .leading, spacing: Space.s2) {
-            Text(form.title).font(Typeface.headline)
+            Text(title).font(Typeface.headline)
             ForEach(questions, id: \.id) { question in
                 Text(question.required ? "\(question.name) *" : question.name).font(Typeface.callout)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .itemCard()
-        consequence("Anyone with the link can answer without an account. The form’s title and questions are public, and it shows your username. Answers are stored on Totality’s server without end-to-end encryption until your phone adds them to this database.")
-        HeaderPill(isBusy ? "Turning on…" : "Turn on public link", isProminent: true, expands: true) { Task { await turnOn() } }
-            .disabled(questions.isEmpty)
+        if questions.isEmpty {
+            consequence("Add a field to this form first.")
+        } else if !form.accepting {
+            consequence("This form is closed. Open it again to take answers.")
+        } else {
+            consequence("Anyone with the link can answer without an account. The form’s title and questions are public, and it shows your username. Answers are stored on Totality’s server without end-to-end encryption until your phone adds them to this database.")
+            HeaderPill(isBusy ? "Turning on…" : "Turn on public link", isProminent: true, expands: true) { Task { await turnOn() } }
+        }
     }
 
     @ViewBuilder private func on(_ status: PublicFormStatus) -> some View {
@@ -96,17 +120,41 @@ struct PublicFormSheet: View {
             HeaderPill("Open", systemImage: "safari", expands: true) { openURL(status.url) }
         }
         if status.mine {
-            if let waiting = status.waiting, waiting > 0 {
+            if let waiting = status.waiting, waiting > unfit.count {
                 HeaderPill(isBusy ? "Adding…" : "Add answers to the database", systemImage: "tray.and.arrow.down", expands: true) {
                     Task { await importWaiting() }
                 }
             }
-            HeaderPill(status.accepting ? "Pause" : "Resume", systemImage: status.accepting ? "pause" : "play", expands: true) {
-                Task { await setAccepting(!status.accepting) }
+            if !unfit.isEmpty { unfitList }
+            if form.accepting {
+                HeaderPill(status.accepting ? "Pause" : "Resume", systemImage: status.accepting ? "pause" : "play", expands: true) {
+                    Task { await setAccepting(!status.accepting) }
+                }
+            } else {
+                consequence("This form is closed, so the public link is paused.")
             }
             HeaderPill("Turn off public link", systemImage: "eye.slash", expands: true) { confirmingOff = true }
         } else {
             consequence("Another editor turned on this link. Only they can change it, and answers go to their phone first.")
+        }
+    }
+
+    private var unfitList: some View {
+        VStack(alignment: .leading, spacing: Space.s2) {
+            Text("\(unfit.count) answer\(unfit.count == 1 ? "" : "s") don’t fit the form now").font(Typeface.headline)
+            ForEach(unfit, id: \.id) { answer in
+                VStack(alignment: .leading, spacing: Space.s1) {
+                    ForEach(questions.filter { answer.answers[$0.id] != nil }, id: \.id) { question in
+                        Text("\(question.name): \(answer.answers[question.id] ?? "")").font(Typeface.callout)
+                    }
+                    Text(answer.sentAt.formatted(date: .abbreviated, time: .shortened))
+                        .font(Typeface.caption)
+                        .foregroundStyle(Theme.current.textSecondary.color)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .itemCard()
+            }
+            HeaderPill("Delete these answers", systemImage: "trash", expands: true) { confirmingDiscard = true }
         }
     }
 
@@ -137,34 +185,53 @@ struct PublicFormSheet: View {
     }
 
     private func load() async {
-        do { status = try await service.form(form.id) } catch { problem = Self.message(error) }
-        loaded = true
-        // Keep the public copy of the questions in step with the form.
-        if let status, status.mine,
-           (try? await service.updateForm(form.id, title: form.title, groupName: groupName, questions: questions,
-                                          accepting: status.accepting && form.accepting)) == nil {
-            problem = Self.message(PublishingError.failed)
+        do {
+            status = try await service.form(form.id)
+            // Keep the public copy of the questions in step with the form, then show what the server has.
+            if let current = status, current.mine, !questions.isEmpty {
+                try await service.updateForm(form.id, title: title, groupName: group, questions: questions,
+                                             accepting: current.accepting && form.accepting)
+                status = try await service.form(form.id)
+            }
+        } catch {
+            problem = Self.message(error)
         }
+        loaded = true
     }
 
     private func turnOn() async {
-        await run { try await Publishing.openForm(service, form: form.id, group: groupName, title: form.title, questions: questions) }
+        await run { try await Publishing.openForm(service, form: form.id, group: group, title: title, questions: questions) }
     }
 
     private func setAccepting(_ accepting: Bool) async {
-        await run { try await service.updateForm(form.id, title: form.title, groupName: groupName, questions: questions, accepting: accepting) }
+        await run { try await service.updateForm(form.id, title: title, groupName: group, questions: questions, accepting: accepting) }
     }
 
     private func turnOff() async {
         await run { try await service.closeForm(form.id) }
+        unfit = []
     }
 
     private func importWaiting() async {
+        var kept: [PublicFormAnswer] = []
         await run {
             for answer in try await service.waitingAnswers(form.id) {
-                guard await importAnswer(answer) else { throw PublishingError.failed }
+                switch await importAnswer(answer) {
+                case .added: continue
+                case .unfit: kept.append(answer)
+                case .failed: throw PublishingError.failed
+                }
             }
         }
+        unfit = kept
+    }
+
+    private func discardUnfit() async {
+        let doomed = unfit
+        await run {
+            for answer in doomed { try await service.deleteAnswer(answer.id) }
+        }
+        unfit = []
     }
 
     static func message(_ error: any Error) -> String {

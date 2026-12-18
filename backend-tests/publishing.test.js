@@ -16,6 +16,10 @@ const publish = (u, slug, doc = randomUUID()) => q(u,
   `insert into public.published_pages (doc_id, slug, title, group_name, body) values ($1, $2, 'Field notes', 'Kiln club', 'The first firing is Saturday.')`,
   [doc, slug]).then(() => doc)
 const question = (id, required = false) => ({ id, name: 'Name', kind: 'text', required, options: [] })
+const submitFrom = (ip, slug, answers) => as(db, null, async (run) => {
+  await run(`select set_config('request.headers', $1, true)`, [JSON.stringify({ 'x-forwarded-for': `${ip}, 10.0.0.1` })])
+  return (await run('select public.public_form_submit($1, $2) as r', [slug, JSON.stringify(answers)]))[0].r
+})
 const openForm = (u, slug, questions, form = randomUUID()) => q(u,
   `insert into public.public_forms (form_id, slug, title, group_name, questions) values ($1, $2, 'Sign up', 'Kiln club', $3)`,
   [form, slug, JSON.stringify(questions)]).then(() => form)
@@ -88,5 +92,29 @@ describe('publishing', () => {
     const [ana] = await pair()
     for (let i = 0; i < 100; i += 1) await publish(ana, `spam-${n}/p${i}`)
     await assert.rejects(publish(ana, `spam-${n}/p100`), /too many published pages/)
+  })
+
+  test('one sender gets 5 answers per form in 10 minutes; others still get through', async () => {
+    const [ana] = await pair()
+    const slug = `ip-${n}/form`
+    const id = randomUUID()
+    await openForm(ana, slug, [question(id, true)])
+    for (let i = 0; i < 5; i += 1) assert.equal(await submitFrom('203.0.113.7', slug, { [id]: `A${i}` }), 'sent')
+    assert.equal(await submitFrom('203.0.113.7', slug, { [id]: 'A5' }), 'busy')
+    assert.equal(await submitFrom('198.51.100.2', slug, { [id]: 'B' }), 'sent')
+    await assert.rejects(q(null, 'select * from private.public_form_senders'))
+  })
+
+  test('malformed questions are refused, and any member can take a page down', async () => {
+    const [ana, eli] = await pair()
+    for (const bad of [[{ name: 'x', kind: 'text', required: true, options: [] }],
+                       [{ ...question(randomUUID()), required: 'yes' }],
+                       [{ ...question(randomUUID()), kind: 'script' }]]) {
+      await assert.rejects(openForm(ana, `bad-${n}/f${Math.random().toString(36).slice(2, 7)}`, bad))
+    }
+    const doc = await publish(eli, `stuck-${n}/page`)
+    await q(ana, 'select public.unpublish_page_for_doc($1)', [doc])
+    assert.deepEqual(await q(null, 'select * from public.public_page($1)', [`stuck-${n}/page`]), [])
+    await assert.rejects(q(null, 'select public.unpublish_page_for_doc($1)', [doc]))
   })
 })
