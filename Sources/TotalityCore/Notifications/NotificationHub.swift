@@ -129,8 +129,10 @@ public final class NotificationHub: NSObject {
         if clearDeliveredAlerts { clearDelivered() }
         owner = nil
         activity.reset()
-        // The notification extension stops opening the old account's messages at once.
+        // The notification extension stops opening the old account's messages at once, and the share
+        // sheet stops listing its channels.
         SharedContainer.account = nil
+        ShareHandoff.shared?.clearDirectory()
         requestedTarget = nil
         pendingActions.removeAll()
         pendingCalendarSnoozes.removeAll()

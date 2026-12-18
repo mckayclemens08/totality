@@ -507,6 +507,14 @@ struct RootView: View {
                 Task { await tasks?.planReminders() }
             }
         }
+        // The share sheet lists the channels these groups have, for this account only.
+        .onChange(of: groups?.groups, initial: true) { _, groups in
+            if let groups { ShareSetup.writeDirectory(groups) }
+        }
+        // The extension's account is named once Messages connects.
+        .onChange(of: messages.phase == .ready) { _, ready in
+            if ready, let groups = groups?.groups { ShareSetup.writeDirectory(groups) }
+        }
         .onChange(of: showingAccount) {
             if !showingAccount {
                 Task {
@@ -526,6 +534,7 @@ struct RootView: View {
                     await account?.restoreIfNeeded()
                     // Home is never left empty: content that couldn't open before opens now.
                     if needsHomeAgain { await warmUp() }
+                    await takeSharedLinks()
                     await refreshAhead()
                     // Due Ask reviews and passed follow-up deadlines show up as cards.
                     await ai?.checkSchedules()
@@ -1767,6 +1776,7 @@ struct RootView: View {
                 }
             }
             web?.onSentToReader = { Task { await reader?.load() } }
+            Task { await takeSharedLinks() }
             web?.onOpenInReader = { show($0) }
             mailWiring.connect(content.mail)
             photosWiring.connect(content.photos)
@@ -2483,6 +2493,12 @@ struct RootView: View {
         }
         if present == false, account?.sync?.status == .syncing { return .unavailable }
         return TaskSourceAvailability(localPresence: present)
+    }
+
+    /// Pages saved from Safari's share sheet go into Reader once it's open.
+    private func takeSharedLinks() async {
+        guard let registry, reader != nil else { return }
+        if await ShareSetup.takeLinks(into: registry.receiver(for: .web)) > 0 { await reader?.load() }
     }
 
     private func openSource(_ source: TaskSource, from presenter: ModuleID) async -> TaskSourceAvailability? {

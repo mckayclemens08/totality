@@ -430,7 +430,14 @@ final class SignedInAccount: @unchecked Sendable {
 
     var id: String? {
         get { lock.withLock { value } }
-        set { lock.withLock { value = newValue } }
+        set {
+            lock.withLock { value = newValue }
+            // The share sheet saves pages for this account, and only this one.
+            if SharedContainer.signedInAccount != newValue {
+                SharedContainer.signedInAccount = newValue
+                ShareHandoff.shared?.clearDirectory()
+            }
+        }
     }
 }
 

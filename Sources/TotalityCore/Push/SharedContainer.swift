@@ -23,6 +23,12 @@ public enum SharedContainer {
         set { defaults.set(newValue, forKey: "push.account") }
     }
 
+    /// The signed-in Totality account, for the share sheet, whether or not Messages has connected yet.
+    public static var signedInAccount: String? {
+        get { defaults.string(forKey: "share.account") }
+        set { defaults.set(newValue, forKey: "share.account") }
+    }
+
     /// Whether this phone told the push service it shows Messages alerts itself, through the extension.
     /// Until then the server sends silent wakes and the app posts the alerts.
     public static var showsVisibleAlerts: Bool {
