@@ -14,6 +14,10 @@ public struct DatabasePost: Codable, Equatable, Sendable {
         case dbRow, dbRemoveRow, dbView, dbRemoveView
         /// More rows after a snapshot: a large database's copy is split to fit Matrix's event size.
         case dbRows
+        /// A members-only form, made or changed by an editor.
+        case dbForm
+        /// One response to a form, from anyone who can comment. It becomes a row.
+        case dbResponse
     }
 
     /// Matrix refuses events over 64 KiB, and encryption adds to the size; every post stays under this.
@@ -28,9 +32,24 @@ public struct DatabasePost: Codable, Equatable, Sendable {
     public var rowID: UUID?
     public var view: DBView?
     public var viewID: UUID?
+    /// A form (dbForm), or every form (snapshot).
+    public var form: DBForm?
+    public var forms: [DBForm]?
+    /// A response: which form, and the values given, by property ID. The row ID is `rowID`.
+    public var formID: UUID?
+    public var values: [String: String]?
+    /// Who sent each response row, in a snapshot, so late joiners see it too.
+    public var responders: [String: String]?
 
     public init(kind: Kind, docID: UUID, schema: DBSchema? = nil, rows: [DBRow]? = nil, row: DBRow? = nil,
-                rowID: UUID? = nil, view: DBView? = nil, viewID: UUID? = nil) {
+                rowID: UUID? = nil, view: DBView? = nil, viewID: UUID? = nil, form: DBForm? = nil,
+                forms: [DBForm]? = nil, formID: UUID? = nil, values: [String: String]? = nil,
+                responders: [String: String]? = nil) {
+        self.form = form
+        self.forms = forms
+        self.formID = formID
+        self.values = values
+        self.responders = responders
         self.kind = kind
         self.docID = docID
         self.schema = schema
@@ -61,7 +80,9 @@ public struct DatabasePost: Codable, Equatable, Sendable {
         switch kind {
         case .doc, .dbSchema: return schema.map(Self.valid) ?? false
         case .snapshot:
-            guard let schema, Self.valid(schema), let rows, rows.count <= DBLimits.rows else { return false }
+            guard let schema, Self.valid(schema), let rows, rows.count <= DBLimits.rows,
+                  (forms?.count ?? 0) <= DBForm.maxForms, (forms ?? []).allSatisfy({ $0.isValid(in: schema) }),
+                  (responders?.count ?? 0) <= DBLimits.rows else { return false }
             return rows.allSatisfy(Self.valid)
         case .dbRow: return row.map(Self.valid) ?? false
         case .dbRows:
@@ -70,6 +91,11 @@ public struct DatabasePost: Codable, Equatable, Sendable {
         case .dbRemoveRow: return rowID != nil
         case .dbView: return view.map(Self.valid) ?? false
         case .dbRemoveView: return viewID != nil
+        case .dbForm: return form?.isValid(in: nil) ?? false
+        case .dbResponse:
+            guard rowID != nil, formID != nil, let values, values.count <= DBLimits.properties,
+                  values.values.reduce(0, { $0 + $1.count }) <= DBLimits.rowText else { return false }
+            return values.allSatisfy { UUID(uuidString: $0.key) != nil && $0.value.count <= DBLimits.value }
         }
     }
 
@@ -101,6 +127,9 @@ public struct DatabaseState: Equatable, Sendable {
     public var schema: DBSchema?
     public var rows: [DBRow] = []
     public var members: [SharedRoomMember] = []
+    public var forms: [DBForm] = []
+    /// Who sent each row that came from a form, by row ID.
+    public var responders: [UUID: String] = [:]
     /// Posts this device could read but that didn't fit, such as one too large.
     public var refused = 0
 
@@ -113,7 +142,7 @@ public struct DatabaseState: Equatable, Sendable {
         var rows: [UUID: DBRow] = [:]
         var order: [UUID] = []
         for event in history.events {
-            guard case .post(_, _, _, let body) = event,
+            guard case .post(_, let sender, _, let body) = event,
                   body.contains("\"docID\"") else { continue }
             guard let post = DatabasePost.decode(body) else {
                 if body.contains("\"kind\":\"db") || body.contains("\"schema\"") { state.refused += 1 }
@@ -127,6 +156,10 @@ public struct DatabaseState: Equatable, Sendable {
                 if post.kind == .snapshot {
                     rows = [:]
                     order = []
+                    state.forms = post.forms ?? []
+                    state.responders = Dictionary(uniqueKeysWithValues: (post.responders ?? [:]).compactMap { key, value in
+                        UUID(uuidString: key).map { ($0, value) }
+                    })
                     for row in post.rows ?? [] {
                         if rows[row.id] == nil { order.append(row.id) }
                         rows[row.id] = row
@@ -162,6 +195,27 @@ public struct DatabaseState: Equatable, Sendable {
                 guard var schema = state.schema, let id = post.viewID else { continue }
                 schema.views.removeAll { $0.id == id }
                 state.schema = schema
+            case .dbForm:
+                guard let schema = state.schema, let form = post.form, form.isValid(in: schema) else { state.refused += 1; continue }
+                if let index = state.forms.firstIndex(where: { $0.id == form.id }) {
+                    state.forms[index] = form
+                } else if state.forms.count < DBForm.maxForms {
+                    state.forms.append(form)
+                }
+            case .dbResponse:
+                // A response adds a new row only: it can't change or replace one that exists.
+                guard let schema = state.schema, let id = post.rowID, rows[id] == nil,
+                      let form = state.forms.first(where: { $0.id == post.formID }), form.accepting,
+                      order.count < DBLimits.rows,
+                      let row = form.row(from: post.values ?? [:], id: id, order: Double(order.count + 1), schema: schema) else {
+                    state.refused += 1
+                    continue
+                }
+                var placed = row
+                placed.order = (rows.values.map(\.order).max() ?? 0) + 1
+                order.append(id)
+                rows[id] = placed
+                state.responders[id] = sender
             }
         }
         state.rows = order.compactMap { rows[$0] }
@@ -172,13 +226,16 @@ public struct DatabaseState: Equatable, Sendable {
     public mutating func apply(_ post: DatabasePost) {
         var history = rows.map { DatabasePost(kind: .dbRow, docID: docID ?? post.docID, row: $0) }
         if let schema { history.insert(DatabasePost(kind: .doc, docID: docID ?? post.docID, schema: schema), at: 0) }
+        for form in forms { history.insert(DatabasePost(kind: .dbForm, docID: docID ?? post.docID, form: form), at: schema == nil ? 0 : 1) }
         history.append(post)
         let events = history.enumerated().compactMap { index, post in
             (try? post.encoded()).map { SharedRoomEvent.post(id: "local\(index)", sender: "", date: Date(), body: $0) }
         }
         let keptMembers = members
+        let keptResponders = responders
         self = Self.build(history: SharedRoomHistory(events: events, members: [], isEncrypted: true))
         members = keptMembers
+        responders.merge(keptResponders) { new, _ in new }
     }
 
     /// Everything, for people who join later: a snapshot with the schema and as many rows as fit, then the rest
@@ -195,7 +252,9 @@ public struct DatabaseState: Equatable, Sendable {
         var used = envelope
         func flush() {
             posts.append(posts.isEmpty
-                ? DatabasePost(kind: .snapshot, docID: docID, schema: schema, rows: chunk)
+                ? DatabasePost(kind: .snapshot, docID: docID, schema: schema, rows: chunk,
+                               forms: forms.isEmpty ? nil : forms,
+                               responders: chunkResponders(chunk))
                 : DatabasePost(kind: .dbRows, docID: docID, rows: chunk))
             chunk = []
             used = 200
@@ -208,6 +267,13 @@ public struct DatabaseState: Equatable, Sendable {
         }
         if !chunk.isEmpty || posts.isEmpty { flush() }
         return posts
+    }
+
+    /// Responders for the rows in a snapshot's first post. Later `dbRows` posts carry none, so late joiners
+    /// see "Submitted by" only for rows in the first part.
+    private func chunkResponders(_ chunk: [DBRow]) -> [String: String]? {
+        let found = chunk.compactMap { row in responders[row.id].map { (row.id.uuidString, $0) } }
+        return found.isEmpty ? nil : Dictionary(uniqueKeysWithValues: found)
     }
 
     /// The next row's place at the end.

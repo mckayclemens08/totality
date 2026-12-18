@@ -439,7 +439,8 @@ public struct GroupDocReplay: Equatable, Sendable {
                     accepted.insert(eventID)
                     sanitizedEvents.append(event)
 
-                case "blocks", "title", "task", "removeTask", "dbSchema", "dbRow", "dbRows", "dbRemoveRow", "dbView", "dbRemoveView":
+                case "blocks", "title", "task", "removeTask", "dbSchema", "dbRow", "dbRows", "dbRemoveRow", "dbView", "dbRemoveView",
+                     "dbForm":
                     guard senderLevel >= 50, !hasUncoveredGap, let existing = docID else {
                         refused += 1
                         continue
@@ -449,6 +450,14 @@ public struct GroupDocReplay: Equatable, Sendable {
                         refused += 1
                         continue
                     }
+                    accepted.insert(eventID)
+                    sanitizedEvents.append(event)
+
+                case "dbResponse":
+                    // Anyone who can comment can answer a form. The database checks the form is open and
+                    // that the response only adds a row.
+                    guard !hasUncoveredGap, let existing = docID else { refused += 1; continue }
+                    if let payloadID = envelope.docID, payloadID != existing { refused += 1; continue }
                     accepted.insert(eventID)
                     sanitizedEvents.append(event)
 

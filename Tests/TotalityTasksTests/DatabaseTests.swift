@@ -251,3 +251,100 @@ private func names(_ rows: [DBRow]) -> [String] { rows.map { $0.value(title) ?? 
         #expect(replay([opening, .post(id: "e3", sender: "mckay", date: .now, body: other)], ana: 50).rows.isEmpty)
     }
 }
+
+@Suite struct DatabaseFormTests {
+    let docID = UUID()
+
+    func events(_ posts: [(DatabasePost, String)]) throws -> SharedRoomHistory {
+        SharedRoomHistory(events: try posts.enumerated().map {
+            .post(id: "e\($0.offset)", sender: $0.element.1, date: .now, body: try $0.element.0.encoded())
+        }, members: [], isEncrypted: true)
+    }
+
+    @Test func responsesBecomeRowsWithDefaultsAndOnlyTheFormsFields() throws {
+        let schema = DBSchema.starter(title: "Launch tracker")
+        let title = try #require(schema.properties.first { $0.name == "Title" })
+        let status = try #require(schema.properties.first { $0.kind == .select })
+        let owner = try #require(schema.properties.first { $0.kind == .person })
+        let form = DBForm(title: "Submit launch work", fields: [.init(property: title.id, required: true), .init(property: owner.id, required: false)],
+                          defaults: [status.id.uuidString: status.options[0]])
+        let row1 = UUID(), row2 = UUID(), row3 = UUID()
+        let state = DatabaseState.build(history: try events([
+            (DatabasePost(kind: .doc, docID: docID, schema: schema), "ana"),
+            (DatabasePost(kind: .dbForm, docID: docID, form: form), "ana"),
+            // A status the form doesn't ask for is dropped; the default wins.
+            (DatabasePost(kind: .dbResponse, docID: docID, rowID: row1, formID: form.id,
+                          values: [title.id.uuidString: "Partner email", status.id.uuidString: status.options.last!]), "sam"),
+            // Missing the required title: refused.
+            (DatabasePost(kind: .dbResponse, docID: docID, rowID: row2, formID: form.id, values: [owner.id.uuidString: "sam"]), "sam"),
+            // A response can't replace a row that exists.
+            (DatabasePost(kind: .dbResponse, docID: docID, rowID: row1, formID: form.id, values: [title.id.uuidString: "Hijack"]), "lee"),
+            (DatabasePost(kind: .dbResponse, docID: docID, rowID: row3, formID: UUID(), values: [title.id.uuidString: "No form"]), "lee"),
+        ]))
+        #expect(state.forms == [form])
+        #expect(state.rows.count == 1)
+        let row = try #require(state.rows.first)
+        #expect(row.id == row1)
+        #expect(row.value(title) == "Partner email")
+        #expect(row.value(status) == status.options[0])
+        #expect(state.responders[row1] == "sam")
+        #expect(state.refused == 3)
+    }
+
+    @Test func aClosedFormTakesNoResponsesAndSnapshotsKeepForms() throws {
+        let schema = DBSchema.starter(title: "Launch tracker")
+        let title = try #require(schema.titleProperty)
+        var form = DBForm(title: "Submit", fields: [.init(property: title.id, required: true)])
+        form.accepting = false
+        let state = DatabaseState.build(history: try events([
+            (DatabasePost(kind: .doc, docID: docID, schema: schema), "ana"),
+            (DatabasePost(kind: .dbForm, docID: docID, form: form), "ana"),
+            (DatabasePost(kind: .dbResponse, docID: docID, rowID: UUID(), formID: form.id, values: [title.id.uuidString: "Late"]), "sam"),
+        ]))
+        #expect(state.rows.isEmpty)
+        let copy = DatabaseState.build(history: try events(state.snapshot().map { ($0, "ana") }))
+        #expect(copy.forms == [form])
+    }
+
+    @Test func formsNeedValidFieldsAndDefaultsOnlyForHiddenProperties() throws {
+        let schema = DBSchema.starter(title: "Launch tracker")
+        let title = try #require(schema.titleProperty)
+        #expect(DBForm(title: "Empty", fields: []).isValid(in: schema) == false)
+        #expect(DBForm(title: "Clash", fields: [.init(property: title.id, required: true)],
+                       defaults: [title.id.uuidString: "x"]).isValid(in: schema) == false)
+        let form = DBForm(title: "Ok", fields: [.init(property: title.id, required: true)])
+        #expect(form.missing([:], schema: schema) == [title.name])
+    }
+}
+
+/// A commenter answers a form; only editors make one; a viewer can do neither.
+@Suite struct DatabaseFormTwoUserTests {
+    @Test func commentersRespondButOnlyEditorsMakeForms() async throws {
+        let host = DatabaseGroupDocHost()
+        let made = try await host.initialPayloads(title: "Launch tracker", from: nil)
+        let docID = made.docID
+        let schema = try #require(DatabasePost.decode(made.payloads[0])?.schema)
+        let title = try #require(schema.titleProperty)
+        let form = DBForm(title: "Submit", fields: [.init(property: title.id, required: true)])
+        func replay(_ timeline: [SharedRoomEvent], ana level: Int) -> DatabaseState {
+            let history = SharedRoomHistory.reading(
+                timeline: [.roles(["mckay": 100, "ana": level])] + timeline, creators: ["mckay"],
+                members: [SharedRoomMember(username: "mckay", level: 100), SharedRoomMember(username: "ana", level: level)],
+                reachedStart: true
+            )
+            return DatabaseState.build(history: GroupDocReplay.replay(history, expectedDocID: docID, owner: "mckay").sanitizedHistory)
+        }
+        let opening = SharedRoomEvent.post(id: "e1", sender: "mckay", date: .now, body: made.payloads[0])
+        let mckayForm = SharedRoomEvent.post(id: "e2", sender: "mckay", date: .now,
+                                             body: try DatabasePost(kind: .dbForm, docID: docID, form: form).encoded())
+        let anaForm = SharedRoomEvent.post(id: "e3", sender: "ana", date: .now,
+                                           body: try DatabasePost(kind: .dbForm, docID: docID, form: DBForm(title: "Mine", fields: form.fields)).encoded())
+        let anaResponse = SharedRoomEvent.post(id: "e4", sender: "ana", date: .now, body: try DatabasePost(
+            kind: .dbResponse, docID: docID, rowID: UUID(), formID: form.id, values: [title.id.uuidString: "Partner email"]).encoded())
+
+        let commenter = replay([opening, mckayForm, anaForm, anaResponse], ana: 25)
+        #expect(commenter.forms.map(\.title) == ["Submit"], "a commenter can't make a form")
+        #expect(commenter.rows.count == 1 && commenter.responders.values.contains("ana"), "a commenter can respond")
+        #expect(replay([opening, mckayForm, anaResponse], ana: 0).rows.isEmpty, "a viewer can't respond")
+    }
+}
