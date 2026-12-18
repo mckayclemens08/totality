@@ -348,3 +348,69 @@ private func names(_ rows: [DBRow]) -> [String] { rows.map { $0.value(title) ?? 
         #expect(replay([opening, mckayForm, anaResponse], ana: 0).rows.isEmpty, "a viewer can't respond")
     }
 }
+
+@MainActor @Suite struct DatabaseAutomationTests {
+    func setup() throws -> (DBSchema, DBProperty, DBProperty, DBAutomation, DatabaseAutomations) {
+        let schema = DBSchema.starter(title: "Launch tracker")
+        let title = try #require(schema.titleProperty)
+        let status = try #require(schema.properties.first { $0.kind == .select })
+        let rule = DBAutomation(name: "Announce", docID: UUID(), property: status.id, value: status.options.last!,
+                                channelRoom: "!c:usetotality.com", channelName: "general", template: "{\(title.name)} is done.")
+        let store = DatabaseAutomations(folder: URL.temporaryDirectory.appending(path: UUID().uuidString))
+        store.open(owner: "owner-1")
+        return (schema, title, status, rule, store)
+    }
+
+    @Test func onlyRowsThatChangeToTheValueDraftAPostAndNothingPostsUnapproved() throws {
+        let (schema, title, status, rule, store) = try setup()
+        let done = status.options.last!, first = status.options.first!
+        let a = DBRow(order: 1, values: [title.id.uuidString: "Press kit", status.id.uuidString: first])
+        let b = DBRow(order: 2, values: [title.id.uuidString: "Already done", status.id.uuidString: done])
+        store.save(rule, rows: [a, b])
+        var a2 = a; a2.values[status.id.uuidString] = done
+        let c = DBRow(order: 3, values: [title.id.uuidString: "New and done", status.id.uuidString: done])
+        store.observe(docID: rule.docID, rows: [a2, b, c], properties: schema.properties)
+        #expect(store.runs.count == 1)
+        let run = try #require(store.runs.first)
+        #expect(run.post == "Press kit is done." && run.status == .waiting)
+        // Seeing the same state again drafts nothing more.
+        store.observe(docID: rule.docID, rows: [a2, b, c], properties: schema.properties)
+        #expect(store.runs.count == 1)
+        store.decline(run)
+        #expect(store.runs.first?.status == .declined)
+    }
+
+    @Test func approvingPostsOnceAndAFailureSaysNothingWent() async throws {
+        let (schema, title, status, rule, store) = try setup()
+        let row = DBRow(order: 1, values: [title.id.uuidString: "Press kit", status.id.uuidString: status.options.first!])
+        store.save(rule, rows: [row])
+        var done = row; done.values[status.id.uuidString] = rule.value
+        store.observe(docID: rule.docID, rows: [done], properties: schema.properties)
+        let run = try #require(store.runs.first)
+        var posted: [String] = []
+        DatabaseAutomationHooks.shared.post = { text, _ in posted.append(text) }
+        await store.approve(run)
+        await store.approve(run)
+        #expect(posted == ["Press kit is done."] && store.runs.first?.status == .posted)
+
+        DatabaseAutomationHooks.shared.post = { _, _ in throw SharedRoomError.notAllowed }
+        var later = done; later.values[status.id.uuidString] = status.options.first!
+        store.observe(docID: rule.docID, rows: [later], properties: schema.properties)
+        store.observe(docID: rule.docID, rows: [done], properties: schema.properties)
+        let second = try #require(store.runs.first)
+        await store.approve(second)
+        #expect(store.runs.first?.status == .failed)
+        DatabaseAutomationHooks.shared.post = nil
+    }
+
+    @Test func rulesStayPerAccountAndEraseOnSignOut() throws {
+        let (_, _, _, rule, store) = try setup()
+        store.save(rule, rows: [])
+        store.close()
+        store.open(owner: "owner-1")
+        #expect(store.rules == [rule])
+        store.erase(owner: "owner-1")
+        store.open(owner: "owner-1")
+        #expect(store.rules.isEmpty)
+    }
+}

@@ -28,8 +28,11 @@ struct DatabaseDocView: View {
     @State var showingSave = false
     @State var month: Date = Date()
     @State var showingForms = false
+    @State var showingAutomations = false
     @State var buildingForm: FormDraft?
     @State var responding: DBForm?
+    /// The row the last response made, so "View row" can open it.
+    @State var lastResponse: DBRow?
 
     struct FormDraft: Identifiable {
         let id = UUID()
@@ -109,6 +112,15 @@ struct DatabaseDocView: View {
                 await saveProperties(next)
             }
         }
+        .sheet(isPresented: $showingAutomations) {
+            if let docID = state.docID, let schema = state.schema {
+                DatabaseAutomationsSheet(docID: docID, room: room, schema: schema, rows: state.rows)
+            }
+        }
+        // Rules on this iPhone look at each change it sees, and draft posts for approval.
+        .onChange(of: state.rows, initial: true) {
+            if let docID = state.docID { DatabaseAutomations.shared.observe(docID: docID, rows: state.rows, properties: properties) }
+        }
         .sheet(isPresented: $showingForms) {
             DatabaseFormsSheet(state: state, canEdit: canEdit, canRespond: canComment,
                                onNew: { later { buildingForm = FormDraft(form: nil) } },
@@ -126,7 +138,10 @@ struct DatabaseDocView: View {
             if let schema = state.schema {
                 DatabaseFormResponder(form: form, schema: schema, groupName: state.title, members: state.members,
                                       onSubmit: { form, values in await respond(to: form, with: values) },
-                                      onViewRow: {})
+                                      onViewRow: {
+                                          guard let made = lastResponse else { return }
+                                          later { editing = state.rows.first { $0.id == made.id } ?? made }
+                                      })
             }
         }
         .sheet(isPresented: $showingSettings) {
@@ -170,6 +185,9 @@ struct DatabaseDocView: View {
                         }
                         if canEdit || (canComment && !state.forms.isEmpty) {
                             Button("Forms…", systemImage: "list.bullet.rectangle") { showingForms = true }
+                        }
+                        if canEdit {
+                            Button("Automations…", systemImage: "bolt") { showingAutomations = true }
                         }
                         if let saved, isRemovable(saved) {
                             Button("Delete “\(saved.name)”", systemImage: "trash", role: .destructive) {
@@ -293,13 +311,15 @@ struct DatabaseDocView: View {
             return "You can’t respond to this form."
         }
         let id = UUID()
-        guard form.row(from: values, id: id, order: state.nextOrder, schema: schema) != nil else {
+        guard let row = form.row(from: values, id: id, order: state.nextOrder, schema: schema) else {
             return "Check the required fields and try again."
         }
         let fields = Set(form.fields.map { $0.property.uuidString })
         let post = DatabasePost(kind: .dbResponse, docID: docID, rowID: id, formID: form.id,
                                 values: values.filter { fields.contains($0.key) })
-        return await send(post) ? nil : "Your answers are still on this phone. Check your connection and retry."
+        guard await send(post) else { return "Your answers are still on this phone. Check your connection and retry." }
+        lastResponse = row
+        return nil
     }
 
     func save(row action: DatabaseRowEditor.Action) async -> Bool {

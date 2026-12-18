@@ -1754,6 +1754,15 @@ struct RootView: View {
             sharedLists = makeSharedLists(directory: content.registry.profiles)
             groups = groupModel
             groupModel?.documentEditor = content.registry.documentEditor
+            // Database rules draft posts for a group's text channels; each one is posted only once approved.
+            DatabaseAutomationHooks.shared.channels = { [weak groupModel] docRoom in
+                guard let groupModel, let group = groupModel.groups.first(where: { $0.docs.contains { $0.room == docRoom } }) else { return [] }
+                return groupModel.channels(of: group).filter { $0.kind == .text }.map { ($0.room, $0.name) }
+            }
+            DatabaseAutomationHooks.shared.post = { [weak messages] text, room in
+                guard let messages else { throw MessagesError.notSignedIn }
+                try await messages.postApproved(text, to: room)
+            }
             groupModel?.docHosts = content.registry.groupDocHosts
             // Busy times for a free/busy reply the person allowed: timed calendar events only, never their details.
             groupModel?.busyTimes = { [registry = content.registry] start, end in
@@ -2148,10 +2157,12 @@ struct RootView: View {
             clearGroupSearch(for: previous)
             // Recent goes with the account, like group search.
             SearchRecents.shared.erase(owner: previous)
+            DatabaseAutomations.shared.erase(owner: previous)
             GroupsModel.discardNames(for: id)
         }
         ContentSetup.follow(account: now)
         if let now { SearchRecents.shared.open(owner: now) } else { SearchRecents.shared.close() }
+        if let now { DatabaseAutomations.shared.open(owner: now) } else { DatabaseAutomations.shared.close() }
         followedAccount = now
         if now != nil, case .signedIn(let username) = account?.phase {
             followedUsername = username
