@@ -34,6 +34,11 @@
 		A1B2C3D400000000000000F4 /* TotalityMusic in Frameworks */ = {isa = PBXBuildFile; productRef = A1B2C3D400000000000000F5 /* TotalityMusic */; };
 		A1B2C3D400000000000000F8 /* TotalityNews in Frameworks */ = {isa = PBXBuildFile; productRef = A1B2C3D400000000000000F9 /* TotalityNews */; };
 		A1B2C3D400000000000000FA /* TotalityHealth in Frameworks */ = {isa = PBXBuildFile; productRef = A1B2C3D400000000000000FB /* TotalityHealth */; };
+		C5A00000000000000000000C /* ShareExtension.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = C5A000000000000000000001 /* ShareExtension.appex */; platformFilter = ios; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		C5A000000000000000000020 /* TotalityCore in Frameworks */ = {isa = PBXBuildFile; productRef = C5A000000000000000000040 /* TotalityCore */; };
+		C5A000000000000000000021 /* TotalityUI in Frameworks */ = {isa = PBXBuildFile; productRef = C5A000000000000000000041 /* TotalityUI */; };
+		C5A000000000000000000022 /* TotalityMessages in Frameworks */ = {isa = PBXBuildFile; productRef = C5A000000000000000000042 /* TotalityMessages */; };
+		C5A000000000000000000023 /* MatrixRustSDK in Frameworks */ = {isa = PBXBuildFile; productRef = C5A000000000000000000043 /* MatrixRustSDK */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXCopyFilesBuildPhase section */
@@ -55,6 +60,7 @@
 			dstSubfolderSpec = 13;
 			files = (
 				B5E00000000000000000000D /* NotificationService.appex in Embed Foundation Extensions */,
+				C5A00000000000000000000C /* ShareExtension.appex in Embed Foundation Extensions */,
 			);
 			name = "Embed Foundation Extensions";
 			runOnlyForDeploymentPostprocessing = 0;
@@ -69,6 +75,13 @@
 			remoteGlobalIDString = B5E000000000000000000008;
 			remoteInfo = NotificationService;
 		};
+		C5A00000000000000000000E /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = A1B2C3D40000000000000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = C5A000000000000000000008;
+			remoteInfo = ShareExtension;
+		};
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
@@ -79,11 +92,15 @@
 		B5E000000000000000000001 /* NotificationService.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = NotificationService.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		B5E000000000000000000002 /* NotificationService-Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "NotificationService-Info.plist"; sourceTree = "<group>"; };
 		B5E000000000000000000003 /* NotificationService.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = NotificationService.entitlements; sourceTree = "<group>"; };
+		C5A000000000000000000001 /* ShareExtension.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = ShareExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		C5A000000000000000000002 /* ShareExtension-Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "ShareExtension-Info.plist"; sourceTree = "<group>"; };
+		C5A000000000000000000003 /* ShareExtension.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = ShareExtension.entitlements; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
 		A1B2C3D4000000000000000B /* Totality */ = {isa = PBXFileSystemSynchronizedRootGroup; exceptions = (); path = Totality; sourceTree = "<group>"; };
 		B5E000000000000000000004 /* NotificationService */ = {isa = PBXFileSystemSynchronizedRootGroup; exceptions = (); path = NotificationService; sourceTree = "<group>"; };
+		C5A000000000000000000004 /* ShareExtension */ = {isa = PBXFileSystemSynchronizedRootGroup; exceptions = (); path = ShareExtension; sourceTree = "<group>"; };
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -126,6 +143,17 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		C5A000000000000000000005 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				C5A000000000000000000020 /* TotalityCore in Frameworks */,
+				C5A000000000000000000021 /* TotalityUI in Frameworks */,
+				C5A000000000000000000022 /* TotalityMessages in Frameworks */,
+				C5A000000000000000000023 /* MatrixRustSDK in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -134,9 +162,12 @@
 			children = (
 				A1B2C3D4000000000000000B /* Totality */,
 				B5E000000000000000000004 /* NotificationService */,
+				C5A000000000000000000004 /* ShareExtension */,
 				A1B2C3D40000000000000010 /* Info.plist */,
 				B5E000000000000000000002 /* NotificationService-Info.plist */,
 				B5E000000000000000000003 /* NotificationService.entitlements */,
+				C5A000000000000000000002 /* ShareExtension-Info.plist */,
+				C5A000000000000000000003 /* ShareExtension.entitlements */,
 				A1B2C3D4000000000000001B /* Totality.xcconfig */,
 				A1B2C3D40000000000000011 /* Totality.entitlements */,
 				A1B2C3D40000000000000008 /* Products */,
@@ -148,6 +179,7 @@
 			children = (
 				A1B2C3D40000000000000003 /* Totality.app */,
 				B5E000000000000000000001 /* NotificationService.appex */,
+				C5A000000000000000000001 /* ShareExtension.appex */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -170,6 +202,7 @@
 			);
 			dependencies = (
 				B5E00000000000000000000E /* PBXTargetDependency */,
+				C5A00000000000000000000D /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
 				A1B2C3D4000000000000000B /* Totality */,
@@ -228,6 +261,32 @@
 			productReference = B5E000000000000000000001 /* NotificationService.appex */;
 			productType = "com.apple.product-type.app-extension";
 		};
+		C5A000000000000000000008 /* ShareExtension */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = C5A000000000000000000009 /* Build configuration list for PBXNativeTarget "ShareExtension" */;
+			buildPhases = (
+				C5A000000000000000000006 /* Sources */,
+				C5A000000000000000000005 /* Frameworks */,
+				C5A000000000000000000007 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				C5A000000000000000000004 /* ShareExtension */,
+			);
+			name = ShareExtension;
+			packageProductDependencies = (
+				C5A000000000000000000040 /* TotalityCore */,
+				C5A000000000000000000041 /* TotalityUI */,
+				C5A000000000000000000042 /* TotalityMessages */,
+				C5A000000000000000000043 /* MatrixRustSDK */,
+			);
+			productName = ShareExtension;
+			productReference = C5A000000000000000000001 /* ShareExtension.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -259,6 +318,7 @@
 			targets = (
 				A1B2C3D40000000000000002 /* Totality */,
 				B5E000000000000000000008 /* NotificationService */,
+				C5A000000000000000000008 /* ShareExtension */,
 			);
 		};
 /* End PBXProject section */
@@ -272,6 +332,13 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		B5E000000000000000000007 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		C5A000000000000000000007 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -318,6 +385,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		C5A000000000000000000006 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -326,6 +400,12 @@
 			platformFilter = ios;
 			target = B5E000000000000000000008 /* NotificationService */;
 			targetProxy = B5E00000000000000000000F /* PBXContainerItemProxy */;
+		};
+		C5A00000000000000000000D /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			platformFilter = ios;
+			target = C5A000000000000000000008 /* ShareExtension */;
+			targetProxy = C5A00000000000000000000E /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -474,6 +554,50 @@
 			};
 			name = Release;
 		};
+		C5A00000000000000000000A /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = ShareExtension.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = 27QNV2A3Z7;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = "ShareExtension-Info.plist";
+				INFOPLIST_KEY_CFBundleDisplayName = "Totality";
+				LD_RUNPATH_SEARCH_PATHS = "@executable_path/Frameworks @executable_path/../../Frameworks";
+				MARKETING_VERSION = 0.1;
+				PRODUCT_BUNDLE_IDENTIFIER = app.totality.ios.share;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		C5A00000000000000000000B /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = ShareExtension.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = 27QNV2A3Z7;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = "ShareExtension-Info.plist";
+				INFOPLIST_KEY_CFBundleDisplayName = "Totality";
+				LD_RUNPATH_SEARCH_PATHS = "@executable_path/Frameworks @executable_path/../../Frameworks";
+				MARKETING_VERSION = 0.1;
+				PRODUCT_BUNDLE_IDENTIFIER = app.totality.ios.share;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -500,6 +624,15 @@
 			buildConfigurations = (
 				B5E00000000000000000000A /* Debug */,
 				B5E00000000000000000000B /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		C5A000000000000000000009 /* Build configuration list for PBXNativeTarget "ShareExtension" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				C5A00000000000000000000A /* Debug */,
+				C5A00000000000000000000B /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
@@ -631,6 +764,26 @@
 			productName = TotalityMessages;
 		};
 		B5E000000000000000000015 /* MatrixRustSDK */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = A1B2C3D400000000000000A4 /* XCRemoteSwiftPackageReference "matrix-rust-components-swift" */;
+			productName = MatrixRustSDK;
+		};
+		C5A000000000000000000040 /* TotalityCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = A1B2C3D40000000000000012 /* XCLocalSwiftPackageReference ".." */;
+			productName = TotalityCore;
+		};
+		C5A000000000000000000041 /* TotalityUI */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = A1B2C3D40000000000000012 /* XCLocalSwiftPackageReference ".." */;
+			productName = TotalityUI;
+		};
+		C5A000000000000000000042 /* TotalityMessages */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = A1B2C3D40000000000000012 /* XCLocalSwiftPackageReference ".." */;
+			productName = TotalityMessages;
+		};
+		C5A000000000000000000043 /* MatrixRustSDK */ = {
 			isa = XCSwiftPackageProductDependency;
 			package = A1B2C3D400000000000000A4 /* XCRemoteSwiftPackageReference "matrix-rust-components-swift" */;
 			productName = MatrixRustSDK;
