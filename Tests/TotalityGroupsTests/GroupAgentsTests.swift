@@ -100,4 +100,43 @@ struct GroupAgentsTests {
         #expect(FreeBusy.describe(free: [window], window: window) == "Free for all of the requested time.")
         #expect(FreeBusy.describe(free: [], window: window) == "Busy for all of the requested time.")
     }
+
+    @Test func writtenUpdatesTakeOneApprovedReplyEachFromThoseAsked() throws {
+        let asked = base.addingTimeInterval(-3600)
+        let question = AgentPost(kind: .upRequest, id: id, end: asked.addingTimeInterval(7 * 86_400), to: ["priya", "jordan"],
+                                 text: "What changed this week?")
+        #expect(AgentPost.decode(try question.encoded()) == question)
+        var long = question
+        long.text = String(repeating: "a", count: AgentPost.maxQuestion + 1)
+        #expect(throws: (any Error).self) { try long.encoded() }
+        var tooLate = question
+        tooLate.end = asked.addingTimeInterval(15 * 86_400)
+        let board = read(try [
+            post(question, "ana", at: asked),
+            post(AgentPost(kind: .upReply, id: id, text: "Not asked"), "mo", at: asked),
+            post(AgentPost(kind: .upReply, id: id, text: "The mobile proofs are ready for review."), "priya", at: asked),
+            post(AgentPost(kind: .upReply, id: id, text: "Changed my mind"), "priya", at: asked),
+            post(AgentPost(kind: .upDecline, id: id), "jordan", at: asked),
+        ])
+        let job = try #require(board.updates[id])
+        #expect(job.answers == ["priya": "The mobile proofs are ready for review."])
+        #expect(job.declined == ["jordan"])
+        #expect(job.waiting.isEmpty)
+        let other = UUID()
+        var late = tooLate
+        late.id = other
+        let rejected = read(try [post(late, "ana", at: asked)])
+        #expect(rejected.updates[other] == nil)
+        let afterDue = read(try [
+            post(question, "ana", at: asked),
+            post(AgentPost(kind: .upReply, id: id, text: "Too late"), "priya", at: asked.addingTimeInterval(8 * 86_400)),
+        ])
+        #expect(afterDue.updates[id]?.answers.isEmpty == true)
+        let cancelled = read(try [
+            post(question, "ana", at: asked),
+            post(AgentPost(kind: .upCancel, id: id), "priya", at: asked),
+            post(AgentPost(kind: .upCancel, id: id), "ana", at: asked),
+        ])
+        #expect(cancelled.updates[id]?.cancelled == true)
+    }
 }

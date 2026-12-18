@@ -1755,6 +1755,8 @@ struct RootView: View {
             groups = groupModel
             groupModel?.documentEditor = content.registry.documentEditor
             groupModel?.docHosts = content.registry.groupDocHosts
+            // Ask with sources reads only what the person picks in a group, on this phone.
+            groupModel?.sourceAnswering = content.ai
             // Busy times for a free/busy reply the person allowed: timed calendar events only, never their details.
             groupModel?.busyTimes = { [registry = content.registry] start, end in
                 let sources = registry.busySources

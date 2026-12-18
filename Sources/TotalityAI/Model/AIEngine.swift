@@ -211,6 +211,13 @@ public struct LocalOpenModelEngine: AIInferenceEngine {
         await runner.unload()
     }
 
+    /// Free text from the installed model, for answers from chosen sources. Nil when no verified model is on
+    /// this phone.
+    func generateText(system: String, user: String) async throws -> String? {
+        guard let file = await modelStore.verifiedModel() else { return nil }
+        return try await generate(file, system, user, true)
+    }
+
     public func answer(
         question: String,
         about: AIContextItem?,

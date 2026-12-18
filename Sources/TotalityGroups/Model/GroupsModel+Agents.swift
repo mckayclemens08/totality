@@ -15,6 +15,7 @@ extension GroupsModel {
     public func showsAgents(in group: Group) -> Bool {
         guard agentsAvailable(in: group) else { return false }
         return agentBoards[group.room]?.enabled == true || askOn.contains(group.room) || !agentRequests(in: group).isEmpty
+            || !updateRequests(in: group).isEmpty
     }
 
     /// Jobs this person started or was asked to answer, newest first.
@@ -29,6 +30,20 @@ extension GroupsModel {
     public func agentRequests(in group: Group, now: Date = Date()) -> [AgentJob] {
         guard let own = ownUsername, let board = agentBoards[group.room] else { return [] }
         return board.jobs.values
+            .filter { $0.isOpen(at: now) && $0.to.contains(own) && !$0.hasAnswered(own) }
+            .sorted { $0.created < $1.created }
+    }
+
+    /// Written questions this person asked, newest first.
+    public func updateJobs(in group: Group) -> [UpdateJob] {
+        guard let own = ownUsername, let board = agentBoards[group.room] else { return [] }
+        return board.updates.values.filter { !$0.cancelled && $0.author == own }.sorted { $0.created > $1.created }
+    }
+
+    /// Written questions waiting for this person's reply.
+    public func updateRequests(in group: Group, now: Date = Date()) -> [UpdateJob] {
+        guard let own = ownUsername, let board = agentBoards[group.room] else { return [] }
+        return board.updates.values
             .filter { $0.isOpen(at: now) && $0.to.contains(own) && !$0.hasAnswered(own) }
             .sorted { $0.created < $1.created }
     }
@@ -91,6 +106,70 @@ extension GroupsModel {
             try? await postAgent(AgentPost(kind: .fbCancel, id: replacing), in: group)
         }
         await reloadAgents(in: group)
+    }
+
+    /// Asks `people` a written question, after the person approved it. Replies are open for `days`.
+    public func askForUpdate(_ question: String, people: [String], days: Int = 7, in shown: Group,
+                             now: Date = Date()) async throws {
+        guard let group = group(shown.room), agentsAvailable(in: group), let own = ownUsername else {
+            throw SharedRoomError.notAllowed
+        }
+        let words = question.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !words.isEmpty else { throw SharedRoomError.failed("Write a question first.") }
+        guard words.count <= AgentPost.maxQuestion else {
+            throw SharedRoomError.failed("Keep the question under \(AgentPost.maxQuestion) characters.")
+        }
+        let members = Set(group.members.filter { !$0.isInvited && $0.role >= .member }.map(\.username))
+        let to = people.filter { $0 != own && members.contains($0) }
+        guard !to.isEmpty else { throw SharedRoomError.failed("Choose at least one person in \(group.name).") }
+        let due = now.addingTimeInterval(TimeInterval(min(max(days, 1), 14)) * 86_400)
+        let post = AgentPost(kind: .upRequest, id: UUID(), end: due, to: to, text: words)
+        try await postAgent(post, in: group)
+        record(AgentActivity(date: Date(), kind: .askedUpdate, group: group.room, groupName: group.name,
+                             person: to.map { "@\($0)" }.joined(separator: ", "), title: words))
+        await reloadAgents(in: group)
+    }
+
+    public func cancelUpdate(_ job: UpdateJob, in shown: Group) async throws {
+        guard let group = group(shown.room), job.author == ownUsername else { throw SharedRoomError.notAllowed }
+        try await postAgent(AgentPost(kind: .upCancel, id: job.id), in: group)
+        await reloadAgents(in: group)
+    }
+
+    /// Sends this person's written answer, after they approved it. Only this text leaves the phone.
+    public func reply(to job: UpdateJob, with text: String, in shown: Group) async throws {
+        guard let group = group(shown.room), let own = ownUsername, job.to.contains(own), !job.hasAnswered(own),
+              job.isOpen(at: Date()) else { throw SharedRoomError.notAllowed }
+        let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !words.isEmpty else { throw SharedRoomError.failed("Write a reply first.") }
+        guard words.count <= AgentPost.maxReply else {
+            throw SharedRoomError.failed("Keep the reply under \(AgentPost.maxReply) characters.")
+        }
+        let post = AgentPost(kind: .upReply, id: job.id, text: words)
+        try await postAgent(post, in: group)
+        record(AgentActivity(date: Date(), kind: .replied, group: group.room, groupName: group.name,
+                             person: "@\(job.author)", title: job.question, sent: words))
+        applyOwn(post, in: group)
+        await reloadAgents(in: group)
+    }
+
+    public func decline(_ job: UpdateJob, in shown: Group) async throws {
+        guard let group = group(shown.room), let own = ownUsername, job.to.contains(own), !job.hasAnswered(own) else {
+            throw SharedRoomError.notAllowed
+        }
+        let post = AgentPost(kind: .upDecline, id: job.id)
+        try await postAgent(post, in: group)
+        record(AgentActivity(date: Date(), kind: .declined, group: group.room, groupName: group.name,
+                             person: "@\(job.author)", title: job.question))
+        applyOwn(post, in: group)
+        await reloadAgents(in: group)
+    }
+
+    private func applyOwn(_ post: AgentPost, in group: Group) {
+        if var board = agentBoards[group.room], let own = ownUsername {
+            board.apply(post, from: own, at: Date())
+            agentBoards[group.room] = board
+        }
     }
 
     public func cancelAgentJob(_ job: AgentJob, in shown: Group) async throws {
