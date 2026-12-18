@@ -27,7 +27,7 @@ function inline(source: string): (Node | string)[] {
   return pieces;
 }
 
-function blocks(markdown: string): Node[] {
+export function blocks(markdown: string): Node[] {
   const result: Node[] = [];
   for (const block of markdown.split(/\n\s*\n/)) {
     for (const line of block.split("\n")) {

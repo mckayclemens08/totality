@@ -195,6 +195,7 @@ enum ContentSetup {
         groupEvents: (any GroupEventSource)? = nil,
         groupTranscript: (any GroupTranscript)? = nil,
         syncedBlocks: SyncedBlockLookup? = nil,
+        groupName: (@MainActor @Sendable (String) -> String?)? = nil,
         audioFocus: AudioTransportCoordinator,
         photoLibrary: @escaping @MainActor @Sendable () -> PhotoLibrary?,
         mailRefresh: @escaping @Sendable () async -> Void, refresh: @escaping @Sendable (ModuleID) async -> Void
@@ -260,6 +261,12 @@ enum ContentSetup {
             hiking.boards = RestHikeBoards(base: config.url, publishableKey: config.publishableKey, token: token)
         }
         hiking.rankedDefaults = defaults()
+        // Publishing docs and public form links (docs/publishing-spec.md), with the person's own token.
+        var publishing: PublishingContext?
+        if let config = AccountSetup.config, let token = AccountSetup.searchToken, let groupName {
+            publishing = PublishingContext(
+                service: RestPublishing(base: config.url, publishableKey: config.publishableKey, token: token), groupName: groupName)
+        }
         let aiVault = AIVault(store: stores.ai, rootKey: rootKey)
         let modelsDirectory = try base().appendingPathComponent("Models", isDirectory: true)
         let modelStore = LocalOpenModelStore.live(directory: modelsDirectory)
@@ -338,8 +345,9 @@ enum ContentSetup {
             news,
             HealthModule(vault: healthVault),
         ], profiles: AccountSetup.profiles, groupEvents: groupEvents, documentEditor: ReaderDocumentEditor(), groupTranscript: groupTranscript,
-           groupDocHosts: [ReaderGroupDocHost(syncedBlocks: syncedBlocks), TasksGroupDocHost(), DatabaseGroupDocHost()],
-           syncedBlocks: syncedBlocks)
+           groupDocHosts: [ReaderGroupDocHost(syncedBlocks: syncedBlocks, publishing: publishing), TasksGroupDocHost(),
+                           DatabaseGroupDocHost(publishing: publishing)],
+           syncedBlocks: syncedBlocks, publishing: publishing)
         #if canImport(HealthKit)
         let healthSource: (any HealthReading)? = HealthKitSource()
         #else

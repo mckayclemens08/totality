@@ -370,3 +370,10 @@ button.grp-channel { padding: 8px 10px; gap: 8px; }
 .db-table { border-collapse: collapse; font-size: .9rem; min-width: 100%; }
 .db-table th, .db-table td { text-align: start; padding: .45rem .7rem; border-bottom: 1px solid var(--shadow-dark); white-space: nowrap; }
 .db-table th { color: var(--text-secondary); font-weight: 600; }
+.public-form { display: grid; gap: 1rem; margin-block: 2rem; }
+.public-form-field { display: grid; gap: .35rem; }
+.public-form-field input, .public-form-field select { font: inherit; padding: .6rem .75rem; border-radius: .6rem; border: 1px solid currentColor; background: transparent; color: inherit; }
+.public-form-check { display: flex; gap: .5rem; align-items: center; }
+.public-form-note { font-size: .9rem; }
+.public-form button { justify-self: start; font: inherit; padding: .6rem 1.2rem; border-radius: 999px; color: inherit; background: none; border: 1px solid currentColor; }
+.public-form-trap { position: absolute; left: -10000px; width: 1px; height: 1px; opacity: 0; }

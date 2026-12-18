@@ -268,6 +268,7 @@ struct DatabaseFormsSheet: View {
     let onNew: () -> Void
     let onEdit: (DBForm) -> Void
     let onRespond: (DBForm) -> Void
+    var onPublic: ((DBForm) -> Void)?
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -291,6 +292,9 @@ struct DatabaseFormsSheet: View {
                                 }
                                 if canEdit {
                                     HeaderPill("Edit") { dismiss(); onEdit(form) }
+                                    if let onPublic {
+                                        HeaderPill("Public link", systemImage: "globe") { dismiss(); onPublic(form) }
+                                    }
                                 }
                             }
                         }

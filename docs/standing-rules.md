@@ -210,6 +210,11 @@ E2E is a principle, not a feature. Federation was one too, until the owner chose
 later"** (issue 149). Social is Totality's own network with no outside server, and federating public posts stays
 possible later but isn't committed to. Pi self-hosting is the hosting direction. The Matrix
 server name is `usetotality.com`, and it cannot change.
+Signed-out visitors may read published group docs and answer public form links (owner, 2026-12-17: "Deploy, allow").
+Publishing is a public, unencrypted copy that an admin chooses to make. The app says "Public content is not encrypted"
+before anything goes out. Answers sent through a public link wait unencrypted, readable only by the publisher,
+until their phone moves them into the encrypted database. Nothing else is open to anon: the schema check allows
+exactly `public_page`, `public_form` and `public_form_submit` (`docs/publishing-spec.md`).
 
 ## Decisions that are OPEN — ask, do not guess
 
