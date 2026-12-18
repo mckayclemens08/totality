@@ -8,6 +8,8 @@ import { accessLabel, docRoomState, docTitle, ownAccess, ownRequests, readDataba
 import { blobUrl, revoke, revokeAll, preparePhoto, prepareVideo, prepareGroupPhoto } from "./media";
 import { cancelConnecting } from "./session";
 import { searchMessages } from "../groups/channel";
+import { qrElement } from "../qr";
+import { askCardLink } from "../groups/ask";
 import {
   DISAPPEARING, GroupLabels, LockedMessage, QUICK_REACTIONS, SHARE_READ_KEY, cleanGroupName, disappearingExplanation, disappearingLabel,
   displayName, dueMessages, parseGroupMembers, visibleMessages, type ChatMessage,
@@ -782,7 +784,7 @@ function groupsScreen(body: HTMLElement, e: Engine, startGroup: string | null, s
   let loadingGroups = false;
   let autoOpen = true;
   // startDoc "" opens the Docs tab with nothing chosen yet.
-  let mode: "chat" | "docs" = startDoc !== null ? "docs" : "chat";
+  let mode: "chat" | "docs" | "ask" = startDoc !== null ? "docs" : "chat";
   let docs: Loaded<DocRow[]> = { kind: "loading" };
   let openDoc: string | null = startDoc || null;
   let docsNumber = 0;
@@ -792,11 +794,13 @@ function groupsScreen(body: HTMLElement, e: Engine, startGroup: string | null, s
 
   const place = () => history.replaceState(null, "", !current ? "#/groups"
     : mode === "docs" ? `#/groups/${encodeURIComponent(current)}/doc${openDoc ? `/${encodeURIComponent(openDoc)}` : ""}`
+    : mode === "ask" ? `#/groups/${encodeURIComponent(current)}`
     : `#/groups/${encodeURIComponent(current)}${channel ? `/${encodeURIComponent(channel)}` : ""}`);
   const group = (): Group | null => (groups.kind === "ready" ? groups.value.find((g) => g.room === current) ?? null : null);
 
   const openChannel = (id: string | null) => {
-    if (mode === "docs") { channel = id; return; }
+    // In Docs or Ask no chat opens; the channel is kept for when Chat comes back.
+    if (mode === "docs" || mode === "ask") { channel = id; return; }
     leaveChat?.(); leaveChat = null; chat = null;
     channel = id;
     place();
@@ -858,6 +862,7 @@ function groupsScreen(body: HTMLElement, e: Engine, startGroup: string | null, s
     current = id; channel = null; channels = { kind: "loading" }; autoOpen = true;
     docs = { kind: "loading" }; openDoc = null; docAutoOpen = true;
     if (mode === "docs") { place(); showDoc(); draw(); void loadDocs(); }
+    else if (mode === "ask") { place(); draw(); }
     else openChannel(null);
     void loadChannels();
   };
@@ -993,9 +998,12 @@ function groupsScreen(body: HTMLElement, e: Engine, startGroup: string | null, s
     chatPane.replaceChildren(head, content);
   };
 
-  const setMode = (next: "chat" | "docs") => {
+  const setMode = (next: "chat" | "docs" | "ask") => {
     if (mode === next) return;
-    if (next === "docs") {
+    if (next === "ask") {
+      leaveChat?.(); leaveChat = null; chat = null;
+      mode = "ask"; place(); chatPane.replaceChildren(); body.classList.remove("in-chat"); draw();
+    } else if (next === "docs") {
       leaveChat?.(); leaveChat = null; chat = null;
       mode = "docs"; place(); showDoc(); draw(); void loadDocs();
     } else {
@@ -1021,9 +1029,29 @@ function groupsScreen(body: HTMLElement, e: Engine, startGroup: string | null, s
     const top = [h("h2", { class: "grp-name" }, g.name), h("p", { class: "chat-head-sub" }, icon(ICONS.lock, 12), "Encrypted · opened on this browser")];
     const behind = groups.trouble || (channels.kind === "ready" && channels.trouble) || g.hasUnreadable
       ? h("p", { class: "status small" }, "Some of this group couldn't be read yet.") : null;
-    const seg = h("div", { class: "seg grp-seg", role: "tablist" }, ...(["chat", "docs"] as const).map((m) =>
-      h("button", { type: "button", role: "tab", class: "quiet small-btn" + (mode === m ? " on" : ""), "aria-selected": mode === m ? "true" : "false", onclick: () => setMode(m) }, m === "chat" ? "Chat" : "Docs")));
+    const seg = h("div", { class: "seg grp-seg", role: "tablist" }, ...(["chat", "docs", "ask"] as const).map((m) =>
+      h("button", { type: "button", role: "tab", class: "quiet small-btn" + (mode === m ? " on" : ""), "aria-selected": mode === m ? "true" : "false", onclick: () => setMode(m) }, m === "chat" ? "Chat" : m === "docs" ? "Docs" : "Ask")));
     let rows: Node[];
+    if (mode === "ask") {
+      // Ask runs on the iPhone's own model, so the website only points there (agents mockup screen 26).
+      const link = askCardLink(g.room);
+      rows = [
+        h("p", { class: "status small" }, "Private answers and approvals stay on your phone."),
+        h("div", { class: "card grp-ask" },
+          h("h3", {}, "Open Ask on your iPhone"),
+          h("p", { class: "status" }, "Choose sources and ask your question there. Ask runs on your iPhone’s own model."),
+          h("div", { class: "qr-wrap" }, qrElement(link, "Scan with your iPhone to open this group in Totality")),
+          h("a", { class: "button-link", href: link }, "Open on iPhone")),
+        h("div", { class: "card" },
+          h("h3", {}, "Ask with sources"),
+          h("p", { class: "status" }, `On your iPhone, open ${g.name}, then choose Agents and Ask with sources.`)),
+        h("div", { class: "card" },
+          h("h3", {}, "Group agents"),
+          h("p", { class: "status" }, "Open Agents in your group to manage jobs. Review sharing permissions and approvals in Ask on your phone.")),
+      ];
+      pane.replaceChildren(...top, ...(behind ? [behind] : []), seg, ...rows);
+      return;
+    }
     if (mode === "docs") {
       if (docs.kind === "loading") rows = [status("Opening documents…")];
       else if (docs.kind === "failed") rows = [retry("Couldn't load documents.", () => { docs = { kind: "loading" }; draw(); void loadDocs(); })];

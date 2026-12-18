@@ -118,6 +118,8 @@ public final class GroupsModel {
     /// This person's busy times from their calendars, for a free/busy reply they allowed. The app sets it, so Groups
     /// never imports Calendar. Nil when no calendar can be read.
     @ObservationIgnored public var busyTimes: (@MainActor (Date, Date) async -> [DateInterval]?)?
+    /// Ask, for answers from sources picked in a group. Set by the app; nil when Ask isn't set up.
+    @ObservationIgnored public weak var sourceAnswering: (any SourceAnswering)?
     var visibleLayers: Set<String>
     var mutedLayers: Set<String>
     let defaults: UserDefaults?

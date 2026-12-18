@@ -16,6 +16,12 @@ struct AgentPost: Codable, Equatable, Sendable {
         case fbCancel
         /// The person who asked sent an invite for `slot`.
         case fbDone
+        /// Asks the people in `to` a written question, like "What changed this week?". Open until `end`.
+        case upRequest
+        /// One person's written answer, which they approved on their phone.
+        case upReply
+        case upDecline
+        case upCancel
     }
 
     struct Span: Codable, Equatable, Hashable, Sendable {
@@ -38,6 +44,11 @@ struct AgentPost: Codable, Equatable, Sendable {
     var to: [String]?
     var busy: [Span]?
     var slot: Date?
+    var text: String?
+
+    static let maxQuestion = 280
+    static let maxReply = 2_000
+    static let maxUpdateWindow: TimeInterval = 14 * 86_400
 
     static func request(id: UUID = UUID(), title: String, start: Date, end: Date, minutes: Int, to: [String]) -> AgentPost {
         AgentPost(kind: .fbRequest, id: id, title: title, start: start, end: end, minutes: minutes, to: to)
@@ -62,6 +73,17 @@ struct AgentPost: Codable, Equatable, Sendable {
             return id != nil && busy == nil
         case .fbDone:
             return id != nil && slot != nil && busy == nil
+        case .upRequest:
+            guard id != nil, let text, !text.isEmpty, text.count <= Self.maxQuestion,
+                  start == nil, end != nil, title == nil, slot == nil,
+                  let to, !to.isEmpty, to.count <= Self.maxPeople, Set(to).count == to.count,
+                  to.allSatisfy({ !$0.isEmpty && $0.count <= 64 }), busy == nil, minutes == nil else { return false }
+            return true
+        case .upReply:
+            guard id != nil, let text, !text.isEmpty, text.count <= Self.maxReply, busy == nil else { return false }
+            return true
+        case .upDecline, .upCancel:
+            return id != nil && busy == nil && text == nil
         }
     }
 
@@ -79,6 +101,25 @@ struct AgentPost: Codable, Equatable, Sendable {
               post.isValid else { return nil }
         return post
     }
+}
+
+/// A written question someone in the group asked a few people. Each answer is written and approved on the
+/// phone that sends it; Ask never answers on its own.
+public struct UpdateJob: Identifiable, Equatable, Sendable {
+    public let id: UUID
+    public let author: String
+    public let created: Date
+    public let question: String
+    public let to: [String]
+    /// Answers stop counting after this.
+    public let due: Date
+    public internal(set) var answers: [String: String] = [:]
+    public internal(set) var declined: Set<String> = []
+    public internal(set) var cancelled = false
+
+    public func isOpen(at now: Date) -> Bool { !cancelled && now < due }
+    public func hasAnswered(_ username: String) -> Bool { answers[username] != nil || declined.contains(username) }
+    public var waiting: [String] { to.filter { !hasAnswered($0) } }
 }
 
 /// A free/busy search someone in the group started.
@@ -113,6 +154,7 @@ public struct AgentBoard: Equatable, Sendable {
     /// Someone has turned on Ask here, so the group shows an Agents tab.
     public var enabled = false
     public var jobs: [UUID: AgentJob] = [:]
+    public var updates: [UUID: UpdateJob] = [:]
 
     static func reading(_ history: SharedRoomHistory) -> AgentBoard {
         var board = AgentBoard()
@@ -162,6 +204,21 @@ public struct AgentBoard: Equatable, Sendable {
                   let slot = post.slot, job.window.contains(slot) else { return }
             job.invited = slot
             jobs[id] = job
+        case .upRequest:
+            guard let id = post.id, updates[id] == nil, jobs[id] == nil, let question = post.text, let due = post.end,
+                  due > date, due.timeIntervalSince(date) <= AgentPost.maxUpdateWindow,
+                  let to = post.to, !to.contains(sender) else { return }
+            enabled = true
+            updates[id] = UpdateJob(id: id, author: sender, created: date, question: question, to: to, due: due)
+        case .upReply, .upDecline:
+            guard let id = post.id, var job = updates[id], job.isOpen(at: date), job.to.contains(sender),
+                  !job.hasAnswered(sender) else { return }
+            if post.kind == .upReply, let text = post.text { job.answers[sender] = text } else { job.declined.insert(sender) }
+            updates[id] = job
+        case .upCancel:
+            guard let id = post.id, var job = updates[id], job.author == sender else { return }
+            job.cancelled = true
+            updates[id] = job
         }
     }
 }
@@ -231,7 +288,7 @@ public enum FreeBusy {
 
 /// Something Ask did, or was allowed to do, for a group request on this phone.
 public struct AgentActivity: Codable, Identifiable, Equatable, Sendable {
-    public enum Kind: String, Codable, Sendable { case shared, allowedFuture, declined, revoked, requested, invited }
+    public enum Kind: String, Codable, Sendable { case shared, allowedFuture, declined, revoked, requested, invited, replied, askedUpdate }
     public var id = UUID()
     public var date: Date
     public var kind: Kind
@@ -252,6 +309,8 @@ public struct AgentActivity: Codable, Identifiable, Equatable, Sendable {
         case .revoked: "Stopped sharing free/busy"
         case .requested: "Asked for availability"
         case .invited: "Sent an invite"
+        case .replied: "Sent a reply"
+        case .askedUpdate: "Asked for an update"
         }
     }
 }

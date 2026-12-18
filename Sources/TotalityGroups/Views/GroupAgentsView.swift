@@ -12,11 +12,15 @@ struct GroupAgentsView: View {
     @State private var busyJob: UUID?
 
     enum Sheet: Identifiable {
-        case newJob(AgentDraft?), job(UUID), permissions, activity
+        case newJob(AgentDraft?), job(UUID), permissions, activity, newUpdate, update(UUID), reply(UpdateJob), ask
         var id: String {
             switch self {
             case .newJob: "new"
             case .job(let id): id.uuidString
+            case .newUpdate: "new-update"
+            case .ask: "ask"
+            case .update(let id): "update-" + id.uuidString
+            case .reply(let job): "reply-" + job.id.uuidString
             case .permissions: "permissions"
             case .activity: "activity"
             }
@@ -27,10 +31,17 @@ struct GroupAgentsView: View {
         let theme = Theme.current
         let requests = model.agentRequests(in: group)
         let jobs = model.agentJobs(in: group)
+        let updateRequests = model.updateRequests(in: group)
+        let updates = model.updateJobs(in: group)
         VStack(alignment: .leading, spacing: Space.s4) {
             if let problem { StateBanner(problem, systemImage: "exclamationmark.circle").onTapGesture { self.problem = nil } }
-            if !requests.isEmpty {
+            if !requests.isEmpty || !updateRequests.isEmpty {
                 sectionTitle("Requests for you")
+                ForEach(updateRequests) { job in
+                    UpdateRequestCard(job: job, isBusy: busyJob == job.id, onReview: { sheet = .reply(job) }) {
+                        Task { await decline(job) }
+                    }
+                }
                 ForEach(requests) { job in
                     AgentRequestCard(job: job, group: group, isBusy: busyJob == job.id) { answer in
                         Task { await respond(job, answer) }
@@ -41,20 +52,26 @@ struct GroupAgentsView: View {
                 sectionTitle("Jobs")
                 Spacer(minLength: 0)
                 if model.askOn.contains(group.room) {
-                    Button { sheet = .newJob(nil) } label: {
+                    Menu {
+                        Button("Find a time") { sheet = .newJob(nil) }
+                        Button("Ask for an update") { sheet = .newUpdate }
+                    } label: {
                         Label("New job", systemImage: "plus").font(Typeface.callout)
                     }
-                    .buttonStyle(SoftPress())
                     .foregroundStyle(theme.accent.color)
                 }
             }
-            if jobs.isEmpty {
+            if jobs.isEmpty && updates.isEmpty {
                 Text("No jobs yet")
                     .font(Typeface.callout)
                     .foregroundStyle(theme.textSecondary.color)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .itemCard()
             } else {
+                ForEach(updates) { job in
+                    Button { sheet = .update(job.id) } label: { updateRow(job) }
+                        .buttonStyle(SoftPress())
+                }
                 ForEach(jobs) { job in
                     Button { sheet = .job(job.id) } label: { jobRow(job) }
                         .buttonStyle(SoftPress())
@@ -64,6 +81,12 @@ struct GroupAgentsView: View {
                 HeaderPill("Use Ask in this group", expands: true) {
                     Task { await model.setAskOn(true, in: group) }
                 }
+            }
+            if model.askOn.contains(group.room) {
+                Button { sheet = .ask } label: {
+                    navRow("Ask with sources", detail: "Your question stays on this phone")
+                }
+                .buttonStyle(SoftPress())
             }
             Button { sheet = .permissions } label: {
                 navRow("My permissions", detail: model.grant(for: group) == nil ? "Nothing shared" : "Free/busy · Always share")
@@ -90,6 +113,14 @@ struct GroupAgentsView: View {
                 AgentPermissionsSheet(model: model) { self.sheet = nil }
             case .activity:
                 AgentActivitySheet(model: model) { self.sheet = nil }
+            case .newUpdate:
+                NewUpdateSheet(model: model, group: group) { self.sheet = nil }
+            case .update(let id):
+                UpdateJobSheet(model: model, group: group, id: id) { self.sheet = nil }
+            case .reply(let job):
+                UpdateReplySheet(model: model, group: group, job: job) { self.sheet = nil }
+            case .ask:
+                GroupAskView(model: model, group: group) { self.sheet = nil }
             }
         }
     }
@@ -103,6 +134,34 @@ struct GroupAgentsView: View {
         } catch {
             problem = GroupsModel.describe(error)
         }
+    }
+
+    private func decline(_ job: UpdateJob) async {
+        busyJob = job.id
+        defer { busyJob = nil }
+        do {
+            problem = nil
+            try await model.decline(job, in: group)
+        } catch {
+            problem = GroupsModel.describe(error)
+        }
+    }
+
+    private func updateRow(_ job: UpdateJob) -> some View {
+        let theme = Theme.current
+        let answered = job.to.filter { job.hasAnswered($0) }.count
+        return HStack(spacing: Space.s3) {
+            VStack(alignment: .leading, spacing: Space.s1) {
+                Text(job.question).font(Typeface.headline).foregroundStyle(theme.textPrimary.color).lineLimit(2)
+                Text("Update").font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
+            }
+            Spacer(minLength: 0)
+            Text("\(answered) of \(job.to.count)")
+                .font(Typeface.caption)
+                .foregroundStyle(theme.textSecondary.color)
+            Image(systemName: "chevron.right").font(Typeface.caption).foregroundStyle(theme.textTertiary.color)
+        }
+        .itemCard()
     }
 
     private func sectionTitle(_ text: String) -> some View {

@@ -39,6 +39,14 @@ public final class AIModel {
     @ObservationIgnored public var bridge: (any AISourceBridge)?
     @ObservationIgnored private let vault: AIVault
     @ObservationIgnored private let engine: any AIInferenceEngine
+    /// Tests replace the model's free-text reply for answers from sources.
+    @ObservationIgnored var passageGenerator: (@Sendable (String, String) async throws -> String?)?
+
+    func passageText(_ system: String, _ user: String) async throws -> String? {
+        if let passageGenerator { return try await passageGenerator(system, user) }
+        guard let local = engine as? LocalOpenModelEngine else { return nil }
+        return try await local.generateText(system: system, user: user)
+    }
     @ObservationIgnored private let modelStore: LocalOpenModelStore
     @ObservationIgnored private let clock: @Sendable () -> Date
     @ObservationIgnored private var currentTask: Task<Void, Never>?
