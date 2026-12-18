@@ -7,7 +7,11 @@ import TotalityUI
 public struct DatabaseGroupDocHost: GroupDocHosting, Sendable {
     public let docKind: GroupDocKind = .database
 
-    public init() {}
+    private let publishing: PublishingContext?
+
+    public init(publishing: PublishingContext? = nil) {
+        self.publishing = publishing
+    }
 
     public func preview(room: String, replay: GroupDocReplay) -> GroupDocPreview {
         let state = DatabaseState.build(history: replay.sanitizedHistory)
@@ -52,6 +56,7 @@ public struct DatabaseGroupDocHost: GroupDocHosting, Sendable {
         postMutation: @escaping GroupDocEventPoster,
         postComment: @escaping GroupDocCommentPoster
     ) -> AnyView {
-        AnyView(DatabaseDocView(room: room, accessLevel: accessLevel, replay: replay, post: postMutation, postComment: postComment))
+        AnyView(DatabaseDocView(room: room, accessLevel: accessLevel, replay: replay, post: postMutation, postComment: postComment,
+                                     publishing: publishing))
     }
 }

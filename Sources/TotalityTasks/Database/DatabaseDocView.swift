@@ -12,6 +12,7 @@ struct DatabaseDocView: View {
     let postComment: GroupDocCommentPoster
     let isVoided: Bool
     let isClosed: Bool
+    let publishing: PublishingContext?
 
     @State var state: DatabaseState
     @State var comments: [GroupDocComment]
@@ -33,6 +34,7 @@ struct DatabaseDocView: View {
     @State var responding: DBForm?
     /// The row the last response made, so "View row" can open it.
     @State var lastResponse: DBRow?
+    @State var publicForm: DBForm?
 
     struct FormDraft: Identifiable {
         let id = UUID()
@@ -41,7 +43,8 @@ struct DatabaseDocView: View {
     @State var selectedDay: String?
 
     init(room: String, accessLevel: Int, replay: GroupDocReplay, post: @escaping GroupDocEventPoster,
-         postComment: @escaping GroupDocCommentPoster) {
+         postComment: @escaping GroupDocCommentPoster, publishing: PublishingContext? = nil) {
+        self.publishing = publishing
         self.room = room
         self.accessLevel = accessLevel
         self.post = post
@@ -125,8 +128,16 @@ struct DatabaseDocView: View {
             DatabaseFormsSheet(state: state, canEdit: canEdit, canRespond: canComment,
                                onNew: { later { buildingForm = FormDraft(form: nil) } },
                                onEdit: { form in later { buildingForm = FormDraft(form: form) } },
-                               onRespond: { form in later { responding = form } })
+                               onRespond: { form in later { responding = form } },
+                               onPublic: publishing == nil ? nil : { form in later { publicForm = form } })
         }
+        .sheet(item: $publicForm) { form in
+            if let publishing, let schema = state.schema {
+                PublicFormSheet(form: form, schema: schema, groupName: publishing.groupName(room) ?? "Group",
+                                service: publishing.service) { answer in await importPublic(answer, into: form) }
+            }
+        }
+        .task(id: state.forms.map(\.id)) { await importAllPublic() }
         .sheet(item: $buildingForm) { draft in
             if let schema = state.schema {
                 DatabaseFormBuilder(schema: schema, members: state.members, editing: draft.form) { form in
@@ -320,6 +331,30 @@ struct DatabaseDocView: View {
         guard await send(post) else { return "Your answers are still on this phone. Check your connection and retry." }
         lastResponse = row
         return nil
+    }
+
+    /// Moves one answer sent through a public link into the encrypted database. True when it's dealt with:
+    /// added, or one that can never fit this form. The server copy is deleted either way.
+    func importPublic(_ answer: PublicFormAnswer, into form: DBForm) async -> Bool {
+        guard canEdit, let publishing, let schema = state.schema else { return false }
+        let values = Dictionary(uniqueKeysWithValues: answer.answers.map { ($0.key.uuidString, $0.value) })
+        if form.row(from: values, id: UUID(), order: state.nextOrder, schema: schema) != nil {
+            guard await respond(to: form, with: values) == nil else { return false }
+        }
+        do { try await publishing.service.deleteAnswer(answer.id) } catch { return false }
+        return true
+    }
+
+    /// On open, the publisher's phone adds answers waiting on the server, so plaintext sits there only briefly.
+    func importAllPublic() async {
+        guard canEdit, let publishing, !isClosed, !isVoided else { return }
+        for form in state.forms {
+            guard let status = try? await publishing.service.form(form.id), status.mine, (status.waiting ?? 0) > 0,
+                  let answers = try? await publishing.service.waitingAnswers(form.id) else { continue }
+            for answer in answers {
+                guard await importPublic(answer, into: form) else { break }
+            }
+        }
     }
 
     func save(row action: DatabaseRowEditor.Action) async -> Bool {

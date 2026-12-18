@@ -9,11 +9,13 @@ public struct ReaderGroupDocHost: GroupDocHosting, Sendable {
     public let docKind: GroupDocKind = .reader
     private let loadContent: (@Sendable (ContentRef) async throws -> (title: String, body: String)?)?
     private let syncedBlocks: SyncedBlockLookup?
+    private let publishing: PublishingContext?
 
     public init(loadContent: (@Sendable (ContentRef) async throws -> (title: String, body: String)?)? = nil,
-                syncedBlocks: SyncedBlockLookup? = nil) {
+                syncedBlocks: SyncedBlockLookup? = nil, publishing: PublishingContext? = nil) {
         self.loadContent = loadContent
         self.syncedBlocks = syncedBlocks
+        self.publishing = publishing
     }
 
     /// Blocks a reader sees as text: not attachments, synced-block references or a source's marker.
@@ -204,6 +206,7 @@ public struct ReaderGroupDocHost: GroupDocHosting, Sendable {
         AnyView(ReaderGroupDocView(
             room: room,
             blocks: syncedBlocks,
+            publishing: publishing,
             accessLevel: accessLevel,
             replay: replay,
             postMutation: postMutation,
@@ -215,6 +218,7 @@ public struct ReaderGroupDocHost: GroupDocHosting, Sendable {
 private struct ReaderGroupDocView: View {
     let room: String
     let blocks: SyncedBlockLookup?
+    let publishing: PublishingContext?
     let accessLevel: Int
     let postMutation: GroupDocEventPoster
     let postComment: GroupDocCommentPoster
@@ -239,10 +243,12 @@ private struct ReaderGroupDocView: View {
     /// Reference blocks this device added, unlinked or replaced, until the room shows them.
     @State private var refOverrides: [UUID: SharedBlock] = [:]
     @State private var showingBlockPicker = false
+    @State private var showingPublish = false
 
     init(
         room: String,
         blocks: SyncedBlockLookup?,
+        publishing: PublishingContext?,
         accessLevel: Int,
         replay: GroupDocReplay,
         postMutation: @escaping GroupDocEventPoster,
@@ -250,6 +256,7 @@ private struct ReaderGroupDocView: View {
     ) {
         self.room = room
         self.blocks = blocks
+        self.publishing = publishing
         self.accessLevel = accessLevel
         self.postMutation = postMutation
         self.postComment = postComment
@@ -318,6 +325,37 @@ private struct ReaderGroupDocView: View {
     }
 
     /// Replaces the reference with a plain copy that stops receiving edits.
+    /// Admins publish (docs/publishing-spec.md).
+    private var canPublish: Bool { canEdit && accessLevel >= 75 }
+
+    /// The doc as it goes public: saved text in order, synced blocks as their current text, no attachments.
+    /// nil while typing is still unsaved, so the public copy never misses it.
+    private func publicBody() async -> String? {
+        var prose: [SharedBlock]
+        if canEdit, let base = baseProse {
+            while isSaving { try? await Task.sleep(for: .milliseconds(100)) }
+            await flushAll()
+            while isSaving { try? await Task.sleep(for: .milliseconds(100)) }
+            guard editor.revision == savedRevision else { return nil }
+            prose = baseProse ?? base
+        } else {
+            prose = visibleProseBlocks
+        }
+        prose += syncedRefs.map(\.block)
+        prose.sort { $0.order == $1.order ? $0.id.uuidString < $1.id.uuidString : $0.order < $1.order }
+        var parts: [String] = []
+        for block in prose where !block.deleted && GroupDocAttachmentCrypto.parseBlock(block.text) == nil
+            && !SyncedBlockText.sourceMark(block.text).isSource {
+            if let source = SyncedBlockText.referencedRoom(block.text) {
+                guard let info = await blocks?()?.syncedBlock(source, near: room), info.state == .ready else { continue }
+                parts.append(info.text)
+            } else {
+                parts.append(block.text)
+            }
+        }
+        return parts.joined(separator: "\n\n").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     private func unlink(_ reference: SharedBlock, keeping text: String) async -> Bool {
         guard canEdit, let docID = docState.docID else { return false }
         // Save typing first: the editor reloads with the copy in it. Wait out a save already sending, and
@@ -437,6 +475,14 @@ private struct ReaderGroupDocView: View {
         .sheet(isPresented: $showingBlockPicker) {
             SyncedBlockPicker(docRoom: room, lookup: blocks) { source in await insertSynced(source) }
         }
+        .sheet(isPresented: $showingPublish) {
+            if let publishing, let docID = docState.docID {
+                PublishPageSheet(
+                    docID: docID, title: postedTitle, groupName: publishing.groupName(room) ?? "Group",
+                    canPublish: canPublish, service: publishing.service
+                ) { await publicBody() }
+            }
+        }
         .task {
             await openEditorIfNeeded()
         }
@@ -465,6 +511,11 @@ private struct ReaderGroupDocView: View {
             Spacer(minLength: 0)
             if canEdit {
                 HeaderPill("Synced block", systemImage: "arrow.triangle.2.circlepath") { showingBlockPicker = true }
+            }
+            if publishing != nil, docState.docID != nil, !docState.isClosed, !isVoided, !accessLost {
+                HeaderPill(canPublish ? "Publish" : "Web", systemImage: "globe") { showingPublish = true }
+            }
+            if canEdit {
                 HeaderPill(
                     comments.isEmpty ? "Comments" : "Comments (\(comments.count))",
                     systemImage: "bubble.left"

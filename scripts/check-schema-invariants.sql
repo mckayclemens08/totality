@@ -39,4 +39,8 @@ union all
 select p.proname, 'anon can execute this function'
 from pg_proc p join pg_namespace n on n.oid = p.pronamespace
 where n.nspname = 'public' and has_function_privilege('anon', p.oid, 'EXECUTE')
+  -- The only signed-out access: published pages and public form links (owner, 2026-12-17;
+  -- docs/publishing-spec.md). Each returns published fields alone.
+  and p.oid not in ('public.public_page(text)'::regprocedure, 'public.public_form(text)'::regprocedure,
+                    'public.public_form_submit(text, jsonb, text)'::regprocedure)
 order by 1, 2;

@@ -387,3 +387,37 @@ export async function publicArticle(handle: string, id: string): Promise<PublicA
   const rows = await res.json() as PublicArticle[];
   return rows[0];
 }
+
+export interface PublicPage { title: string; group_name: string; body: string; published_at: string; updated_at: string; handle: string }
+export interface PublicFormRow { title: string; group_name: string; questions: unknown; accepting: boolean; handle: string }
+
+async function anonRpc(name: string, body: unknown): Promise<unknown> {
+  const res = await call(`/rest/v1/rpc/${name}`, {
+    method: "POST",
+    headers: { apikey: config.key, "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) throw new NetError("failed");
+  return res.json();
+}
+
+/** A published group doc, signed out (docs/publishing-spec.md). */
+export async function publicPage(slug: string): Promise<PublicPage | undefined> {
+  const rows = await anonRpc("public_page", { p_slug: slug });
+  const row = Array.isArray(rows) ? rows[0] : undefined;
+  return row && typeof row.title === "string" && typeof row.body === "string" && typeof row.group_name === "string"
+    && typeof row.published_at === "string" && typeof row.handle === "string" ? row as PublicPage : undefined;
+}
+
+export async function publicForm(slug: string): Promise<PublicFormRow | undefined> {
+  const rows = await anonRpc("public_form", { p_slug: slug });
+  const row = Array.isArray(rows) ? rows[0] : undefined;
+  return row && typeof row.title === "string" && typeof row.group_name === "string" && typeof row.accepting === "boolean"
+    && typeof row.handle === "string" ? row as PublicFormRow : undefined;
+}
+
+/** Sends answers through a public link: "sent", "closed", "invalid" or "busy". */
+export async function submitPublicForm(slug: string, answers: Record<string, string>, trap: string): Promise<string> {
+  const result = await anonRpc("public_form_submit", { p_slug: slug, p_answers: answers, p_trap: trap });
+  return typeof result === "string" ? result : "invalid";
+}

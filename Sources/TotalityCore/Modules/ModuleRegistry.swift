@@ -47,11 +47,14 @@ public struct ModuleRegistry: Sendable {
     public let groupDocHosts: [GroupDocKind: any GroupDocHosting]
     /// Synced blocks for group docs, lent by Groups.
     public let syncedBlocks: SyncedBlockLookup?
+    /// Publishing group docs and public form links, when signed in.
+    public let publishing: PublishingContext?
 
     public init(handlers: [any ContentHandler], profiles: (any ProfileDirectory)? = nil, groupEvents: (any GroupEventSource)? = nil,
                 documentEditor: (any DocumentEditing)? = nil, groupTranscript: (any GroupTranscript)? = nil,
-                groupDocHosts: [any GroupDocHosting] = [], syncedBlocks: SyncedBlockLookup? = nil) throws {
+                groupDocHosts: [any GroupDocHosting] = [], syncedBlocks: SyncedBlockLookup? = nil, publishing: PublishingContext? = nil) throws {
         self.syncedBlocks = syncedBlocks
+        self.publishing = publishing
         self.groupTranscript = groupTranscript
         self.documentEditor = documentEditor
         self.groupEvents = groupEvents
