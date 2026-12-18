@@ -2,16 +2,10 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-	<key>CFBundleURLTypes</key>
+	<key>BGTaskSchedulerPermittedIdentifiers</key>
 	<array>
-		<dict>
-			<key>CFBundleURLName</key>
-			<string>app.totality.client.profile</string>
-			<key>CFBundleURLSchemes</key>
-			<array>
-				<string>totality</string>
-			</array>
-		</dict>
+		<string>app.totality.client.refresh</string>
+		<string>app.totality.photos.sync</string>
 	</array>
 	<key>CFBundleDocumentTypes</key>
 	<array>
@@ -28,17 +22,91 @@
 			</array>
 		</dict>
 	</array>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>app.totality.client.profile</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>totality</string>
+			</array>
+		</dict>
+	</array>
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.social-networking</string>
+	<key>LSSupportsOpeningDocumentsInPlace</key>
+	<false/>
+	<key>NSAlarmKitUsageDescription</key>
+	<string>Rings the alarms and timers you set in the Clock, through silent mode and Focus, on your Lock Screen.</string>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsArbitraryLoadsInWebContent</key>
+		<true/>
+	</dict>
+	<key>NSAppleMusicUsageDescription</key>
+	<string>Only if you connect Apple Music inside Music: shows your Apple Music library and plays songs through Apple's player.</string>
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>Shows the calendars on this device next to your Totality events. Totality doesn't copy or upload them.</string>
+	<key>NSCalendarsUsageDescription</key>
+	<string>Shows the calendars on this device next to your Totality events. Totality doesn't copy or upload them.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>Takes a photo or short video to send in Messages, scans food barcodes in Health, and lets a site you're on use your camera when you agree. Totality keeps nothing you don't send.</string>
+	<key>NSContactsUsageDescription</key>
+	<string>Totality copies the contacts you choose and encrypts them on this iPhone.</string>
+	<key>NSHealthShareUsageDescription</key>
+	<string>Totality reads the Apple Health types you choose, such as steps and sleep, to show them in Health. It reads them on this iPhone and never uploads them.</string>
+	<key>NSHealthUpdateUsageDescription</key>
+	<string>Totality saves the workouts you finish and the food you log to Apple Health, so your other health apps can see them.</string>
+	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
+	<string>Place reminders in Tasks: this iPhone watches for the places you pick, even while Totality is closed, and rings the reminder when you arrive or leave. Where you are never leaves the iPhone.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>Shows the weather and trails where you are, records your hikes, lets a site you're on see your location when you agree, and lets this iPhone watch for the places in your task reminders. Totality's server never learns where you are, and recorded hikes stay on this iPhone. A location rounded to about 1 km goes to the weather service, and to OpenStreetMap to find trails.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Records sound for a short video you send in Messages or a voice clip you post in Social, hears what you dictate to Ask Totality, and lets a site you're on use your microphone when you agree. Totality keeps nothing you don't send.</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>Saves a photo or an image from a page to your photos, only when you choose to.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>Only if you turn on Sync this iPhone in Photos: brings your photos into Totality, sealed on this iPhone before they upload. Sync never changes or deletes anything in your library.</string>
+	<key>NSRequiresAquaSystemAppearance</key>
+	<true/>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Turns what you say to Ask Totality into text on this iPhone, for you to review before asking. Your voice never leaves the iPhone.</string>
+	<key>NSSupportsLiveActivities</key>
+	<true/>
+	<key>TotalityBackendKey</key>
+	<string>$(TOTALITY_BACKEND_KEY)</string>
+	<key>TotalityBackendURL</key>
+	<string>$(TOTALITY_BACKEND_URL)</string>
+	<key>TotalityGmailPushTopic</key>
+	<string>$(TOTALITY_GMAIL_PUSH_TOPIC)</string>
+	<key>TotalityGoogleClientID</key>
+	<string>$(TOTALITY_GOOGLE_CLIENT_ID)</string>
+	<key>TotalitySealedStoreURL</key>
+	<string>$(TOTALITY_SEALED_STORE_URL)</string>
+	<key>TotalitySpotifyClientID</key>
+	<string>$(TOTALITY_SPOTIFY_CLIENT_ID)</string>
+	<key>TotalityWeatherKit</key>
+	<true/>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>audio</string>
+		<string>fetch</string>
+		<string>location</string>
+		<string>processing</string>
+		<string>remote-notification</string>
+	</array>
 	<key>UTImportedTypeDeclarations</key>
 	<array>
 		<dict>
-			<key>UTTypeIdentifier</key>
-			<string>com.topografix.gpx</string>
-			<key>UTTypeDescription</key>
-			<string>GPS Exchange file</string>
 			<key>UTTypeConformsTo</key>
 			<array>
 				<string>public.xml</string>
 			</array>
+			<key>UTTypeDescription</key>
+			<string>GPS Exchange file</string>
+			<key>UTTypeIdentifier</key>
+			<string>com.topografix.gpx</string>
 			<key>UTTypeTagSpecification</key>
 			<dict>
 				<key>public.filename-extension</key>
@@ -52,71 +120,5 @@
 			</dict>
 		</dict>
 	</array>
-	<key>LSApplicationCategoryType</key>
-	<string>public.app-category.social-networking</string>
-	<key>NSRequiresAquaSystemAppearance</key>
-	<true/>
-	<key>NSAlarmKitUsageDescription</key>
-	<string>Rings the alarms and timers you set in the Clock, through silent mode and Focus, on your Lock Screen.</string>
-	<key>NSAppleMusicUsageDescription</key>
-	<string>Only if you connect Apple Music inside Music: shows your Apple Music library and plays songs through Apple's player.</string>
-	<key>NSCameraUsageDescription</key>
-	<string>Takes a photo or short video to send in Messages, scans food barcodes in Health, and lets a site you're on use your camera when you agree. Totality keeps nothing you don't send.</string>
-	<key>NSHealthShareUsageDescription</key>
-	<string>Totality reads the Apple Health types you choose, such as steps and sleep, to show them in Health. It reads them on this iPhone and never uploads them.</string>
-	<key>NSHealthUpdateUsageDescription</key>
-	<string>Totality saves the workouts you finish and the food you log to Apple Health, so your other health apps can see them.</string>
-	<key>NSContactsUsageDescription</key>
-	<string>Totality copies the contacts you choose and encrypts them on this iPhone.</string>
-	<key>NSLocationWhenInUseUsageDescription</key>
-	<string>Shows the weather and trails where you are, records your hikes, lets a site you&apos;re on see your location when you agree, and lets this iPhone watch for the places in your task reminders. Totality&apos;s server never learns where you are, and recorded hikes stay on this iPhone. A location rounded to about 1 km goes to the weather service, and to OpenStreetMap to find trails.</string>
-	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
-	<string>Place reminders in Tasks: this iPhone watches for the places you pick, even while Totality is closed, and rings the reminder when you arrive or leave. Where you are never leaves the iPhone.</string>
-	<key>NSMicrophoneUsageDescription</key>
-	<string>Records sound for a short video you send in Messages or a voice clip you post in Social, hears what you dictate to Ask Totality, and lets a site you're on use your microphone when you agree. Totality keeps nothing you don't send.</string>
-	<key>NSSpeechRecognitionUsageDescription</key>
-	<string>Turns what you say to Ask Totality into text on this iPhone, for you to review before asking. Your voice never leaves the iPhone.</string>
-	<key>NSPhotoLibraryUsageDescription</key>
-	<string>Only if you turn on Sync this iPhone in Photos: brings your photos into Totality, sealed on this iPhone before they upload. Sync never changes or deletes anything in your library.</string>
-	<key>NSPhotoLibraryAddUsageDescription</key>
-	<string>Saves a photo or an image from a page to your photos, only when you choose to.</string>
-	<key>NSCalendarsFullAccessUsageDescription</key>
-	<string>Shows the calendars on this device next to your Totality events. Totality doesn't copy or upload them.</string>
-	<key>NSCalendarsUsageDescription</key>
-	<string>Shows the calendars on this device next to your Totality events. Totality doesn't copy or upload them.</string>
-	<key>TotalityBackendURL</key>
-	<string>$(TOTALITY_BACKEND_URL)</string>
-	<key>TotalityBackendKey</key>
-	<string>$(TOTALITY_BACKEND_KEY)</string>
-	<key>TotalitySealedStoreURL</key>
-	<string>$(TOTALITY_SEALED_STORE_URL)</string>
-	<key>TotalityGoogleClientID</key>
-	<string>$(TOTALITY_GOOGLE_CLIENT_ID)</string>
-	<key>TotalitySpotifyClientID</key>
-	<string>$(TOTALITY_SPOTIFY_CLIENT_ID)</string>
-	<key>TotalityGmailPushTopic</key>
-	<string>$(TOTALITY_GMAIL_PUSH_TOPIC)</string>
-	<key>UIBackgroundModes</key>
-	<array>
-		<string>audio</string>
-		<string>fetch</string>
-		<string>location</string>
-		<string>processing</string>
-		<string>remote-notification</string>
-	</array>
-	<key>BGTaskSchedulerPermittedIdentifiers</key>
-	<array>
-		<string>app.totality.client.refresh</string>
-		<string>app.totality.photos.sync</string>
-	</array>
-	<key>NSAppTransportSecurity</key>
-	<dict>
-		<key>NSAllowsArbitraryLoadsInWebContent</key>
-		<true/>
-	</dict>
-	<key>LSSupportsOpeningDocumentsInPlace</key>
-	<false/>
-	<key>TotalityWeatherKit</key>
-	<true/>
 </dict>
 </plist>

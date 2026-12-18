@@ -7,17 +7,13 @@ import SwiftUI
 import TotalityCore
 import TotalityUI
 
-/// Nothing extra rides along with an alarm: its label is in the presentation, and everything else stays
-/// in the Clock's sealed record.
-struct ClockAlarmMetadata: AlarmMetadata {}
 
 /// Real alarms and timers through AlarmKit, iOS 26 and later (issue 204, section 2). They ring like the
 /// built-in Clock's: through the silent switch and Focus, on the Lock Screen and in the Dynamic Island,
 /// with Stop and, when snooze is on, Snooze for 9 minutes. The schedule is held by iOS on the device and
 /// never reaches Totality's server; iOS shows the label on the Lock Screen when it rings.
 ///
-/// Timers' Lock Screen countdown is drawn by a Live Activity, which needs a widget extension this build
-/// doesn't have yet. Until it does, a timer still rings through AlarmKit when it ends.
+/// Timers' Lock Screen countdown is a Live Activity drawn by the TotalityWidgets extension.
 @available(iOS 26, *)
 public struct AlarmKitAlarms: AlarmScheduling {
     /// Snooze is 9 minutes, fixed, like Tasks' fixed snooze (question 3).

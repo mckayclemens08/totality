@@ -80,6 +80,8 @@ struct RootView: View {
     @State private var launchGPXURL: URL?
     @State private var launchPostURL: URL?
     @State private var launchInviteURL: URL?
+    /// A widget's link that arrived while the app was starting, opened once content is ready.
+    @State private var launchWidgetLink: WidgetLink?
     @State private var launchDocURL: URL?
     /// A .gpx file opened in Totality, waiting for Hiking to be ready to take it.
     @State private var pendingGPX: PendingGPXImport?
@@ -258,6 +260,7 @@ struct RootView: View {
     var body: some View {
         notificationRoutingBody
         .onChange(of: hiking != nil) { deliverGPX() }
+        .onChange(of: contentSession != nil && !launching) { deliverWidgetLink() }
         .onChange(of: isSignedIn) {
             deliverGPX()
             if !launching, isSignedIn, let pendingInvite = launchInviteURL {
@@ -507,6 +510,7 @@ struct RootView: View {
                 Task { await tasks?.planReminders() }
             }
         }
+        .modifier(WidgetFollower(tasks: tasks, messages: messages, groups: groups, hiking: hiking))
         // The share sheet lists the channels these groups have, for this account only.
         .onChange(of: groups?.groups, initial: true) { _, groups in
             if let groups { ShareSetup.writeDirectory(groups) }
@@ -585,6 +589,26 @@ struct RootView: View {
 
     /// Routes incoming files and links to the module that opens them.
     private func openURL(_ url: URL) {
+        if let link = WidgetLink(url) {
+            guard isSignedIn, !launching, contentSession != nil else {
+                launchWidgetLink = link
+                return
+            }
+            launchWidgetLink = nil
+            switch link {
+            case .open(let module, let item):
+                if module == .groups, let item, groups?.group(item) != nil {
+                    open = nil
+                    homeGroup = item
+                } else {
+                    bringUp(module)
+                }
+            case .newTask(let list):
+                open = nil
+                newTaskRequest = NewTaskRequest(title: "", list: list)
+            }
+            return
+        }
         if url.host == InviteLink.host {
             if launching || !isSignedIn {
                 launchInviteURL = url
@@ -723,6 +747,26 @@ struct RootView: View {
         if isSignedIn, let launchDocURL {
             deliverDocURL(launchDocURL)
         }
+    }
+
+    private func deliverWidgetLink() {
+        guard let link = launchWidgetLink, isSignedIn, !launching, contentSession != nil else { return }
+        launchWidgetLink = nil
+        switch link {
+        case .open(let module, let item): openURL(Self.widgetURL(module, item: item))
+        case .newTask(let list):
+            open = nil
+            newTaskRequest = NewTaskRequest(title: "", list: list)
+        }
+    }
+
+    private static func widgetURL(_ module: ModuleID, item: String?) -> URL {
+        var parts = URLComponents()
+        parts.scheme = "totality"
+        parts.host = "open"
+        parts.path = "/" + module.rawValue
+        if let item { parts.queryItems = [URLQueryItem(name: "item", value: item)] }
+        return parts.url ?? URL(string: "totality://open/tasks")!
     }
 
     /// Opens a private group-doc link once signed in, making Groups first if it isn't open yet.
@@ -1240,7 +1284,7 @@ struct RootView: View {
             }
             .sheet(item: Binding(get: { isTop ? newTaskRequest : nil }, set: { newTaskRequest = $0 })) { request in
                 if let tasks {
-                    NewTaskSheet(model: tasks, title: request.title) { _ in newTaskRequest = nil }
+                    NewTaskSheet(model: tasks, title: request.title, list: request.list) { _ in newTaskRequest = nil }
                 } else {
                     contentMessage { newTaskRequest = nil }
                 }
@@ -1662,6 +1706,10 @@ struct RootView: View {
             health = content.health
             // Trips from templates reach the Calendar and Tasks through these, never by import.
             content.hiking.eventMaker = content.calendar
+            #if os(iOS)
+            HikeActivitySetup.wire(content.hiking)
+            SiriMessages.model = messages
+            #endif
             content.hiking.taskMaker = content.registry.taskMaker
             content.hiking.onHikesChanged = { [weak model = content.health] in
                 guard let model, health === model, contentSession != nil else { return }
@@ -2160,6 +2208,7 @@ struct RootView: View {
             launchPostURL = nil
             launchInviteURL = nil
             launchDocURL = nil
+            launchWidgetLink = nil
             mail.people = nil
             messages.requestedChat = nil
             clearContentPresentations()
@@ -3065,6 +3114,7 @@ private enum SearchCreateRequest {
 private struct NewTaskRequest: Identifiable {
     let id = UUID()
     let title: String
+    var list: UUID?
 }
 
 #if os(iOS) && canImport(MatrixRustSDK) && canImport(WebRTC)
