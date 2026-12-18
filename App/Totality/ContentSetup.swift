@@ -194,6 +194,7 @@ enum ContentSetup {
     static func makeModels(
         groupEvents: (any GroupEventSource)? = nil,
         groupTranscript: (any GroupTranscript)? = nil,
+        syncedBlocks: SyncedBlockLookup? = nil,
         audioFocus: AudioTransportCoordinator,
         photoLibrary: @escaping @MainActor @Sendable () -> PhotoLibrary?,
         mailRefresh: @escaping @Sendable () async -> Void, refresh: @escaping @Sendable (ModuleID) async -> Void
@@ -337,7 +338,8 @@ enum ContentSetup {
             news,
             HealthModule(vault: healthVault),
         ], profiles: AccountSetup.profiles, groupEvents: groupEvents, documentEditor: ReaderDocumentEditor(), groupTranscript: groupTranscript,
-           groupDocHosts: [ReaderGroupDocHost(), TasksGroupDocHost(), DatabaseGroupDocHost()])
+           groupDocHosts: [ReaderGroupDocHost(syncedBlocks: syncedBlocks), TasksGroupDocHost(), DatabaseGroupDocHost()],
+           syncedBlocks: syncedBlocks)
         #if canImport(HealthKit)
         let healthSource: (any HealthReading)? = HealthKitSource()
         #else

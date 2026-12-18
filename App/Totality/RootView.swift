@@ -1677,6 +1677,7 @@ struct RootView: View {
             let groupModel = makeGroups()
             let content = try ContentSetup.makeModels(
                 groupEvents: groupModel, groupTranscript: groupModel?.transcriptSource,
+                syncedBlocks: { [weak groupModel] in groupModel },
                 audioFocus: audioFocus, photoLibrary: { [photosWiring] in photosWiring.library },
                 mailRefresh: { @MainActor [mail] in await mail.current.refresh() },
                 refresh: { [refreshers] module in await refreshers.refresh(module) }

@@ -45,10 +45,13 @@ public struct ModuleRegistry: Sendable {
     public let groupTranscript: (any GroupTranscript)?
     public let groupEvents: (any GroupEventSource)?
     public let groupDocHosts: [GroupDocKind: any GroupDocHosting]
+    /// Synced blocks for group docs, lent by Groups.
+    public let syncedBlocks: SyncedBlockLookup?
 
     public init(handlers: [any ContentHandler], profiles: (any ProfileDirectory)? = nil, groupEvents: (any GroupEventSource)? = nil,
                 documentEditor: (any DocumentEditing)? = nil, groupTranscript: (any GroupTranscript)? = nil,
-                groupDocHosts: [any GroupDocHosting] = []) throws {
+                groupDocHosts: [any GroupDocHosting] = [], syncedBlocks: SyncedBlockLookup? = nil) throws {
+        self.syncedBlocks = syncedBlocks
         self.groupTranscript = groupTranscript
         self.documentEditor = documentEditor
         self.groupEvents = groupEvents
