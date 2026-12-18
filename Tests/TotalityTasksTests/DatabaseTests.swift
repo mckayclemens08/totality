@@ -287,7 +287,8 @@ private func names(_ rows: [DBRow]) -> [String] { rows.map { $0.value(title) ?? 
         #expect(row.id == row1)
         #expect(row.value(title) == "Partner email")
         #expect(row.value(status) == status.options[0])
-        #expect(state.responders[row1] == "sam")
+        #expect(state.responders[row1] == DBResponseMark(form: form.id, by: "sam"))
+        #expect(state.responseCount(form) == 1)
         #expect(state.refused == 3)
     }
 
@@ -344,7 +345,7 @@ private func names(_ rows: [DBRow]) -> [String] { rows.map { $0.value(title) ?? 
 
         let commenter = replay([opening, mckayForm, anaForm, anaResponse], ana: 25)
         #expect(commenter.forms.map(\.title) == ["Submit"], "a commenter can't make a form")
-        #expect(commenter.rows.count == 1 && commenter.responders.values.contains("ana"), "a commenter can respond")
+        #expect(commenter.rows.count == 1 && commenter.responders.values.contains { $0.by == "ana" }, "a commenter can respond")
         #expect(replay([opening, mckayForm, anaResponse], ana: 0).rows.isEmpty, "a viewer can't respond")
     }
 }
@@ -412,5 +413,69 @@ private func names(_ rows: [DBRow]) -> [String] { rows.map { $0.value(title) ?? 
         store.erase(owner: "owner-1")
         store.open(owner: "owner-1")
         #expect(store.rules.isEmpty)
+    }
+}
+
+@MainActor @Suite struct DatabaseReviewFixTests {
+    @Test func aSnapshotWithTwoSpellingsOfOneRowDoesNotCrash() throws {
+        let schema = DBSchema.starter(title: "T")
+        let id = UUID()
+        let form = UUID()
+        let post = DatabasePost(kind: .snapshot, docID: UUID(), schema: schema, rows: [],
+                                responders: [id.uuidString: DBResponseMark(form: form, by: "a"),
+                                             id.uuidString.lowercased(): DBResponseMark(form: form, by: "b")])
+        let state = DatabaseState.build(history: SharedRoomHistory(
+            events: [.post(id: "e0", sender: "ana", date: .now, body: try post.encoded())], members: [], isEncrypted: true))
+        #expect(state.responders.count <= 1)
+    }
+
+    @Test func localEditsKeepFormOrder() throws {
+        let schema = DBSchema.starter(title: "T")
+        let title = try #require(schema.titleProperty)
+        let docID = UUID()
+        let forms = ["A", "B", "C"].map { DBForm(title: $0, fields: [.init(property: title.id, required: true)]) }
+        var state = DatabaseState.build(history: SharedRoomHistory(events: try ([DatabasePost(kind: .doc, docID: docID, schema: schema)]
+            + forms.map { DatabasePost(kind: .dbForm, docID: docID, form: $0) }).enumerated().map {
+                .post(id: "e\($0.offset)", sender: "ana", date: .now, body: try $0.element.encoded())
+            }, members: [], isEncrypted: true))
+        state.apply(DatabasePost(kind: .dbRow, docID: docID, row: DBRow(order: 1)))
+        state.apply(DatabasePost(kind: .dbRow, docID: docID, row: DBRow(order: 2)))
+        #expect(state.forms.map(\.title) == ["A", "B", "C"])
+    }
+
+    @Test func placeholdersFillInOnePass() throws {
+        let schema = DBSchema.starter(title: "T")
+        let title = try #require(schema.titleProperty)
+        let owner = try #require(schema.properties.first { $0.kind == .person })
+        let rule = DBAutomation(name: "x", docID: UUID(), property: UUID(), value: "", channelRoom: "!c", channelName: "c",
+                                template: "{\(title.name)} by {\(owner.name)} {Nope}")
+        let row = DBRow(order: 1, values: [title.id.uuidString: "Ship {\(owner.name)}", owner.id.uuidString: "sam"])
+        #expect(rule.draft(for: row, properties: schema.properties) == "Ship {\(owner.name)} by @sam {Nope}")
+    }
+
+    @Test func turningARuleOffAndOnStillFiresAndWaitingRunsAreKept() throws {
+        let schema = DBSchema.starter(title: "T")
+        let title = try #require(schema.titleProperty)
+        let status = try #require(schema.properties.first { $0.kind == .select })
+        let rule = DBAutomation(name: "x", docID: UUID(), property: status.id, value: status.options.last!,
+                                channelRoom: "!c", channelName: "c", template: "{\(title.name)} done")
+        let store = DatabaseAutomations(folder: URL.temporaryDirectory.appending(path: UUID().uuidString))
+        store.open(owner: "o")
+        let row = DBRow(order: 1, values: [title.id.uuidString: "Kit", status.id.uuidString: status.options.first!])
+        store.save(rule, rows: [row])
+        store.setEnabled(rule, false)
+        store.setEnabled(rule, true)
+        var done = row
+        done.values[status.id.uuidString] = rule.value
+        store.observe(docID: rule.docID, rows: [done], properties: schema.properties)
+        #expect(store.runs.count == 1)
+        for index in 0..<(DatabaseAutomations.historyLimit + 5) {
+            var back = done; back.values[status.id.uuidString] = status.options.first!
+            store.observe(docID: rule.docID, rows: [back], properties: schema.properties)
+            store.observe(docID: rule.docID, rows: [done], properties: schema.properties)
+            if index % 2 == 0, let latest = store.runs.first { store.decline(latest) }
+        }
+        #expect(store.runs.filter { $0.status == .waiting }.count > DatabaseAutomations.historyLimit / 2)
+        #expect(store.runs.filter { $0.status != .waiting }.count <= DatabaseAutomations.historyLimit)
     }
 }

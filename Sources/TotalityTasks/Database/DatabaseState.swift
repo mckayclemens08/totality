@@ -38,13 +38,13 @@ public struct DatabasePost: Codable, Equatable, Sendable {
     /// A response: which form, and the values given, by property ID. The row ID is `rowID`.
     public var formID: UUID?
     public var values: [String: String]?
-    /// Who sent each response row, in a snapshot, so late joiners see it too.
-    public var responders: [String: String]?
+    /// Which form made each response row and who sent it, in a snapshot, so late joiners see it too.
+    public var responders: [String: DBResponseMark]?
 
     public init(kind: Kind, docID: UUID, schema: DBSchema? = nil, rows: [DBRow]? = nil, row: DBRow? = nil,
                 rowID: UUID? = nil, view: DBView? = nil, viewID: UUID? = nil, form: DBForm? = nil,
                 forms: [DBForm]? = nil, formID: UUID? = nil, values: [String: String]? = nil,
-                responders: [String: String]? = nil) {
+                responders: [String: DBResponseMark]? = nil) {
         self.form = form
         self.forms = forms
         self.formID = formID
@@ -129,7 +129,7 @@ public struct DatabaseState: Equatable, Sendable {
     public var members: [SharedRoomMember] = []
     public var forms: [DBForm] = []
     /// Who sent each row that came from a form, by row ID.
-    public var responders: [UUID: String] = [:]
+    public var responders: [UUID: DBResponseMark] = [:]
     /// Posts this device could read but that didn't fit, such as one too large.
     public var refused = 0
 
@@ -157,9 +157,10 @@ public struct DatabaseState: Equatable, Sendable {
                     rows = [:]
                     order = []
                     state.forms = post.forms ?? []
-                    state.responders = Dictionary(uniqueKeysWithValues: (post.responders ?? [:]).compactMap { key, value in
+                    // Two spellings of one ID mustn't crash the replay: the first one counts.
+                    state.responders = Dictionary((post.responders ?? [:]).compactMap { key, value in
                         UUID(uuidString: key).map { ($0, value) }
-                    })
+                    }, uniquingKeysWith: { first, _ in first })
                     for row in post.rows ?? [] {
                         if rows[row.id] == nil { order.append(row.id) }
                         rows[row.id] = row
@@ -215,7 +216,8 @@ public struct DatabaseState: Equatable, Sendable {
                 placed.order = (rows.values.map(\.order).max() ?? 0) + 1
                 order.append(id)
                 rows[id] = placed
-                state.responders[id] = sender
+                // A post this device applies locally has no sender yet; the room's copy fills it in.
+                if !sender.isEmpty { state.responders[id] = DBResponseMark(form: form.id, by: sender) }
             }
         }
         state.rows = order.compactMap { rows[$0] }
@@ -226,7 +228,8 @@ public struct DatabaseState: Equatable, Sendable {
     public mutating func apply(_ post: DatabasePost) {
         var history = rows.map { DatabasePost(kind: .dbRow, docID: docID ?? post.docID, row: $0) }
         if let schema { history.insert(DatabasePost(kind: .doc, docID: docID ?? post.docID, schema: schema), at: 0) }
-        for form in forms { history.insert(DatabasePost(kind: .dbForm, docID: docID ?? post.docID, form: form), at: schema == nil ? 0 : 1) }
+        history.insert(contentsOf: forms.map { DatabasePost(kind: .dbForm, docID: docID ?? post.docID, form: $0) },
+                       at: schema == nil ? 0 : 1)
         history.append(post)
         let events = history.enumerated().compactMap { index, post in
             (try? post.encoded()).map { SharedRoomEvent.post(id: "local\(index)", sender: "", date: Date(), body: $0) }
@@ -244,7 +247,12 @@ public struct DatabaseState: Equatable, Sendable {
         guard let docID, let schema else { return [] }
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys
-        let envelope = (try? encoder.encode(DatabasePost(kind: .snapshot, docID: docID, schema: schema, rows: [])).count) ?? DatabasePost.maxBytes
+        // The first post also carries the forms and every responder, so count them all up front.
+        let allResponders = Dictionary(responders.map { ($0.key.uuidString, $0.value) }, uniquingKeysWith: { first, _ in first })
+        let envelope = (try? encoder.encode(DatabasePost(kind: .snapshot, docID: docID, schema: schema, rows: [],
+                                                          forms: forms.isEmpty ? nil : forms,
+                                                          responders: allResponders.isEmpty ? nil : allResponders)).count)
+            ?? DatabasePost.maxBytes
         // Room for the envelope of a dbRows post and a little to spare.
         let budget = DatabasePost.maxBytes - 512
         var posts: [DatabasePost] = []
@@ -271,9 +279,14 @@ public struct DatabaseState: Equatable, Sendable {
 
     /// Responders for the rows in a snapshot's first post. Later `dbRows` posts carry none, so late joiners
     /// see "Submitted by" only for rows in the first part.
-    private func chunkResponders(_ chunk: [DBRow]) -> [String: String]? {
+    private func chunkResponders(_ chunk: [DBRow]) -> [String: DBResponseMark]? {
         let found = chunk.compactMap { row in responders[row.id].map { (row.id.uuidString, $0) } }
-        return found.isEmpty ? nil : Dictionary(uniqueKeysWithValues: found)
+        return found.isEmpty ? nil : Dictionary(found, uniquingKeysWith: { first, _ in first })
+    }
+
+    /// Responses each form has made.
+    public func responseCount(_ form: DBForm) -> Int {
+        rows.filter { responders[$0.id]?.form == form.id }.count
     }
 
     /// The next row's place at the end.
@@ -293,5 +306,16 @@ public struct DatabaseState: Equatable, Sendable {
             lines.append(schema.properties.map { cell(row.value($0) ?? "") }.joined(separator: ","))
         }
         return lines.joined(separator: "\n") + "\n"
+    }
+}
+
+/// Which form made a response row, and who sent it (from the room, never from the post).
+public struct DBResponseMark: Codable, Equatable, Sendable {
+    public var form: UUID
+    public var by: String
+
+    public init(form: UUID, by: String) {
+        self.form = form
+        self.by = by
     }
 }

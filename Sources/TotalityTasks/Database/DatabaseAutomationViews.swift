@@ -189,9 +189,7 @@ struct DatabaseRuleDetail: View {
         ScrollView {
             VStack(alignment: .leading, spacing: Space.s4) {
                 Toggle("Rule enabled", isOn: Binding(get: { current.enabled }, set: { on in
-                    var next = current
-                    next.enabled = on
-                    automations.save(next, rows: [])
+                    automations.setEnabled(current, on)
                 }))
                 .toggleStyle(GlassToggleStyle())
                 .font(Typeface.callout)

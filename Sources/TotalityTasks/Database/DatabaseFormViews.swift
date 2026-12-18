@@ -279,7 +279,7 @@ struct DatabaseFormsSheet: View {
                         EmptyCard("No forms yet", systemImage: "list.bullet.rectangle")
                     }
                     ForEach(state.forms) { form in
-                        let count = state.rows.filter { state.responders[$0.id] != nil }.count
+                        let count = state.responseCount(form)
                         VStack(alignment: .leading, spacing: Space.s2) {
                             Text(form.title).font(Typeface.headline)
                             Text(form.accepting ? (count == 0 ? "No responses yet" : "\(count) response\(count == 1 ? "" : "s")") : "Closed")

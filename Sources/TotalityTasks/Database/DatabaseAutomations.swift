@@ -33,16 +33,31 @@ public struct DBAutomation: Codable, Equatable, Identifiable, Sendable {
         self.enabled = enabled
     }
 
-    /// The post for a row: each `{Name}` becomes that property's value, people as @handles.
+    /// The post for a row: each `{Name}` becomes that property's value, people as @handles. One pass over
+    /// the template, so a value that itself holds `{Other}` stays as typed.
     public func draft(for row: DBRow, properties: [DBProperty]) -> String {
-        var text = template
-        for property in properties {
+        var values: [String: String] = [:]
+        for property in properties where values[property.name] == nil {
             var value = row.value(property) ?? ""
             if property.kind == .person, !value.isEmpty { value = "@" + value }
             if property.kind == .checkbox { value = value == "true" ? "Yes" : "No" }
             if property.kind == .date { value = DBDay.short(value) ?? value }
-            text = text.replacingOccurrences(of: "{\(property.name)}", with: value)
+            values[property.name] = value
         }
+        var text = ""
+        var rest = Substring(template)
+        while let open = rest.firstIndex(of: "{") {
+            text += rest[..<open]
+            let after = rest[rest.index(after: open)...]
+            if let close = after.firstIndex(of: "}"), let value = values[String(after[..<close])] {
+                text += value
+                rest = after[after.index(after: close)...]
+            } else {
+                text += "{"
+                rest = after
+            }
+        }
+        text += rest
         return String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(Self.maxTemplate))
     }
 }
@@ -110,6 +125,8 @@ public final class DatabaseAutomations {
     public private(set) var runs: [DBAutomationRun] = []
     @ObservationIgnored private var seen: [String: [String: String]] = [:]
     @ObservationIgnored private var owner: String?
+    /// The account whose file couldn't be read yet (the phone was locked); opening is tried again later.
+    @ObservationIgnored private var waitingOwner: String?
     @ObservationIgnored private let folder: URL
     @ObservationIgnored private var posting = Set<UUID>()
 
@@ -119,14 +136,36 @@ public final class DatabaseAutomations {
 
     public func open(owner: String) {
         guard self.owner != owner else { return }
+        let url = file(owner)
+        let stored: Stored
+        if FileManager.default.fileExists(atPath: url.path) {
+            // A file that's there but can't be read now (locked phone) is never replaced with an empty one.
+            guard let data = try? Data(contentsOf: url) else {
+                self.owner = nil
+                waitingOwner = owner
+                rules = []
+                runs = []
+                seen = [:]
+                return
+            }
+            stored = (try? JSONDecoder().decode(Stored.self, from: data)) ?? Stored()
+        } else {
+            stored = Stored()
+        }
         self.owner = owner
-        let stored = (try? Data(contentsOf: file(owner))).flatMap { try? JSONDecoder().decode(Stored.self, from: $0) } ?? Stored()
+        waitingOwner = nil
         rules = stored.rules
         runs = stored.runs
         seen = stored.seen
     }
 
+    /// Opens the account whose file couldn't be read before, once it can be.
+    private func retryOpen() {
+        if owner == nil, let waitingOwner { open(owner: waitingOwner) }
+    }
+
     public func close() {
+        waitingOwner = nil
         owner = nil
         rules = []
         runs = []
@@ -134,7 +173,7 @@ public final class DatabaseAutomations {
     }
 
     public func erase(owner: String) {
-        if self.owner == owner { close() }
+        if self.owner == owner || waitingOwner == owner { close() }
         try? FileManager.default.removeItem(at: file(owner))
     }
 
@@ -142,10 +181,18 @@ public final class DatabaseAutomations {
     public func runs(for rule: UUID) -> [DBAutomationRun] { runs.filter { $0.rule == rule } }
 
     public func save(_ rule: DBAutomation, rows: [DBRow]) {
+        retryOpen()
         guard owner != nil else { return }
         if let index = rules.firstIndex(where: { $0.id == rule.id }) { rules[index] = rule } else { rules.append(rule) }
         // Counting starts now: rows already at the value don't fire.
         seen[rule.id.uuidString] = DBAutomationTrigger.snapshot(rule, rows: rows)
+        write()
+    }
+
+    /// Turns a rule on or off, keeping what it has seen, so the next change still fires it.
+    public func setEnabled(_ rule: DBAutomation, _ on: Bool) {
+        guard owner != nil, let index = rules.firstIndex(where: { $0.id == rule.id }) else { return }
+        rules[index].enabled = on
         write()
     }
 
@@ -159,12 +206,15 @@ public final class DatabaseAutomations {
     /// Looks at the database as this iPhone sees it now, and drafts a post for each row that just changed
     /// to a rule's value. Nothing is posted here.
     public func observe(docID: UUID, rows: [DBRow], properties: [DBProperty], now: Date = Date()) {
+        retryOpen()
         guard owner != nil else { return }
         var changed = false
         for rule in rules(for: docID) {
             let key = rule.id.uuidString
             for (row, from) in DBAutomationTrigger.fired(rule, rows: rows, seen: seen[key]) {
-                let title = properties.first { $0.kind == .text }.flatMap { row.value($0) } ?? "A row"
+                // The title property is the first text one, as `DBSchema.titleProperty` defines it.
+                let titleProperty = properties.first { $0.kind == .text }
+                let title = titleProperty.flatMap { row.value($0) }.flatMap { $0.isEmpty ? nil : $0 } ?? "A row"
                 let name = properties.first { $0.id == rule.property }?.name ?? "Status"
                 runs.insert(DBAutomationRun(
                     id: UUID(), rule: rule.id, row: row.id, rowTitle: title, date: now,
@@ -177,7 +227,13 @@ public final class DatabaseAutomations {
             if seen[key] != next { seen[key] = next; changed = true }
         }
         if changed {
-            runs = Array(runs.prefix(Self.historyLimit))
+            // Posts still waiting for approval are never dropped; only finished runs are trimmed.
+            var finished = 0
+            runs = runs.filter { run in
+                guard run.status != .waiting else { return true }
+                finished += 1
+                return finished <= Self.historyLimit
+            }
             write()
         }
     }
