@@ -231,6 +231,11 @@ public final class MessagesModel {
         await sendEarlierMutes()
     }
 
+    /// Before the app is suspended, so no write to the message store is left half done.
+    public func pauseSync() async {
+        await service?.pauseSync()
+    }
+
     /// Stops this account's connection once someone else, or no one, is signed in, so a signed-out
     /// account's chats don't keep syncing or showing.
     public func checkAccount() async {

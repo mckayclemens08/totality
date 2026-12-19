@@ -187,7 +187,9 @@ struct RootView: View {
             return await backup.deviceOwner() == account
         }
         _mailWiring = State(initialValue: wiring)
-        _messages = State(initialValue: AccountSetup.makeMessages())
+        let messages = AccountSetup.makeMessages()
+        _messages = State(initialValue: messages)
+        AppRefresh.shared.afterBackground = { await messages.pauseSync() }
         _mail = State(initialValue: MailAccountModel { wiring.makeStore(account: $0) })
     }
 
@@ -544,11 +546,13 @@ struct RootView: View {
                     await ai?.checkSchedules()
                     await syncHomeLayoutFromAccount()
                     await account?.sync?.syncNow()
+                    await messages.wakeSync()
                     // An account whose Matrix address couldn't be made at sign-up gets another try.
                     await account?.setUpMessagesIfNeeded()
                 }
             case .background:
                 AppRefresh.shared.scheduleBackground()
+                pauseMessagesBeforeSuspend()
                 // Drive files opened lately wait to sync, so the server can't time each open.
                 Task {
                     await reader?.drive?.publishOpened()
@@ -1905,6 +1909,23 @@ struct RootView: View {
 
     /// So the Mail tile has something to show before Mail is opened. A new mailbox model (another account,
     /// a new key) needs this too, so it isn't only done when content first opens.
+    /// iOS would otherwise suspend the app mid-write to the message store and kill it (0xdead10cc).
+    /// The background task gives the sync time to stop cleanly.
+    private func pauseMessagesBeforeSuspend() {
+        let application = UIApplication.shared
+        var task = UIBackgroundTaskIdentifier.invalid
+        task = application.beginBackgroundTask(withName: "Pause message sync") {
+            application.endBackgroundTask(task)
+            task = .invalid
+        }
+        Task {
+            await messages.pauseSync()
+            // Back already, so the return to the app found the sync still running and left it alone.
+            if application.applicationState == .active { await messages.wakeSync() }
+            if task != .invalid { application.endBackgroundTask(task) }
+        }
+    }
+
     private func warmMailForHome(waitForCheck: Bool = true) async {
         guard reader != nil, !homeChoices.removed.contains(.mail) else { return }
         let mail = mail.current

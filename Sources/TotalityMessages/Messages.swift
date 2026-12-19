@@ -405,6 +405,9 @@ public protocol MessagesService: AnyObject, Sendable {
     /// replaced by a new one under the same secret. The old backup's history can't come to a new phone.
     func startNewBackup(recoverySecret: String) async -> MessageKeys
     func wakeSync() async
+    /// Stops syncing while the app is suspended. iOS kills an app that's suspended mid-write to the
+    /// message store, because it sits in the folder shared with the notification extension.
+    func pauseSync() async
     /// Mutes or unmutes the chat's room on the homeserver, so it stops (or starts) sending pushes.
     func setMuted(_ chat: String, muted: Bool, isOneToOne: Bool) async throws
     func stop() async
@@ -414,6 +417,7 @@ public extension MessagesService {
     var composerStore: ComposerStore? { nil }
     func observeSharedRoomMembership(_ onChange: @escaping @Sendable () -> Void) {}
     func wakeSync() async {}
+    func pauseSync() async {}
     func setMuted(_ chat: String, muted: Bool, isOneToOne: Bool) async throws {}
     func startNewBackup(recoverySecret: String) async -> MessageKeys {
         .failed("Messages couldn't start a new backup here.")
