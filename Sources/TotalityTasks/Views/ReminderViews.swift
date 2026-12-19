@@ -1,4 +1,5 @@
 @preconcurrency import MapKit
+import Observation
 import SwiftUI
 import TotalityUI
 #if canImport(UIKit)
@@ -582,6 +583,8 @@ struct PlaceReminderSheet: View {
     let reminder: TaskReminder?
     let onDone: () -> Void
     @State private var place: ReminderPlace?
+    @State private var locator = ReminderLocator()
+    @State private var askingForLocation = false
     @State private var searching = false
 
     init(model: TasksModel, taskID: UUID, reminder: TaskReminder?, onDone: @escaping () -> Void) {
@@ -606,6 +609,20 @@ struct PlaceReminderSheet: View {
                             .multilineTextAlignment(.center)
                     }
                     if let place { PlaceMap(place: place) }
+                    if locator.loading {
+                        ProgressView()
+                    } else if locator.denied {
+                        OffNotice(title: "Location is off", text: "Arrival alerts need location access.", button: "Open Settings")
+                    } else {
+                        Button("Use my location") {
+                            if locator.needsPermission { askingForLocation = true }
+                            else { locator.locate() }
+                        }
+                        .font(Typeface.callout)
+                        if locator.failed {
+                            Text("Couldn’t find your location.").foregroundStyle(theme.danger.color)
+                        }
+                    }
                     Button {
                         searching = true
                     } label: {
@@ -627,32 +644,49 @@ struct PlaceReminderSheet: View {
                         .neumorphic(.subtle, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
                     }
                     .buttonStyle(.plain)
+                    .disabled(locator.loading)
                     if let current = place {
                         GroupLabel("Remind me when I'm")
                         HStack(spacing: Space.s2) {
                             OptionPill(title: "Arriving", isOn: current.onArrival) { place?.onArrival = true }
                             OptionPill(title: "Leaving", isOn: !current.onArrival) { place?.onArrival = false }
                         }
-                        GroupLabel("Within")
-                        HStack(spacing: Space.s2) {
-                            ForEach(ReminderPlace.radii, id: \.self) { radius in
-                                OptionPill(title: "\(Int(radius)) m", isOn: current.radius == radius) { place?.radius = radius }
+                        TextField("Name", text: Binding(get: { place?.name ?? "" }, set: { place?.name = $0 }))
+                            .font(Typeface.body)
+                            .raisedField()
+                        VStack(alignment: .leading, spacing: Space.s2) {
+                            Text("Radius · \(current.radiusFeet.formatted(.number.precision(.fractionLength(0)))) ft")
+                                .font(Typeface.body.weight(.semibold))
+                                .foregroundStyle(theme.textPrimary.color)
+                            Slider(value: Binding(
+                                get: { min(current.radiusFeet, ReminderPlace.feetRange.upperBound) },
+                                set: { place?.radiusFeet = $0 }
+                            ), in: ReminderPlace.feetRange, step: 1)
+                            .accessibilityLabel("Radius")
+                            .accessibilityValue("\(current.radiusFeet.rounded().formatted()) feet")
+                            HStack {
+                                Text("100 ft")
+                                Spacer()
+                                Text("1,000 ft")
                             }
+                            .font(Typeface.caption)
+                            .foregroundStyle(theme.textSecondary.color)
                         }
+                        .padding(Space.s3)
+                        .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
                     }
-                    privacy
                 }
                 .padding(Space.s4)
             }
             .background(Backdrop())
-            .navigationTitle("Remind me at a place")
+            .navigationTitle("Add a place")
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel", action: onDone) }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") {
+                    Button("Save place") {
                         guard let place else { return }
                         let saved = TaskReminder(id: reminder?.id ?? UUID(), kind: .place(place))
                         Task {
@@ -660,14 +694,13 @@ struct PlaceReminderSheet: View {
                             onDone()
                         }
                     }
-                    .disabled(place == nil)
+                    .disabled(locator.loading || place?.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false)
                 }
             }
             .sheet(isPresented: $searching) {
-                PlaceSearch { found in
+                PlaceSearch(saved: ReminderPlace.saved(in: model.tasks)) { found in
                     var chosen = found
                     if let place {
-                        chosen.radius = place.radius
                         chosen.onArrival = place.onArrival
                     }
                     place = chosen
@@ -676,48 +709,71 @@ struct PlaceReminderSheet: View {
             }
         }
         .tint(theme.accent.color)
-        .task { await model.refreshReminderAccess() }
+        .confirmationDialog("Use your location?", isPresented: $askingForLocation, titleVisibility: .visible) {
+            Button("Allow while using app") { locator.locate() }
+            Button("Enter address") { searching = true }
+            Button("Cancel", role: .cancel) {}
+        }
+        .onChange(of: locator.position) {
+            guard let position = locator.position else { return }
+            var chosen = position
+            chosen.onArrival = place?.onArrival ?? true
+            place = chosen
+        }
     }
 
-    private var privacy: some View {
-        let theme = Theme.current
-        let location = model.reminderAccess.location
-        return VStack(alignment: .leading, spacing: Space.s3) {
-            HStack(alignment: .top, spacing: Space.s3) {
-                IconTile(systemImage: "lock")
-                VStack(alignment: .leading, spacing: Space.s1) {
-                    Text("Your location stays on this iPhone")
-                        .font(Typeface.body.weight(.semibold))
-                        .foregroundStyle(theme.textPrimary.color)
-                    Text(
-                        "The iPhone itself watches for this place. Totality never uploads where you are, and the place you picked is sealed before it syncs."
-                            + (location == .always ? "" : " iOS will ask to allow location Always, so the reminder works while the app is closed.")
-                    )
-                    .font(Typeface.caption)
-                    .foregroundStyle(theme.textSecondary.color)
-                }
-            }
-            if location == .notAsked {
-                Button {
-                    Task { await model.askForAccess(place: true) }
-                } label: {
-                    Text("Allow location")
-                        .font(Typeface.body.weight(.semibold))
-                        .foregroundStyle(theme.accentOn.color)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, Space.s3)
-                        .background(RoundedRectangle(cornerRadius: Radius.md, style: .continuous).fill(theme.accent.color))
-                }
-                .buttonStyle(.plain)
-                Text("Or tap Done: iOS asks then.")
-                    .font(Typeface.caption)
-                    .foregroundStyle(theme.textSecondary.color)
-                    .frame(maxWidth: .infinity)
+}
+
+/// One foreground fix, requested only by the person choosing this reminder.
+@MainActor @Observable
+private final class ReminderLocator: NSObject, CLLocationManagerDelegate {
+    private let manager = CLLocationManager()
+    var loading = false
+    var denied = false
+    var failed = false
+    var position: ReminderPlace?
+    var needsPermission: Bool { manager.authorizationStatus == .notDetermined }
+
+    override init() {
+        super.init()
+        manager.delegate = self
+    }
+
+    func locate() {
+        loading = true
+        failed = false
+        position = nil
+        switch manager.authorizationStatus {
+        case .notDetermined: manager.requestWhenInUseAuthorization()
+        case .denied, .restricted: denied = true; loading = false
+        default: manager.requestLocation()
+        }
+    }
+
+    nonisolated func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+        Task { @MainActor in
+            let status = self.manager.authorizationStatus
+            denied = status == .denied || status == .restricted
+            if loading, status != .notDetermined { locate() }
+        }
+    }
+
+    nonisolated func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
+        let coordinate = locations.last?.coordinate
+        Task { @MainActor in
+            loading = false
+            failed = coordinate == nil
+            if let coordinate {
+                position = ReminderPlace(name: "My location", latitude: coordinate.latitude, longitude: coordinate.longitude)
             }
         }
-        .padding(Space.s4)
-        .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
-        .padding(.top, Space.s3)
+    }
+
+    nonisolated func locationManager(_ manager: CLLocationManager, didFailWithError error: any Error) {
+        Task { @MainActor in
+            loading = false
+            failed = true
+        }
     }
 }
 
@@ -728,7 +784,8 @@ struct PlaceMap: View {
     var body: some View {
         let theme = Theme.current
         let center = CLLocationCoordinate2D(latitude: place.latitude, longitude: place.longitude)
-        Map(position: .constant(.region(MKCoordinateRegion(center: center, latitudinalMeters: place.radius * 5, longitudinalMeters: place.radius * 5)))) {
+        let span = max(1_000 * 0.3048, place.radius) * 3
+        Map(position: .constant(.region(MKCoordinateRegion(center: center, latitudinalMeters: span, longitudinalMeters: span)))) {
             MapCircle(center: center, radius: place.radius)
                 .foregroundStyle(theme.accent.color.opacity(0.15))
                 .stroke(theme.accent.color, lineWidth: Space.hairline * 2)
@@ -746,6 +803,7 @@ struct PlaceMap: View {
 /// Finds a place by name through Apple Maps. Only the words typed go to Apple; where the person is
 /// doesn't.
 struct PlaceSearch: View {
+    let saved: [ReminderPlace]
     let onPick: (ReminderPlace) -> Void
     @State private var query = ""
     @State private var results: [MKMapItem] = []
@@ -758,6 +816,20 @@ struct PlaceSearch: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.s3) {
                     SearchBox("Search for a place", text: $query)
+                    ForEach(saved.filter { query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) }, id: \.self) { place in
+                        Button { onPick(place) } label: {
+                            HStack(spacing: Space.s3) {
+                                IconTile(systemImage: "mappin")
+                                Text(place.name).font(Typeface.body).foregroundStyle(theme.textPrimary.color)
+                                Spacer()
+                                Text("\(place.radiusFeet.rounded().formatted()) ft")
+                                    .font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
+                            }
+                            .padding(Space.s3)
+                            .neumorphic(.subtle, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                    }
                     if failed {
                         Text("Places couldn't be searched just now. Check the connection and try again.")
                             .font(Typeface.caption)

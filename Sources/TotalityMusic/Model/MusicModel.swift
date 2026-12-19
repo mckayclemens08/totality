@@ -831,7 +831,13 @@ public struct MusicModule: ContentHandler, ModuleSearcher {
         guard !terms.isEmpty else { return [] }
         try Task.checkCancellation()
         let catalog = try await vault.loadCatalog()
-        return try catalog.tracks.compactMap { track in
+        let playlists = try catalog.playlists.compactMap { playlist -> SearchHit? in
+            try Task.checkCancellation()
+            guard terms.allSatisfy({ SearchText.find($0, in: playlist.name) != nil }) else { return nil }
+            return SearchHit(module: .player, itemID: "playlist:\(playlist.id.uuidString)",
+                             title: playlist.name, detail: "Playlist", date: playlist.updatedAt)
+        }
+        return try playlists + catalog.tracks.compactMap { track in
             try Task.checkCancellation()
             let text = "\(track.title) \(track.artist) \(track.album) \(track.source.displayName)"
             guard terms.allSatisfy({ SearchText.find($0, in: text) != nil }) else { return nil }

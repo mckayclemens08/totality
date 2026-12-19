@@ -115,6 +115,13 @@ public struct PhotosHomeView: View {
     /// A photo picked on the home tile opens in the viewer, over the library.
     private func openRequested() {
         guard model.phase == .ready, model.requestedItem != nil else { return }
+        if let id = model.requestedItem, model.album(id) != nil {
+            model.requestedItem = nil
+            viewing = nil
+            tab = .albums
+            path = [.album(id)]
+            return
+        }
         guard let id = model.takeRequest() else { return }
         tab = .library
         path.removeAll()

@@ -103,6 +103,19 @@ import UserNotifications
         #expect(TaskReminderPlanner.taskID(in: first.id) == t.id)
     }
 
+    @Test func savedBoundariesUseFeetAndKeepDirectionSeparate() {
+        var place = ReminderPlace(name: "Ranger cottage", latitude: 39.998, longitude: -105.28)
+        #expect(abs(place.radiusFeet - 500) < 0.001)
+        place.radiusFeet = 50
+        #expect(abs(place.radius - 30.48) < 0.001)
+        place.radiusFeet = 1_100
+        #expect(abs(place.radius - 304.8) < 0.001)
+        var leaving = place
+        leaving.onArrival = false
+        let tasks = [task("Pack lunch", reminders: [.place(leaving), .place(place)])]
+        #expect(ReminderPlace.saved(in: tasks) == [place])
+    }
+
     @Test("Places to watch stay within iOS's 20")
     func placeLimit() {
         let place = ReminderPlace(name: "Marriott Library", latitude: 40.7623, longitude: -111.8465)

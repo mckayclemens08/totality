@@ -6,10 +6,12 @@ import TotalityCore
 public struct FetchedBackup: Sendable, Equatable {
     public let backup: KeyBackup
     public let inSupabase: Bool
+    public let savedAt: Date?
 
-    public init(backup: KeyBackup, inSupabase: Bool) {
+    public init(backup: KeyBackup, inSupabase: Bool, savedAt: Date? = nil) {
         self.backup = backup
         self.inSupabase = inSupabase
+        self.savedAt = savedAt
     }
 }
 
@@ -48,6 +50,7 @@ extension SupabaseAccountService: KeyBackupService {
     private struct BackupRow: Codable {
         let key_id: String
         let backup: KeyBackup
+        let created_at: String?
     }
 
     private struct NewBackupRow: Encodable {
@@ -68,10 +71,10 @@ extension SupabaseAccountService: KeyBackupService {
     /// isn't one this app wrote, so it counts as a failure, not as nothing.
     public func fetchBackup() async throws -> FetchedBackup? {
         try await mapErrors {
-            let rows: [BackupRow] = try await client.from("key_backups").select("key_id, backup").execute().value
+            let rows: [BackupRow] = try await client.from("key_backups").select("key_id, backup, created_at").execute().value
             if let row = rows.first {
                 guard row.backup.hasValidID, row.key_id == row.backup.keyID else { throw AccountError.failed }
-                return FetchedBackup(backup: row.backup, inSupabase: true)
+                return FetchedBackup(backup: row.backup, inSupabase: true, savedAt: row.created_at.flatMap(Self.timestamp))
             }
             guard let backup = try await withMatrix({ try await $0.readBackup() }) else { return nil }
             guard backup.hasValidID else { throw AccountError.failed }

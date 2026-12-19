@@ -69,13 +69,27 @@ public struct ReminderPlace: Codable, Sendable, Hashable {
     public var name: String
     public var latitude: Double
     public var longitude: Double
-    /// Metres: 100, 200 or 500.
+    /// Core Location and existing sealed reminders use metres.
     public var radius: Double
     public var onArrival: Bool
 
-    public static let radii: [Double] = [100, 200, 500]
+    static let feetRange = 100.0...1_000.0
+    var radiusFeet: Double {
+        get { radius / 0.3048 }
+        set { radius = min(max(newValue, Self.feetRange.lowerBound), Self.feetRange.upperBound) * 0.3048 }
+    }
 
-    public init(name: String, latitude: Double, longitude: Double, radius: Double = 200, onArrival: Bool = true) {
+    /// Reuse only the boundary. Arrival or departure belongs to the new reminder.
+    static func saved(in tasks: [TaskItem]) -> [ReminderPlace] {
+        var seen = Set<ReminderPlace>()
+        return tasks.flatMap(\.reminders).compactMap { reminder in
+            guard case .place(var place) = reminder.kind else { return nil }
+            place.onArrival = true
+            return seen.insert(place).inserted ? place : nil
+        }
+    }
+
+    public init(name: String, latitude: Double, longitude: Double, radius: Double = 152.4, onArrival: Bool = true) {
         self.name = name
         self.latitude = latitude
         self.longitude = longitude

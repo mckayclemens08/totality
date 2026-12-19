@@ -32,7 +32,7 @@ actor FakeBackupService: KeyBackupService {
 
     func fetchBackup() async throws -> FetchedBackup? {
         if let fetchError { throw fetchError }
-        return stored.map { FetchedBackup(backup: $0, inSupabase: inSupabase) }
+        return stored.map { FetchedBackup(backup: $0, inSupabase: inSupabase, savedAt: inSupabase ? .distantPast : nil) }
     }
     func saveBackup(_ backup: KeyBackup) async throws {
         if let saveError { throw saveError }
@@ -157,6 +157,18 @@ actor FakeContentKeys: ContentKeyAccess {
         let stored = try #require(await service.stored)
         #expect(try stored.open(with: RecoveryKey(encoded: key)) == (await content.key))
         #expect(await content.joined == stored.fingerprint)
+        let savedAt = try #require(model.lastBackup)
+        #expect(model.verify(key))
+        #expect(!model.verify("invalid"))
+        #expect(await content.adopted.isEmpty)
+        #expect(await service.matrixCopies.count == 1)
+        await service.setMatrixWorks(false)
+        await model.load()
+        #expect(model.lastBackup == savedAt)
+        let reopened = BackupModel(service: service, content: content)
+        await reopened.load()
+        #expect(reopened.lastBackup == .distantPast)
+        #expect(model.verify(key))
     }
 
     @Test("A wrong key at the confirm step stores nothing and says so")
