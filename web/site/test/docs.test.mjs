@@ -137,3 +137,9 @@ test("a database replays its properties and rows; viewers and other databases do
   assert.deepEqual(b.rows.map((r) => r.values[P1]), ["Press kit"]);
   assert.equal(b.rows[0].values[P2], "true");
 });
+
+test("locked links and pending requests stay out of Docs navigation", () => {
+  const rows = ["noAccess", "open", "pending", "voided"].map(status => ({ status }));
+  assert.deepEqual(rows.filter(D.listedDoc), [rows[1], rows[3]]);
+  assert.deepEqual([rows[0], rows[2]].filter(D.listedDoc), []);
+});

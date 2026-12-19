@@ -510,3 +510,8 @@ export function readDatabase(events: HistoryEvent[]): ReadDatabase {
   }
   return { complete, title, properties, rows: [...rows.values()] };
 }
+
+/** A locked link can show a request or its progress, but never appears in navigation. */
+export function listedDoc(row: { status: "open" | "voided" | "noAccess" | "pending" }): boolean {
+  return row.status === "open" || row.status === "voided";
+}
