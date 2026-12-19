@@ -22,6 +22,28 @@ public struct AskSourceOption: Identifiable, Equatable, Sendable, Hashable {
     }
 }
 
+struct AskSelection {
+    var picked: [AskSourceOption] = []
+    var once = false
+
+    mutating func take() -> [AskSourceOption] {
+        defer { if once { picked = [] } }
+        return picked
+    }
+}
+
+struct UnavailableAskSources: Error, Equatable {
+    let remaining: [AskSourceOption]
+
+    static func check(_ picked: [AskSourceOption], opened: [AskSource]) throws {
+        let ids = Set(opened.map(\.id))
+        let remaining = picked.filter { ids.contains($0.id) }
+        guard !remaining.isEmpty, remaining.count == picked.count else {
+            throw Self(remaining: remaining)
+        }
+    }
+}
+
 /// Ask with sources in a group: only what this person can open, picked for one question at a time, and read
 /// again on this phone right before each answer.
 extension GroupsModel {
@@ -50,10 +72,10 @@ extension GroupsModel {
         return options
     }
 
-    /// Opens the picked sources for one answer. One that can no longer be opened is left out; if none can,
-    /// this throws.
+    /// Require a new choice before answering with fewer sources.
     public func openAskSources(_ picked: [AskSourceOption], in shown: Group) async throws -> [AskSource] {
-        guard let group = group(shown.room), ownRole(in: group) != nil else { throw SharedRoomError.notAllowed }
+        guard !closed, let group = group(shown.room), ownRole(in: group) != nil,
+              rooms.membership(in: group.room) == .joined else { throw UnavailableAskSources(remaining: []) }
         var sources: [AskSource] = []
         var chatIndex: SearchIndex?
         for option in picked {
@@ -84,7 +106,8 @@ extension GroupsModel {
                                          text: parts.joined(separator: "\n\n"), parts: parts))
             }
         }
-        guard !sources.isEmpty else { throw SharedRoomError.failed("None of those sources can be opened right now.") }
+        try Task.checkCancellation()
+        try UnavailableAskSources.check(picked, opened: sources)
         return sources
     }
 

@@ -846,8 +846,8 @@ public final class GroupsModel {
 
     /// Adds a channel. Only the owner makes rooms, so nobody else ever becomes a channel's permanent creator.
     @discardableResult
-    public func addChannel(_ typed: String, to group: Group) async -> Bool {
-        await addChannel(typed, kind: .text, to: group)
+    public func addChannel(_ typed: String, to group: Group, guests: Set<String> = []) async -> Bool {
+        await addChannel(typed, kind: .text, to: group, guests: guests)
     }
 
     // Keep only room IDs. A stale offline replay must never undo a known removal.
@@ -1036,7 +1036,7 @@ public final class GroupsModel {
         }
     }
 
-    private func addChannel(_ typed: String, kind: ChannelKind, to shown: Group) async -> Bool {
+    private func addChannel(_ typed: String, kind: ChannelKind, to shown: Group, guests: Set<String> = []) async -> Bool {
         guard !isWorking, !closed else { return false }
         isWorking = true
         defer { isWorking = false }
@@ -1068,9 +1068,13 @@ public final class GroupsModel {
         }
         let own = ownUsername?.lowercased()
         let minimum = kind == .adminWiki ? GroupRole.manageLevel : GroupRole.member.rawValue
+        func selectedGuest(_ person: SharedRoomMember) -> Bool {
+            kind == .text && !person.isInvited && GroupRole(level: person.level) == .guest
+                && guests.contains(person.username.lowercased())
+        }
         let people = Dictionary(
-            current.filter { $0.level >= minimum && $0.username.lowercased() != own }
-                .map { ($0.username, min($0.level, GroupRole.admin.rawValue)) },
+            current.filter { ($0.level >= minimum || selectedGuest($0)) && $0.username.lowercased() != own }
+                .map { ($0.username, selectedGuest($0) ? GroupRole.guest.rawValue : min($0.level, GroupRole.admin.rawValue)) },
             uniquingKeysWith: { first, _ in first }
         )
         let order = (group.channels.map(\.order).max() ?? -1) + 1
@@ -1078,7 +1082,7 @@ public final class GroupsModel {
         // Anyone removed from the group on another phone while this was being made is taken back out.
         var leftover: [String] = []
         if let now = try? await rooms.members(of: group.room) {
-            let still = Set(now.filter { $0.level >= minimum }.map { $0.username.lowercased() })
+            let still = Set(now.filter { $0.level >= minimum || selectedGuest($0) }.map { $0.username.lowercased() })
             for person in people.keys where !still.contains(person.lowercased()) {
                 if !(await removeAndCheck(person.lowercased(), from: channel)) { leftover.append("@\(person)") }
             }

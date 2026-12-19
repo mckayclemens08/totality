@@ -174,8 +174,8 @@ struct GroupInvitesView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.s3) {
-                    if model.joining != nil {
-                        ProgressView("Joining the group and its channels…")
+                    if let joining = model.joining {
+                        ProgressView(model.verifiedLinkInvites[joining] == nil ? "Joining the group and its channels…" : "Joining…")
                             .font(Typeface.body)
                             .itemCard()
                     } else if model.invites.isEmpty {
@@ -192,6 +192,10 @@ struct GroupInvitesView: View {
                                     Text("You're invited to \(linkInvite.groupName).")
                                         .font(Typeface.headline)
                                         .foregroundStyle(theme.textPrimary.color)
+                                    if let sender = invite.inviter {
+                                        Text("@\(sender)").font(Typeface.callout)
+                                    }
+                                    Text(invite.room).font(Typeface.caption).textSelection(.enabled)
                                 } else if let handle = invite.inviter, let role = verifiedRole {
                                     Text("@\(handle) invited you · \(role.name)")
                                         .font(Typeface.headline)

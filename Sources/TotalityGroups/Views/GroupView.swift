@@ -112,10 +112,18 @@ public struct GroupView: View {
                 channelList
             }
         }
-        .sheet(item: $sheet) { sheet in
+        .sheet(item: $sheet, onDismiss: {
+            if let linkOpens {
+                self.linkOpens = nil
+                model.openingDoc = linkOpens
+            }
+        }) { sheet in
             switch sheet {
             case .search:
-                GroupSearchView(model: model, group: group)
+                GroupSearchView(model: model, group: group) { room in
+                    showDocument(room)
+                    self.sheet = nil
+                }
             case .ownerLeave:
                 ScrollView {
                     VStack(alignment: .leading, spacing: Space.s4) {
@@ -164,12 +172,7 @@ public struct GroupView: View {
             }
         }) { link in
             RestrictedDocumentView(model: model, link: link, onOpen: { doc in
-                model.showingForum = nil
-                wikiRoom = nil
-                calendarRoom = nil
-                agentsRoom = nil
-                docsRoom = group.room
-                linkOpens = doc.room
+                showDocument(doc.room)
                 model.linkedDoc = nil
             }, onDone: { model.linkedDoc = nil })
         }
@@ -184,6 +187,15 @@ public struct GroupView: View {
         } message: {
             Text("You'll stop getting its messages. What you wrote stays. To come back, someone will need to invite you again.")
         }
+    }
+
+    private func showDocument(_ room: String) {
+        model.showingForum = nil
+        wikiRoom = nil
+        calendarRoom = nil
+        agentsRoom = nil
+        docsRoom = group.room
+        linkOpens = room
     }
 
     private var summary: String {

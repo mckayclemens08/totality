@@ -92,7 +92,7 @@ struct ForumTopicView: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: Space.s3) {
                     VStack(alignment: .leading, spacing: Space.s2) {
-                        if !topic.body.isEmpty { Text(MentionText.collapse(topic.body).shown).font(Typeface.body) }
+                        if !topic.body.isEmpty { Text(MentionText.attributed(topic.body)).font(Typeface.body) }
                         HStack(spacing: Space.s1) {
                             Text(byline(topic))
                             if !topic.tags.isEmpty {
@@ -159,7 +159,7 @@ struct ForumTopicView: View {
                     Label("Marked answer by \(topic.markedBy ?? topic.author)", systemImage: "checkmark")
                         .font(Typeface.callout)
                 }
-                Text(MentionText.collapse(reply.body).shown).font(Typeface.body)
+                Text(MentionText.attributed(reply.body)).font(Typeface.body)
                 if topic.lockedBy == nil {
                     Button("Reply") { draft.parent = reply; writing = true }
                         .disabled(sending)
@@ -173,7 +173,7 @@ struct ForumTopicView: View {
     @ViewBuilder private func composer(_ topic: Forum.Item) -> some View {
         if let name = topic.lockedBy {
             if !draft.text.isEmpty {
-                Text(draft.text).font(Typeface.body).textSelection(.enabled).lineLimit(5).itemCard()
+                Text(MentionText.attributed(draft.text)).font(Typeface.body).textSelection(.enabled).lineLimit(5).itemCard()
             }
             Label("Locked by \(name)", systemImage: "lock").font(Typeface.callout).itemCard()
         } else {
@@ -185,8 +185,10 @@ struct ForumTopicView: View {
                 }
             }
             HStack(spacing: Space.s2) {
-                TextField("", text: $draft.text, prompt: placeholder("Reply to the topic"), axis: .vertical)
-                    .font(Typeface.body).focused($writing).lineLimit(1...5)
+                MentionEditor(text: $draft.text, active: writing) { value in
+                    TextField("", text: value, prompt: placeholder("Reply to the topic"), axis: .vertical)
+                        .font(Typeface.body).focused($writing).lineLimit(1...5)
+                }
                 HeaderPill("Send", systemImage: "arrow.up", isProminent: true, iconOnly: true) {
                     send(ForumPost(kind: .reply, id: UUID(), topic: id, parent: draft.parent?.id, body: draft.text))
                 }

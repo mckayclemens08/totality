@@ -10,6 +10,21 @@ struct GroupSearchTests {
                   text: "Café menus — try linen paper", parent: "$menus")
     }
 
+    @Test func documentTitleAndBodyAreSearchableOnlyInTheLiveSession() async throws {
+        let worker = SearchSession()
+        let history = SharedRoomHistory(events: [.post(id: "$draft", sender: "ana", date: .now, body: "Draft")],
+                                        members: [], isEncrypted: true)
+        let export = GroupDocExport(title: "Paper stock", fileExtension: "md", text: "Linen finish", attachments: [])
+        await worker.addDocument(room: "!guide", export: export, history: history)
+        let result = await worker.results("stock linen", limits: [:])
+        #expect(result.hits[.documents]?.first?.id.room == "!guide")
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = GroupSearchStore(directory: root, storeKey: Data(repeating: 4, count: 32))
+        try await worker.commit(to: store, group: "!studio")
+        #expect(try await store.load("!studio").rows.isEmpty)
+    }
+
     @Test func partialTermsIgnoreCaseAccentsAndPunctuation() {
         #expect(SearchRow.tokens(" CAFÉ, linen! ") == ["cafe", "linen"])
         #expect(sample.matches(SearchRow.tokens("pap cafe")))
