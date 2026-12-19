@@ -57,6 +57,7 @@ public struct DatabaseGroupDocHost: GroupDocHosting, Sendable {
         postComment: @escaping GroupDocCommentPoster
     ) -> AnyView {
         AnyView(DatabaseDocView(room: room, accessLevel: accessLevel, replay: replay, post: postMutation, postComment: postComment,
-                                     publishing: publishing))
+                                     publishing: publishing)
+            .id(SharedContainer.signedInAccount))
     }
 }

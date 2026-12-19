@@ -15,6 +15,7 @@ struct DatabaseDocView: View {
     let isVoided: Bool
     let isClosed: Bool
     let publishing: PublishingContext?
+    let personalAccount: String?
 
     @State var state: DatabaseState
     @State var comments: [GroupDocComment]
@@ -62,7 +63,9 @@ struct DatabaseDocView: View {
         isClosed = replay.isClosed
         let built = DatabaseState.build(history: replay.sanitizedHistory)
         _state = State(initialValue: built)
-        let mine = built.docID.map { DatabaseDocView.loadPersonal($0) } ?? []
+        let account = SharedContainer.signedInAccount
+        personalAccount = account
+        let mine = built.docID.map { Self.loadPersonal($0, account: account) } ?? []
         _personal = State(initialValue: mine)
         let first = built.schema?.views.first ?? mine.first ?? DBView(name: "All rows")
         _current = State(initialValue: first)
@@ -148,7 +151,9 @@ struct DatabaseDocView: View {
         .task(id: PublicSyncKey(forms: state.forms, schema: state.schema)) { await importAllPublic() }
         .sheet(item: $buildingForm) { draft in
             if let schema = state.schema {
-                DatabaseFormBuilder(schema: schema, members: state.members, editing: draft.form) { form in
+                DatabaseFormBuilder(schema: schema, members: state.members, editing: draft.form,
+                                    service: publishing?.service,
+                                    onPublic: { form in later { publicForm = form } }) { form in
                     await save(form: form)
                 }
             }
@@ -347,11 +352,13 @@ struct DatabaseDocView: View {
     /// server for the publisher to look at, never deleted unseen.
     func importPublic(_ answer: PublicFormAnswer, into form: DBForm) async -> PublicImport {
         guard canEdit, let publishing, let schema = state.schema else { return .failed }
-        guard let live = state.forms.first(where: { $0.id == form.id }), live.accepting else { return .failed }
-        let values = Dictionary(uniqueKeysWithValues: answer.answers.map { ($0.key.uuidString, $0.value) })
-        if state.rows.contains(where: { $0.id == answer.id }) == false {
-            guard live.row(from: values, id: answer.id, order: state.nextOrder, schema: schema) != nil else { return .unfit }
-            guard await respond(to: live, with: values, rowID: answer.id) == nil else { return .failed }
+        guard let docID = state.docID, let live = state.forms.first(where: { $0.id == form.id }) else { return .failed }
+        guard let row = live.publicRow(answer, order: state.nextOrder, schema: schema) else { return .unfit }
+        if !state.rows.contains(where: { $0.id == answer.id }) {
+            guard state.rows.count < DBLimits.rows else { return .failed }
+            // An editor can import an already collected row even when member responses are closed.
+            let change = DatabasePost(kind: .dbRow, docID: docID, row: row, formID: live.id)
+            guard await send(change), state.rows.contains(where: { $0.id == answer.id }) else { return .failed }
         }
         do { try await publishing.service.deleteAnswer(answer.id) } catch { return .failed }
         return .added
@@ -412,6 +419,7 @@ struct DatabaseDocView: View {
             current = view
             savedID = view.id
         } else {
+            guard let personalAccount, personalAccount == SharedContainer.signedInAccount else { return false }
             var view = view
             // A shared view saved only for yourself becomes your own copy.
             if state.schema?.views.contains(where: { $0.id == view.id }) == true { view.id = UUID() }
@@ -438,17 +446,29 @@ struct DatabaseDocView: View {
 
     // MARK: - Views kept on this iPhone
 
-    static func personalKey(_ docID: UUID) -> String { "database.views.\(docID.uuidString)" }
+    static func personalKey(_ docID: UUID, account: String) -> String {
+        "database.views.\(account).\(docID.uuidString)"
+    }
 
-    static func loadPersonal(_ docID: UUID) -> [DBView] {
-        guard let data = UserDefaults.standard.data(forKey: personalKey(docID)),
+    static func loadPersonal(_ docID: UUID, account: String?, defaults: UserDefaults = .standard) -> [DBView] {
+        guard let account, !account.isEmpty else { return [] }
+        let key = personalKey(docID, account: account)
+        // Views saved before accounts were in the key move to the first account that opens the database,
+        // then the old key is removed so no other account can see them.
+        let legacy = "database.views.\(docID.uuidString)"
+        if defaults.data(forKey: key) == nil, let old = defaults.data(forKey: legacy) {
+            defaults.set(old, forKey: key)
+        }
+        defaults.removeObject(forKey: legacy)
+        guard let data = defaults.data(forKey: key),
               let views = try? JSONDecoder().decode([DBView].self, from: data) else { return [] }
         return Array(views.prefix(DBLimits.views))
     }
 
     func storePersonal() {
-        guard let docID = state.docID else { return }
-        UserDefaults.standard.set(try? JSONEncoder().encode(personal), forKey: Self.personalKey(docID))
+        guard let docID = state.docID, let personalAccount, !personalAccount.isEmpty,
+              personalAccount == SharedContainer.signedInAccount else { return }
+        UserDefaults.standard.set(try? JSONEncoder().encode(personal), forKey: Self.personalKey(docID, account: personalAccount))
     }
 }
 

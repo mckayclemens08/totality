@@ -6,15 +6,25 @@ import TotalityUI
 struct DatabaseFormBuilder: View {
     let schema: DBSchema
     let members: [SharedRoomMember]
+    let service: (any PublishingService)?
+    let onPublic: (DBForm) -> Void
+    let editing: DBForm?
     let onSave: (DBForm) async -> Bool
     @Environment(\.dismiss) private var dismiss
     @State private var form: DBForm
     @State private var sharing = false
+    @State private var previewing = false
+    @State private var linkState = "Checking…"
     @State private var isBusy = false
 
-    init(schema: DBSchema, members: [SharedRoomMember], editing: DBForm?, onSave: @escaping (DBForm) async -> Bool) {
+    init(schema: DBSchema, members: [SharedRoomMember], editing: DBForm?,
+         service: (any PublishingService)?, onPublic: @escaping (DBForm) -> Void,
+         onSave: @escaping (DBForm) async -> Bool) {
         self.schema = schema
         self.members = members
+        self.editing = editing
+        self.service = service
+        self.onPublic = onPublic
         self.onSave = onSave
         let title = schema.titleProperty
         _form = State(initialValue: editing ?? DBForm(
@@ -50,13 +60,17 @@ struct DatabaseFormBuilder: View {
                     if sharing {
                         Button("Save") { Task { await save() } }.disabled(isBusy || !canSave)
                     } else {
-                        Button("Continue") { sharing = true }.disabled(!canSave)
+                        Button("Preview") { previewing = true }.disabled(!canSave)
                     }
                 }
             }
         }
         .foregroundStyle(theme.textPrimary.color)
         .interactiveDismissDisabled(isBusy)
+        .sheet(isPresented: $previewing) {
+            DatabaseFormResponder(form: form, schema: schema, groupName: schema.title, members: members,
+                                  onSubmit: { _, _ in nil }, onViewRow: {}, isPreview: true)
+        }
     }
 
     @ViewBuilder private var builder: some View {
@@ -118,6 +132,8 @@ struct DatabaseFormBuilder: View {
                 }
             }
         }
+        HeaderPill("Continue to sharing", isProminent: true, expands: true) { sharing = true }
+            .disabled(!canSave)
     }
 
     private var sharingCard: some View {
@@ -128,13 +144,27 @@ struct DatabaseFormBuilder: View {
                 .font(Typeface.callout)
             VStack(alignment: .leading, spacing: Space.s1) {
                 Text("Who can respond").font(Typeface.tileLabel).foregroundStyle(theme.textSecondary.color)
-                Text("Members only · In the app").font(Typeface.callout)
+                Text("Members · In the app").font(Typeface.callout)
             }
-            VStack(alignment: .leading, spacing: Space.s1) {
-                Text("Public link · Not encrypted").font(Typeface.tileLabel).foregroundStyle(theme.textSecondary.color)
-                Text("Public links are off. A public form would store answers on the server without end-to-end encryption.")
-                    .font(Typeface.caption)
-                    .foregroundStyle(theme.textSecondary.color)
+            if let service {
+                Text("Public link · \(linkState)").font(Typeface.callout)
+                    .task {
+                        do {
+                            if let status = try await service.form(form.id) {
+                                linkState = status.accepting ? "Taking answers" : "Paused"
+                            } else {
+                                linkState = "Off"
+                            }
+                        } catch {
+                            linkState = "Status unavailable"
+                        }
+                    }
+                Text("Public content is not encrypted.").font(Typeface.callout)
+                HeaderPill(editing == form ? "Public link" : "Save and manage public link", systemImage: "globe",
+                           expands: true) {
+                    Task { await save(manageLink: true) }
+                }
+                .disabled(!canSave)
             }
         }
         .itemCard()
@@ -155,13 +185,17 @@ struct DatabaseFormBuilder: View {
         form.fields.removeAll { $0.property == id }
     }
 
-    private func save() async {
+    private func save(manageLink: Bool = false) async {
         isBusy = true
         defer { isBusy = false }
         // Defaults only for properties that stay hidden.
         let shown = Set(form.fields.map { $0.property.uuidString })
         form.defaults = form.defaults.filter { !shown.contains($0.key) }
-        if await onSave(form) { dismiss() }
+        if editing != form {
+            guard await onSave(form) else { return }
+        }
+        dismiss()
+        if manageLink { onPublic(form) }
     }
 }
 
@@ -173,6 +207,7 @@ struct DatabaseFormResponder: View {
     let members: [SharedRoomMember]
     let onSubmit: (DBForm, [String: String]) async -> String?
     let onViewRow: () -> Void
+    var isPreview = false
     @Environment(\.dismiss) private var dismiss
     @State private var values: [String: String] = [:]
     @State private var showMissing = false
@@ -232,6 +267,7 @@ struct DatabaseFormResponder: View {
             }
         }
         HeaderPill(isBusy ? "Submitting…" : "Submit", isProminent: true, expands: true) { Task { await submit() } }
+            .disabled(isPreview)
         Text("Your answers will be visible to people with access to \(schema.title).")
             .font(Typeface.caption)
             .foregroundStyle(theme.textSecondary.color)

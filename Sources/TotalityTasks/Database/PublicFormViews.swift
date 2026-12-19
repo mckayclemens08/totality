@@ -56,8 +56,10 @@ struct PublicFormSheet: View {
                         ProgressView().frame(maxWidth: .infinity).padding(Space.s6)
                     } else if let status {
                         on(status)
-                    } else {
+                    } else if problem == nil {
                         off
+                    } else {
+                        HeaderPill("Try again") { Task { await load() } }
                     }
                 }
                 .padding(Space.s4)
@@ -97,7 +99,7 @@ struct PublicFormSheet: View {
         } else if !form.accepting {
             consequence("This form is closed. Open it again to take answers.")
         } else {
-            consequence("Anyone with the link can answer without an account. The form’s title and questions are public, and it shows your username. Answers are stored on Totality’s server without end-to-end encryption until your phone adds them to this database.")
+            consequence("Public content is not encrypted. Anyone with the link can answer without an account. The form’s title and questions are public, and it shows your username. Answers are stored on Totality’s server without end-to-end encryption until your phone adds them to this database.")
             HeaderPill(isBusy ? "Turning on…" : "Turn on public link", isProminent: true, expands: true) { Task { await turnOn() } }
         }
     }
@@ -105,6 +107,7 @@ struct PublicFormSheet: View {
     @ViewBuilder private func on(_ status: PublicFormStatus) -> some View {
         let theme = Theme.current
         VStack(alignment: .leading, spacing: Space.s2) {
+            Text("Public content is not encrypted.").font(Typeface.callout)
             Label(status.accepting ? "Taking answers" : "Paused", systemImage: "globe").font(Typeface.headline)
             Text(status.url.absoluteString).font(Typeface.callout).textSelection(.enabled)
             if let waiting = status.waiting, waiting > 0 {
@@ -130,8 +133,8 @@ struct PublicFormSheet: View {
                 HeaderPill(status.accepting ? "Pause" : "Resume", systemImage: status.accepting ? "pause" : "play", expands: true) {
                     Task { await setAccepting(!status.accepting) }
                 }
-            } else {
-                consequence("This form is closed, so the public link is paused.")
+            } else if status.accepting {
+                HeaderPill("Pause", systemImage: "pause", expands: true) { Task { await setAccepting(false) } }
             }
             HeaderPill("Turn off public link", systemImage: "eye.slash", expands: true) { confirmingOff = true }
         } else {
@@ -146,6 +149,10 @@ struct PublicFormSheet: View {
                 VStack(alignment: .leading, spacing: Space.s1) {
                     ForEach(questions.filter { answer.answers[$0.id] != nil }, id: \.id) { question in
                         Text("\(question.name): \(answer.answers[question.id] ?? "")").font(Typeface.callout)
+                    }
+                    ForEach(answer.answers.keys.filter { id in !questions.contains { $0.id == id } }
+                        .sorted { $0.uuidString < $1.uuidString }, id: \.self) { id in
+                        Text("Removed question (\(id.uuidString)): \(answer.answers[id] ?? "")").font(Typeface.callout)
                     }
                     Text(answer.sentAt.formatted(date: .abbreviated, time: .shortened))
                         .font(Typeface.caption)
@@ -185,6 +192,8 @@ struct PublicFormSheet: View {
     }
 
     private func load() async {
+        loaded = false
+        problem = nil
         do {
             status = try await service.form(form.id)
             // Keep the public copy of the questions in step with the form, then show what the server has.
@@ -192,6 +201,10 @@ struct PublicFormSheet: View {
                 try await service.updateForm(form.id, title: title, groupName: group, questions: questions,
                                              accepting: current.accepting && form.accepting)
                 status = try await service.form(form.id)
+            }
+            if let status, status.mine, (status.waiting ?? 0) > 0 {
+                let waiting = try await service.waitingAnswers(form.id)
+                unfit = waiting.filter { form.publicRow($0, order: 0, schema: schema) == nil }
             }
         } catch {
             problem = Self.message(error)
