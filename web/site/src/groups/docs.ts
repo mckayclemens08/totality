@@ -482,7 +482,7 @@ export function readDatabase(events: HistoryEvent[]): ReadDatabase {
   let rows = new Map<string, DbRow>();
   for (const ev of events) {
     if (ev.type !== "post") continue;
-    let p: { v?: unknown; kind?: unknown; docID?: unknown; schema?: unknown; rows?: unknown; row?: unknown; rowID?: unknown };
+    let p: { v?: unknown; kind?: unknown; docID?: unknown; schema?: unknown; rows?: unknown; row?: unknown; rowID?: unknown; formID?: unknown };
     try { p = JSON.parse(ev.body); } catch { continue; }
     if (!p || p.v !== 1 || !isID(p.docID)) continue;
     if (docID && !sameID(p.docID, docID)) continue;
@@ -502,7 +502,12 @@ export function readDatabase(events: HistoryEvent[]): ReadDatabase {
       case "dbRow": case "dbRows": {
         if (!complete) break;
         const list = p.kind === "dbRow" ? [p.row] : Array.isArray(p.rows) && p.rows.length <= 2000 ? p.rows : [];
-        for (const x of list) { const r = dbRow(x); if (r && (rows.has(r.id) || rows.size < 2000)) rows.set(r.id, r); }
+        for (const x of list) {
+          const r = dbRow(x);
+          // A public-form import never overwrites a row that is already there, matching the app.
+          if (r && p.kind === "dbRow" && typeof p.formID === "string" && rows.has(r.id)) continue;
+          if (r && (rows.has(r.id) || rows.size < 2000)) rows.set(r.id, r);
+        }
         break;
       }
       case "dbRemoveRow": if (isID(p.rowID)) rows.delete(p.rowID.toUpperCase()); break;

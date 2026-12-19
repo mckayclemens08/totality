@@ -161,3 +161,15 @@ The source for the following targets is `queue/ask-totality-features.md`. Bridge
 - Live Supabase policies, scheduled jobs, secrets, DNS, Pages, Apple configuration, service versions and TestFlight contents. Handoff notes describe reported state only.
 - Builds, tests, actual delivery, timing, accessibility rendering, offline recovery, device permissions, account switching and two-user behavior. Voice and handover still need their device proofs.
 - Full runtime coverage of the older walkthrough and integration rows, model accuracy, training, and the later security and uniformity reviews. A missing finding is not a runtime pass.
+
+## Run outcome (2026-12-19)
+
+Built on branch `claude/crosscheck`: X4, X6, X14, X17, X19, X23, X24, X26 (Preview only), X27, X29, X30, X36 (albums, playlists, timers), X39 (Tasks reminders), X42, X63 (iPhone and web), X64, X65, X72, X76, X77.
+
+Not built, with the reason:
+- X7, X8: link joins need the server to recheck the live claim before doc grants and rollback. Needs a backend change and a production deploy. **Waits on the owner.**
+- X21, X22: creating docs and editing access on the website needs owner-allocated rooms and the app's verified permission flow, which the web client doesn't have yet. **Question for the owner:** build the web flow now, or leave Docs creation and access editing to the phone?
+- X26 (members-only link), X28 (background import), X36 (shared tasks), X75 (Open model settings): need app-level wiring across modules (ModuleRegistry / app target). Next pass.
+- X40 (Privacy dashboard): needs controls from several modules in Account. Next pass.
+- X41 (save Drive edits before disconnect): Drive has no local queue to save into. **Question for the owner:** where should unsynced Drive edits go?
+- X47–X60: moved to step 2 (Ask Totality).

@@ -223,7 +223,6 @@ private struct TrimSheet: View {
                             .background(theme.accent.color, in: Capsule())
                         Text(end)
                     }
-                    Text("If the two trims overlap, we leave the hike off boards.")
                 }
                 .font(Typeface.caption)
                 .foregroundStyle(theme.textSecondary.color)
