@@ -224,7 +224,7 @@ private struct RoleAccessView: View {
         AccessScreen(title: role.pluralName) {
             AccessLabel("\(role.pluralName) · This doc")
             LevelPicker(selection: $level, options: GroupDocAccessSnapshot.levels)
-            AccessButton("Save role access", disabled: isWorking || level == snapshot.access(for: role)) {
+            AccessButton("Save role access", warn: !snapshot.restricted, disabled: isWorking || level == snapshot.access(for: role)) {
                 _ = await save(snapshot.setting(level, for: role)); dismiss()
             }
         }
@@ -252,7 +252,7 @@ private struct PersonAccessView: View {
         AccessScreen(title: "@\(member.username)") {
             AccessRow(person: member, detail: member.role.name + " · " + (snapshot.override(for: member)?.label ?? ""), showsChevron: false)
             LevelPicker(selection: $level, options: GroupDocAccessSnapshot.levels)
-            AccessButton("Save", disabled: isWorking || level == snapshot.override(for: member)) {
+            AccessButton("Save", warn: !snapshot.restricted, disabled: isWorking || level == snapshot.override(for: member)) {
                 _ = await save(snapshot.setting(level, for: member)); dismiss()
             }
             Text("@\(member.username) will inherit \(snapshot.roleAccess(for: member).label) from \(member.role.pluralName).")
@@ -314,7 +314,7 @@ private struct AddPersonAccessView: View {
             }
             if let chosen {
                 LevelPicker(selection: $level, options: GroupDocAccessSnapshot.levels)
-                AccessButton("Add @\(chosen.username)", disabled: isWorking) {
+                AccessButton("Add @\(chosen.username)", warn: !snapshot.restricted, disabled: isWorking) {
                     _ = await save(snapshot.setting(level, for: chosen)); dismiss()
                 }
             }
@@ -434,25 +434,38 @@ private struct AccessButton: View {
     let prominent: Bool
     let disabled: Bool
     let action: () async -> Void
+    let warn: Bool
+    @State private var confirming = false
     @State private var running = false
 
-    init(_ title: String, prominent: Bool = true, disabled: Bool, action: @escaping () async -> Void) {
+    init(_ title: String, prominent: Bool = true, warn: Bool = false, disabled: Bool, action: @escaping () async -> Void) {
         self.title = title
         self.prominent = prominent
+        self.warn = warn
         self.disabled = disabled
         self.action = action
     }
 
     var body: some View {
         HeaderPill(title, isProminent: prominent, expands: true) {
-            guard !running else { return }
-            running = true
-            Task {
-                await action()
-                running = false
-            }
+            if warn { confirming = true } else { save() }
         }
         .disabled(disabled || running)
+        .confirmationDialog("Restrict access?", isPresented: $confirming, titleVisibility: .visible) {
+            Button(title) { save() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Earlier versions stay readable to people who could open this doc before.")
+        }
+    }
+
+    private func save() {
+        guard !disabled, !running else { return }
+        running = true
+        Task {
+            await action()
+            running = false
+        }
     }
 }
 

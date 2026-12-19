@@ -4,7 +4,7 @@ import { h, svg } from "../dom";
 import type { Ctx } from "../reader/view";
 import type { Engine, ChatSummary, KeysState } from "./engine";
 import { handle as handleOf, ownerOf, type Group, type Doc } from "../groups/rules";
-import { accessLabel, docRoomState, docTitle, ownAccess, ownRequests, readDatabase, readList, readerDoc, requestBody, VOID_MESSAGE, type Access, type ReadDatabase, type ReadList, type ReaderDoc } from "../groups/docs";
+import { accessLabel, docRoomState, docTitle, listedDoc, ownAccess, ownRequests, readDatabase, readList, readerDoc, requestBody, VOID_MESSAGE, type Access, type ReadDatabase, type ReadList, type ReaderDoc } from "../groups/docs";
 import { blobUrl, revoke, revokeAll, preparePhoto, prepareVideo, prepareGroupPhoto } from "./media";
 import { cancelConnecting } from "./session";
 import { searchMessages } from "../groups/channel";
@@ -895,7 +895,7 @@ function groupsScreen(body: HTMLElement, e: Engine, startGroup: string | null, s
           if (joinedNow) { trouble = true; continue; }
           // Only a restricted doc can be asked for; others come to everyone in the group.
           const waiting = requests.pending.has(d.room) || requests.approved.has(d.room) || e.membership(d.room) === "invite";
-          if (d.restricted) rows.push({ doc: d, kind: d.docKind, status: waiting ? "pending" : "noAccess", title: "", access: "noAccess", comments: [] });
+          if (d.restricted && d.room === openDoc) rows.push({ doc: d, kind: d.docKind, status: waiting ? "pending" : "noAccess", title: "", access: "noAccess", comments: [] });
           continue;
         }
         let st;
@@ -905,6 +905,7 @@ function groupsScreen(body: HTMLElement, e: Engine, startGroup: string | null, s
         const comments = st.replay.comments.map((c) => ({ author: c.author, text: c.text }));
         if (st.replay.voided) { rows.push({ doc: d, kind: d.docKind, status: "voided", title: "", access: "noAccess", comments: [] }); continue; }
         const access = ownAccess(st, e.ownLevel(d.room));
+        if (access === "noAccess") continue;
         if (d.docKind === "reader") { const r = readerDoc(st.replay.events); rows.push({ doc: d, kind: "reader", status: "open", title: docTitle(r), access, reader: r, comments }); }
         else if (d.docKind === "database") { const b = readDatabase(st.replay.events); rows.push({ doc: d, kind: "database", status: "open", title: b.title || "Database", access, database: b, comments }); }
         else { const l = readList(st.replay.events); rows.push({ doc: d, kind: "list", status: "open", title: l.name, access, list: l, comments }); }
@@ -950,7 +951,7 @@ function groupsScreen(body: HTMLElement, e: Engine, startGroup: string | null, s
     if (docs.kind === "loading") { chatPane.replaceChildren(status("Opening documents…")); return; }
     if (docs.kind === "failed") { chatPane.replaceChildren(); return; }
     const row = docs.value.find((r) => r.doc.room === openDoc);
-    if (!row) { chatPane.replaceChildren(h("p", { class: "status" }, docs.value.length ? "Pick a document." : "")); return; }
+    if (!row) { chatPane.replaceChildren(h("p", { class: "status" }, docs.value.some(listedDoc) ? "Pick a document." : "")); return; }
     if (row.status === "voided") { chatPane.replaceChildren(h("div", { class: "chat-head" }, back), h("div", { class: "card empty" }, h("h2", {}, "Couldn't open document"), h("p", { class: "status" }, VOID_MESSAGE))); return; }
     if (row.status !== "open") {
       const state = asking.get(row.doc.room);
@@ -1053,14 +1054,14 @@ function groupsScreen(body: HTMLElement, e: Engine, startGroup: string | null, s
       return;
     }
     if (mode === "docs") {
+      const listed = docs.kind === "ready" ? docs.value.filter(listedDoc) : [];
       if (docs.kind === "loading") rows = [status("Opening documents…")];
       else if (docs.kind === "failed") rows = [retry("Couldn't load documents.", () => { docs = { kind: "loading" }; draw(); void loadDocs(); })];
-      else if (!docs.value.length) rows = [h("div", { class: "card empty" }, icon(GROUP_ICONS.doc, 22), h("p", { class: "status" }, "No documents yet"))];
-      else rows = [h("div", { class: "panel-title" }, "Documents"), ...docs.value.map((r) =>
+      else if (!listed.length) rows = [h("div", { class: "card empty" }, icon(GROUP_ICONS.doc, 22), h("p", { class: "status" }, "No documents yet"))];
+      else rows = [h("div", { class: "panel-title" }, "Documents"), ...listed.map((r) =>
         h("button", { type: "button", class: "chat-row grp-channel" + (r.doc.room === openDoc ? " on" : ""), ...(r.doc.room === openDoc ? { "aria-current": "true" } : {}), onclick: () => { openDoc = r.doc.room; place(); showDoc(); draw(); } },
           icon(r.status === "open" ? (r.kind === "list" ? GROUP_ICONS.list : r.kind === "database" ? GROUP_ICONS.table : GROUP_ICONS.doc) : ICONS.lock, 16),
-          h("span", { class: "grow chat-title" }, r.status === "open" ? r.title : r.status === "voided" ? "Document" : "Private document"),
-          r.status === "pending" ? h("span", { class: "chat-sub" }, "Requested") : null))];
+          h("span", { class: "grow chat-title" }, r.status === "open" ? r.title : "Document")))];
       if (docs.kind === "ready" && docs.trouble) rows.unshift(h("p", { class: "status small" }, "Some documents couldn't be read yet."));
       pane.replaceChildren(...top, ...(behind ? [behind] : []), seg, ...rows);
       return;

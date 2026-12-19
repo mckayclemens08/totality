@@ -690,7 +690,10 @@ public final class PhotosModel {
         guard phase == .ready, !terms.isEmpty else { return [] }
         func matches(_ text: String) -> Bool { terms.allSatisfy { SearchText.find($0, in: text) != nil } }
         let names = Dictionary(uniqueKeysWithValues: albums.map { ($0.id, $0.name) })
-        return items
+        let collections = albums.filter { matches($0.name) }.prefix(Self.searchLimit).map {
+            SearchHit(module: .photos, itemID: $0.id.uuidString, title: $0.name, detail: "Album")
+        }
+        return collections + items
             .filter { $0.details.trashed == nil }
             .compactMap { item -> SearchHit? in
                 let caption = item.details.caption ?? ""
@@ -702,7 +705,7 @@ public final class PhotosModel {
                 return SearchHit(module: .photos, itemID: item.id.uuidString, title: title, detail: detail, date: item.date)
             }
             .sorted { ($0.date ?? .distantPast) > ($1.date ?? .distantPast) }
-            .prefix(Self.searchLimit)
+            .prefix(Self.searchLimit - collections.count)
             .map { $0 }
     }
 
@@ -750,7 +753,7 @@ extension PhotosModel {
     public func hasItem(_ id: String) -> Bool? {
         guard phase == .ready else { return nil }
         guard let uuid = UUID(uuidString: id) else { return false }
-        if items(in: .library).contains(where: { $0.id == uuid }) || items(in: .videos).contains(where: { $0.id == uuid }) {
+        if album(uuid) != nil || items(in: .library).contains(where: { $0.id == uuid }) || items(in: .videos).contains(where: { $0.id == uuid }) {
             return true
         }
         return unreadable == 0 ? false : nil

@@ -13,6 +13,7 @@ public struct HikingHomeView: View {
     @Environment(\.timeZone) private var timeZone
     @Environment(\.locale) private var locale
     @Environment(\.scenePhase) private var scenePhase
+    @State private var nearbyFilter = NearbyTrailFilter()
     @State private var nearbyTakingLonger = false
     @State private var section = Section.saved
     @State private var monthDate = Date()
@@ -399,44 +400,95 @@ public struct HikingHomeView: View {
             }
             if model.nearby.isEmpty {
                 HikingMessage(systemImage: "map", title: "No named trails nearby", detail: "OpenStreetMap has no named hiking trails within this distance.")
-            }
-            ForEach(model.nearby) { trail in
-                trailRow(trail)
+            } else {
+                nearbyFilters
+                let matches = nearbyFilter.matches(model.nearby, saved: model.saved)
+                if matches.isEmpty {
+                    EmptyCard("No matching trails", systemImage: "mountain.2") {
+                        HeaderPill("Clear filters") { nearbyFilter = NearbyTrailFilter() }
+                    }
+                    if !model.saved.isEmpty {
+                        Text("Saved offline").font(Typeface.headline).foregroundStyle(theme.textPrimary.color)
+                        ForEach(model.saved) { trail in trailRow(trail) }
+                    }
+                }
+                ForEach(matches) { match in
+                    trailRow(match.trail, timed: match.timed)
+                }
+                if matches.contains(where: { $0.timed }) {
+                    Text(OpenMeteoElevation.credit).font(Typeface.micro).foregroundStyle(theme.textSecondary.color)
+                }
             }
             credit
         }
     }
 
-    private func trailRow(_ trail: Trail) -> some View {
+    private var nearbyFilters: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: Space.s2) {
+                FilterPill(nearbyFilter.timedOnly ? "Timed climb ×" : "Timed climb", isSelected: nearbyFilter.timedOnly) {
+                    nearbyFilter.timedOnly.toggle()
+                }
+                ForEach(Difficulty.allCases, id: \.self) { difficulty in
+                    let selected = nearbyFilter.difficulty == difficulty
+                    FilterPill(selected ? difficulty.name + " ×" : difficulty.name, isSelected: selected) {
+                        nearbyFilter.difficulty = selected ? nil : difficulty
+                    }
+                }
+            }
+        }
+        .scrollClipDisabled()
+    }
+
+    private func trailRow(_ trail: Trail, timed: Bool = false) -> some View {
         let theme = Theme.current
         let units = model.units
-        return Button {
-            openTrail = TrailChoice(id: trail.id)
-        } label: {
-            VStack(alignment: .leading, spacing: Space.s2) {
-                HStack(alignment: .firstTextBaseline) {
-                    Text(trail.name)
-                        .font(Typeface.headline)
-                        .foregroundStyle(theme.textPrimary.color)
-                        .multilineTextAlignment(.leading)
-                    Spacer(minLength: Space.s2)
-                    DifficultyBadge(difficulty: model.trail(trail.id)?.difficulty ?? trail.difficulty)
+        return VStack(alignment: .leading, spacing: Space.s3) {
+            Button {
+                openTrail = TrailChoice(id: trail.id)
+            } label: {
+                VStack(alignment: .leading, spacing: Space.s2) {
+                    if timed, let profile = trail.profile {
+                        ElevationProfile(heights: profile, units: units)
+                    }
+                    HStack(alignment: .firstTextBaseline) {
+                        Text(trail.name)
+                            .font(Typeface.headline)
+                            .foregroundStyle(theme.textPrimary.color)
+                            .multilineTextAlignment(.leading)
+                        Spacer(minLength: Space.s2)
+                        DifficultyBadge(difficulty: trail.difficulty)
+                    }
+                    HStack(spacing: Space.s3) {
+                        Text(units.distance(trail.metres)).foregroundStyle(theme.textPrimary.color)
+                        if let climb = trail.climb { Text(units.climb(climb)) }
+                        if model.nearbyState == .ready, let here = model.here { Text("\(units.distance(trail.distance(from: here))) away") }
+                        if let group = model.group(named: trail.groupID) { Text(group.name) }
+                        if model.isSaved(trail) { Label("Saved", systemImage: "arrow.down.circle.fill").labelStyle(.titleAndIcon) }
+                    }
+                    .font(Typeface.caption)
+                    .monospacedDigit()
+                    .foregroundStyle(theme.textSecondary.color)
                 }
-                HStack(spacing: Space.s3) {
-                    Text(units.distance(trail.metres)).foregroundStyle(theme.textPrimary.color)
-                    if let climb = model.trail(trail.id)?.climb { Text(units.climb(climb)) }
-                    if model.nearbyState == .ready, let here = model.here { Text("\(units.distance(trail.distance(from: here))) away") }
-                    if let group = model.group(named: model.trail(trail.id)?.groupID) { Text(group.name) }
-                    if model.isSaved(trail) { Label("Saved", systemImage: "arrow.down.circle.fill").labelStyle(.titleAndIcon) }
-                }
-                .font(Typeface.caption)
-                .monospacedDigit()
-                .foregroundStyle(theme.textSecondary.color)
+                .contentShape(Rectangle())
             }
-            .itemCard()
+            .accessibilityHint("Shows the trail")
+            if timed {
+                Button { openBoard = trail } label: {
+                    HStack(spacing: Space.s2) {
+                        VStack(alignment: .leading, spacing: Space.s1) {
+                            Text("Timed climb").font(Typeface.body).foregroundStyle(theme.textPrimary.color)
+                            Text("Public · Not encrypted").font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
+                        }
+                        Spacer(minLength: Space.s2)
+                        Image(systemName: "chevron.right").font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
+                    }
+                    .contentShape(Rectangle())
+                }
+            }
         }
+        .itemCard()
         .buttonStyle(SoftPress())
-        .accessibilityHint("Shows the trail")
     }
 
     private var credit: some View {

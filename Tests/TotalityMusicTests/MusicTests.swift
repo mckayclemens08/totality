@@ -105,6 +105,7 @@ struct MusicTests {
         #expect(inPlaylist.count == 2)
 
         let module = MusicModule(vault: vault)
+        #expect(try await module.search("mix late").map(\.itemID) == ["playlist:\(playlist.id.uuidString)"])
         let hits = try await module.search("midnight")
         #expect(hits.count == 1)
         #expect(hits.first?.module == .player)

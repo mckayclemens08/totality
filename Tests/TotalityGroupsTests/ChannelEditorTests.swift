@@ -5,6 +5,30 @@ import TotalityCore
 
 @MainActor
 @Suite struct ChannelEditorTests {
+    @Test func channelEditsAffectOnlySelectedJoinedGuestsAndOnlyThatChannel() async throws {
+        let rooms = FakeRooms()
+        let model = GroupsModel(rooms: rooms)
+        let id = try #require(await model.create(name: "Studio North", template: .club, showStatus: false))
+        for handle in ["sam", "ana"] {
+            #expect(try await model.invite(handle, as: .guest, to: #require(model.group(id))))
+        }
+        rooms.rooms[id]?.invited.remove("sam")
+        rooms.rooms[id]?.joined.insert("sam")
+        await model.load()
+        let group = try #require(model.group(id))
+        #expect(await model.addChannel("proofs", to: group, guests: ["sam", "ana"]))
+        let live = try #require(model.group(id))
+        let proofs = try #require(live.channels.first { $0.name == "proofs" })
+        let other = try #require(live.channels.first { $0.kind == .text && $0.room != proofs.room })
+        let sam = try #require(live.members.first { $0.username == "sam" })
+        #expect(rooms.rooms[proofs.room]?.levels["sam"] == GroupRole.guest.rawValue)
+        #expect(rooms.rooms[proofs.room]?.invited.contains("ana") == false)
+        #expect(await model.setGuestChannels([other.room], for: sam, in: live, only: other.room)?.isDone == true)
+        #expect(try await model.guestChannels(of: sam, in: live) == [proofs.room, other.room])
+        #expect(await model.setGuestChannels([], for: sam, in: live, only: proofs.room)?.isDone == true)
+        #expect(try await model.guestChannels(of: sam, in: live) == [other.room])
+    }
+
     @Test func validateAndRetryWithoutChangingRooms() async throws {
         let rooms = FakeRooms()
         let model = GroupsModel(rooms: rooms)

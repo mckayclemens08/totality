@@ -4,7 +4,7 @@ import TotalityCore
 
 struct SearchRow: Codable, Identifiable, Sendable {
     enum Kind: String, Codable, CaseIterable {
-        case messages = "Messages", forum = "Forum", wiki = "Wiki", calendar = "Calendar"
+        case messages = "Messages", forum = "Forum", wiki = "Wiki", calendar = "Calendar", documents = "Documents"
     }
     struct ID: Hashable, Codable {
         let room: String
@@ -183,8 +183,8 @@ public actor GroupSearchStore {
         // A generation per group replaces an unbounded log of removed events.
         guard index.revision == revisions[room, default: 0] else { return }
         var safe = index
-        // Timed content lives only in the active session.
-        safe.rows = safe.rows.filter { $0.value.expires == nil }
+        // Timed content and documents live only in the active session.
+        safe.rows = safe.rows.filter { $0.value.expires == nil && $0.value.kind != .documents }
         let existing = try channels()[room] ?? []
         try register(room, rooms: existing.union(safe.rows.keys.map(\.room)))
         try write(safe, to: directory.appendingPathComponent(name(room)))
@@ -321,6 +321,16 @@ actor SearchSession {
             }
         }
         for kind in changed { matches[kind]?.sort { $0.date > $1.date } }
+    }
+
+    func addDocument(room: String, export: GroupDocExport, history: SharedRoomHistory) {
+        for event in history.events.reversed() {
+            guard case .post(let id, let sender, let date, _) = event else { continue }
+            let source = GroupChannel(room: room, name: export.title, order: 0, kind: .doc)
+            append([SearchRow(.documents, channel: source, event: id, author: sender, date: date,
+                              text: export.title + "\n" + export.text)])
+            return
+        }
     }
 
     func add(_ wiki: Wiki, channel: GroupChannel) {

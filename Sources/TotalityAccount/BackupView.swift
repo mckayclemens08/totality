@@ -7,6 +7,8 @@ import UniformTypeIdentifiers
 struct BackupView: View {
     let model: BackupModel
     @State private var typed = ""
+    @State private var verifying = false
+    @State private var verified: Bool?
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
@@ -32,7 +34,7 @@ struct BackupView: View {
         .navigationBarBackButtonHidden(model.phase == .working)
         .interactiveDismissDisabled(isMidCeremony)
         .task { await model.load() }
-        .onChange(of: model.phase) { typed = "" }
+        .onChange(of: model.phase) { typed = ""; verifying = false; verified = nil }
         .onDisappear { model.leave() }
     }
 
@@ -116,6 +118,30 @@ struct BackupView: View {
                 AccountButton(title: "It's mine", isWorking: false) { Task { await model.proveOwnership(typed) } }
             }
         case .ready(let copies):
+            Label(copies.matrix && copies.supabase ? "Up to date" : "Backup paused", systemImage: "lock")
+                .font(Typeface.body.weight(.semibold))
+                .foregroundStyle(Theme.current.textPrimary.color)
+            if let date = model.lastBackup {
+                AccountDetail(text: "Last backup · \(date.formatted(date: .abbreviated, time: .shortened))")
+            }
+            if !copies.matrix || !copies.supabase {
+                AccountButton(title: "Retry backup", isWorking: false) { Task { await model.load() } }
+            }
+            if verifying {
+                keyField
+                AccountButton(title: "Verify backup", isWorking: false) {
+                    verified = model.verify(typed)
+                    typed = ""
+                    verifying = verified != true
+                }
+                Button("Cancel") { typed = ""; verifying = false; verified = nil }
+            } else {
+                Button("Verify backup") { verified = nil; verifying = true }
+                    .font(Typeface.callout)
+            }
+            if let verified {
+                AccountDetail(text: verified ? "Backup verified." : "That key couldn’t open this backup.")
+            }
             AccountDetail(text: "Your recovery key is set up, and this device has joined.")
             AccountDetail(text: copiesText(copies))
             AccountDetail(text: "Your notes, files, and events sync between your devices once this device finishes its first sync. The servers only ever see them encrypted.")

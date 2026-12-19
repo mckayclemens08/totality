@@ -174,6 +174,12 @@ public struct DatabaseState: Equatable, Sendable {
             case .dbRow, .dbRows:
                 guard state.schema != nil else { continue }
                 for row in post.row.map { [$0] } ?? post.rows ?? [] {
+                    // Public imports use an editor-only row post. A retry must never overwrite later edits.
+                    if post.kind == .dbRow, let formID = post.formID {
+                        guard rows[row.id] == nil, order.count < DBLimits.rows,
+                              state.forms.contains(where: { $0.id == formID }) else { continue }
+                        state.responders[row.id] = DBResponseMark(form: formID, by: sender)
+                    }
                     if rows[row.id] == nil {
                         guard order.count < DBLimits.rows else { state.refused += 1; continue }
                         order.append(row.id)

@@ -8,6 +8,7 @@ public struct GroupDocCommentsSection: View {
     let isBusy: Bool
     /// Sends a comment; true when it was posted, so the box clears.
     let onPost: (String) async -> Bool
+    @FocusState private var writing: Bool
     @State private var draft = ""
 
     public init(comments: [GroupDocComment], canComment: Bool, isBusy: Bool, onPost: @escaping (String) async -> Bool) {
@@ -34,7 +35,7 @@ public struct GroupDocCommentsSection: View {
                             .font(Typeface.micro)
                             .foregroundStyle(theme.textSecondary.color)
                     }
-                    Text(comment.text)
+                    Text(MentionText.attributed(comment.text))
                         .font(Typeface.callout)
                         .foregroundStyle(theme.textPrimary.color)
                         .fixedSize(horizontal: false, vertical: true)
@@ -43,10 +44,13 @@ public struct GroupDocCommentsSection: View {
             }
             if canComment {
                 HStack(alignment: .bottom, spacing: Space.s2) {
-                    TextField("", text: $draft, prompt: placeholder("Write a comment…"), axis: .vertical)
-                        .font(Typeface.callout)
-                        .lineLimit(1...4)
-                        .raisedField()
+                    MentionEditor(text: $draft, active: writing) { value in
+                        TextField("", text: value, prompt: placeholder("Write a comment…"), axis: .vertical)
+                            .focused($writing)
+                            .font(Typeface.callout)
+                            .lineLimit(1...4)
+                            .raisedField()
+                    }
                     HeaderPill("Post", isProminent: true) {
                         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
                         Task { if await onPost(text) { draft = "" } }

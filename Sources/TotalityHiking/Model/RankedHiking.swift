@@ -31,6 +31,10 @@ public struct TimedClimb: Codable, Hashable, Sendable {
         return TimedClimb(start: start, top: top, metres: along, gain: profile[high] - profile[low])
     }
 
+    static func qualifies(_ trail: Trail) -> Bool {
+        boardRef(trail) != nil && of(trail) != nil
+    }
+
     /// The server's name for the board: the OpenStreetMap way or relation.
     public static func boardRef(_ trail: Trail) -> String? { boardRef(id: trail.id) }
 
@@ -46,6 +50,32 @@ public struct TimedClimb: Codable, Hashable, Sendable {
     public static func boardRef(id: String) -> String? {
         guard id.range(of: #"^(way|relation)/[0-9]{1,15}$"#, options: .regularExpression) != nil else { return nil }
         return "osm:" + id
+    }
+}
+
+struct NearbyTrailFilter {
+    var difficulty: Difficulty?
+    var timedOnly = false
+
+    struct Match: Identifiable {
+        let trail: Trail
+        let timed: Bool
+        var id: String { trail.id }
+    }
+
+    func matches(_ nearby: [Trail], saved: [Trail]) -> [Match] {
+        nearby.compactMap { trail in
+            let kept = saved.first { $0.id == trail.id }
+            var known = kept ?? trail
+            if known.profile == nil, trail.profile != nil {
+                known = trail
+                known.groupID = kept?.groupID ?? trail.groupID
+            }
+            guard difficulty == nil || difficulty == known.difficulty else { return nil }
+            let timed = TimedClimb.qualifies(known)
+            guard !timedOnly || timed else { return nil }
+            return Match(trail: known, timed: timed)
+        }
     }
 }
 
@@ -159,7 +189,7 @@ public struct ClimbTimer: Sendable, Equatable {
         }
         if hadGap { return time(.notCounted(.gap)) }
         if !BoardTime.isLikely(seconds: seconds, metres: climb.metres, gain: climb.gain) { return time(.notCounted(.unlikelySpeed)) }
-        if hikeMetres <= 2 * trimMetres { return time(.notCounted(.trimmedAway)) }
+        if RankedSettings.remaining(hikeMetres: hikeMetres, trimMetres: trimMetres) == 0 { return time(.notCounted(.trimmedAway)) }
         return time(include ? .waiting : .keptOff)
     }
 }
@@ -191,6 +221,10 @@ public struct RankedSettings: Codable, Equatable, Sendable {
     public var trimMetres = 402
 
     public static let trims = [402, 805, 1609]
+    static func remaining(hikeMetres: Double, trimMetres: Double) -> Double {
+        max(0, hikeMetres - 2 * trimMetres)
+    }
+
     public init(enabled: Bool = false, audience: BoardAudience = .onlyMe, trimMetres: Int = 402) {
         self.enabled = enabled
         self.audience = audience

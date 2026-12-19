@@ -69,6 +69,14 @@ public struct DBForm: Codable, Equatable, Identifiable, Sendable {
         return DatabasePost.valid(row) ? row : nil
     }
 
+    /// Never discard a public answer just because its question was removed or hidden.
+    func publicRow(_ answer: PublicFormAnswer, order: Double, schema: DBSchema) -> DBRow? {
+        let shown = Set(shownFields(in: schema).map { $0.1.id })
+        guard answer.answers.keys.allSatisfy(shown.contains) else { return nil }
+        let values = Dictionary(uniqueKeysWithValues: answer.answers.map { ($0.key.uuidString, $0.value) })
+        return row(from: values, id: answer.id, order: order, schema: schema)
+    }
+
     /// Fields a response left out that the form requires, by name.
     public func missing(_ values: [String: String], schema: DBSchema) -> [String] {
         shownFields(in: schema).compactMap { field, property in

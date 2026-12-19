@@ -307,6 +307,63 @@ private func names(_ rows: [DBRow]) -> [String] { rows.map { $0.value(title) ?? 
         #expect(copy.forms == [form])
     }
 
+    @Test func closedFormImportsWaitingAnswerOnceWithoutReplacingEdits() throws {
+        let schema = DBSchema.starter(title: "Launch tracker")
+        let title = try #require(schema.titleProperty)
+        let form = DBForm(title: "Submit", fields: [.init(property: title.id, required: true)], accepting: false)
+        let answer = PublicFormAnswer(id: UUID(), answers: [title.id: "Partner email"], sentAt: .now)
+        var row = try #require(form.publicRow(answer, order: 1, schema: schema))
+        let imported = DatabasePost(kind: .dbRow, docID: docID, row: row, formID: form.id)
+        row.values[title.id.uuidString] = "Partner email sent"
+        let state = DatabaseState.build(history: try events([
+            (DatabasePost(kind: .doc, docID: docID, schema: schema), "ana"),
+            (DatabasePost(kind: .dbForm, docID: docID, form: form), "ana"),
+            (imported, "ana"),
+            (DatabasePost(kind: .dbRow, docID: docID, row: row), "ana"),
+            (imported, "ana"),
+        ]))
+        #expect(state.rows == [row])
+        #expect(state.rows.first?.id == answer.id)
+        #expect(state.responseCount(form) == 1)
+    }
+
+    @Test func waitingAnswerRequiresEverySubmittedQuestionToSurvive() throws {
+        var schema = DBSchema.starter(title: "Launch tracker")
+        let title = try #require(schema.titleProperty)
+        let owner = try #require(schema.properties.first { $0.kind == .person })
+        var form = DBForm(title: "Submit", fields: [.init(property: title.id, required: true)])
+        let answer = PublicFormAnswer(id: UUID(), answers: [title.id: "Partner email", owner.id: "Ana"], sentAt: .now)
+        #expect(form.publicRow(answer, order: 1, schema: schema) == nil)
+        form.fields.append(.init(property: owner.id, required: false))
+        #expect(form.publicRow(answer, order: 1, schema: schema) != nil)
+        schema.properties.removeAll { $0.id == owner.id }
+        #expect(form.publicRow(answer, order: 1, schema: schema) == nil)
+    }
+
+    @MainActor @Test func personalViewsRequireTheirOriginalAccount() throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let views = [DBView(name: "My launches")]
+        let data = try JSONEncoder().encode(views)
+        defaults.set(data, forKey: "database.views.\(docID.uuidString)")
+        defaults.set(data, forKey: DatabaseDocView.personalKey(docID, account: "ana"))
+        #expect(DatabaseDocView.loadPersonal(docID, account: "ana", defaults: defaults) == views)
+        #expect(DatabaseDocView.loadPersonal(docID, account: "sam", defaults: defaults).isEmpty)
+        #expect(DatabaseDocView.loadPersonal(docID, account: nil, defaults: defaults).isEmpty)
+    }
+
+    @MainActor @Test func oldPersonalViewsMoveToTheFirstAccountOnly() throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let views = [DBView(name: "My launches")]
+        defaults.set(try JSONEncoder().encode(views), forKey: "database.views.\(docID.uuidString)")
+        #expect(DatabaseDocView.loadPersonal(docID, account: "ana", defaults: defaults) == views)
+        #expect(defaults.data(forKey: "database.views.\(docID.uuidString)") == nil)
+        #expect(DatabaseDocView.loadPersonal(docID, account: "sam", defaults: defaults).isEmpty)
+    }
+
     @Test func formsNeedValidFieldsAndDefaultsOnlyForHiddenProperties() throws {
         let schema = DBSchema.starter(title: "Launch tracker")
         let title = try #require(schema.titleProperty)

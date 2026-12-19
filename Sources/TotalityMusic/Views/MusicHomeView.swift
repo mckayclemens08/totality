@@ -228,7 +228,18 @@ public struct MusicHomeView: View {
         }
         .task(id: scenePhase == .active && model.phase == .ready ? model.requestedItemID : nil) {
             guard scenePhase == .active else { return }
-            await model.playRequestedTrack()
+            if model.phase == .ready, let request = model.requestedItemID, request.hasPrefix("playlist:") {
+                let id = UUID(uuidString: String(request.dropFirst("playlist:".count)))
+                if !model.catalog.playlists.contains(where: { $0.id == id }) {
+                    await model.reload()
+                }
+                guard !Task.isCancelled, model.requestedItemID == request else { return }
+                selectedPlaylist = model.catalog.playlists.first { $0.id == id }
+                model.requestedItemID = nil
+                if selectedPlaylist == nil { model.notice = "This playlist is no longer available." }
+            } else {
+                await model.playRequestedTrack()
+            }
         }
     }
 

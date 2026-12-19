@@ -1,4 +1,5 @@
 import SwiftUI
+import TotalityCore
 import TotalityUI
 
 struct ChannelEditor: View {
@@ -10,6 +11,9 @@ struct ChannelEditor: View {
     @State private var confirmingDelete = false
     @State private var deleting = false
     @State private var saving = false
+    @State private var selected = Set<String>()
+    @State private var original = Set<String>()
+    @State private var loaded = false
     @State private var failure: String?
 
     init(model: GroupsModel, group: Group, channel: GroupChannel? = nil) {
@@ -20,6 +24,10 @@ struct ChannelEditor: View {
     }
 
     private var canEdit: Bool { model.ownRole(in: group)?.manages == true }
+
+    private var guests: [GroupMember] {
+        (model.group(group.room) ?? group).members.filter { $0.role == .guest && !$0.isInvited }
+    }
 
     static func deleteTitle(owner: Bool, retired: Bool) -> String {
         guard owner else { return "Only the owner can delete this channel." }
@@ -58,9 +66,21 @@ struct ChannelEditor: View {
                                 #if os(iOS)
                                 .textInputAutocapitalization(.never)
                                 #endif
-                                .onChange(of: name) { failure = nil }
+                                .onChange(of: name) { if loaded { failure = nil } }
                         }
                         .raisedField()
+                        if !guests.isEmpty && (channel == nil || channel?.kind == .text) {
+                            Text("Guests").font(Typeface.callout)
+                            if !loaded && failure == nil { ProgressView() }
+                            ForEach(loaded ? guests : []) { guest in
+                                let handle = guest.username.lowercased()
+                                Toggle("@\(guest.username)", isOn: Binding(get: { selected.contains(handle) }, set: { on in
+                                    if on { selected.insert(handle) } else { selected.remove(handle) }
+                                }))
+                                .toggleStyle(GlassToggleStyle())
+                                .itemCard()
+                            }
+                        }
                     }
                     if let failure { StateBanner(failure, systemImage: "exclamationmark.circle") }
                     if deleting {
@@ -99,10 +119,23 @@ struct ChannelEditor: View {
                 if let channel, canEdit, !retired {
                     ToolbarItem(placement: .confirmationAction) {
                         Button("Save", action: save)
-                            .disabled(saving || deleting || model.isWorking || GroupNames.channel(name) == channel.name)
+                            .disabled(saving || deleting || model.isWorking || (GroupNames.channel(name) == channel.name && original == selected))
                     }
                 }
             }
+        }
+        .task {
+            if let channel, canEdit, !retired, channel.kind == .text, !guests.isEmpty {
+                do {
+                    let members = try await model.rooms.freshMembers(of: channel.room)
+                    original = Set(members.map { $0.username.lowercased() })
+                    selected = original
+                } catch {
+                    failure = "Couldn’t check guest access."
+                    return
+                }
+            }
+            loaded = true
         }
         .interactiveDismissDisabled(saving || deleting)
     }
@@ -127,11 +160,23 @@ struct ChannelEditor: View {
         failure = nil
         model.notice = nil
         Task {
-            let saved: Bool
+            var saved = true
             if let channel {
-                saved = await model.renameChannel(channel, to: name, in: group)
+                for guest in guests {
+                    let handle = guest.username.lowercased()
+                    guard original.contains(handle) != selected.contains(handle) else { continue }
+                    let allowed: Set<String> = selected.contains(handle) ? [channel.room] : []
+                    guard await model.setGuestChannels(allowed, for: guest, in: group, only: channel.room)?.isDone == true else {
+                        saved = false
+                        break
+                    }
+                    if allowed.isEmpty { original.remove(handle) } else { original.insert(handle) }
+                }
+                if saved && GroupNames.channel(name) != channel.name {
+                    saved = await model.renameChannel(channel, to: name, in: group)
+                }
             } else {
-                saved = await model.addChannel(name, to: group)
+                saved = await model.addChannel(name, to: group, guests: selected)
             }
             saving = false
             if saved { dismiss() }

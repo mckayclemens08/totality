@@ -6,6 +6,7 @@ import TotalityUI
 struct GroupSearchView: View {
     let model: GroupsModel
     let group: Group
+    let openDocument: (String) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
     @State private var session = SearchSession()
@@ -24,6 +25,11 @@ struct GroupSearchView: View {
     @FocusState private var typing: Bool
 
     private var current: Group? { model.closed ? nil : model.group(group.room) }
+
+    private func accessibleDocs(_ group: Group) -> [GroupDoc] {
+        guard model.ownRole(in: group) != nil, model.rooms.membership(in: group.room) == .joined else { return [] }
+        return model.docs(of: group).filter { !$0.pool }
+    }
 
     private func allowed(_ group: Group) -> [GroupChannel] {
         guard let role = model.ownRole(in: group), model.rooms.membership(in: group.room) == .joined else { return [] }
@@ -116,7 +122,7 @@ struct GroupSearchView: View {
                 case .forum:
                     ForumTopicView(model: model, group: current, forum: $forum,
                                    id: row.parent.flatMap(UUID.init(uuidString:)) ?? id)
-                case .messages: EmptyView()
+                case .messages, .documents: EmptyView()
                 }
             } else {
                 EmptyCard("No longer available", systemImage: "lock")
@@ -142,13 +148,14 @@ struct GroupSearchView: View {
     @ViewBuilder private func results(in group: Group) -> some View {
         let terms = page.terms
         let rooms = Set(allowed(group).map(\.room))
+        let docs = Set(accessibleDocs(group).map(\.room))
         if page.hits.isEmpty && !indexing && !failed && query == activeQuery {
             EmptyCard("No results", systemImage: "magnifyingglass") {
                 HeaderPill("Clear search") { query = ""; typing = true }
             }
         }
         ForEach(SearchRow.Kind.allCases, id: \.self) { kind in
-            let rows = (page.hits[kind] ?? []).filter { rooms.contains($0.id.room) }
+            let rows = (page.hits[kind] ?? []).filter { (kind == .documents ? docs : rooms).contains($0.id.room) }
             if !rows.isEmpty {
                 Text(kind.rawValue).font(Typeface.headline).accessibilityAddTraits(.isHeader)
                 ForEach(rows) { row in
@@ -199,6 +206,12 @@ struct GroupSearchView: View {
     }
 
     private func open(_ row: SearchRow) {
+        if row.kind == .documents {
+            guard let current, accessibleDocs(current).contains(where: { $0.room == row.id.room }) else { return }
+            remember()
+            openDocument(row.id.room)
+            return
+        }
         guard let current, let channel = allowed(current).first(where: { $0.room == row.id.room }),
               row.expires.map({ $0 > .now }) ?? true,
               page.hits[row.kind]?.contains(where: { $0.id == row.id }) == true else { return }
@@ -306,6 +319,26 @@ struct GroupSearchView: View {
             guard let live = self.current, model.searchStorage?() === storage,
                   Set(channels).isSubset(of: Set(allowed(live))) else { throw SharedRoomError.notAllowed }
             try await worker.commit(to: storage, group: group.room)
+            for doc in accessibleDocs(live) {
+                try Task.checkCancellation()
+                do {
+                    let opened = try await model.openDocState(doc, in: live)
+                    if opened.state.hasUnreadable { failures.record("Documents") }
+                    guard let kind = doc.docKind, let host = model.docHosts[kind],
+                          let export = host.export(room: doc.room, replay: opened.state.replay) else {
+                        failures.record("Documents")
+                        continue
+                    }
+                    try Task.checkCancellation()
+                    await worker.addDocument(room: doc.room, export: export, history: opened.state.sanitizedHistory)
+                    await refresh()
+                } catch SharedRoomError.notAllowed {
+                    continue
+                } catch {
+                    try Task.checkCancellation()
+                    failures.record("Documents")
+                }
+            }
         } catch {
             if !Task.isCancelled { failures.record(group.name) }
         }

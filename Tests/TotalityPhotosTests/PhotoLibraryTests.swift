@@ -1300,5 +1300,9 @@ final class FakeGoogle: GoogleHTTP, GoogleDownloader, @unchecked Sendable {
         #expect(hit.itemID == photo.id.uuidString)
         #expect(hit.title == "Tram 28 up to the castle")
         #expect(model.searchHits("tram bicycle").isEmpty)
+        let album = try #require(await model.makeAlbum(named: "Lisbon walks"))
+        await model.set(photo, in: album, true)
+        #expect(model.searchHits("walks Lisbon").first?.itemID == album.id.uuidString)
+        #expect(model.hasItem(album.id.uuidString) == true)
     }
 }

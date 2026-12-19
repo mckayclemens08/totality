@@ -13,12 +13,15 @@ struct GroupAskView: View {
         case idle
         case starting
         case reading(String)
-        case answered(CitedAnswer, [AskSource])
+        case answered(CitedAnswer, [AskSource], [AskSourceOption])
+        case unavailable([AskSourceOption])
+        case nothingFound
         case failed(title: String, detail: String)
     }
 
     @State private var options: [AskSourceOption] = []
-    @State private var picked: [AskSourceOption] = []
+    @State private var selection = AskSelection()
+    private var picked: [AskSourceOption] { selection.picked }
     @State private var picking = false
     @State private var question = ""
     @State private var asked: String?
@@ -31,6 +34,7 @@ struct GroupAskView: View {
         let index: Int
         let sources: [AskSource]
         let answer: CitedAnswer
+        let chosen: [AskSourceOption]
         var id: Int { index }
     }
 
@@ -40,15 +44,19 @@ struct GroupAskView: View {
             ModuleHeader("Ask Totality", backTitle: "Done", onBack: { task?.cancel(); onClose() }) {
                 if !picked.isEmpty {
                     HeaderPill("\(picked.count) source\(picked.count == 1 ? "" : "s")") { picking = true }
+                        .disabled(busy)
                 }
             }
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.s4) {
-                    if picked.isEmpty { firstRun } else { conversation }
+                    if picked.isEmpty && asked == nil { firstRun } else { conversation }
                 }
             }
             .scrollClipDisabled()
             if !picked.isEmpty { askBar }
+            else if asked != nil && !busy {
+                HeaderPill("Choose sources", expands: true) { picking = true }
+            }
         }
         .padding(Space.s4)
         .foregroundStyle(theme.textPrimary.color)
@@ -56,13 +64,16 @@ struct GroupAskView: View {
         .background(Backdrop().ignoresSafeArea())
         .task { options = await model.askSourceOptions(in: group) }
         .sheet(isPresented: $picking) {
-            AskSourcePicker(options: options, picked: picked) { chosen in
-                picked = chosen
+            AskSourcePicker(options: options, picked: picked, once: selection.once) { chosen, duration in
+                selection = AskSelection(picked: chosen, once: duration)
                 picking = false
             } onCancel: { picking = false }
         }
         .sheet(item: $citation) { citation in
-            AskCitationView(citation: citation, group: group) { self.citation = nil }
+            AskCitationView(citation: citation, group: group, model: model, onClose: { self.citation = nil }) { remaining in
+                self.citation = nil
+                askAgain(remaining)
+            }
         }
     }
 
@@ -81,9 +92,11 @@ struct GroupAskView: View {
 
     @ViewBuilder private var conversation: some View {
         let theme = Theme.current
-        Text(picked.map(\.title).joined(separator: " · "))
-            .font(Typeface.caption)
-            .foregroundStyle(theme.textSecondary.color)
+        if !picked.isEmpty {
+            Text((picked.map(\.title) + [selection.once ? "Just once" : "This chat"]).joined(separator: " · "))
+                .font(Typeface.caption)
+                .foregroundStyle(theme.textSecondary.color)
+        }
         if let asked {
             VStack(alignment: .leading, spacing: Space.s1) {
                 Text("You").font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
@@ -99,13 +112,31 @@ struct GroupAskView: View {
             progress("Starting Ask", detail: nil)
         case .reading(let detail):
             progress("Checking the documents", detail: detail)
-        case .answered(let answer, let sources):
-            answerCard(answer, sources: sources)
+        case .answered(let answer, let sources, let chosen):
+            answerCard(answer, sources: sources, chosen: chosen)
+        case .unavailable(let remaining):
+            UnavailableSourceCard(remaining: remaining, retry: askAgain)
+        case .nothingFound:
+            VStack(alignment: .leading, spacing: Space.s3) {
+                Text("I couldn’t find this").font(Typeface.headline)
+                HeaderPill("Choose more sources", expands: true) {
+                    if question.isEmpty { question = asked ?? "" }
+                    picking = true
+                }
+            }
+            .itemCard()
         case .failed(let title, let detail):
             VStack(alignment: .leading, spacing: Space.s3) {
                 Text(title).font(Typeface.headline)
                 Text(detail).font(Typeface.callout).foregroundStyle(theme.textSecondary.color)
-                HeaderPill("Try again", isProminent: true, expands: true) { if let asked { run(asked) } }
+                HeaderPill("Try again", isProminent: true, expands: true) {
+                    if picked.isEmpty {
+                        question = asked ?? ""
+                        picking = true
+                    } else if let asked {
+                        run(asked)
+                    }
+                }
             }
             .itemCard()
         }
@@ -124,14 +155,14 @@ struct GroupAskView: View {
         .itemCard()
     }
 
-    private func answerCard(_ answer: CitedAnswer, sources: [AskSource]) -> some View {
+    private func answerCard(_ answer: CitedAnswer, sources: [AskSource], chosen: [AskSourceOption]) -> some View {
         let theme = Theme.current
         let cited = answer.citedSources
         return VStack(alignment: .leading, spacing: Space.s3) {
             ForEach(answer.lines) { line in
                 let number = (cited.firstIndex(of: line.passage.source) ?? 0) + 1
                 Button {
-                    citation = Citation(index: line.id, sources: sources, answer: answer)
+                    citation = Citation(index: answer.lines.firstIndex(where: { $0.id == line.id }) ?? 0, sources: sources, answer: answer, chosen: chosen)
                 } label: {
                     VStack(alignment: .leading, spacing: Space.s1) {
                         Text(line.text).font(Typeface.body).foregroundStyle(theme.textPrimary.color)
@@ -149,9 +180,13 @@ struct GroupAskView: View {
         .itemCard()
     }
 
+    private var busy: Bool {
+        if case .reading = phase { return true }
+        return phase == .starting
+    }
+
     private var askBar: some View {
         let theme = Theme.current
-        let busy = phase == .starting || { if case .reading = phase { return true } else { return false } }()
         return HStack(spacing: Space.s2) {
             TextField("", text: $question, prompt: Text(asked == nil ? "Ask about these sources" : "Ask a follow-up")
                 .foregroundStyle(theme.textTertiary.color), axis: .vertical)
@@ -168,6 +203,15 @@ struct GroupAskView: View {
         }
     }
 
+    private func askAgain(_ remaining: [AskSourceOption]) {
+        guard let asked, !remaining.isEmpty else { return }
+        // A citation from an earlier question cannot expand the current chat's grant.
+        let retained = Set(picked.map(\.id))
+        let once = selection.once || !remaining.allSatisfy { retained.contains($0.id) }
+        selection = AskSelection(picked: remaining, once: once)
+        run(asked)
+    }
+
     private func run(_ words: String) {
         task?.cancel()
         asked = words
@@ -176,7 +220,7 @@ struct GroupAskView: View {
             return
         }
         phase = .starting
-        let chosen = picked
+        let chosen = selection.take()
         let token = UUID()
         runToken = token
         task = Task { @MainActor in
@@ -197,13 +241,15 @@ struct GroupAskView: View {
                     }
                 }
                 guard !Task.isCancelled else { return settle(.idle, restore: true) }
-                settle(.answered(answer, sources))
+                settle(.answered(answer, sources, chosen))
+            } catch let lost as UnavailableAskSources {
+                settle(.unavailable(lost.remaining))
             } catch is CancellationError {
                 settle(.idle, restore: true)
             } catch SourceAnsweringError.unavailable(let detail) {
                 settle(.failed(title: "Ask couldn’t start", detail: detail))
             } catch SourceAnsweringError.nothingFound {
-                settle(.failed(title: "Not in these sources", detail: "Choose other sources or ask another way."))
+                settle(.nothingFound)
             } catch {
                 guard !Task.isCancelled else { return settle(.idle, restore: true) }
                 settle(.failed(title: "Ask couldn’t answer", detail: GroupsModel.describe(error)))
@@ -215,13 +261,15 @@ struct GroupAskView: View {
 /// Pick what Ask may read for this question (mockup screen 18).
 struct AskSourcePicker: View {
     let options: [AskSourceOption]
-    let onDone: ([AskSourceOption]) -> Void
+    let onDone: ([AskSourceOption], Bool) -> Void
     let onCancel: () -> Void
     @State private var chosen: Set<String>
     @State private var filter = ""
+    @State private var once: Bool
 
-    init(options: [AskSourceOption], picked: [AskSourceOption], onDone: @escaping ([AskSourceOption]) -> Void,
+    init(options: [AskSourceOption], picked: [AskSourceOption], once: Bool, onDone: @escaping ([AskSourceOption], Bool) -> Void,
          onCancel: @escaping () -> Void) {
+        _once = State(initialValue: once)
         self.options = options
         self.onDone = onDone
         self.onCancel = onCancel
@@ -260,11 +308,13 @@ struct AskSourcePicker: View {
                 }
             }
             .scrollClipDisabled()
-            Text("Read only. Ask checks your access before each answer.")
-                .font(Typeface.caption)
-                .foregroundStyle(theme.textSecondary.color)
+            Picker("Source access", selection: $once) {
+                Text("This chat").tag(false)
+                Text("Just once").tag(true)
+            }
+            .pickerStyle(.segmented)
             HeaderPill("Use \(chosen.count) source\(chosen.count == 1 ? "" : "s")", isProminent: true, expands: true) {
-                onDone(options.filter { chosen.contains($0.id) })
+                onDone(options.filter { chosen.contains($0.id) }, once)
             }
             .disabled(chosen.isEmpty)
         }
@@ -275,14 +325,40 @@ struct AskSourcePicker: View {
     }
 }
 
+private struct UnavailableSourceCard: View {
+    let remaining: [AskSourceOption]
+    let retry: ([AskSourceOption]) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Space.s3) {
+            Label("Source unavailable", systemImage: "lock").font(Typeface.headline)
+            ForEach(remaining) { option in
+                Text(option.title).font(Typeface.callout)
+            }
+            if !remaining.isEmpty {
+                HeaderPill("Ask again with \(remaining.count) source\(remaining.count == 1 ? "" : "s")",
+                           isProminent: true, expands: true) { retry(remaining) }
+            }
+        }
+        .itemCard()
+    }
+}
+
 /// The passage behind one line (mockup screen 20).
 struct AskCitationView: View {
     let citation: GroupAskView.Citation
     let group: Group
     let onClose: () -> Void
+    let model: GroupsModel
+    let retry: ([AskSourceOption]) -> Void
     @State private var index: Int
+    @State private var verified: Int?
+    @State private var lost: UnavailableAskSources?
 
-    init(citation: GroupAskView.Citation, group: Group, onClose: @escaping () -> Void) {
+    init(citation: GroupAskView.Citation, group: Group, model: GroupsModel,
+         onClose: @escaping () -> Void, retry: @escaping ([AskSourceOption]) -> Void) {
+        self.model = model
+        self.retry = retry
         self.citation = citation
         self.group = group
         self.onClose = onClose
@@ -297,25 +373,46 @@ struct AskCitationView: View {
         let source = citation.sources[line.passage.source]
         let number = (cited.firstIndex(of: line.passage.source) ?? 0) + 1
         VStack(spacing: Space.s3) {
-            ModuleHeader(source.title, backTitle: "Back to answer", onBack: onClose) { EmptyView() }
-            ScrollView {
-                VStack(alignment: .leading, spacing: Space.s3) {
-                    Text("\(source.detail) · Source \(number) of \(cited.count)")
-                        .font(Typeface.caption)
-                        .foregroundStyle(theme.textSecondary.color)
-                    if let heading = line.passage.heading {
-                        Text("\(heading) · Paragraph \(line.passage.paragraph + 1)").font(Typeface.headline)
-                    } else {
-                        Text("Paragraph \(line.passage.paragraph + 1)").font(Typeface.headline)
+            ModuleHeader(verified == index ? source.title : "Source \(number)", backTitle: "Back to answer", onBack: onClose) { EmptyView() }
+            if let lost {
+                UnavailableSourceCard(remaining: lost.remaining, retry: retry)
+            } else if verified != index {
+                ProgressView()
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: Space.s3) {
+                        Text("\(source.detail) · Source \(number) of \(cited.count)")
+                            .font(Typeface.caption)
+                            .foregroundStyle(theme.textSecondary.color)
+                        if let heading = line.passage.heading {
+                            Text("\(heading) · Paragraph \(line.passage.paragraph + 1)").font(Typeface.headline)
+                        } else {
+                            Text("Paragraph \(line.passage.paragraph + 1)").font(Typeface.headline)
+                        }
+                        Text(line.passage.text).font(Typeface.body).textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .itemCard()
                     }
-                    Text(line.passage.text).font(Typeface.body).textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .itemCard()
+                }
+                .scrollClipDisabled()
+                if index + 1 < lines.count {
+                    HeaderPill("Next citation", expands: true) { index += 1 }
                 }
             }
-            .scrollClipDisabled()
-            if index + 1 < lines.count {
-                HeaderPill("Next citation", expands: true) { index += 1 }
+        }
+        .task(id: index) {
+            do {
+                let opened = try await model.openAskSources(citation.chosen, in: group)
+                try Task.checkCancellation()
+                guard opened.contains(source) else {
+                    lost = UnavailableAskSources(remaining: citation.chosen.filter { $0.id != source.id })
+                    return
+                }
+                verified = index
+            } catch is CancellationError {
+                return
+            } catch {
+                if !Task.isCancelled { lost = error as? UnavailableAskSources ?? UnavailableAskSources(remaining: []) }
             }
         }
         .padding(Space.s4)

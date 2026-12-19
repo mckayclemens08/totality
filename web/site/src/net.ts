@@ -360,7 +360,7 @@ interface PublicArticle {
   edited_at: string | null;
 }
 
-export interface BoardRow { rank: number; handle: string; display_name: string | null; seconds: number; mine: boolean }
+export interface BoardRow { time_id: string; rank: number; handle: string; display_name: string | null; seconds: number; mine: boolean }
 
 /** A trail's board as the signed-in person may see it: Everyone times, plus their own and people's who share with them. */
 export async function hikeBoard(token: string, ref: string, season: string | null): Promise<BoardRow[]> {
@@ -373,8 +373,15 @@ export async function hikeBoard(token: string, ref: string, season: string | nul
   const rows = await res.json() as unknown;
   if (!Array.isArray(rows)) throw new NetError("failed");
   return rows.filter((r): r is BoardRow => !!r && typeof r === "object"
-    && typeof r.rank === "number" && typeof r.handle === "string" && typeof r.seconds === "number"
+    && typeof r.time_id === "string" && typeof r.rank === "number" && typeof r.handle === "string" && typeof r.seconds === "number"
     && typeof r.mine === "boolean" && (r.display_name === null || typeof r.display_name === "string"));
+}
+
+export async function flagHikeTime(token: string, time: string, reason: "speed" | "wrong_climb" | "other"): Promise<void> {
+  const res = await call("/rest/v1/rpc/flag_hike_time", {
+    method: "POST", headers: headers(token), body: JSON.stringify({ p_time: time, p_reason: reason }),
+  });
+  if (!res.ok) throw new NetError("failed");
 }
 
 export async function publicArticle(handle: string, id: string): Promise<PublicArticle | undefined> {

@@ -36,6 +36,14 @@ public final class BackupModel {
 
     public private(set) var phase = Phase.checking
     public var notice: String?
+    public private(set) var lastBackup: Date?
+
+    /// Check the sealed copy without joining, replacing keys or writing to either service.
+    func verify(_ typed: String) -> Bool {
+        guard case .ready = phase, let existing, let recovery = try? RecoveryKey(encoded: typed) else { return false }
+        return existing.backup.opens(with: recovery) && (try? existing.backup.open(with: recovery)) != nil
+    }
+
     /// True when this account owns the device and can still give it up.
     public private(set) var canRelease = false
     /// True on the other-account screen when this account has a recovery key to prove the content with.
@@ -49,6 +57,7 @@ public final class BackupModel {
     private let content: any ContentKeyAccess
     private var newKey: RecoveryKey?
     private var existing: FetchedBackup?
+    private var confirmedWrite: (fingerprint: String, date: Date)?
     /// Which account said the content here is theirs. A "yes" proves nothing, so it's held only in
     /// memory, the claim waits until setup or joining succeeds, and it never carries over to anyone else.
     private var ownershipConfirmedBy: String?
@@ -103,6 +112,7 @@ public final class BackupModel {
 
     public func load() async {
         phase = .checking
+        lastBackup = nil
         notice = nil
         newKey = nil
         do {
@@ -188,7 +198,15 @@ public final class BackupModel {
 
     private func copies(of fetched: FetchedBackup) async -> BackupCopies {
         let supabase = fetched.inSupabase ? true : await service.restoreSupabaseCopy(fetched.backup)
-        return BackupCopies(supabase: supabase, matrix: await service.copyBackupToMatrix(fetched.backup))
+        let matrix = await service.copyBackupToMatrix(fetched.backup)
+        // Only a confirmed write gets today's date. Reading an existing row isn't a backup.
+        let fingerprint = fetched.backup.fingerprint
+        if matrix || (supabase && !fetched.inSupabase) {
+            confirmedWrite = (fingerprint, Date())
+        }
+        let known = confirmedWrite?.fingerprint == fingerprint ? confirmedWrite?.date : nil
+        lastBackup = [known, fetched.savedAt].compactMap { $0 }.max()
+        return BackupCopies(supabase: supabase, matrix: matrix)
     }
 
     public func begin() {
@@ -240,12 +258,13 @@ public final class BackupModel {
             let account = try await requireOwnership()
             let backup = try KeyBackup.seal(try await content.rootKey(), with: newKey)
             try await service.saveBackup(backup)
+            let saved = FetchedBackup(backup: backup, inSupabase: true, savedAt: Date())
             // Claimed only now, so a failed attempt leaves no mark on the device.
             try await content.claim(for: account)
             try await content.markJoined(backup.fingerprint)
             self.newKey = nil
-            existing = FetchedBackup(backup: backup, inSupabase: true)
-            phase = .ready(await copies(of: FetchedBackup(backup: backup, inSupabase: true)))
+            existing = saved
+            phase = .ready(await copies(of: saved))
             await onOwnerChanged?()
             await onJoined?()
         } catch ContentKeyError.otherAccount {

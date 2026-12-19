@@ -17,7 +17,7 @@ public struct ClockModule: ContentHandler {
 }
 
 extension ClockModule: ModuleSearcher {
-    /// Finds a city or an alarm by name, on the device. Nothing searched for is kept or sent.
+    /// Finds a city, alarm or active timer by name, on the device. Nothing searched for is kept or sent.
     public func search(_ query: String) async throws -> [SearchHit] {
         let terms = SearchText.terms(in: query)
         guard let book, !terms.isEmpty else { return [] }
@@ -55,6 +55,12 @@ enum ClockSearch {
         let alarms = device.alarms.filter { !$0.label.isEmpty && matches($0.label) }.map { alarm in
             SearchHit(module: .clock, itemID: "alarm:\(alarm.id.uuidString)", title: alarm.label, detail: String(format: "Alarm · %d:%02d", alarm.hour, alarm.minute))
         }
-        return cities + alarms
+        let now = Date()
+        let timers = device.timers.compactMap { timer -> SearchHit? in
+            let title = timer.label.isEmpty ? "Timer" : timer.label
+            guard !timer.isFinished(at: now), matches(title + " Timer") else { return nil }
+            return SearchHit(module: .clock, itemID: "timer:\(timer.id.uuidString)", title: title, detail: "Timer")
+        }
+        return cities + alarms + timers
     }
 }

@@ -401,6 +401,15 @@ let friday = moment(2026, 11, 20, 14, 35)
         #expect(try await book.loadItems()?.shownCities.map(\.name) == ["Tokyo"])
     }
 
+    @Test func homeSearchFindsPausedAndRunningTimersOnly() {
+        let paused = RunningTimer(label: "Green tea", seconds: 90, startedAt: nil)
+        let running = RunningTimer(label: "Black tea", seconds: 180, startedAt: .now)
+        let finished = RunningTimer(label: "Mint tea", seconds: 60, startedAt: .distantPast)
+        let device = ClockDevice(timers: [paused, running, finished])
+        let hits = ClockSearch.hits(terms: ["tea"], items: ClockItems(), device: device)
+        #expect(hits.map(\.itemID) == ["timer:\(paused.id.uuidString)", "timer:\(running.id.uuidString)"])
+    }
+
     @Test("The module finds cities and alarms, and offers cities as places")
     func module() async throws {
         let (model, book) = try await model()

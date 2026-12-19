@@ -22,7 +22,56 @@ export async function showHikeBoard(into: HTMLElement, ctx: Ctx, id: string | nu
   const season = h("button", { type: "button", class: "seg on", "aria-pressed": "true" }, "This season");
   const ever = h("button", { type: "button", class: "seg", "aria-pressed": "false" }, "All-time");
 
+  const workspace = h("div", { class: "hike-workspace" }, list);
+  const review = h("section", { class: "card hike-review", "aria-label": "Send report for review" });
+  const reasons = [["speed", "Unlikely walking speed"], ["wrong_climb", "Wrong climb"], ["other", "Other issue"]] as const;
+
+  const flag = (row: net.BoardRow, trigger: HTMLButtonElement) => {
+    const at = number;
+    let selected: typeof reasons[number][0] = "speed";
+    const choices = reasons.map(([value, label]) => h("button", {
+      type: "button", class: "quiet", "aria-pressed": String(value === selected),
+      onclick: () => {
+        selected = value;
+        choices.forEach((button, i) => {
+          const [key, title] = reasons[i]!;
+          button.setAttribute("aria-pressed", String(key === selected));
+          button.textContent = title + (key === selected ? " ✓" : "");
+        });
+      },
+    }, label + (value === selected ? " ✓" : "")));
+    const error = h("div", { role: "alert" });
+    const close = () => { review.remove(); trigger.focus(); };
+    const cancel = h("button", { type: "button", class: "quiet", onclick: close }, "Cancel");
+    const send = h("button", { type: "button", onclick: async () => {
+      if (send.disabled || at !== number) return;
+      const controls = [...choices, send, cancel, ...Array.from(list.querySelectorAll("button"))];
+      controls.forEach(b => b.disabled = true);
+      error.textContent = "";
+      try {
+        const token = await ctx.token();
+        if (at !== number) return;
+        await net.flagHikeTime(token, row.time_id, selected);
+        if (at !== number) return;
+        status.textContent = "Report sent for review.";
+        controls.forEach(b => b.disabled = false);
+        close();
+      } catch {
+        if (at !== number) return;
+        controls.forEach(b => b.disabled = false);
+        error.textContent = "Couldn’t send report. Try again.";
+      }
+    } }, "Send report");
+    review.replaceChildren(h("h2", {}, "Send report for review"),
+      h("strong", {}, (row.display_name || `@${row.handle}`) + " · " + clock(row.seconds)),
+      h("div", { class: "sub" }, board.title), ...choices,
+      h("div", { class: "sub" }, "Reports go to reviewers and are not encrypted."), error, send, cancel);
+    workspace.append(review);
+    choices[0]!.focus();
+  };
+
   const load = async () => {
+    review.remove();
     const at = ++number;
     status.textContent = "Loading times…";
     retry.hidden = true;
@@ -31,10 +80,14 @@ export async function showHikeBoard(into: HTMLElement, ctx: Ctx, id: string | nu
       const rows = await net.hikeBoard(await ctx.token(), board.ref, allTime ? null : currentSeason(new Date()));
       if (at !== number) return;
       status.textContent = rows.length ? "" : allTime ? "No times yet." : "No times this season.";
-      list.replaceChildren(...rows.map((r) => h("li", { class: r.mine ? "mine" : "" },
-        h("span", { class: "hike-board-rank" }, String(r.rank)),
-        h("span", { class: "hike-board-name" }, (r.display_name || `@${r.handle}`) + (r.mine ? " · You" : "")),
-        h("span", { class: "hike-board-time" }, clock(r.seconds)))));
+      list.replaceChildren(...rows.map((r) => {
+        const button = h("button", { type: "button", class: "quiet small-btn", onclick: () => flag(r, button) }, "Flag time");
+        return h("li", { class: r.mine ? "mine" : "" },
+          h("span", { class: "hike-board-rank" }, String(r.rank)),
+          h("span", { class: "hike-board-name" }, (r.display_name || `@${r.handle}`) + (r.mine ? " · You" : ""),
+            h("br"), h("span", { class: "hike-board-time" }, clock(r.seconds))),
+          r.mine ? null : button);
+      }));
     } catch {
       if (at !== number) return;
       status.textContent = "Couldn’t load times. Check your connection and try again.";
@@ -57,7 +110,7 @@ export async function showHikeBoard(into: HTMLElement, ctx: Ctx, id: string | nu
     h("div", { class: "page-head" }, h("h1", {}, board.title)),
     h("p", { class: "sub" }, "Fastest up · Board results are not encrypted"),
     h("div", { class: "hike-board-seg", role: "group", "aria-label": "Season" }, season, ever),
-    status, retry, list,
+    status, retry, workspace,
     h("p", { class: "sub" }, "Times appear one day later. Hike dates are hidden."));
   await load();
 }
