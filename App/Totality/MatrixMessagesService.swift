@@ -267,6 +267,10 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
         }
     }
 
+    func pauseSync() async {
+        await sync.stop()
+    }
+
     func stop() async {
         let old = lock.withLock {
             for timer in previewTimers.values { timer.cancel() }

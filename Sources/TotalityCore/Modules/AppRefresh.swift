@@ -29,6 +29,8 @@ public final class AppRefresh {
     /// Modules the person removed from Home. They don't fetch in the background until they're added back.
     public var removed: Set<ModuleID> = []
     private var running: Task<Void, Never>?
+    /// Runs when a background refresh ends, cut short or not, before iOS suspends the app again.
+    public var afterBackground: (@MainActor () async -> Void)?
     private static let log = Logger(subsystem: "app.totality.client", category: "refresh")
 
     public init() {}
@@ -78,5 +80,6 @@ public final class AppRefresh {
         scheduleBackground()
         if let notify = extras["notifications"] { await notify() }
         await refresh()
+        await afterBackground?()
     }
 }
