@@ -59,7 +59,9 @@ final class FakeTasks: TaskMaker, @unchecked Sendable {
     @Test("A trip starts at the template's time and its packing is due at 6 PM the evening before")
     func planTimes() throws {
         let day = try #require(denver.date(from: DateComponents(year: 2026, month: 12, day: 19)))
-        let plan = TripPlan(template: template(), day: day, calendar: denver)
+        // A fixed "now" keeps this test from failing once the date has passed.
+        let now = try #require(denver.date(from: DateComponents(year: 2026, month: 12, day: 1)))
+        let plan = TripPlan(template: template(), day: day, calendar: denver, now: now)
         #expect(denver.dateComponents([.day, .hour, .minute], from: plan.start) == DateComponents(day: 19, hour: 8, minute: 0))
         #expect(plan.end.timeIntervalSince(plan.start) == 2.5 * 3600)
         #expect(denver.dateComponents([.day, .hour], from: plan.packingDue) == DateComponents(day: 18, hour: 18))

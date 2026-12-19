@@ -149,6 +149,12 @@ public struct HikeUnits: Sendable, Equatable {
         return String(format: value < 10 ? "%.1f" : "%.0f", value) + " " + unit
     }
 
+    /// Preserve the quarter-mile option even though hike totals use tenths.
+    func trimDistance(_ metres: Int, includeUnit: Bool = true) -> String {
+        let (value, unit) = distanceInDisplayUnits(Double(metres))
+        return value.formatted(.number.precision(.fractionLength(0...2))) + (includeUnit ? " " + unit : "")
+    }
+
     /// Keeps tenths for monthly distances and drops trailing zeroes, including for an empty month.
     func monthlyDistance(_ metres: Double, locale: Locale) -> String {
         let (value, unit) = distanceInDisplayUnits(metres)

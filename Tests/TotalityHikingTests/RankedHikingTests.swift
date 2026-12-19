@@ -31,6 +31,33 @@ import TotalityCore
         func flag(_ time: UUID, reason: FlagReason) async throws { flags.append((time, reason)) }
     }
 
+    @Test func trimPreviewUsesBothEndsAndNeverShowsNegativeDistance() {
+        let miles = HikeUnits(metric: false)
+        #expect(miles.trimDistance(402) == 0.25.formatted() + " mi")
+        #expect(miles.trimDistance(1609) == "1 mi")
+        #expect(miles.distance(RankedSettings.remaining(hikeMetres: 3.2 * 1609.344, trimMetres: 805)) == "2.2 mi")
+        #expect(RankedSettings.remaining(hikeMetres: 804, trimMetres: 402) == 0)
+        #expect(RankedSettings.remaining(hikeMetres: 803, trimMetres: 402) == 0)
+        #expect(RankedSettings.remaining(hikeMetres: 805, trimMetres: 402) == 1)
+    }
+
+    @Test func nearbyFiltersCombineAndResetWithoutAddingDistantSavedTrails() {
+        var saved = climbTrail()
+        saved.sacScale = "demanding_mountain_hiking"
+        var nearby = saved
+        nearby.profile = nil
+        let trails = [nearby, climbTrail(id: "imported/abc")]
+        let kept = [saved, climbTrail(id: "way/456")]
+        var filter = NearbyTrailFilter(difficulty: .easy, timedOnly: true)
+        #expect(filter.matches(trails, saved: kept).isEmpty)
+        filter.difficulty = .hard
+        #expect(filter.matches(trails, saved: kept).map(\.id) == [saved.id])
+        filter.difficulty = nil
+        #expect(filter.matches(trails, saved: []).isEmpty)
+        filter = NearbyTrailFilter()
+        #expect(filter.matches(trails, saved: kept).map(\.timed) == [true, false])
+    }
+
     @Test func aTrailWithARealClimbHasATimedClimbFromItsLowestPointToItsHighest() throws {
         let climb = try #require(TimedClimb.of(climbTrail()))
         #expect(climb.gain == 200)

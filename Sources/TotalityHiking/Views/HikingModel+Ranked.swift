@@ -68,7 +68,7 @@ extension HikingModel {
     /// Trails with a timed climb, from saved trails first, then nearby.
     public var timedClimbs: [Trail] {
         var seen = Set<String>()
-        return (saved + nearby).filter { TimedClimb.of($0) != nil && TimedClimb.boardRef($0) != nil && seen.insert($0.id).inserted }
+        return (saved + nearby).filter { TimedClimb.qualifies($0) && seen.insert($0.id).inserted }
     }
 
     /// Your best time up a trail, from hikes on this phone.

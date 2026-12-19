@@ -8,6 +8,8 @@ struct RankedSection: View {
     let onOpenBoard: (Trail) -> Void
     @State private var state = LoadState.loading
     @State private var reviewing = false
+    @State private var editingAudience = false
+    @State private var editingTrim = false
     @State private var saving = false
 
     enum LoadState: Equatable { case loading, ready, failed(HikingModel.RankedError) }
@@ -70,41 +72,47 @@ struct RankedSection: View {
             }
             .toggleStyle(GlassToggleStyle())
             .disabled(saving)
-            HStack {
-                Text("Who sees my times").font(Typeface.body).foregroundStyle(theme.textPrimary.color)
-                Spacer(minLength: Space.s2)
-                Menu {
-                    Picker("Who sees my times", selection: Binding(get: { settings.audience }, set: { audience in
-                        var changed = settings; changed.audience = audience; Task { await save(changed) }
-                    })) {
-                        ForEach(BoardAudience.allCases) { audience in
-                            Text("\(audience.name) · \(audience.detail)").tag(audience)
-                        }
+            setting("Who sees my times", settings.audience.name) { editingAudience = true }
+                .sheet(isPresented: $editingAudience) {
+                    RankedChoiceSheet(title: "Who sees my times?", options: BoardAudience.allCases,
+                                      selection: settings.audience, name: { $0.name }, detail: { $0.detail },
+                                      disclosure: "Board results are not encrypted, even when only you can see them.",
+                                      action: "Save changes") { audience in
+                        editingAudience = false
+                        var changed = settings
+                        changed.audience = audience
+                        Task { await save(changed) }
                     }
-                } label: {
-                    Text(settings.audience.name).font(Typeface.callout).foregroundStyle(theme.textPrimary.color)
                 }
-                .disabled(saving)
-            }
-            HStack {
-                Text("Trim each end").font(Typeface.body).foregroundStyle(theme.textPrimary.color)
-                Spacer(minLength: Space.s2)
-                Menu {
-                    Picker("Trim each end", selection: Binding(get: { settings.trimMetres }, set: { trim in
-                        var changed = settings; changed.trimMetres = trim; Task { await save(changed) }
-                    })) {
-                        ForEach(RankedSettings.trims, id: \.self) { Text(model.units.distance(Double($0))).tag($0) }
+            setting("Trim each end", model.units.trimDistance(settings.trimMetres)) { editingTrim = true }
+                .sheet(isPresented: $editingTrim) {
+                    TrimSheet(units: model.units, trim: settings.trimMetres) { trim in
+                        editingTrim = false
+                        var changed = settings
+                        changed.trimMetres = trim
+                        Task { await save(changed) }
                     }
-                } label: {
-                    Text(model.units.distance(Double(settings.trimMetres))).font(Typeface.callout).foregroundStyle(theme.textPrimary.color)
                 }
-                .disabled(saving)
-            }
             Text("Board results are not encrypted, even when only you can see them.")
                 .font(Typeface.caption)
                 .foregroundStyle(theme.textSecondary.color)
         }
         .itemCard()
+    }
+
+    private func setting(_ title: String, _ value: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: Space.s2) {
+                Text(title).font(Typeface.body)
+                Spacer(minLength: Space.s2)
+                Text(value).font(Typeface.callout)
+                Image(systemName: "chevron.right").font(Typeface.caption)
+            }
+            .foregroundStyle(Theme.current.textPrimary.color)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(SoftPress())
+        .disabled(saving)
     }
 
     private func climbRow(_ trail: Trail) -> some View {
@@ -131,6 +139,107 @@ struct RankedSection: View {
     }
 }
 
+private struct RankedChoiceSheet<Option: Identifiable & Equatable>: View {
+    let title: String
+    var subject: String?
+    var context: String?
+    let options: [Option]
+    @State var selection: Option
+    let name: (Option) -> String
+    var detail: (Option) -> String? = { _ in nil }
+    let disclosure: String
+    let action: String
+    let onSave: (Option) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        let theme = Theme.current
+        ScrollView {
+            VStack(alignment: .leading, spacing: Space.s4) {
+                Text(title).font(Typeface.screenTitle).accessibilityAddTraits(.isHeader)
+                if let subject {
+                    VStack(alignment: .leading, spacing: Space.s1) {
+                        Text(subject).font(Typeface.headline)
+                        if let context { Text(context).font(Typeface.caption).foregroundStyle(theme.textSecondary.color) }
+                    }
+                }
+                VStack(spacing: Space.s2) {
+                    ForEach(options) { option in
+                        Button { selection = option } label: {
+                            HStack(spacing: Space.s2) {
+                                VStack(alignment: .leading, spacing: Space.s1) {
+                                    Text(name(option)).font(Typeface.body)
+                                    if let description = detail(option) {
+                                        Text(description).font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
+                                    }
+                                }
+                                Spacer(minLength: Space.s2)
+                                if selection == option { Image(systemName: "checkmark") }
+                            }
+                            .frame(minHeight: Metric.headerButton)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(SoftPress())
+                        .accessibilityAddTraits(selection == option ? .isSelected : [])
+                    }
+                }
+                .itemCard()
+                Text(disclosure).font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
+                HeaderPill(action, isProminent: true, expands: true) { onSave(selection) }
+                HeaderPill("Cancel", expands: true) { dismiss() }
+            }
+            .foregroundStyle(theme.textPrimary.color)
+            .padding(Space.s4)
+        }
+        .background(Backdrop().ignoresSafeArea())
+        .presentationDragIndicator(.visible)
+    }
+}
+
+private struct TrimSheet: View {
+    let units: HikeUnits
+    @State var trim: Int
+    let onSave: (Int) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        let theme = Theme.current
+        let example = 3.2 * 1609.344
+        let remaining = RankedSettings.remaining(hikeMetres: example, trimMetres: Double(trim))
+        let end = units.trimDistance(trim, includeUnit: false)
+        ScrollView {
+            VStack(alignment: .leading, spacing: Space.s4) {
+                Text("Trim each end").font(Typeface.screenTitle).accessibilityAddTraits(.isHeader)
+                FilterPills(RankedSettings.trims, selection: $trim) { units.trimDistance($0) }
+                VStack(alignment: .leading, spacing: Space.s3) {
+                    Text("Example · \(units.distance(example)) hike")
+                    HStack(spacing: Space.s2) {
+                        Text(end)
+                        Text(units.distance(remaining))
+                            .font(Typeface.callout)
+                            .frame(maxWidth: .infinity)
+                            .padding(Space.s2)
+                            .foregroundStyle(theme.accentOn.color)
+                            .background(theme.accent.color, in: Capsule())
+                        Text(end)
+                    }
+                    Text("If the two trims overlap, we leave the hike off boards.")
+                }
+                .font(Typeface.caption)
+                .foregroundStyle(theme.textSecondary.color)
+                .itemCard()
+                HeaderPill("Save trim", isProminent: true, expands: true) { onSave(trim) }
+                HeaderPill("Cancel", expands: true) { dismiss() }
+            }
+            .foregroundStyle(theme.textPrimary.color)
+            .padding(Space.s4)
+        }
+        .background(Backdrop().ignoresSafeArea())
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+    }
+}
+
 /// Screen 2: what leaves the phone, before ranked turns on.
 struct TurnOnRankedSheet: View {
     let settings: RankedSettings
@@ -148,7 +257,7 @@ struct TurnOnRankedSheet: View {
                         .foregroundStyle(theme.textPrimary.color)
                         .accessibilityAddTraits(.isHeader)
                     fact("Board results · Not encrypted", "Totality stores your climb time, its distance and gain, the trail, the season and the day it was sent with your account.")
-                    fact("Route · Sealed on this iPhone", "Boards never get your route. Shared pictures leave off \(units.distance(Double(settings.trimMetres))) at each end.")
+                    fact("Route · Sealed on this iPhone", "Boards never get your route. Shared pictures leave off \(units.trimDistance(settings.trimMetres)) at each end.")
                     fact("One day later", "Boards show times without dates. No one sees your hike live.")
                     fact("Who sees my times", "\(settings.audience.name) until you change it")
                     HeaderPill("Turn on ranked", isProminent: true, expands: true) {
@@ -235,17 +344,16 @@ struct TrailBoardView: View {
             #endif
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done", action: onClose) } }
             .task(id: "\(allTime)-\(scope.rawValue)") { await load() }
-            .confirmationDialog(
-                flagging.map { "Review flag: \($0.name) · \(HikeUnits.clock(TimeInterval($0.seconds)))" } ?? "",
-                isPresented: Binding(get: { flagging != nil }, set: { if !$0 { flagging = nil } }),
-                titleVisibility: .visible, presenting: flagging
-            ) { entry in
-                ForEach(FlagReason.allCases) { reason in
-                    Button(reason.name) { Task { _ = await model.flag(entry, reason: reason) } }
+            .sheet(item: $flagging) { entry in
+                RankedChoiceSheet(title: "Review flag",
+                                  subject: "\(entry.name) · \(HikeUnits.clock(TimeInterval(entry.seconds)))",
+                                  context: "\(trail.name) · Public · Not encrypted",
+                                  options: FlagReason.allCases, selection: FlagReason.speed, name: { $0.name },
+                                  disclosure: "Reports go to reviewers and are not encrypted.",
+                                  action: "Send report for review") { reason in
+                    flagging = nil
+                    Task { _ = await model.flag(entry, reason: reason) }
                 }
-                Button("Cancel", role: .cancel) {}
-            } message: { _ in
-                Text("Reports go to reviewers and are not encrypted.")
             }
         }
     }
