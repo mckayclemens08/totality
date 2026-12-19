@@ -217,12 +217,12 @@ enum AgentText {
     static func window(_ window: DateInterval) -> String {
         let day = window.start.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day())
         let time = Date.FormatStyle(date: .omitted, time: .shortened)
-        return "\(day) · \(window.start.formatted(time))–\(window.end.formatted(time))"
+        return "\(day) · \(window.start.formatted(time))–\(window.end.formatted(time)) · \(TimeZone.current.identifier)"
     }
 
     static func slot(_ slot: DateInterval) -> String {
         let time = Date.FormatStyle(date: .omitted, time: .shortened)
-        return "\(slot.start.formatted(time))–\(slot.end.formatted(time))"
+        return "\(slot.start.formatted(time))–\(slot.end.formatted(time)) · \(TimeZone.current.identifier)"
     }
 
     static func people(_ names: [String]) -> String {

@@ -112,15 +112,52 @@ struct AIStepResolverTests {
         #expect(result.proposals.isEmpty)
     }
 
+    @Test func anEmailReferenceDoesNotAuthorizeAnotherAction() {
+        let result = resolve([AIPlanStep(tool: "draft_email"), AIPlanStep(tool: "create_event"),
+                              AIPlanStep(tool: "add_task"), AIPlanStep(tool: "add_task")],
+                             "Add a task from this email", about: Self.injected)
+        #expect(result.proposals.map(\.kind) == [.createTask])
+        #expect(result.notes.count == 3)
+        #expect(!AIIntentGuard.looksActionable("What does this email tell me to add?"))
+    }
+
+    @Test func mailReviewUsesTheSelectedThreadOnlyOnce() throws {
+        let step = AIPlanStep(tool: "schedule_review", args: ["", "Thanks for the invoice", ""])
+        let result = resolve([step], "Remind me to reply to this email tomorrow at 9am", about: Self.injected)
+        let review = try #require(result.proposals.first)
+        #expect(review.module == .mail && review.kind == .scheduleReview)
+        #expect(review.metadata["itemID"] == Self.injected.id)
+        #expect(review.metadata["repeats"] == "once")
+        let daily = resolve([step], "Remind me to text Jules every day at 8am", context: [.messages: [Self.jules]])
+        #expect(daily.proposals.isEmpty && !daily.notes.isEmpty)
+    }
+
+    @Test func reviewToolsRequireTheDestinationGrant() throws {
+        let cases: [(AIPlanStep, String, AIProposedActionKind)] = [
+            (.init(tool: "find_group_time", args: ["Trail", "Jules", "Friday"]), "Find a time for Trail group with Jules Friday", .findGroupTime),
+            (.init(tool: "request_group_update", args: ["Trail", "Jules", "Route?"]), "Request an update from Jules in Trail group", .requestGroupUpdate),
+            (.init(tool: "ask_group_sources", args: ["Trail", "Which route?"]), "Ask Trail group sources which route", .askGroupSources),
+            (.init(tool: "save_bookmark", args: ["https://wrong.test", "Route"]), "Bookmark https://route.test", .saveBookmark)
+        ]
+        for (step, question, kind) in cases {
+            #expect(resolve([step], question, propose: []).proposals.isEmpty)
+            let proposal = try #require(resolve([step], question, propose: [kind.module]).proposals.first)
+            #expect(proposal.kind == kind)
+            if kind == .saveBookmark { #expect(proposal.metadata["url"] == "https://route.test") }
+        }
+    }
+
     @Test func ambiguousTargetsBecomeChoicesAndNothingElse() {
         let second = AIContextItem(id: UUID().uuidString, module: .calendar, title: "Design sync", detail: "3 PM",
                                    date: Self.at(15, daysAhead: 1))
         let result = resolve([AIPlanStep(tool: "add_task", args: ["Prep slides"]),
-                              AIPlanStep(tool: "delete_event", args: [""])],
-                             "Add a task to prep slides and cancel the design meeting",
+                              AIPlanStep(tool: "delete_event", args: [Self.standup.id]),
+                              AIPlanStep(tool: "add_task", args: ["Print agenda"])],
+                             "Add a task to prep slides and cancel the design meeting and add a task to print agenda",
                              context: [.calendar: [Self.standup, second]])
         #expect(result.choices.count == 2)
         #expect(result.choices.allSatisfy { $0.kind == .deleteCalendarEvent })
+        #expect(result.pendingSteps.map(\.count) == [1, 2, 1])
         #expect(result.choicePrompt != nil)
         #expect(result.proposals.isEmpty)
     }
@@ -244,7 +281,11 @@ struct AIStepResolverTests {
 
     @Test func outwardKindsAreSeparateFromReversibleOnes() {
         for kind in AIProposedActionKind.allCases {
-            #expect(kind.isOutward != kind.isReversible)
+            if kind.module == .groups {
+                #expect(!kind.isOutward && !kind.isReversible)
+            } else {
+                #expect(kind.isOutward != kind.isReversible)
+            }
         }
         #expect(AIProposedActionKind.sendMessage.isOutward)
         #expect(AIProposedActionKind.deleteCalendarEvent.isOutward)

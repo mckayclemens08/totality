@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import SwiftUI
 import TotalityCore
 
 /// Your groups, read from their encrypted rooms on this device.
@@ -107,6 +108,9 @@ public final class GroupsModel {
     /// Agent jobs by group, read with each Calendar room.
     public internal(set) var agentBoards: [String: AgentBoard] = [:]
     /// Groups this phone shares free/busy with without asking, and what Ask did for groups here.
+    var askReview: GroupAskReview?
+    @ObservationIgnored public var showAskReview: ((String) -> Void)?
+    @ObservationIgnored public var modelSettings: ((@escaping () -> Void) -> AnyView)?
     public internal(set) var agentGrants: [AgentGrant] = []
     public internal(set) var agentActivity: [AgentActivity] = []
     /// Groups where this person turned on Ask.

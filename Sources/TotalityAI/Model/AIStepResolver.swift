@@ -4,6 +4,7 @@ import TotalityCore
 /// What the resolved steps came to: proposals to review, a set of candidates to pick from when the
 /// request could mean more than one item, and plain notes for steps that couldn't be resolved.
 struct AIResolution: Equatable {
+    var pendingSteps: [[AIProposedAction]] = []
     var proposals: [AIProposedAction] = []
     var choices: [AIProposedAction] = []
     var choicePrompt: String?
@@ -18,13 +19,85 @@ enum AIStepResolver {
         propose: Set<ModuleID>, now: Date, calendar: Calendar = .current
     ) -> AIResolution {
         var result = AIResolution()
-        let reason = "You asked: “\(question.prefix(160))”"
-        for step in steps where AIIntentGuard.allows(step, question: question) {
-            guard result.choices.isEmpty else { break }
+        var instructions = AIIntentGuard.instructions(question)
+        var groups: [[AIProposedAction]] = []
+        var firstPrompt: String?
+        for step in steps {
+            if step.tool == "clarify" {
+                return AIResolution(notes: [step.arg(0).isEmpty ? "Which item did you mean?" : String(step.arg(0).prefix(200))])
+            }
+            guard let index = instructions.firstIndex(where: {
+                $0.tool == step.tool || ($0.tool == "move_event" && step.tool == "reschedule_task" &&
+                    (about?.module == .tasks || (context[.tasks] ?? []).contains { item in
+                        AIIntentGuard.mentionsAll(item.title, in: question)
+                    }))
+            }) else {
+                result.notes.append("Ignored \(step.tool.replacingOccurrences(of: "_", with: " ")). You didn’t request that step.")
+                continue
+            }
+            let question = instructions.remove(at: index).text
+            let reason = "You asked: “\(question.prefix(160))”"
+            let before = result.notes.count
+            defer {
+                let candidates = (result.choices.isEmpty ? result.proposals : result.choices).filter { $0.isValid(body: $0.body) }
+                if !candidates.isEmpty {
+                    groups.append(candidates)
+                    if candidates.count > 1, firstPrompt == nil { firstPrompt = result.choicePrompt }
+                } else if result.notes.count == before {
+                    result.notes.append("Skipped “\(question.prefix(80))”. Access or a valid destination was missing.")
+                }
+                result.proposals = []
+                result.choices = []
+                result.choicePrompt = nil
+            }
             switch step.tool {
-            case "clarify":
-                let ask = step.arg(0)
-                if !ask.isEmpty { result.notes.append(String(ask.prefix(200))) }
+            case "save_bookmark":
+                guard propose.contains(.web) else { continue }
+                let typed = question.firstMatch(of: /https?:\/\/[^\s<>"”]+/).map { String($0.0) }
+                guard let url = typed ?? (about?.module == .web ? about?.metadata["url"] : nil) else {
+                    result.notes.append("Which link should I bookmark?")
+                    continue
+                }
+                let title = step.arg(1).isEmpty ? (about?.title ?? url) : step.arg(1)
+                result.proposals.append(AIProposedAction(kind: .saveBookmark, module: .web, title: "Save bookmark?",
+                    subtitle: url, body: title, metadata: ["url": url, "title": title, "reason": reason]))
+            case "find_group_time", "request_group_update", "ask_group_sources":
+                let group = step.arg(0)
+                guard propose.contains(.groups), !group.isEmpty, question.localizedCaseInsensitiveContains(group) else {
+                    result.notes.append("Name the group and allow Groups proposals to open a review.")
+                    continue
+                }
+                var metadata = ["group": group, "reason": reason]
+                let kind: AIProposedActionKind
+                let title: String
+                let body: String
+                if step.tool == "ask_group_sources" {
+                    kind = .askGroupSources
+                    title = "Review a group question?"
+                    body = step.arg(1)
+                    metadata["question"] = body
+                } else {
+                    let people = step.arg(1)
+                    guard people.isEmpty || AIIntentGuard.mentionsAll(people, in: question) else {
+                        result.notes.append("Who should be included in the group review?")
+                        continue
+                    }
+                    if step.tool == "find_group_time" {
+                        kind = .findGroupTime
+                        title = "Review a meeting time?"
+                        metadata["people"] = people
+                        body = step.arg(2).isEmpty || !question.localizedCaseInsensitiveContains(step.arg(2)) ? question : step.arg(2)
+                        metadata["when"] = body
+                    } else {
+                        kind = .requestGroupUpdate
+                        title = "Review an update request?"
+                        metadata["person"] = people
+                        body = step.arg(2)
+                        metadata["text"] = body
+                    }
+                }
+                result.proposals.append(AIProposedAction(kind: kind, module: .groups, title: title,
+                    recipientOrTarget: group, subtitle: metadata["people"] ?? metadata["person"], body: body, metadata: metadata))
             case "reply_email":
                 guard propose.contains(.mail) else { continue }
                 let candidates = about?.module == .mail ? [about!]
@@ -217,6 +290,35 @@ enum AIStepResolver {
                     subtitle: audience == "public" ? "Anyone can see it" : "End-to-end encrypted", body: String(text.prefix(2000)),
                     metadata: ["audience": audience, "reason": reason]))
             case "schedule_review":
+                let lower = question.lowercased()
+                let weekly = lower.firstMatch(of: /\bevery (monday|tuesday|wednesday|thursday|friday|saturday|sunday|week)\b|\bweekly\b/) != nil
+                let mail = AIIntentGuard.mailReview(question)
+                if lower.firstMatch(of: /\b(daily|monthly|yearly|hourly|weekdays|biweekly|annually)\b/) != nil
+                    || (lower.contains("every ") && !weekly) || (mail && weekly) {
+                    result.notes.append("Which one-time date should I use? Only messages can repeat weekly.")
+                    continue
+                }
+                if mail {
+                    guard propose.contains(.mail),
+                          let date = AIDateResolver.find(in: question, now: now, calendar: calendar)?.date, date > now else {
+                        result.notes.append("When should I remind you to review the Mail reply?")
+                        continue
+                    }
+                    let threads = about?.module == .mail ? [about!] : (context[.mail] ?? []).filter {
+                        AIIntentGuard.mentions($0.metadata["sender"] ?? $0.detail, in: question)
+                    }
+                    if let proposal = pick(threads, prompt: "Which email should I reply to?", into: &result, make: { item in
+                        guard let reply = replyProposal(to: item, body: messageText(step.arg(1), question: question), reason: reason) else { return nil }
+                        var metadata = reply.metadata
+                        metadata["when"] = String(date.timeIntervalSince1970)
+                        metadata["repeats"] = "once"
+                        return AIProposedAction(kind: .scheduleReview, module: .mail, title: "Schedule a Mail reply review?",
+                            recipientOrTarget: reply.recipientEmail, subtitle: timeText(date, calendar: calendar),
+                            body: reply.body, metadata: metadata)
+                    }) { result.proposals.append(proposal) }
+                    else if threads.isEmpty { result.notes.append("Which email should I reply to?") }
+                    continue
+                }
                 guard propose.contains(.messages) else { continue }
                 guard let person = AIIntentGuard.person(after: ["send ", "message ", "text ", "tell "], in: question) else {
                     result.notes.append("Tell me who the message is for.")
@@ -226,7 +328,6 @@ enum AIStepResolver {
                     result.notes.append("Tell me when to remind you.")
                     continue
                 }
-                let weekly = question.lowercased().contains("every ")
                 let named = (context[.messages] ?? []).filter { AIIntentGuard.mentions(person, in: $0.title) }
                 let exact = named.filter { AIIntentGuard.mentionsAll($0.title, in: question) }
                 var text = step.arg(1).isEmpty ? scheduledText(question, person: person) : step.arg(1)
@@ -273,14 +374,13 @@ enum AIStepResolver {
                 continue
             }
         }
-        // Anything without a valid destination is dropped, never shown as ready to approve.
-        let before = result.proposals.count
-        result.proposals = result.proposals.filter { $0.isValid(body: $0.body) }
-        result.choices = result.choices.filter { $0.isValid(body: $0.body) }
-        if result.proposals.count < before { result.notes.append("I couldn't find where that should go, so I didn't draft it.") }
-        if result.choices.isEmpty { result.choicePrompt = nil }
-        // A step that names an item it couldn't find must not leave a half plan behind.
-        if !result.choices.isEmpty { result.proposals = [] }
+        if let choices = groups.first(where: { $0.count > 1 }) {
+            result.pendingSteps = groups
+            result.choices = choices
+            result.choicePrompt = firstPrompt
+        } else {
+            result.proposals = groups.flatMap { $0 }
+        }
         return result
     }
 
@@ -291,20 +391,16 @@ enum AIStepResolver {
                              make: (AIContextItem) -> AIProposedAction?) -> AIProposedAction? {
         if candidates.count == 1 { return make(candidates[0]) }
         if candidates.count > 1 {
-            result.choices = candidates.prefix(4).compactMap(make)
+            result.choices = candidates.compactMap(make)
             result.choicePrompt = prompt
         }
         return nil
     }
 
-    /// Items the step points at: an exact ID from the context, the selected item, or items whose title
+    /// Items the step points at: the selected item, or items whose title
     /// or time the person mentioned.
     static func match(_ hint: String, in items: [AIContextItem], question: String, about: AIContextItem?,
                       now: Date = Date(), calendar: Calendar = .current) -> [AIContextItem] {
-        if !hint.isEmpty, let exact = items.first(where: { $0.id == hint }) {
-            // The model's ID is only a hint: it must still be what the person described.
-            if describes(question, exact, now: now, calendar: calendar) || about?.id == exact.id { return [exact] }
-        }
         if let about, contextual(question), let selected = items.first(where: { $0.id == about.id }) { return [selected] }
         let lower = question.lowercased()
         if let time = AIDateResolver.timeOfDay(in: lower) {
@@ -319,16 +415,6 @@ enum AIStepResolver {
             }
         }
         return items.filter { titleWords($0.title).contains { lower.contains($0) } }
-    }
-
-    private static func describes(_ question: String, _ item: AIContextItem, now: Date, calendar: Calendar) -> Bool {
-        let lower = question.lowercased()
-        if titleWords(item.title).contains(where: { lower.contains($0) }) { return true }
-        if let time = AIDateResolver.timeOfDay(in: lower), let date = item.date {
-            let parts = calendar.dateComponents([.hour, .minute], from: date)
-            return parts.hour == time.hour && parts.minute == time.minute
-        }
-        return false
     }
 
     private static func titleWords(_ title: String) -> [String] {

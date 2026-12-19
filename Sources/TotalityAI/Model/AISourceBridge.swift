@@ -9,6 +9,10 @@ public protocol AISourceBridge: AnyObject {
     /// Groups this phone always shares free/busy with, set from a group's Agents tab.
     var groupSharing: [AIGroupSharing] { get }
     func revokeGroupSharing(_ id: String)
+    /// All events intersecting the window, including linked calendars. Throw if coverage is incomplete.
+    func calendarEvents(in window: DateInterval, access: AIReadAccess) async throws -> [AIContextItem]
+    /// Open a prefilled Groups review only, or save an approved Web bookmark and return Undo data.
+    func performGroupOrBookmark(_ action: AIProposedAction, editedBody: String?) async throws -> AIExecution
     func fetchItems(for module: ModuleID, limit: Int, access: AIReadAccess) async throws -> [AIContextItem]
     func fetchItem(_ selection: AIAskContext, access: AIReadAccess) async throws -> AIContextItem?
     func execute(_ action: AIProposedAction, editedBody: String?) async throws -> String
@@ -47,6 +51,14 @@ public struct AIGroupSharing: Identifiable, Sendable, Equatable {
 }
 
 public extension AISourceBridge {
+    func calendarEvents(in window: DateInterval, access: AIReadAccess) async throws -> [AIContextItem] {
+        throw AISourceBridgeError.notSupported
+    }
+
+    func performGroupOrBookmark(_ action: AIProposedAction, editedBody: String?) async throws -> AIExecution {
+        try await perform(action, editedBody: editedBody)
+    }
+
     var outsideMailboxes: [AIOutsideMailbox] { [] }
     var groupSharing: [AIGroupSharing] { [] }
     func revokeGroupSharing(_ id: String) {}

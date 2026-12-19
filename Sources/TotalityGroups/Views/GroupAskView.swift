@@ -9,6 +9,17 @@ struct GroupAskView: View {
     let group: Group
     let onClose: () -> Void
 
+    @State private var settings = false
+    @State private var chooseOnLoad: Bool
+
+    init(model: GroupsModel, group: Group, question: String = "", onClose: @escaping () -> Void) {
+        self.model = model
+        self.group = group
+        self.onClose = onClose
+        _question = State(initialValue: question)
+        _chooseOnLoad = State(initialValue: !question.isEmpty)
+    }
+
     enum Phase: Equatable {
         case idle
         case starting
@@ -62,7 +73,13 @@ struct GroupAskView: View {
         .foregroundStyle(theme.textPrimary.color)
         .tint(theme.accent.color)
         .background(Backdrop().ignoresSafeArea())
-        .task { options = await model.askSourceOptions(in: group) }
+         .task {
+            options = await model.askSourceOptions(in: group)
+            if chooseOnLoad { chooseOnLoad = false; picking = true }
+        }
+        .sheet(isPresented: $settings) {
+            model.modelSettings?({ settings = false })
+        }
         .sheet(isPresented: $picking) {
             AskSourcePicker(options: options, picked: picked, once: selection.once) { chosen, duration in
                 selection = AskSelection(picked: chosen, once: duration)
@@ -129,6 +146,9 @@ struct GroupAskView: View {
             VStack(alignment: .leading, spacing: Space.s3) {
                 Text(title).font(Typeface.headline)
                 Text(detail).font(Typeface.callout).foregroundStyle(theme.textSecondary.color)
+                if model.modelSettings != nil {
+                    HeaderPill("Open model settings", expands: true) { settings = true }
+                }
                 HeaderPill("Try again", isProminent: true, expands: true) {
                     if picked.isEmpty {
                         question = asked ?? ""

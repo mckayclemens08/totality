@@ -793,13 +793,28 @@ public final class SocialModel {
         return post
     }
 
-    /// Home Ask uses only public posts already in the visible feed.
+    /// Keep the same audience checks as opening a post, including for cached private feeds.
     public func headlinesForAsk(limit: Int) -> [SocialPost] {
         guard me != nil else { return [] }
-        return Array(posts.lazy.filter { [self] post in
-            post.audience == .everyone && !blockedAuthors.contains(post.author.lowercased())
-                && !deletedPostIDs.contains(post.id)
-        }.prefix(limit))
+        var seen = Set<UUID>()
+        let candidates = (mixedForYou + mixedFollowing).sorted { $0.date > $1.date }
+        return Array(candidates.lazy.filter { seen.insert($0.id).inserted }
+            .compactMap { [self] in postForAsk($0.id) }.prefix(limit))
+    }
+
+    public func feedsForAsk(_ post: SocialPost) -> String {
+        var labels: [String] = []
+        if mixedForYou.contains(where: { $0.id == post.id }) { labels.append("For You") }
+        if mixedFollowing.contains(where: { $0.id == post.id }) { labels.append("Following") }
+        if let me, Self.same(post.author, me) { labels.append("My posts") }
+        return labels.joined(separator: ", ")
+    }
+
+    public func repliesForAsk(_ post: SocialPost) async throws -> [SocialComment] {
+        guard postForAsk(post.id) == post else { return [] }
+        let replies = try await comments(on: post)
+        guard postForAsk(post.id) == post else { return [] }
+        return replies.filter { !blockedAuthors.contains($0.author.lowercased()) }
     }
 
     /// A local check for a task's chip. Opening a post still requires current access.

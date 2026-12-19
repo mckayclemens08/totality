@@ -14,24 +14,34 @@ public struct AIScheduledReview: Codable, Sendable, Equatable, Identifiable {
 
     public var title: String { template.recipientOrTarget.map { "\(template.body.prefix(40)) · \($0)" } ?? String(template.body.prefix(60)) }
 
-    /// The latest occurrence at or before `now` that hasn't been offered yet.
-    func dueOccurrence(at now: Date) -> Date? {
-        guard firstDue <= now else { return nil }
-        var latest = firstDue
-        if repeatsWeekly {
-            let weeks = Int(now.timeIntervalSince(firstDue) / (7 * 86_400))
-            latest = firstDue.addingTimeInterval(TimeInterval(weeks) * 7 * 86_400)
+    /// Advance from the original wall time, including across daylight saving transitions.
+    private func next(after date: Date, calendar: Calendar) -> Date? {
+        let weeks = calendar.dateComponents([.weekOfYear], from: firstDue, to: date).weekOfYear ?? 0
+        var offset = max(0, weeks)
+        while let candidate = calendar.date(byAdding: .weekOfYear, value: offset, to: firstDue) {
+            if candidate > date { return candidate }
+            offset += 1
         }
-        if let handledThrough, latest <= handledThrough { return nil }
-        return latest
+        return nil
     }
 
-    /// The next occurrences after `now`, for notifications and the Upcoming list.
-    func upcoming(after now: Date, count: Int) -> [Date] {
+    func dueOccurrence(at now: Date, calendar: Calendar = .current) -> Date? {
+        guard firstDue <= now else { return nil }
+        guard let handledThrough else { return firstDue }
+        guard repeatsWeekly, let due = next(after: handledThrough, calendar: calendar), due <= now else { return nil }
+        return due
+    }
+
+    func upcoming(after now: Date, count: Int, calendar: Calendar = .current) -> [Date] {
+        guard count > 0 else { return [] }
         guard repeatsWeekly else { return firstDue > now && handledThrough == nil ? [firstDue] : [] }
-        var date = firstDue
-        while date <= now { date = date.addingTimeInterval(7 * 86_400) }
-        return (0..<count).map { date.addingTimeInterval(TimeInterval($0) * 7 * 86_400) }
+        var dates: [Date] = []
+        var cursor = max(now, handledThrough ?? now)
+        while dates.count < count, let date = next(after: cursor, calendar: calendar) {
+            dates.append(date)
+            cursor = date
+        }
+        return dates
     }
 
     /// Finished one-time reviews drop off the list.

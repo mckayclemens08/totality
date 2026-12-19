@@ -280,15 +280,20 @@ extension GroupsModel {
                 answeringAgentJobs.insert(job.id)
                 defer { answeringAgentJobs.remove(job.id) }
                 // A failure leaves the request waiting; the next load tries again.
-                try? await shareBusy(for: job, in: group)
+                try? await shareBusy(for: job, in: group, standing: grant)
                 guard !closed else { return }
             }
         }
     }
 
-    private func shareBusy(for job: AgentJob, in group: Group) async throws {
+    private func shareBusy(for job: AgentJob, in group: Group, standing: AgentGrant? = nil) async throws {
         guard let busy = await busyTimes?(job.start, job.end) else {
             throw SharedRoomError.failed("Couldn’t read your calendar, so nothing was shared. Try again.")
+        }
+        if let standing {
+            guard !closed, !Task.isCancelled, grant(for: group) == standing,
+                  let current = self.group(group.room), agentsAvailable(in: current),
+                  agentRequests(in: current).contains(job) else { return }
         }
         let post = reply(job.id, busy: busy, within: job.window)
         try await postAgent(post, in: group)
@@ -323,5 +328,68 @@ extension GroupsModel {
     private func record(_ entry: AgentActivity) {
         agentActivity = Array(([entry] + agentActivity).prefix(AgentLocalStore.activityLimit))
         agentStore.saveActivity(agentActivity)
+    }
+}
+
+struct GroupAskReview: Identifiable {
+    enum Screen {
+        case time(AgentDraft)
+        case update(Set<String>, String)
+        case sources(String)
+    }
+    let id = UUID()
+    let room: String
+    let screen: Screen
+}
+
+extension GroupsModel {
+    private func reviewGroup(_ name: String) -> Group? {
+        let matches = groups.filter { $0.room == name || $0.name.localizedCaseInsensitiveCompare(name) == .orderedSame }
+        guard !closed, matches.count == 1, let group = matches.first, agentsAvailable(in: group),
+              askOn.contains(group.room), showAskReview != nil, askReview == nil else { return nil }
+        return group
+    }
+
+    private func review(_ screen: GroupAskReview.Screen, in group: Group) -> Bool {
+        askReview = GroupAskReview(room: group.room, screen: screen)
+        showAskReview?(group.room)
+        return true
+    }
+
+    static func participants(_ text: String) -> Set<String> {
+        Set(text.lowercased().components(separatedBy: CharacterSet(charactersIn: ",; ").union(.newlines))
+            .filter { !$0.isEmpty && $0 != "and" }.map { $0.hasPrefix("@") ? String($0.dropFirst()) : $0 })
+    }
+
+    private func membersForReview(_ text: String, in group: Group) -> Set<String>? {
+        let names = Self.participants(text)
+        let available = group.members.filter { !$0.isInvited && $0.role >= .member && $0.username != ownUsername }
+        guard names.isSubset(of: available.map(\.username)), names.count <= AgentPost.maxPeople else { return nil }
+        return names
+    }
+
+    public func findGroupTime(group name: String, people: String, when: String) -> Bool {
+        guard let group = reviewGroup(name), let names = membersForReview(people, in: group) else { return false }
+        let calendar = Calendar.current
+        let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.date.rawValue)
+        let match = detector?.firstMatch(in: when, range: NSRange(when.startIndex..., in: when))
+        let date = ISO8601DateFormatter().date(from: when) ?? match?.date
+        let day = date ?? calendar.date(byAdding: .day, value: 1, to: Date()) ?? Date()
+        let start = date ?? calendar.date(bySettingHour: 13, minute: 0, second: 0, of: day) ?? day
+        let duration = match?.duration ?? 0
+        let end = start.addingTimeInterval(duration > 0 && duration < 86400 ? duration : 14400)
+        return review(.time(AgentDraft(title: when.isEmpty ? "Find a time" : when, people: names,
+                                       day: day, from: start, to: end, minutes: 30)), in: group)
+    }
+
+    public func requestGroupUpdate(group name: String, person: String, text: String) -> Bool {
+        guard let group = reviewGroup(name), let names = membersForReview(person, in: group),
+              names.count == 1, !text.isEmpty else { return false }
+        return review(.update(names, text), in: group)
+    }
+
+    public func askGroupSources(group name: String, question: String) -> Bool {
+        guard let group = reviewGroup(name), !question.isEmpty else { return false }
+        return review(.sources(question), in: group)
     }
 }

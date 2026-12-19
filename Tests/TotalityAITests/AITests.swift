@@ -33,6 +33,7 @@ private final class FakeAIBridge: AISourceBridge {
     var outsideMailboxes: [AIOutsideMailbox] = []
     private(set) var fetchedModules: [ModuleID] = []
     private(set) var listedModules: [ModuleID] = []
+    var listingError: AISourceBridgeError?
     var selectionError: AISourceBridgeError?
     var beforeSelection: (@MainActor () async -> Void)?
     var beforeExecution: (@MainActor () async -> Void)?
@@ -43,6 +44,7 @@ private final class FakeAIBridge: AISourceBridge {
         guard access.allowsListing(module) else { return [] }
         fetchedModules.append(module)
         listedModules.append(module)
+        if let listingError { throw listingError }
         return (itemsByModule[module] ?? []).filter { allowsItem($0, access: access) }.prefix(limit).map { $0 }
     }
 
@@ -913,6 +915,20 @@ struct AITests {
         }
     }
 
+    @Test func listingFailureCanRetryWithoutGrantingAnything() async throws {
+        let (model, _, _, bridge) = try makeModel()
+        await model.load()
+        await model.setAccessMode(.mail, to: .read)
+        bridge.listingError = .failed("Unavailable")
+        await model.ask("Summarize my mail")
+        #expect(model.canRetryRead(in: nil))
+        bridge.listingError = nil
+        await model.retryRead(in: nil)
+        #expect(!model.canRetryRead(in: nil))
+        #expect(bridge.listedModules == [.mail, .mail])
+        #expect(bridge.executedActions.isEmpty)
+    }
+
     @Test func approvalRechecksAccessAndRejectsBlankEditsAndDuplicateTaps() async throws {
         let proposal = AIProposedAction(kind: .createTask, module: .tasks, title: "Add task?", body: "Pack the stove")
         let (model, _, _, bridge) = try makeModel(engine: RecordingAIEngine(reply: .init(answer: "Draft", proposal: proposal)))
@@ -929,7 +945,7 @@ struct AITests {
         await model.approve(messageID: message.id)
         await model.approve(messageID: message.id)
         #expect(bridge.executedActions.count == 1)
-        #expect(model.messages.last?.proposal?.status == .approved)
+        #expect(model.messages.last?.plan?.status == .applied)
     }
 
     @Test func aFailedDraftStaysPendingUntilAnotherExplicitApproval() async throws {
@@ -945,7 +961,7 @@ struct AITests {
         #expect(bridge.executedActions.count == 1)
         bridge.executionError = nil
         await model.approve(messageID: message.id)
-        #expect(model.messages.last?.proposal?.status == .approved)
+        #expect(model.messages.last?.plan?.status == .applied)
         #expect(bridge.executedActions.count == 2)
     }
 
@@ -1196,6 +1212,30 @@ struct AIPlanTests {
         #expect(model.messages.last?.id == id)
     }
 
+    @Test func revokingAccessDuringExecutionStopsAndReversesThePlan() async throws {
+        let (model, bridge) = try await makeModel([Self.move, Self.task])
+        await model.ask("Move my 3pm and add a task")
+        let id = try #require(model.messages.last?.id)
+        bridge.beforeExecution = { await model.setAccessMode(.tasks, to: .off) }
+        await model.approvePlan(messageID: id)
+        #expect(bridge.executedActions.count == 1)
+        #expect(bridge.undoneActions == [Self.move])
+        #expect(model.messages.last?.plan?.status == .failed)
+    }
+
+    @Test func singleBookmarkNeedsApprovalAndCanBeUndone() async throws {
+        let action = AIProposedAction(kind: .saveBookmark, module: .web, title: "Save bookmark?",
+            subtitle: "https://route.test", body: "Route", metadata: ["url": "https://route.test"])
+        let (model, bridge) = try await makeModel([action], act: [.web])
+        await model.ask("Bookmark https://route.test")
+        let id = try #require(model.messages.last?.id)
+        #expect(bridge.executedActions.isEmpty)
+        await model.approve(messageID: id)
+        #expect(bridge.executedActions.count == 1)
+        await model.undoPlan(messageID: id)
+        #expect(bridge.undoneActions.map(\.kind) == [.saveBookmark])
+    }
+
     @Test func undoEndsWithItsWindow() async throws {
         let clock = TestClock()
         let (model, bridge) = try await makeModel([Self.move, Self.task], clock: clock)
@@ -1412,6 +1452,22 @@ struct AIScheduleTests {
         await model.load()
         for module in [ModuleID.messages, .mail] { await model.setAccessMode(module, to: .act) }
         return (model, bridge, recorder)
+    }
+
+    @Test func missedWeeksStayInOrderAcrossDaylightSaving() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try #require(TimeZone(identifier: "America/Denver"))
+        let start = try #require(calendar.date(from: DateComponents(year: 2026, month: 3, day: 3, hour: 9)))
+        var review = AIScheduledReview(id: UUID(), template: AIPlanTests.send, firstDue: start,
+                                       repeatsWeekly: true, handledThrough: nil)
+        let now = start.addingTimeInterval(16 * 86400)
+        for day in [3, 10, 17] {
+            let due = try #require(review.dueOccurrence(at: now, calendar: calendar))
+            #expect(calendar.component(.day, from: due) == day)
+            #expect(calendar.component(.hour, from: due) == 9)
+            review.handledThrough = due
+        }
+        #expect(review.dueOccurrence(at: now, calendar: calendar) == nil)
     }
 
     @Test func weeklyReviewComesBackAsACardEachWeekAndNeverSends() async throws {

@@ -12,6 +12,7 @@ public struct AIHomeView: View {
     private let canUse: @MainActor () -> Bool
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
+    @State private var detent: PresentationDetent = .medium
     @State private var didSummarize = false
     @State private var conversation = UUID()
     @State private var prompt = ""
@@ -35,6 +36,7 @@ public struct AIHomeView: View {
         self.model = model
         // Words carried in from Search wait in the field; nothing is asked until the person sends them.
         _prompt = State(initialValue: String(prompt.prefix(2000)))
+        _detent = State(initialValue: about == nil ? .large : .medium)
         self.initialAbout = about
         self.onClose = onClose
         self.onOpenActivitySource = onOpenActivitySource
@@ -164,6 +166,7 @@ public struct AIHomeView: View {
                 Text(model.notice ?? "")
             }
         }
+        .presentationDetents(initialAbout == nil ? [.large] : [.medium, .large], selection: $detent)
         .edgeSwipeBack(onClose)
         .task {
             guard canUse() else { return }
@@ -200,6 +203,14 @@ public struct AIHomeView: View {
 
     @ViewBuilder
     private func toolButtons(expands: Bool) -> some View {
+        if initialAbout != nil, detent == .medium {
+            HeaderPill("Expand", systemImage: "arrow.up.left.and.arrow.down.right", expands: expands) { detent = .large }
+        }
+        if model.canRetryRead(in: scopedConversation) {
+            HeaderPill("Retry", systemImage: "arrow.clockwise", expands: expands) {
+                Task { if canUse() { await model.retryRead(in: scopedConversation) } }
+            }
+        }
         if !model.schedules.reviews.isEmpty || !model.schedules.followUps.isEmpty {
             HeaderPill("Upcoming", systemImage: "bell", expands: expands) { showingUpcoming = true }
         }
@@ -486,19 +497,18 @@ public struct AIHomeView: View {
                 }
                 .fixedSize(horizontal: false, vertical: true)
             }
-            if let reason = plan.steps.first?.reason {
-                Text(reason)
-                    .font(Typeface.caption)
-                    .foregroundStyle(theme.textSecondary.color)
-                    .fixedSize(horizontal: false, vertical: true)
+            ForEach(plan.steps + plan.followUps) { action in
+                if let reason = action.reason {
+                    Text("\(action.title) · \(reason)")
+                        .font(Typeface.caption)
+                        .foregroundStyle(theme.textSecondary.color)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
-            if !plan.followUps.isEmpty {
-                Text(plan.followUps.count == 1
-                     ? "Review the \(plan.followUps[0].kind == .sendMessage ? "message" : "email") to \(plan.followUps[0].recipientOrTarget ?? "them") separately once these are applied."
-                     : "Review the \(plan.followUps.count) sends separately once these are applied.")
+            ForEach(plan.followUps) { action in
+                Text("Review separately · \(action.title) \(action.recipientOrTarget ?? "")")
                     .font(Typeface.caption)
                     .foregroundStyle(theme.textPrimary.color)
-                    .fixedSize(horizontal: false, vertical: true)
             }
             if let receipt = plan.receipt {
                 Text(receipt)

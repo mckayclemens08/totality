@@ -22,6 +22,7 @@ import TotalityWeather
 /// Only invoked for modules with Read access, for one explicitly allowed item, or for proposals explicitly approved by the user.
 @MainActor
 final class AppAIToolBridge: AISourceBridge {
+    private let busySources: [any BusyTimeSource]
     private let calendar: CalendarModel
     private let mail: MailAccountModel
     private let tasks: TasksModel
@@ -40,7 +41,7 @@ final class AppAIToolBridge: AISourceBridge {
     private let groups: @MainActor () -> GroupsModel?
 
     init(
-        calendar: CalendarModel,
+        busySources: [any BusyTimeSource] = [], calendar: CalendarModel,
         mail: MailAccountModel,
         tasks: TasksModel,
         reader: ReaderModel,
@@ -54,6 +55,7 @@ final class AppAIToolBridge: AISourceBridge {
         photos: @escaping @MainActor () -> PhotosModel, social: @escaping @MainActor () -> SocialModel?,
         groups: @escaping @MainActor () -> GroupsModel? = { nil }
     ) {
+        self.busySources = busySources
         self.groups = groups
         self.calendar = calendar
         self.mail = mail
@@ -100,7 +102,7 @@ final class AppAIToolBridge: AISourceBridge {
             // Ask may only move or delete the person's own single events; others are marked fixed.
             var metadata = ["repeats": "1"]
             if case .own(let occurrence) = entry.source, occurrence.event.repeatRule == nil {
-                metadata = ["eventID": occurrence.event.id.uuidString]
+                metadata = ["eventID": occurrence.event.id.uuidString, "end": String(entry.end.timeIntervalSince1970)]
             }
             return selection(id, module, entry.title, body: details.filter { !$0.isEmpty }.joined(separator: "\n"), date: entry.start,
                              metadata: metadata,
@@ -112,20 +114,11 @@ final class AppAIToolBridge: AISourceBridge {
             if let reference = MailMessageReference(itemID: id) {
                 guard let message = mailbox.messageForAsk(reference), allowsMail(message, accounts: allowedAccounts) else { return nil }
                 guard !message.isUnreadable else { throw AISourceBridgeError.unreadable }
-                return selection(id, module, message.subject, detail: "From \(message.from.displayName)",
-                                 body: message.body.text, date: message.date,
-                                 metadata: ["sender": message.from.displayName, "email": message.from.address],
-                                 reference: SearchHit(module: module, itemID: reference.itemID, title: message.subject))
+                return mailSelection(message, id: id, title: message.subject, messages: [message])
             }
             guard access.allowsListing(.mail), let uuid,
-                  let thread = scopedMailbox(allowedAccounts).conversation(uuid, in: mailbox.place) else { return nil }
-            let latest = thread.latest
-            let body = thread.messages.lazy.reversed().filter { !$0.isUnreadable }.prefix(8).map { message in
-                "From \(message.from.displayName): \(message.body.text.prefix(500))"
-            }.joined(separator: "\n\n")
-            return selection(id, module, thread.subject, body: body, date: latest.date,
-                             metadata: ["sender": latest.from.displayName, "email": latest.from.address],
-                             reference: SearchHit(module: module, itemID: id, title: thread.subject))
+                  let thread = scopedMailbox(allowedAccounts).searchableConversations().first(where: { $0.id == uuid }) else { return nil }
+            return mailSelection(thread.latest, id: id, title: thread.subject, messages: thread.messages)
         case .tasks:
             let linkedMailboxes = taskMailboxes(access)
             guard let uuid, let task = tasks.tasks.first(where: { $0.id == uuid }),
@@ -156,8 +149,8 @@ final class AppAIToolBridge: AISourceBridge {
             catch { throw AISourceBridgeError.unreadable }
             return selection(id, module, item.displayTitle, detail: item.typeName, body: text, date: item.updatedAt)
         case .health:
-            guard id == Self.appleHealthToday else { return nil }
-            return try await appleHealthSelection(access)
+            if id == Self.appleHealthToday { return try await appleHealthSelection(access) }
+            return healthItems(id: id, limit: 1).first
         case .weather:
             guard let shown = weather.shown.first(where: { $0.key == id }) else { return nil }
             guard let item = forecastSelection(shown) else {
@@ -167,15 +160,19 @@ final class AppAIToolBridge: AISourceBridge {
         case .messages:
             guard let chat = messages.chatForAsk(id), let message = chat.messageForAsk(id) else { return nil }
             guard message.decrypted else { throw AISourceBridgeError.unreadable }
-            guard !message.isOnceNotice, let body = message.copyableText else { throw AISourceBridgeError.notSupported }
+            guard !message.viewOnce, !message.isOnceNotice, let body = message.copyableText else { throw AISourceBridgeError.notSupported }
             return selection(id, module, chat.title, detail: messages.people.name(ofMatrixID: message.sender),
                              body: body, date: message.time,
                              reference: SearchHit(module: module, itemID: chat.chatID, title: chat.title))
         case .contacts:
             guard let uuid, let card = contacts.cards.first(where: { $0.id == uuid }) else { return nil }
-            let details = [card.name, card.company, card.emails.first?.value ?? "", card.phones.first?.value ?? "", card.notes]
-            return selection(id, module, card.name, body: details.filter { !$0.isEmpty }.joined(separator: "\n"))
+            return contactSelection(card)
+        case .photos:
+            let model = photos()
+            guard model.phase == .ready, let item = model.items(in: .library).first(where: { $0.id == uuid }) else { return nil }
+            return photoSelection(item, in: model)
         case .hiking:
+            if let trail = hiking.trail(id) { return trailSelection(trail) }
             guard let uuid, let hike = hiking.hikes.first(where: { $0.id == uuid }) else { return nil }
             return hikeSelection(hike)
         case .player:
@@ -186,11 +183,14 @@ final class AppAIToolBridge: AISourceBridge {
             guard let uuid, let article = news.articleForAsk(uuid) else { return nil }
             return newsSelection(article, id: id)
         case .social:
-            guard let uuid, let post = social()?.postForAsk(uuid) else { return nil }
-            return postSelection(post)
+            guard let uuid, let model = social(), let post = model.postForAsk(uuid) else { return nil }
+            let replies = access.allowsListing(.social) ? try await model.repliesForAsk(post) : []
+            guard model.postForAsk(uuid) == post else { return nil }
+            return postSelection(post, replies: replies)
         case .web:
             guard let uuid, let page = try await web.pageForAsk(uuid, inPrivateTab: target.isEphemeral) else { return nil }
-            return selection(id, module, page.title.isEmpty ? "Web page" : page.title, body: page.body)
+            return selection(id, module, page.title.isEmpty ? "Web page" : page.title, body: page.body,
+                             metadata: target.isEphemeral ? [:] : ["url": web.current.page?.url?.absoluteString ?? ""])
         default:
             throw AISourceBridgeError.notSupported
         }
@@ -200,7 +200,7 @@ final class AppAIToolBridge: AISourceBridge {
                            body: String, date: Date? = nil, metadata: [String: String] = [:],
                            reference: SearchHit? = nil) -> AIContextItem {
         AIContextItem(id: id, module: module, title: title, detail: detail,
-                      body: String(body.trimmingCharacters(in: .whitespacesAndNewlines).prefix(1_400)),
+                      body: String(body.trimmingCharacters(in: .whitespacesAndNewlines).prefix(module == .reader || module == .weather ? 6000 : 4000)),
                       date: date, metadata: metadata, reference: reference)
     }
 
@@ -261,7 +261,16 @@ final class AppAIToolBridge: AISourceBridge {
         let body = "\(now.condition.name), \(units.degrees(now.temperature))\(symbol), feels like \(units.degrees(now.feelsLike))\(symbol). "
             + "Wind \(units.wind(now.windSpeed, from: now.windDirection)), humidity \(now.humidity.formatted())%. "
             + "Forecast fetched \(observed). Place time zone \(forecast.timeZone)."
-        return selection(shown.key, .weather, shown.name, body: body, date: forecast.fetchedAt,
+        let day = Date.FormatStyle(date: .abbreviated, time: .omitted, timeZone: forecast.zone)
+        let hour = Date.FormatStyle(date: .abbreviated, time: .shortened, timeZone: forecast.zone)
+        let alerts = forecast.alerts.map { "Alert: \($0.event) · \($0.headline) · \($0.details.prefix(300))" }
+        let days = forecast.days.prefix(10).map {
+            "\($0.date.formatted(day)) \($0.condition.name) \(units.temp($0.low))–\(units.temp($0.high)) rain \($0.chance.formatted())%"
+        }
+        let hours = forecast.hours.filter { $0.time >= forecast.fetchedAt }.prefix(48).map {
+            "\($0.time.formatted(hour)) \($0.condition.name) \(units.temp($0.temperature)) rain \($0.chance.formatted())%"
+        }
+        return selection(shown.key, .weather, shown.name, body: ([body] + alerts + days + hours).joined(separator: "\n"), date: forecast.fetchedAt,
                          reference: shown.place.map { SearchHit(module: .weather, itemID: $0.id.uuidString, title: shown.name) })
     }
 
@@ -281,9 +290,114 @@ final class AppAIToolBridge: AISourceBridge {
                   body: article.summary.isEmpty ? "Published by \(article.source)." : article.summary, date: article.date)
     }
 
-    private func postSelection(_ post: SocialPost) -> AIContextItem {
-        selection(post.id.uuidString, .social, String(post.headline.prefix(120)), detail: post.displayName,
-                  body: post.body.isEmpty ? post.headline : post.body)
+    private func postSelection(_ post: SocialPost, replies: [SocialComment] = []) -> AIContextItem {
+        let thread = replies.prefix(30).map { "@\($0.author): \($0.body.prefix(400))" }
+        let text = post.body.isEmpty ? post.headline : post.body
+        return selection(post.id.uuidString, .social, String(post.headline.prefix(120)),
+                         detail: [post.displayName, social()?.feedsForAsk(post) ?? ""].joined(separator: " · "),
+                         body: ([text] + thread).joined(separator: "\n"), date: post.date)
+    }
+
+    private func mailSelection(_ message: MailMessage, id: String, title: String, messages: [MailMessage]) -> AIContextItem {
+        let account = message.outsideAccount?.address ?? mail.current.mailbox.address
+        let reply = MailDraft.reply(to: message, me: account)
+        let email = reply.to.count == 1 ? reply.to[0].address : ""
+        let unread = messages.filter { $0.marks.isUnread }.count
+        let lines = messages.reversed().prefix(12).map { item in
+            let files = item.attachments.map { "\($0.name) (\($0.mimeType), \($0.size) bytes)" }
+            let header = "\(item.marks.isUnread ? "Unread" : "Read") · \(item.from.displayName) <\(item.from.address)> · \(item.date.formatted())"
+            let text = item.isUnreadable ? "" : String(item.body.text.prefix(messages.count == 1 ? 3500 : 700))
+            return ([header] + files + [text]).joined(separator: "\n")
+        }
+        let metadata = ["sender": message.from.displayName, "email": email, "mailbox": account,
+                        "accountID": message.outsideAccount?.id.uuidString ?? "totality",
+                        "messageID": message.id.uuidString, "threadID": message.conversationID.uuidString,
+                        "unread": String(unread), "subject": reply.subject]
+        return selection(id, .mail, title, detail: "\(message.from.displayName) · \(account) · \(unread) unread",
+                         body: lines.joined(separator: "\n\n"), date: message.date, metadata: metadata,
+                         reference: SearchHit(module: .mail, itemID: id, title: title))
+    }
+
+    private func contactSelection(_ card: ContactCard) -> AIContextItem {
+        let birthday = card.birthday.map { "\($0.month)/\($0.day)" + ($0.year.map { "/\($0)" } ?? "") }
+        var lines = [card.company, card.nickname, card.handle ?? "", birthday.map { "Birthday \($0)" } ?? ""]
+        lines += (card.emails + card.phones).map { "\($0.label) \($0.value)" }
+        lines += card.addresses.map { "\($0.label) \($0.oneLine)" }
+        lines.append(card.notes)
+        return selection(card.id.uuidString, .contacts, card.shownName,
+                         detail: card.emails.first?.value ?? card.phones.first?.value ?? "",
+                         body: lines.filter { !$0.isEmpty }.joined(separator: "\n"),
+                         reference: SearchHit(module: .contacts, itemID: card.id.uuidString, title: card.shownName))
+    }
+
+    private func photoSelection(_ item: PhotoItem, in model: PhotosModel) -> AIContextItem {
+        let photo = item.details
+        let albums = model.albums.filter { photo.albumIDs.contains($0.id) }.map(\.name)
+        let kind = photo.isVideo ? "Video" : photo.isLive ? "Live Photo" : "Photo"
+        let title = photo.caption?.isEmpty == false ? photo.caption ?? kind : kind
+        let detail = "\(kind) · \(photo.date.formatted()) · \(albums.joined(separator: ", "))"
+        return selection(item.id.uuidString, .photos, title, detail: detail,
+                         body: "\(detail) · \(photo.type) · \(photo.width) × \(photo.height)", date: photo.date,
+                         reference: SearchHit(module: .photos, itemID: item.id.uuidString, title: title))
+    }
+
+    private func trailSelection(_ trail: Trail) -> AIContextItem {
+        let points = trail.points
+        let route = [points.first, points.last].compactMap { $0 }.map { "\($0.latitude), \($0.longitude)" }
+        let details = [hiking.isSaved(trail) ? "Saved" : "Nearby", trail.kind, trail.difficulty.name,
+                       hiking.units.distance(trail.metres), trail.climb.map { hiking.units.climb($0) + " climb" },
+                       trail.surface, route.joined(separator: " → ")].compactMap { $0 }
+        return selection(trail.id, .hiking, trail.name, body: details.joined(separator: " · "), date: trail.savedAt)
+    }
+
+    private func healthItems(id: String? = nil, limit: Int) -> [AIContextItem] {
+        guard health.phase == .ready else { return [] }
+        var items: [AIContextItem] = []
+        func include(_ key: String) -> Bool { items.count < limit && (id == nil || id == key) }
+        if include("goals") {
+            let goals = health.goals
+            let intake = health.intake
+            items.append(selection("goals", .health, "Daily goals and food progress",
+                body: "Today \(intake.kilocalories)/\(goals.kilocalories) kcal, protein \(intake.protein)/\(goals.protein) g, carbs \(intake.carbs)/\(goals.carbs) g, fat \(intake.fat)/\(goals.fat) g. Step goal \(goals.steps)."))
+        }
+        let routines = health.routines
+        let workouts = health.contents.workouts
+        let foods = health.contents.days.values.flatMap(\.entries).sorted { $0.loggedAt > $1.loggedAt }
+        for index in 0..<max(routines.count, workouts.count, foods.count) {
+            if items.count >= limit { break }
+            if routines.indices.contains(index), include(routines[index].id.uuidString) {
+                let routine = routines[index]
+                items.append(selection(routine.id.uuidString, .health, routine.name, detail: "Routine",
+                                       body: routine.exerciseIDs.map { health.exerciseName($0) }.joined(separator: ", "), date: routine.updatedAt))
+            }
+            if workouts.indices.contains(index), include(workouts[index].id.uuidString) {
+                let workout = workouts[index]
+                items.append(selection(workout.id.uuidString, .health, workout.title, detail: "Workout",
+                                       body: health.summary(of: workout), date: workout.startedAt))
+            }
+            if foods.indices.contains(index), include(foods[index].id.uuidString) {
+                let food = foods[index]
+                items.append(selection(food.id.uuidString, .health, food.food.name, detail: food.meal.name,
+                                       body: "\(food.amountText) · \(food.nutrients.kilocalories) kcal · \(food.nutrients.protein) g protein", date: food.loggedAt))
+            }
+        }
+        return items
+    }
+
+    func calendarEvents(in window: DateInterval, access: AIReadAccess) async throws -> [AIContextItem] {
+        guard access.allowsListing(.calendar), !busySources.isEmpty else { throw AISourceBridgeError.notSupported }
+        var result: [AIContextItem] = []
+        for source in busySources {
+            guard let times = await source.busyTimes(from: window.start, to: window.end) else {
+                throw AISourceBridgeError.unavailable("Calendar couldn’t check the whole window.")
+            }
+            try Task.checkCancellation()
+            for time in times {
+                result.append(AIContextItem(id: "busy-\(result.count)", module: .calendar, title: "Busy", date: time.start,
+                                            metadata: ["end": String(time.end.timeIntervalSince1970)]))
+            }
+        }
+        return result
     }
 
     func fetchItems(for module: ModuleID, limit: Int, access: AIReadAccess) async throws -> [AIContextItem] {
@@ -330,26 +444,10 @@ final class AppAIToolBridge: AISourceBridge {
                 )
             }
         case .mail:
+            guard mail.current.phase == .ready else { return [] }
             let mailbox = scopedMailbox(allowedOutsideAccounts(access))
-            return mail.current.conversationsForAsk(in: mailbox).prefix(limit).map { conv in
-                let latest = conv.latest
-                let fromName = latest.from.name.isEmpty ? latest.from.address : latest.from.name
-                let plainText: String
-                switch latest.body {
-                case .plain(let text), .html(_, let text): plainText = text
-                case .unreadable: plainText = ""
-                }
-                let snippet = String(plainText.trimmingCharacters(in: .whitespacesAndNewlines).prefix(280))
-                return AIContextItem(
-                    id: conv.id.uuidString,
-                    module: .mail,
-                    title: conv.subject,
-                    detail: fromName,
-                    body: snippet,
-                    date: latest.date,
-                    metadata: ["sender": fromName, "email": latest.from.address],
-                    reference: SearchHit(module: module, itemID: conv.id.uuidString, title: conv.subject)
-                )
+            return mailbox.searchableConversations().prefix(limit).map {
+                mailSelection($0.latest, id: $0.id.uuidString, title: $0.subject, messages: $0.messages)
             }
         case .tasks:
             let linkedMailboxes = taskMailboxes(access)
@@ -365,7 +463,8 @@ final class AppAIToolBridge: AISourceBridge {
                     title: task.title,
                     detail: whenText,
                     body: task.notes,
-                    date: (task.deadline ?? task.when)?.start(in: .current)
+                    date: (task.deadline ?? task.when)?.start(in: .current),
+                    reference: SearchHit(module: .tasks, itemID: task.id.uuidString, title: task.title)
                 )
             }
         case .reader:
@@ -384,48 +483,48 @@ final class AppAIToolBridge: AISourceBridge {
                           let body = try? await reader.journalText(of: item.id), !body.isEmpty else { continue }
                     result.append(selection(id, module, item.displayTitle, detail: item.typeName, body: body, date: item.updatedAt))
                 } else {
-                    result.append(selection(id, module, item.displayTitle, detail: item.typeName, body: "", date: item.updatedAt,
+                    let excerpt = (try? await reader.askExcerpt(of: item)) ?? ""
+                    result.append(selection(id, module, item.displayTitle, detail: item.typeName, body: excerpt, date: item.updatedAt,
                                             reference: SearchHit(module: module, itemID: id, title: item.displayTitle)))
                 }
             }
             return result
         case .health:
-            return try await appleHealthSelection(access).map { [$0] } ?? []
+            var result = healthItems(limit: limit)
+            if let apple = try? await appleHealthSelection(access) { result.insert(apple, at: 0) }
+            return Array(result.prefix(limit))
         case .weather:
             return weather.shown.prefix(limit).compactMap(forecastSelection)
         case .messages:
+            guard messages.phase == .ready else { return [] }
             return messages.chats.prefix(limit).map { chat in
-                AIContextItem(
-                    id: chat.id,
-                    module: .messages,
-                    title: chat.title,
-                    detail: chat.lastMessage ?? "Encrypted chat",
-                    body: chat.lastMessage ?? "",
-                    date: chat.lastActivity
-                )
+                let lines = messages.recentForAsk(chat).reversed().map { message in
+                    "\(message.time.formatted()) · \(messages.people.name(ofMatrixID: message.sender)): \((message.copyableText ?? "").prefix(600))"
+                }
+                let preview = chat.lastOnce == nil ? chat.lastMessage ?? "" : ""
+                return selection(chat.id, .messages, chat.title, detail: "\(chat.unread) unread",
+                                 body: lines.isEmpty ? preview : lines.joined(separator: "\n"), date: chat.lastActivity,
+                                 metadata: ["unread": String(chat.unread)],
+                                 reference: SearchHit(module: .messages, itemID: chat.id, title: chat.title))
             }
         case .contacts:
-            return contacts.cards.prefix(limit).map { card in
-                let name = [card.givenName, card.familyName].filter { !$0.isEmpty }.joined(separator: " ")
-                let title = name.isEmpty ? card.company : name
-                let primary = card.emails.first?.value ?? card.phones.first?.value ?? ""
-                return AIContextItem(
-                    id: card.id.uuidString,
-                    module: .contacts,
-                    title: title.isEmpty ? "Contact" : title,
-                    detail: primary,
-                    body: card.notes,
-                    date: nil
-                )
-            }
+            return contacts.cards.prefix(limit).map(contactSelection)
         case .hiking:
-            return hiking.hikes.prefix(limit).map(hikeSelection)
+            let saved = Set(hiking.saved.map(\.id))
+            let trails = hiking.saved + hiking.nearby.filter { !saved.contains($0.id) }
+            var items: [AIContextItem] = []
+            for index in 0..<max(hiking.hikes.count, trails.count) {
+                if items.count >= limit { break }
+                if hiking.hikes.indices.contains(index) { items.append(hikeSelection(hiking.hikes[index])) }
+                if items.count < limit, trails.indices.contains(index) { items.append(trailSelection(trails[index])) }
+            }
+            return items
         case .player:
             return music.catalog.tracks.prefix(limit).map(trackSelection)
         case .news:
             return news.headlinesForAsk(limit: limit).map { newsSelection($0, id: news.reference($0).id.uuidString) }
         case .social:
-            return social()?.headlinesForAsk(limit: limit).map(postSelection) ?? []
+            return social()?.headlinesForAsk(limit: limit).map { postSelection($0) } ?? []
         case .web:
             guard !web.current.isPrivate else { return [] }
             return web.bookmarks.prefix(limit).map {
@@ -454,16 +553,13 @@ final class AppAIToolBridge: AISourceBridge {
         case .photos:
             let model = photos()
             guard model.phase == .ready else { return [] }
-            let library = model.items(in: .library)
-            let videos = library.lazy.filter { $0.details.isVideo }.count
-            return [selection("photos-summary", .photos, "Loaded library",
-                              detail: "\(library.count - videos) photos, \(videos) videos", body: "")]
+            return model.items(in: .library).prefix(limit).map { photoSelection($0, in: model) }
         case .calls:
             guard contacts.phase == .ready else { return [] }
-            let recent = contacts.calls.prefix(limit)
-            guard !recent.isEmpty else { return [] }
-            return [selection("calls-summary", .calls, "Recent calls",
-                              detail: "\(recent.count) calls, \(recent.filter(\.isMissed).count) missed", body: "")]
+            return contacts.calls.sorted { $0.startedAt > $1.startedAt }.prefix(limit).map { call in
+                selection(call.id.uuidString, .calls, call.name, detail: call.direction.rawValue,
+                          body: "\(call.startedAt.formatted()) · \(call.direction.rawValue)", date: call.startedAt)
+            }
         default:
             return []
         }

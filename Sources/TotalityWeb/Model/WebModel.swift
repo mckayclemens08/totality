@@ -493,6 +493,24 @@ public final class WebModel {
         return bookmarks.first { $0.url == url }
     }
 
+    public func saveBookmarkForAsk(title: String, url: URL) async throws -> WebBookmark? {
+        guard let vault, let account, isLoaded, !current.isPrivate else { return nil }
+        let bookmark = WebBookmark(title: title, url: url, updatedAt: now())
+        guard try await vault.insertForAsk(bookmark) else { return nil }
+        let refreshed = try await vault.bookmarks()
+        guard account == self.account else { return nil }
+        bookmarks = refreshed
+        return bookmark
+    }
+
+    public func undoBookmarkForAsk(_ original: WebBookmark) async throws -> Bool {
+        guard let vault, let account, isLoaded, try await vault.undoForAsk(original) else { return false }
+        let refreshed = try await vault.bookmarks()
+        guard account == self.account else { return false }
+        bookmarks = refreshed
+        return true
+    }
+
     public func addBookmark(title: String, url: URL, folder: String = "") async {
         await changeBookmarks("The bookmark wasn't saved.") { vault in
             try await vault.save(WebBookmark(title: title, url: url, folder: folder, updatedAt: self.now()))

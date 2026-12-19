@@ -126,6 +126,14 @@ struct UpdateReplySheet: View {
 
 /// Ask a few people a written question, then approve it.
 struct NewUpdateSheet: View {
+    init(model: GroupsModel, group: Group, question: String = "", people: Set<String> = [], onDone: @escaping () -> Void) {
+        self.model = model
+        self.group = group
+        self.onDone = onDone
+        _question = State(initialValue: question)
+        _people = State(initialValue: people)
+    }
+
     let model: GroupsModel
     let group: Group
     let onDone: () -> Void

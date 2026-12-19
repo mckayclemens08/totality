@@ -2,6 +2,7 @@ import Foundation
 import TotalityCore
 
 public struct AIEngineReply: Sendable, Equatable {
+    var pendingSteps: [[AIProposedAction]] = []
     public let answer: String
     public let readSummary: [AIToolUsage]
     public let proposal: AIProposedAction?
@@ -268,8 +269,9 @@ public struct LocalOpenModelEngine: AIInferenceEngine {
                 let output = try? await plan(file, AIPlanner.systemPrompt(now: now),
                                              AIPlanner.userPrompt(question: question, focused: focusedItem, context: authorizedContext))
                 steps = output.map(AIPlanner.parse) ?? []
+            } else {
+                steps = AIPlanner.heuristicSteps(question: question, about: focusedItem)
             }
-            if steps.isEmpty { steps = AIPlanner.heuristicSteps(question: question, about: focusedItem) }
             var resolveContext = authorizedContext
             if let focusedItem { resolveContext[focusedItem.module, default: []].insert(focusedItem, at: 0) }
             resolution = AIStepResolver.resolve(steps, question: question, about: focusedItem, context: resolveContext,
@@ -294,8 +296,10 @@ public struct LocalOpenModelEngine: AIInferenceEngine {
                 ? "Here's the plan for your review: nothing changes until you approve it."
                 : "Here's what I drafted for your review: nothing happens until you approve it.")
             if !resolution.notes.isEmpty { text += "\n\n" + resolution.notes.joined(separator: "\n") }
-            return AIEngineReply(answer: text, readSummary: usages, proposal: drafted.first,
+            var reply = AIEngineReply(answer: text, readSummary: usages, proposal: drafted.first,
                                  choices: resolution.choices, choicePrompt: resolution.choicePrompt, proposals: drafted)
+            reply.pendingSteps = resolution.pendingSteps
+            return reply
         }
 
         if focusedItem == nil, grantedRead.contains(.calendar),
@@ -553,22 +557,27 @@ struct AIReadScope {
             ?? LocalOpenModelEngine.modulesMatching(question.lowercased()).filter { supported[$0] != nil }
         // A scheduled review reads only the person's chats; a reply watch reads only Mail. Their day
         // words name when, not a calendar event.
-        if focusedModule == nil, AIIntentGuard.allows(AIPlanStep(tool: "schedule_review"), question: question),
-           AIIntentGuard.person(after: ["send ", "message ", "text ", "tell "], in: question) != nil {
-            requested = [.messages]
+        let instructions = AIIntentGuard.instructions(question)
+        let groupReview = instructions.contains { $0.tool.contains("group") } && question.lowercased().contains("group")
+        if focusedModule == nil, instructions.count == 1, groupReview {
+            requested = [.groups]
+        } else if focusedModule == nil, instructions.count == 1, instructions.first?.tool == "save_bookmark" {
+            requested = [.web]
+        } else if focusedModule == nil, instructions.count == 1, instructions.first?.tool == "schedule_review" {
+            requested = AIIntentGuard.mailReview(question) ? [.mail] : [.messages]
         } else if focusedModule == nil, AIIntentGuard.allows(AIPlanStep(tool: "watch_reply"), question: question) {
             requested = [.mail]
         }
         // A web search reads nothing on the iPhone: its words are only the query.
         if focusedModule == nil, AIWebSearch.request(in: question) != nil { requested = [.web] }
         // Finding a time reads the calendar, and the person's chat if Messages is already allowed.
-        if focusedModule == nil, AIFindTime.request(in: question, now: Date(), calendar: .current) != nil {
+        if focusedModule == nil, !groupReview, AIFindTime.request(in: question, now: Date(), calendar: .current) != nil {
             if !requested.contains(.calendar) { requested.append(.calendar) }
             if granted.contains(.messages), AIIntentGuard.person(after: ["with "], in: question) != nil,
                !requested.contains(.messages) { requested.append(.messages) }
         }
         // Naming someone to tell or email means the chat or address has to be looked up too.
-        if focusedModule == nil, !requested.isEmpty {
+        if focusedModule == nil, !requested.isEmpty, !groupReview, instructions.first?.tool != "schedule_review" {
             if AIIntentGuard.person(after: ["tell ", "message ", "text ", "let ", "send "], in: question) != nil,
                !requested.contains(.messages) { requested.append(.messages) }
             if AIIntentGuard.person(after: ["email ", "mail ", "write to "], in: question) != nil {

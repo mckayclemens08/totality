@@ -20,3 +20,19 @@ extension MessagesModel {
         }
     }
 }
+
+extension MessagesModel {
+    /// Never open a room or advance a receipt for a read. Use only the current connection's visible history.
+    public func recentForAsk(_ chat: ChatSummary) -> [ChatMessage] {
+        guard phase == .ready, !chat.isRequest, chats.contains(where: { $0.id == chat.id }),
+              let model = liveChats.compactMap(\.model).first(where: {
+                  $0.chatID == chat.id && $0.connectionGeneration == generation
+              }) else { return [] }
+        return Self.askText(model.messages, unread: chat.unread)
+    }
+
+    static func askText(_ messages: [ChatMessage], unread: Int) -> [ChatMessage] {
+        Array(messages.lazy.filter { !$0.viewOnce && !$0.isOnceNotice && $0.decrypted && $0.copyableText != nil }
+            .suffix(min(50, max(12, unread))))
+    }
+}

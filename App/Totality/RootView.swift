@@ -1742,6 +1742,7 @@ struct RootView: View {
                 stageShare(request, from: .health)
             }
             content.ai.bridge = AppAIToolBridge(
+                busySources: content.registry.busySources,
                 calendar: content.calendar, mail: mail, tasks: content.tasks, reader: content.reader,
                 weather: content.weather, messages: messages, contacts: content.contacts, hiking: content.hiking,
                 health: content.health, music: content.music, web: content.web, clock: content.clock, news: content.news,
@@ -1772,6 +1773,16 @@ struct RootView: View {
             groupModel?.docHosts = content.registry.groupDocHosts
             // Ask with sources reads only what the person picks in a group, on this phone.
             groupModel?.sourceAnswering = content.ai
+            groupModel?.modelSettings = { [weak model = content.ai] done in
+                guard let model else { return AnyView(EmptyView()) }
+                return AnyView(AIModelView(model: model, onDone: done))
+            }
+            groupModel?.showAskReview = { [weak groupModel] room in
+                guard let groupModel, groups === groupModel else { return }
+                clearAsk()
+                open = nil
+                homeGroup = room
+            }
             // Busy times for a free/busy reply the person allowed: timed calendar events only, never their details.
             groupModel?.busyTimes = { [registry = content.registry] start, end in
                 let sources = registry.busySources
