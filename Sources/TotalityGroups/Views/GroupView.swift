@@ -43,9 +43,20 @@ public struct GroupView: View {
                         .font(Typeface.display)
                         .foregroundStyle(theme.textPrimary.color)
                         .accessibilityAddTraits(.isHeader)
-                    Text(summary)
-                        .font(Typeface.caption)
-                        .foregroundStyle(theme.textSecondary.color)
+                    HStack(spacing: Space.s2) {
+                        Text(summary)
+                            .font(Typeface.caption)
+                            .foregroundStyle(theme.textSecondary.color)
+                        if group.isPublic {
+                            Text("Public")
+                                .font(Typeface.micro)
+                                .foregroundStyle(theme.textPrimary.color)
+                                .padding(.horizontal, Space.s2)
+                                .padding(.vertical, Space.s1)
+                                .background(Capsule().fill(theme.highlight.color))
+                                .accessibilityLabel("Public group")
+                        }
+                    }
                 }
                 Spacer(minLength: Space.s2)
                 HeaderButton("Search group", systemImage: "magnifyingglass") { sheet = .search }

@@ -1734,7 +1734,10 @@ public final class GroupsModel {
 
     /// Renames the group or changes its settings. Admins and the owner only.
     @discardableResult
-    public func update(_ group: Group, name typed: String, showStatus: Bool, adminTags: Bool? = nil) async -> Bool {
+    public func update(
+        _ group: Group, name typed: String, showStatus: Bool, adminTags: Bool? = nil,
+        isPublic: Bool? = nil, summary: String? = nil
+    ) async -> Bool {
         guard ownRole(in: group)?.manages == true else {
             notice = "Only admins and the owner can change the group."
             return false
@@ -1743,10 +1746,15 @@ public final class GroupsModel {
             notice = "Give the group a name of up to \(GroupNames.groupLimit) characters."
             return false
         }
+        let cleanedSummary = String((summary ?? group.summary)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .prefix(GroupPost.summaryLimit))
         do {
             try await rooms.post(GroupPost.group(
                 name: name, template: group.template, showStatus: showStatus,
-                adminTags: adminTags ?? group.adminTags, docDefault: group.docDefault
+                adminTags: adminTags ?? group.adminTags, docDefault: group.docDefault,
+                isPublic: isPublic ?? group.isPublic,
+                summary: cleanedSummary.isEmpty ? nil : cleanedSummary
             ).encoded(), to: group.room)
         } catch {
             notice = Self.describe(error)

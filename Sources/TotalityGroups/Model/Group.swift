@@ -78,6 +78,27 @@ public struct Group: Hashable, Sendable, Identifiable {
     /// The channel list itself may be missing something: a gap no later snapshot covered.
     public var listingIncomplete = false
     public var adminTags = false
+    /// Decision A2 (X11): Public exposes only name, picture, description and member count.
+    public var isPublic = false
+    public var summary = ""
+
+    public struct PublicSummary: Equatable, Sendable {
+        public let name: String
+        public let description: String
+        public let memberCount: Int
+        public let hasPicture: Bool
+    }
+
+    /// What becomes public when a group goes Public. Channels, docs, and members are never included.
+    public var publicSummary: PublicSummary? {
+        guard isPublic else { return nil }
+        return PublicSummary(
+            name: name,
+            description: summary,
+            memberCount: members.filter { !$0.isInvited }.count,
+            hasPicture: false
+        )
+    }
 
     public var id: String { room }
 
@@ -292,6 +313,8 @@ public struct Group: Hashable, Sendable, Identifiable {
         group.renameIDs = renameIDs
         group.maxHistoricalLevels = maxHistorical
         group.adminTags = header.adminTags ?? false
+        group.isPublic = header.isPublic ?? false
+        group.summary = String((header.summary ?? "").prefix(GroupPost.summaryLimit))
         group.hasUnreadable = sawGap
         group.listingIncomplete = unreadable
         group.retired = retired.values.sorted { $0.name < $1.name }

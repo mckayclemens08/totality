@@ -137,6 +137,8 @@ struct GroupSettingsView: View {
     let onDone: () -> Void
     @State private var name: String
     @State private var adminTags: Bool
+    @State private var isPublic: Bool
+    @State private var summary: String
 
     init(model: GroupsModel, group: Group, onDone: @escaping () -> Void) {
         self.model = model
@@ -144,6 +146,8 @@ struct GroupSettingsView: View {
         self.onDone = onDone
         _name = State(initialValue: group.name)
         _adminTags = State(initialValue: group.adminTags)
+        _isPublic = State(initialValue: group.isPublic)
+        _summary = State(initialValue: group.summary)
     }
 
     var body: some View {
@@ -155,6 +159,19 @@ struct GroupSettingsView: View {
                         .font(Typeface.headline)
                         .raisedField()
                     Toggle("Only admins make tags", isOn: $adminTags).font(Typeface.body).itemCard()
+                    VStack(alignment: .leading, spacing: Space.s2) {
+                        Toggle("Public", isOn: $isPublic).font(Typeface.body)
+                        Text("Public content is not encrypted. Only the name, picture, description, and member count become public. Channels, docs, and members stay private unless marked public separately.")
+                            .font(Typeface.caption)
+                            .foregroundStyle(theme.textSecondary.color)
+                        if isPublic {
+                            TextField("", text: $summary, prompt: placeholder("Description"), axis: .vertical)
+                                .font(Typeface.body)
+                                .lineLimit(2...4)
+                                .raisedField()
+                        }
+                    }
+                    .itemCard()
                     if model.ownRole(in: group)?.manages == true {
                         NavigationLink {
                             GroupInviteLinksView(model: model, group: group)
@@ -190,7 +207,12 @@ struct GroupSettingsView: View {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel", action: onDone) }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") {
-                        Task { if await model.update(group, name: name, showStatus: group.showStatus, adminTags: adminTags) { onDone() } }
+                        Task {
+                            if await model.update(
+                                group, name: name, showStatus: group.showStatus,
+                                adminTags: adminTags, isPublic: isPublic, summary: summary
+                            ) { onDone() }
+                        }
                     }
                     .disabled(model.isWorking || GroupNames.group(name) == nil)
                 }

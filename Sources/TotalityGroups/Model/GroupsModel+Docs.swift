@@ -728,7 +728,9 @@ extension GroupsModel {
             try await rooms.post(
                 GroupPost.group(
                     name: group.name, template: group.template, showStatus: group.showStatus,
-                    adminTags: group.adminTags, docDefault: access
+                    adminTags: group.adminTags, docDefault: access,
+                    isPublic: group.isPublic ? true : nil,
+                    summary: group.summary.isEmpty ? nil : group.summary
                 ).encoded(),
                 to: group.room
             )
