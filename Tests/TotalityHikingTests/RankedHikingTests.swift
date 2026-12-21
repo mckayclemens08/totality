@@ -233,14 +233,39 @@ import TotalityCore
 @Suite struct RankedTwoUserTests {
     final class Server: @unchecked Sendable {
         struct Row { var id = UUID(); var owner: String; var trail: String; var seconds: Int; var visibleAt: Date }
-        var settings: [String: RankedSettings] = [:]
-        var rows: [Row] = []
-        var follows: Set<[String]> = []
-        var now = Date(timeIntervalSince1970: 1_797_000_000)
+        private let lock = NSLock()
+        private var _settings: [String: RankedSettings] = [:]
+        private var _rows: [Row] = []
+        private var _follows: Set<[String]> = []
+        private var _now = Date(timeIntervalSince1970: 1_797_000_000)
+
+        var settings: [String: RankedSettings] {
+            get { lock.withLock { _settings } }
+            set { lock.withLock { _settings = newValue } }
+        }
+        var rows: [Row] {
+            get { lock.withLock { _rows } }
+            set { lock.withLock { _rows = newValue } }
+        }
+        var follows: Set<[String]> {
+            get { lock.withLock { _follows } }
+            set { lock.withLock { _follows = newValue } }
+        }
+        var now: Date {
+            get { lock.withLock { _now } }
+            set { lock.withLock { _now = newValue } }
+        }
+
+        func setting(for user: String) -> RankedSettings { lock.withLock { _settings[user] ?? RankedSettings() } }
+        func saveSetting(_ value: RankedSettings, for user: String) { lock.withLock { _settings[user] = value } }
+        func addRow(_ row: Row) { lock.withLock { _rows.append(row) } }
+        func currentNow() -> Date { lock.withLock { _now } }
+        func isFollowing(_ pair: [String]) -> Bool { lock.withLock { _follows.contains(pair) } }
 
         func client(_ me: String) -> Client { Client(server: self, me: me) }
 
         func board(_ trail: String, viewer: String) -> [BoardEntry] {
+            let (rows, settings, follows, now) = lock.withLock { (_rows, _settings, _follows, _now) }
             let visible = rows.filter { row in
                 guard row.trail == trail else { return false }
                 if row.owner == viewer { return true }
@@ -263,14 +288,14 @@ import TotalityCore
     struct Client: HikeBoardService {
         let server: Server
         let me: String
-        func settings() async throws -> RankedSettings { server.settings[me] ?? RankedSettings() }
-        func save(_ settings: RankedSettings) async throws { server.settings[me] = settings }
+        func settings() async throws -> RankedSettings { server.setting(for: me) }
+        func save(_ settings: RankedSettings) async throws { server.saveSetting(settings, for: me) }
         func submit(trailRef: String, season: String, seconds: Int, metres: Int, gain: Int) async throws {
-            guard server.settings[me]?.enabled == true else { throw BoardError.rankedOff }
-            server.rows.append(.init(owner: me, trail: trailRef, seconds: seconds, visibleAt: server.now.addingTimeInterval(86_400)))
+            guard server.setting(for: me).enabled else { throw BoardError.rankedOff }
+            server.addRow(.init(owner: me, trail: trailRef, seconds: seconds, visibleAt: server.now.addingTimeInterval(86_400)))
         }
         func board(trailRef: String, season: String?, scope: BoardScope) async throws -> [BoardEntry] {
-            server.board(trailRef, viewer: me).filter { scope == .everyone || $0.mine || server.follows.contains([me, $0.handle]) }
+            server.board(trailRef, viewer: me).filter { scope == .everyone || $0.mine || server.isFollowing([me, $0.handle]) }
         }
         func flag(_ time: UUID, reason: FlagReason) async throws {}
     }
