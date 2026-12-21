@@ -237,7 +237,7 @@ import TotalityCore
         private var _settings: [String: RankedSettings] = [:]
         private var _rows: [Row] = []
         private var _follows: Set<[String]> = []
-        var now = Date(timeIntervalSince1970: 1_797_000_000)
+        private var _now = Date(timeIntervalSince1970: 1_797_000_000)
 
         var settings: [String: RankedSettings] {
             get { lock.withLock { _settings } }
@@ -251,16 +251,21 @@ import TotalityCore
             get { lock.withLock { _follows } }
             set { lock.withLock { _follows = newValue } }
         }
+        var now: Date {
+            get { lock.withLock { _now } }
+            set { lock.withLock { _now = newValue } }
+        }
 
         func setting(for user: String) -> RankedSettings { lock.withLock { _settings[user] ?? RankedSettings() } }
         func saveSetting(_ value: RankedSettings, for user: String) { lock.withLock { _settings[user] = value } }
         func addRow(_ row: Row) { lock.withLock { _rows.append(row) } }
+        func currentNow() -> Date { lock.withLock { _now } }
         func isFollowing(_ pair: [String]) -> Bool { lock.withLock { _follows.contains(pair) } }
 
         func client(_ me: String) -> Client { Client(server: self, me: me) }
 
         func board(_ trail: String, viewer: String) -> [BoardEntry] {
-            let (rows, settings, follows, now) = lock.withLock { (_rows, _settings, _follows, self.now) }
+            let (rows, settings, follows, now) = lock.withLock { (_rows, _settings, _follows, _now) }
             let visible = rows.filter { row in
                 guard row.trail == trail else { return false }
                 if row.owner == viewer { return true }

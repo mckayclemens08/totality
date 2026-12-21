@@ -3,10 +3,10 @@ import Testing
 import TotalityCore
 @testable import TotalityClock
 
-/// Clock two-user device case (docs/two-user-test-plan.md §§1–2; complements `ClockTwoUserTests` in ClockTests.swift).
+/// Clock two-user device case (docs/two-user-test-plan.md §§1–2; complements `ClockTwoUserTests` in `ClockTests.swift`).
 /// §2 cases:
-/// 1. Cross-key: `store(_:ifLocalHash:)` refuses another account's sealed Clock items.
-/// 2. Forged ID swap: relabeling B's sealed item with A's ID is rejected without altering A's cities.
+/// 1. Cross-key: `store(_:ifLocalHash:)` refuses another account's sealed Clock items with `CryptoError.authenticationFailed`.
+/// 2. Forged ID swap: relabeling B's sealed item with A's ID fails with `CryptoError.authenticationFailed` without altering A's cities.
 /// 3. Same-phone switch: second key sees `nil` for both `loadDevice()` and `loadItems()` on shared storage.
 /// 4-5. Sharing / block: N/A (Clock alarms, timers, and world cities are private per account and never shared).
 @Suite struct ClockAccountSwitchTwoUserTests {
@@ -30,7 +30,7 @@ import TotalityCore
         let idA = try #require(try await a.sealedObjectIDs().first)
         let sealedA = try #require(try await a.sealedObject(idA))
 
-        await #expect(throws: (any Error).self) { try await b.store(sealedA, ifLocalHash: nil) }
+        await #expect(throws: CryptoError.authenticationFailed) { try await b.store(sealedA, ifLocalHash: nil) }
         #expect(try await b.loadItems() == nil)
 
         let itemsB = ClockItems(cities: [WorldCity(name: "Juniper City", timeZoneID: "UTC", order: 0, updatedAt: Date())])
@@ -38,7 +38,7 @@ import TotalityCore
         let idB = try #require(try await b.sealedObjectIDs().first)
         let sealedB = try #require(try await b.sealedObject(idB))
         let swapped = SealedObject(id: idA, kind: .clockItems, meta: sealedB.meta, body: sealedB.body)
-        await #expect(throws: (any Error).self) { try await a.store(swapped, ifLocalHash: sealedA.hash) }
+        await #expect(throws: CryptoError.authenticationFailed) { try await a.store(swapped, ifLocalHash: sealedA.hash) }
         #expect(try await a.loadItems()?.shownCities.map(\.name) == ["Marigold City"])
     }
 }

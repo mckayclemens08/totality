@@ -5,10 +5,10 @@ import TotalityCore
 
 /// Music two-user device case (docs/two-user-test-plan.md §§1–2; server sync uses opaque sealed blobs).
 /// §2 cases:
-/// 1. Cross-key: B cannot open A's sealed catalog (`store` rejects foreign ciphertext).
-/// 2. Forged ID swap: relabeling B's sealed catalog with A's ID is rejected without changing A's library.
-/// 3. Same-phone switch: second key sees an empty catalog on shared storage.
-/// 4-5. Shared track cards / removal: preview cards travel as encrypted chat cards covered by `MessagesTwoUserTests` / `MessagesOnceTwoUserTests`.
+/// 1. Cross-key: B's `store(_:ifLocalHash:)` rejects A's sealed catalog with `CryptoError.authenticationFailed`.
+/// 2. Forged ID swap: relabeling B's sealed catalog with A's ID fails with `CryptoError.authenticationFailed` without changing A's library.
+/// 3. Same-phone switch: second key sees empty `playlists` and `tracks` on shared storage.
+/// 4-5. Shared track cards / removal: playable track preview cards shared into chat wait for Layer C.
 @Suite struct MusicAccountSwitchTwoUserTests {
     @MainActor @Test func secondAccountCannotInheritTheFirst() async throws {
         let store = MusicMemoryStore()
@@ -31,7 +31,7 @@ import TotalityCore
         let idA = try #require(try await a.sealedObjectIDs().first)
         let sealedA = try #require(try await a.sealedObject(idA))
 
-        await #expect(throws: (any Error).self) { try await b.store(sealedA, ifLocalHash: nil) }
+        await #expect(throws: CryptoError.authenticationFailed) { try await b.store(sealedA, ifLocalHash: nil) }
         #expect(try await b.loadCatalog().tracks.isEmpty)
 
         var catalogB = MusicCatalog()
@@ -40,7 +40,7 @@ import TotalityCore
         let idB = try #require(try await b.sealedObjectIDs().first)
         let sealedB = try #require(try await b.sealedObject(idB))
         let swapped = SealedObject(id: idA, kind: sealedA.kind, meta: sealedB.meta, body: sealedB.body)
-        await #expect(throws: (any Error).self) { try await a.store(swapped, ifLocalHash: sealedA.hash) }
+        await #expect(throws: CryptoError.authenticationFailed) { try await a.store(swapped, ifLocalHash: sealedA.hash) }
         #expect(try await a.loadCatalog().tracks.map(\.title) == ["Marigold Song"])
     }
 }

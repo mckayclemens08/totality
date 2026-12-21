@@ -6,7 +6,7 @@ import TotalityCore
 /// Web two-user device case (docs/two-user-test-plan.md §§1–2; complements `WebTwoUserTests` in `WebVaultTests.swift:179`).
 /// §2 cases:
 /// 1. Cross-key: B's key fails with `CryptoError.authenticationFailed` on A's history identifier and `store` refuses A's sealed bookmark.
-/// 2. Forged ID swap: relabeling B's sealed bookmark with A's ID is rejected without changing A's bookmarks.
+/// 2. Forged ID swap: relabeling B's sealed bookmark with A's ID fails with `CryptoError.authenticationFailed` without changing A's bookmarks.
 /// 3. Same-phone switch: second key sees empty `history(for:)` and empty `bookmarks()`.
 /// 4-5. Page link sharing / blocking: shared links travel as ordinary chat URLs; blocking settings stay sealed per account in `WebVault`.
 @Suite struct WebAccountSwitchTwoUserTests {
@@ -31,14 +31,14 @@ import TotalityCore
         try await a.save(bookmarkA)
         let sealedA = try #require(try await a.sealedObject(bookmarkA.id))
 
-        await #expect(throws: (any Error).self) { try await b.store(sealedA, ifLocalHash: nil) }
+        await #expect(throws: CryptoError.authenticationFailed) { try await b.store(sealedA, ifLocalHash: nil) }
         #expect(try await b.bookmarks().isEmpty)
 
         let bookmarkB = WebBookmark(title: "Juniper ref", url: try #require(URL(string: "https://example.com/juniper")))
         try await b.save(bookmarkB)
         let sealedB = try #require(try await b.sealedObject(bookmarkB.id))
         let swapped = SealedObject(id: bookmarkA.id, kind: sealedA.kind, meta: sealedB.meta, body: sealedB.body)
-        await #expect(throws: (any Error).self) { try await a.store(swapped, ifLocalHash: sealedA.hash) }
+        await #expect(throws: CryptoError.authenticationFailed) { try await a.store(swapped, ifLocalHash: sealedA.hash) }
         #expect(try await a.bookmarks().map(\.title) == ["Marigold ref"])
     }
 }

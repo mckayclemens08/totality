@@ -3,12 +3,12 @@ import Testing
 import TotalityCore
 @testable import TotalityPhotos
 
-/// Photos two-user device case (docs/two-user-test-plan.md §§1–2; server side in backend-tests/photos.test.js).
+/// Photos two-user device case (docs/two-user-test-plan.md §§1–2; private row RLS in `backend-tests/photos.test.js`).
 /// §2 cases:
-/// 1. Cross-key: B's object key fails with `CryptoError.authenticationFailed` on A's sealed photo bytes and `.pmeta` metadata.
-/// 2. Forged swap / album isolation: object IDs are authenticated in AAD (`objectID: photoID` / `albumID`).
+/// 1. Cross-key: B's key fails with `CryptoError.authenticationFailed` on A's sealed photo bytes and `.pmeta` metadata.
+/// 2. Forged ID swap: AAD binds `ContentCipher` ciphertext to `photoID`/`albumID` (`CryptoError.authenticationFailed` on ID swap); end-to-end library `SealedObject` swap waits for Layer B library sync fixture.
 /// 3. Same-phone switch: second account using the shared `FileBlobStore` cache reads empty `albums()`.
-/// 4-5. Shared photos / deletion / audience: covered on server (`backend-tests/photos.test.js`) and `PhotoLibraryTests`.
+/// 4-5. Recipient-only opening of username shares & deletion: recipient resolution waits for Layer C.
 @Suite struct PhotosAccountSwitchTwoUserTests {
     @MainActor @Test func secondAccountCannotInheritTheFirst() async throws {
         let rows = FakeRows(), store = FakeStore()
@@ -32,7 +32,6 @@ import TotalityCore
         #expect(throws: CryptoError.authenticationFailed) {
             try ContentCipher.open(sealed, key: keyB.objectKey(for: photoID, purpose: .photo), objectID: photoID)
         }
-        // Forged objectID swap fails authentication even under key A.
         #expect(throws: CryptoError.authenticationFailed) {
             try ContentCipher.open(sealed, key: keyA.objectKey(for: photoID, purpose: .photo), objectID: UUID())
         }

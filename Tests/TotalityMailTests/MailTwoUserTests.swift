@@ -3,25 +3,29 @@ import Testing
 import TotalityCore
 @testable import TotalityMail
 
-/// Mail two-user device case (docs/two-user-test-plan.md §§1–2; server side in backend-tests/mail.test.js).
+/// Mail two-user device case (docs/two-user-test-plan.md §§1–2; row isolation on server in `backend-tests/mail.test.js`).
 /// §2 cases:
-/// 1. Cross-key: B cannot decrypt A's drafts or outside-account sign-in credentials.
-/// 2. Forged ID swap: relabeling B's sealed draft with A's ID is rejected without changing A's draft.
-/// 3. Same-phone switch: B sees empty `outsideAccounts()` and `drafts()` on shared storage.
-/// 4-5. Calendar invite / block sender: covered on server (`backend-tests/mail.test.js`).
+/// 1. Cross-key: B cannot decrypt A's drafts or outside-account credentials (both iCloud app password and Gmail OAuth tokens).
+/// 2. Forged ID swap: relabeling B's sealed draft with A's ID fails with `CryptoError.authenticationFailed` without changing A's draft.
+/// 3. Same-phone switch: B sees empty `outsideAccounts()` and `drafts()` on shared storage (`OutsideAccountsTests` & `MailModel` test connection teardown; `credential(for:)` isolates both app passwords and Gmail tokens).
+/// 4-5. Calendar invite by mail / sender blocking: waits for Layer C (not covered locally in `backend-tests/mail.test.js`).
 @Suite struct MailAccountSwitchTwoUserTests {
     @MainActor @Test func secondAccountCannotInheritTheFirst() async throws {
         let store = MailMemoryStore()
         let keys = MailMemoryKeys()
         let a = MailVault(store: store, rootKey: try .generate(), account: UUID().uuidString.lowercased(), secrets: keys)
         let b = MailVault(store: store, rootKey: try .generate(), account: UUID().uuidString.lowercased(), secrets: keys)
-        let inbox = OutsideAccount(provider: .icloud, address: "alex@example.org", addedAt: Date())
-        try await a.save(inbox, credential: .appPassword(UUID().uuidString), at: Date())
+        let icloud = OutsideAccount(provider: .icloud, address: "alex@example.org", addedAt: Date())
+        let gmail = OutsideAccount(provider: .gmail, address: "alex@gmail.com", addedAt: Date())
+        try await a.save(icloud, credential: .appPassword(UUID().uuidString), at: Date())
+        try await a.save(gmail, credential: .google(GoogleGrant(refreshToken: UUID().uuidString, canSend: true)), at: Date())
         try await a.save(MailDraft(to: [MailAddress(address: "friend@usetotality.com")], subject: "Marigold draft", body: "Body"))
         #expect(try await b.outsideAccounts().isEmpty)
         #expect(try await b.drafts().isEmpty)
-        #expect(try await b.signIn(for: inbox.id) == nil)
-        #expect(try await a.signIn(for: inbox.id) != nil)
+        #expect(try await b.signIn(for: icloud.id) == nil)
+        #expect(try await b.credential(for: gmail.id) == nil)
+        #expect(try await a.signIn(for: icloud.id) != nil)
+        #expect(try await a.credential(for: gmail.id) != nil)
     }
 
     @Test func anotherPersonCantReadOrSwapMailDrafts() async throws {
@@ -33,7 +37,7 @@ import TotalityCore
         let idA = try #require(try await a.sealedObjectIDs().first)
         let sealedA = try #require(try await a.sealedObject(idA))
 
-        await #expect(throws: (any Error).self) { try await b.store(sealedA, ifLocalHash: nil) }
+        await #expect(throws: CryptoError.authenticationFailed) { try await b.store(sealedA, ifLocalHash: nil) }
         #expect(try await b.drafts().isEmpty)
 
         let draftB = MailDraft(to: [MailAddress(address: "other@usetotality.com")], subject: "Juniper note", body: "Other body")
@@ -41,7 +45,7 @@ import TotalityCore
         let idB = try #require(try await b.sealedObjectIDs().first)
         let sealedB = try #require(try await b.sealedObject(idB))
         let swapped = SealedObject(id: idA, kind: sealedA.kind, meta: sealedB.meta, body: sealedB.body)
-        await #expect(throws: (any Error).self) { try await a.store(swapped, ifLocalHash: sealedA.hash) }
+        await #expect(throws: CryptoError.authenticationFailed) { try await a.store(swapped, ifLocalHash: sealedA.hash) }
         #expect(try await a.drafts().map(\.subject) == ["Marigold secret"])
     }
 }

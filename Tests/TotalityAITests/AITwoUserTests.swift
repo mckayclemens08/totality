@@ -5,9 +5,9 @@ import TotalityCore
 
 /// AI two-user device case (docs/two-user-test-plan.md §§1–2). Server coverage: none (grants/prompts stay on device).
 /// §2 cases:
-/// 1-2. Cross-key vault isolation: A's sealed grants/messages return nil under B's key.
+/// 1-2. Cross-key vault isolation: B's key fails to read A's sealed grants and prompts (`AIVault` uses fixed singleton keys per data kind, so no multi-record forged ID swap table exists).
 /// 3. Same-phone switch: `AIModel.close()` + new root key starts with all grants off and reads zero items.
-/// 4-5. Sharing/block/outward approval: `AIPlan.isValid` refuses outward actions bundled into an automatic plan (`AITests` covers per-action approval).
+/// 4-5. Approval & read-only Money scope: outward actions never enter an automatic `AIPlan`, and `.money` is excluded from Ask grants (full per-action approval gates are tested in `AITests.swift`).
 @Suite struct AIAccountSwitchTwoUserTests {
     @MainActor @Test func secondAccountCannotInheritTheFirst() async throws {
         let store = AIMemoryStore()
@@ -22,7 +22,7 @@ import TotalityCore
         #expect(AIAccessGrant.emptyGrants.values.allSatisfy { !$0.isAnyGranted })
     }
 
-    @Test func anotherKeyCannotReadVaultAndOutwardActionsStayGated() async throws {
+    @Test func anotherKeyCannotReadVaultAndOutwardAndPayActionsStayBlocked() async throws {
         let store = AIMemoryStore()
         let a = AIVault(store: store, rootKey: try .generate())
         var grants = Array(AIAccessGrant.emptyGrants.values)
@@ -40,6 +40,7 @@ import TotalityCore
         let b = AIVault(store: store, rootKey: try .generate())
         #expect(await b.grants() == nil)
         #expect(await b.messages() == nil)
+        #expect(AIAccessGrant.emptyGrants[.money] == nil)
 
         #expect(AIProposedActionKind.replyEmail.isOutward)
         #expect(AIProposedActionKind.newEmail.isOutward)

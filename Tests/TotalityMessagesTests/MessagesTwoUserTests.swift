@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Testing
 import TotalityCore
@@ -5,8 +6,8 @@ import TotalityCore
 
 /// Messages two-user device case (docs/two-user-test-plan.md §§1–2; server requests in `backend-tests/message-requests.test.js`).
 /// §2 cases:
-/// 1-2. Cross-key & forged swap: `ComposerStore` under a distinct key refuses to read A's draft (`read("draft") == nil`), and E2EE room/Once isolation lives in `MessagesOnceTwoUserTests` (`OnceTests.swift:482`) & `MessagesPushWordsTests.swift`.
-/// 3. Same-phone switch: `MessagesSecrets` + `MessagesStorePaths` separate store keys and paths per account, `MessagesModel.disconnect()` clears `chats`, `requests`, and wipes `ComposerStore`, and `ChatModel.close()` runs teardown once.
+/// 1-2. Cross-key & forged room-scope swap: `ComposerStore` under another key fails `AES.GCM` authentication on A's draft, and reading a draft from another room (`!other`) under the same key also fails AAD authentication (`MessagesOnceTwoUserTests` in `OnceTests.swift:482` covers Once media; real Matrix SDK cross-key room isolation waits for Layer C).
+/// 3. Same-phone switch: `MessagesSecrets` + `MessagesStorePaths` separate keys/paths per account, `MessagesModel.disconnect()` clears `chats`, `requests`, and wipes `ComposerStore`, and `ChatModel.close()` runs teardown once (push-word UserDefaults cleanup waits for Layer C / app teardown check).
 /// 4-5. Request gate & block: covered on server (`backend-tests/message-requests.test.js`, `two-user.test.js`).
 @Suite struct MessagesAccountSwitchTwoUserTests {
     @MainActor @Test func secondAccountCannotInheritTheFirst() async throws {
@@ -43,7 +44,20 @@ import TotalityCore
         try room.write(draft, as: "draft")
         #expect(try room.read("draft") == draft)
         let other = ComposerStore(directory: dir, storeKey: Data(repeating: 8, count: 32))
-        #expect((try? other.scoped(room: "!camp", thread: nil).read("draft")) == nil)
+        do {
+            _ = try other.scoped(room: "!camp", thread: nil).read("draft")
+            Issue.record("Expected authenticationFailure for foreign key")
+        } catch CryptoKitError.authenticationFailure {}
+        let wrongRoom = composer.scoped(room: "!other", thread: nil)
+        let campHash = SHA256.hash(data: Data("!camp\0".utf8)).map { String(format: "%02x", $0) }.joined()
+        let otherHash = SHA256.hash(data: Data("!other\0".utf8)).map { String(format: "%02x", $0) }.joined()
+        try FileManager.default.createDirectory(at: dir.appendingPathComponent(otherHash), withIntermediateDirectories: true)
+        let rawDraft = try Data(contentsOf: dir.appendingPathComponent(campHash).appendingPathComponent("draft"))
+        try rawDraft.write(to: dir.appendingPathComponent(otherHash).appendingPathComponent("draft"))
+        do {
+            _ = try wrongRoom.read("draft")
+            Issue.record("Expected authenticationFailure for swapped room")
+        } catch CryptoKitError.authenticationFailure {}
         let model = MessagesModel(account: { account }, connector: { _ in service })
         await model.connect()
         for _ in 0..<100 where model.chats.isEmpty || model.requests.isEmpty {

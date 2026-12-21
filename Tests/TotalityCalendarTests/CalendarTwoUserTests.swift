@@ -5,10 +5,10 @@ import TotalityCore
 
 /// Calendar two-user device case (docs/two-user-test-plan.md §§1–2; server sync uses opaque sealed blobs).
 /// §2 cases:
-/// 1. Cross-key decryption fails with `CryptoError.authenticationFailed` and `store` refuses foreign ciphertext.
-/// 2. Forged ID swap refuses foreign ciphertext without altering A's event.
-/// 3. Same-phone switch: second key reads an empty event list on shared storage.
-/// 4-5. Shared events / chat cards: covered by Google/shared calendar tests (`CalendarTests.swift`, `GoogleEventEditingTests.swift`) and Messages card tests.
+/// 1. Cross-key: decryption and `store` fail with `CryptoError.authenticationFailed` under another key.
+/// 2. Forged ID swap: relabeling B's sealed event with A's ID fails with `CryptoError.authenticationFailed` without altering A's event.
+/// 3. Same-phone switch: second key reads an empty event list on shared storage (`GoogleCalendarTwoUserTests` covers Google cache isolation).
+/// 4-5. Shared events / chat cards / invite removal: recipient-card vs outsider-placeholder and post-share updates wait for Layer C.
 @Suite struct CalendarAccountSwitchTwoUserTests {
     @MainActor @Test func secondAccountCannotInheritTheFirst() async throws {
         let store = MemoryBlobs()
@@ -28,14 +28,14 @@ import TotalityCore
         let eventA = CalendarEvent(title: "Marigold dentist", start: start, end: start.addingTimeInterval(3_600), timeZoneID: "UTC")
         try await a.save(eventA)
         let sealedA = try #require(try await a.sealedObject(eventA.id))
-        await #expect(throws: (any Error).self) { try await b.store(sealedA, ifLocalHash: nil) }
+        await #expect(throws: CryptoError.authenticationFailed) { try await b.store(sealedA, ifLocalHash: nil) }
         #expect(try await b.list().events.isEmpty)
 
         let eventB = CalendarEvent(title: "Juniper checkup", start: start, end: start.addingTimeInterval(3_600), timeZoneID: "UTC")
         try await b.save(eventB)
         let sealedB = try #require(try await b.sealedObject(eventB.id))
         let swapped = SealedObject(id: eventA.id, kind: sealedA.kind, meta: sealedB.meta, body: sealedB.body)
-        await #expect(throws: (any Error).self) { try await a.store(swapped, ifLocalHash: sealedA.hash) }
+        await #expect(throws: CryptoError.authenticationFailed) { try await a.store(swapped, ifLocalHash: sealedA.hash) }
         #expect(try await a.list().events.map(\.title) == ["Marigold dentist"])
     }
 }

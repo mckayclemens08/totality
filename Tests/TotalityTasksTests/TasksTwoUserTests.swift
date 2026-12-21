@@ -7,7 +7,7 @@ import TotalityCore
 /// `SharingTwoUserTests` at `SharingTests.swift:260` & `DatabaseTwoUserTests` at `DatabaseTests.swift:221`; server in `backend-tests/two-user.test.js`).
 /// §2 cases:
 /// 1. Cross-key: B's key fails with `CryptoError.authenticationFailed` on A's task and `store` rejects foreign ciphertext.
-/// 2. Forged ID swap: relabeling B's sealed task with A's ID is rejected without changing A's tasks.
+/// 2. Forged ID swap: relabeling B's sealed task with A's ID fails with `CryptoError.authenticationFailed` without changing A's tasks.
 /// 3. Same-phone switch: second key sees empty `everything().tasks`.
 /// 4-5. Shared list Viewer/Editor, assignment, third-party placeholder, and removal: see `SharingTwoUserTests`.
 @Suite struct TasksAccountSwitchTwoUserTests {
@@ -31,14 +31,14 @@ import TotalityCore
         try await a.save(taskA)
         let sealedA = try #require(try await a.sealedObject(taskA.id))
 
-        await #expect(throws: (any Error).self) { try await b.store(sealedA, ifLocalHash: nil) }
+        await #expect(throws: CryptoError.authenticationFailed) { try await b.store(sealedA, ifLocalHash: nil) }
         #expect(try await b.everything().tasks.isEmpty)
 
         let taskB = TaskItem(title: "Juniper errand", createdAt: now)
         try await b.save(taskB)
         let sealedB = try #require(try await b.sealedObject(taskB.id))
         let swapped = SealedObject(id: taskA.id, kind: sealedA.kind, meta: sealedB.meta, body: sealedB.body)
-        await #expect(throws: (any Error).self) { try await a.store(swapped, ifLocalHash: sealedA.hash) }
+        await #expect(throws: CryptoError.authenticationFailed) { try await a.store(swapped, ifLocalHash: sealedA.hash) }
         #expect(try await a.everything().tasks.map(\.title) == ["Marigold errand"])
     }
 }
