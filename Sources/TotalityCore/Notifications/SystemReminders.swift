@@ -50,7 +50,7 @@ public struct PendingNotificationInfo: Sendable, Equatable {
 public protocol NotificationCenterBackend: Sendable {
     func pendingRequests() async -> [PendingNotificationInfo]
     func removePending(identifiers: [String])
-    func removeMatching(identifier: String, session: String) async
+    func removeMatching(identifier: String, expectedOwner: String?, expectedSession: String?) async
     func isAuthorized() async -> Bool
     func add(_ request: UNNotificationRequest) async throws
 }
@@ -75,20 +75,20 @@ public struct DefaultNotificationCenterBackend: NotificationCenterBackend {
         UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: identifiers)
     }
 
-    public func removeMatching(identifier: String, session: String) async {
+    public func removeMatching(identifier: String, expectedOwner: String?, expectedSession: String?) async {
+        func matches(id: String, userInfo: [AnyHashable: Any]) -> Bool {
+            guard id == identifier else { return false }
+            let actualSession = userInfo[Self.sessionUserInfoKey] as? String
+            guard actualSession == expectedSession else { return false }
+            return expectedSession != nil || NotificationTarget(userInfo: userInfo)?.owner == expectedOwner
+        }
         let center = UNUserNotificationCenter.current()
         let pending = await center.pendingNotificationRequests()
-        let pendingMatches = pending.contains {
-            $0.identifier == identifier && ($0.content.userInfo[Self.sessionUserInfoKey] as? String) == session
-        }
-        if pendingMatches {
+        if pending.contains(where: { matches(id: $0.identifier, userInfo: $0.content.userInfo) }) {
             center.removePendingNotificationRequests(withIdentifiers: [identifier])
         }
         let delivered = await center.deliveredNotifications()
-        let deliveredMatches = delivered.contains {
-            $0.request.identifier == identifier && ($0.request.content.userInfo[Self.sessionUserInfoKey] as? String) == session
-        }
-        if deliveredMatches {
+        if delivered.contains(where: { matches(id: $0.request.identifier, userInfo: $0.request.content.userInfo) }) {
             center.removeDeliveredNotifications(withIdentifiers: [identifier])
         }
     }
@@ -184,7 +184,7 @@ public struct SystemReminders: ReminderScheduler {
                 activeRevision: hub.accountRevision
             )
         }
-        await removeTargets(targets, backend: backend, hub: hubProvider)
+        await removeTargets(targets, backend: backend)
     }
 
     /// Clears pending calendar alerts when Calendar is removed from Home for the active session.
@@ -209,30 +209,13 @@ public struct SystemReminders: ReminderScheduler {
                 info.identifier.hasPrefix(targetPrefix) && (info.owner == expectedOwner || info.owner == nil)
             }
         }
-        await removeTargets(targets, backend: backend, hub: hubProvider)
+        await removeTargets(targets, backend: backend)
     }
 
-    static func removeTargets(
-        _ targets: [PendingNotificationInfo],
-        backend: any NotificationCenterBackend,
-        hub hubProvider: @escaping @MainActor @Sendable () -> NotificationHub
-    ) async {
-        var sessionless: [PendingNotificationInfo] = []
+    static func removeTargets(_ targets: [PendingNotificationInfo], backend: any NotificationCenterBackend) async {
         for target in targets {
-            if let session = target.session {
-                await backend.removeMatching(identifier: target.identifier, session: session)
-            } else {
-                sessionless.append(target)
-            }
+            await backend.removeMatching(identifier: target.identifier, expectedOwner: target.owner, expectedSession: target.session)
         }
-        guard !sessionless.isEmpty else { return }
-        let legacyIDs = await MainActor.run { () -> [String] in
-            let currentOwner = hubProvider().owner
-            return sessionless.compactMap { info in
-                (currentOwner == nil || info.owner != currentOwner) ? info.identifier : nil
-            }
-        }
-        backend.removePending(identifiers: legacyIDs)
     }
 
     public func requestPermission() async -> Bool {
@@ -300,7 +283,7 @@ public struct SystemReminders: ReminderScheduler {
                 return hub.owner == owner && hub.accountRevision == session.revision && hub.allows(NotificationHub.reminderKinds[1])
             }
             if !postAddAllowed {
-                await backend.removeMatching(identifier: reminder.id, session: session.revision.uuidString)
+                await backend.removeMatching(identifier: reminder.id, expectedOwner: owner, expectedSession: session.revision.uuidString)
                 return
             }
         }

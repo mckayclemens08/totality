@@ -409,15 +409,16 @@ struct NotificationHubTests {
                     }
                 }
             }
-            func removeMatching(identifier: String, session: String) async {
+            func removeMatching(identifier: String, expectedOwner: String?, expectedSession: String?) async {
                 if let hook = lock.withLock({ defer { onBeforeRemove = nil }; return onBeforeRemove }) {
                     await MainActor.run { hook() }
                 }
                 lock.withLock {
-                    if _pending[identifier]?.session == session {
-                        _removedPending.append(identifier)
-                        _pending.removeValue(forKey: identifier)
-                    }
+                    guard let current = _pending[identifier],
+                          current.session == expectedSession,
+                          expectedSession != nil || current.owner == expectedOwner else { return }
+                    _removedPending.append(identifier)
+                    _pending.removeValue(forKey: identifier)
                 }
             }
             func isAuthorized() async -> Bool { true }
@@ -492,27 +493,34 @@ struct NotificationHubTests {
         #expect(backend4.pendingIDs == ["calendar.fresh"])
         #expect(backend4.removedPending == ["calendar.stale"])
 
-        // 5. Removing Calendar from Home clears active session reminders, unless another account switched in first.
+        // 5. Removing Calendar from Home clears both session-tagged and legacy reminders of the active account.
         let backend5 = FakeBackend()
         hub.activate(owner: "account-a")
         let activeSession = hub.accountRevision
         backend5.seed("calendar.active", owner: "account-a", session: activeSession.uuidString)
+        backend5.seed("calendar.legacy", owner: "account-a", session: nil)
         await SystemReminders.clearPendingForHiddenModule(
             groups: false, expectedOwner: "account-a", expectedRevision: activeSession, backend: backend5, hub: { hub }
         )
         #expect(backend5.pendingIDs.isEmpty)
-        #expect(backend5.removedPending == ["calendar.active"])
+        #expect(Set(backend5.removedPending) == ["calendar.active", "calendar.legacy"])
 
-        // 6. Delayed sign-out cleanup removes only matching session even if B overwrites same ID after snapshot.
+        // 6. Delayed sign-out cleanup leaves B's replacement intact even when A's item was session-tagged or sessionless legacy.
         let backend6 = FakeBackend()
         backend6.seed("calendar.collide", owner: "account-a", session: "s-a")
+        backend6.seed("calendar.legacyCollide", owner: "account-a", session: nil)
         hub.resetAccount()
+        var overwrote = false
         backend6.onBeforeRemove = {
+            overwrote = true
             hub.activate(owner: "account-b")
             backend6.seed("calendar.collide", owner: "account-b", session: hub.accountRevision.uuidString)
+            backend6.seed("calendar.legacyCollide", owner: "account-b", session: hub.accountRevision.uuidString)
         }
         await SystemReminders.clearPending(groups: false, departingOwner: "account-a", backend: backend6, hub: { hub })
+        #expect(overwrote)
         #expect(backend6.owner(of: "calendar.collide") == "account-b")
+        #expect(backend6.owner(of: "calendar.legacyCollide") == "account-b")
         #expect(backend6.removedPending.isEmpty)
     }
 }

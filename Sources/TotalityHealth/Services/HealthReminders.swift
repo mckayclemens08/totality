@@ -100,7 +100,7 @@ public enum HealthReminders {
             }
             let stillValid = owner == hub.owner && hub.accountRevision == revision && hub.preferences.isOn(.health) && hub.allows(kind)
             if !stillValid {
-                await backend.removeMatching(identifier: id, session: revision.uuidString)
+                await backend.removeMatching(identifier: id, expectedOwner: owner, expectedSession: revision.uuidString)
                 if owner != hub.owner || hub.accountRevision != revision { return }
             }
         }

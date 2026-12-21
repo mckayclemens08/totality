@@ -1780,12 +1780,13 @@ struct AIScheduleTests {
                     }
                 }
             }
-            func removeMatching(identifier: String, session: String) async {
+            func removeMatching(identifier: String, expectedOwner: String?, expectedSession: String?) async {
                 lock.withLock {
-                    if _pending[identifier]?.session == session {
-                        _removedPending.append(identifier)
-                        _pending.removeValue(forKey: identifier)
-                    }
+                    guard let current = _pending[identifier],
+                          current.session == expectedSession,
+                          expectedSession != nil || current.owner == expectedOwner else { return }
+                    _removedPending.append(identifier)
+                    _pending.removeValue(forKey: identifier)
                 }
             }
             func isAuthorized() async -> Bool { true }
@@ -1823,19 +1824,20 @@ struct AIScheduleTests {
         #expect(b2.pendingIDs.isEmpty)
         #expect(b2.removedPending == [prefix + "inflight"])
 
-        // Same-ID overwrite by B during add preserves B's replacement; delayed cleanup removes A's leftover only.
+        // Same-ID overwrite by B during add preserves B's replacement; delayed cleanup removes A's leftover (including legacy) only.
         let b3 = FakeBackend()
         hub.activate(owner: "account-a")
         b3.onAdd = {
             hub.activate(owner: "account-b")
             b3.seed(prefix + "shared", owner: "account-b", session: hub.accountRevision.uuidString)
             b3.seed(prefix + "leftover", owner: "account-a", session: "old")
+            b3.seed(prefix + "legacy", owner: "account-a", session: nil)
         }
         let overwritingA = SystemAIReminders(owner: "account-a", backend: b3, hub: { hub }, now: { now })
         await overwritingA.replace(with: [AIPlannedReminder(id: prefix + "shared", title: "Shared", body: "", fireDate: now.addingTimeInterval(60))])
         #expect(b3.owner(of: prefix + "shared") == "account-b")
         await SystemAIReminders.clearPending(departingOwner: "account-a", backend: b3, hub: { hub })
         #expect(b3.pendingIDs == [prefix + "shared"])
-        #expect(b3.removedPending == [prefix + "leftover"])
+        #expect(Set(b3.removedPending) == [prefix + "leftover", prefix + "legacy"])
     }
 }

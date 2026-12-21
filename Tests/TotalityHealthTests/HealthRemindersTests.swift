@@ -77,12 +77,13 @@ import UserNotifications
                     }
                 }
             }
-            func removeMatching(identifier: String, session: String) async {
+            func removeMatching(identifier: String, expectedOwner: String?, expectedSession: String?) async {
                 lock.withLock {
-                    if _pending[identifier]?.session == session {
-                        _removedPending.append(identifier)
-                        _pending.removeValue(forKey: identifier)
-                    }
+                    guard let current = _pending[identifier],
+                          current.session == expectedSession,
+                          expectedSession != nil || current.owner == expectedOwner else { return }
+                    _removedPending.append(identifier)
+                    _pending.removeValue(forKey: identifier)
                 }
             }
             func isAuthorized() async -> Bool { true }

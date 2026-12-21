@@ -59,15 +59,7 @@ public struct SystemAIReminders: AIReminderScheduling {
             )
         }
         for target in targets {
-            if let session = target.session {
-                await backend.removeMatching(identifier: target.identifier, session: session)
-            } else {
-                let canRemoveLegacy = await MainActor.run {
-                    let currentOwner = hubProvider().owner
-                    return currentOwner == nil || target.owner != currentOwner
-                }
-                if canRemoveLegacy { backend.removePending(identifiers: [target.identifier]) }
-            }
+            await backend.removeMatching(identifier: target.identifier, expectedOwner: target.owner, expectedSession: target.session)
         }
     }
 
@@ -115,7 +107,7 @@ public struct SystemAIReminders: AIReminderScheduling {
                 return hub.owner == owner && hub.accountRevision == revision && hub.preferences.isOn(.ai)
             }
             if !postAddAllowed {
-                await backend.removeMatching(identifier: reminder.id, session: revision.uuidString)
+                await backend.removeMatching(identifier: reminder.id, expectedOwner: owner, expectedSession: revision.uuidString)
                 return
             }
         }
