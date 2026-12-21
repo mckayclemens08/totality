@@ -1754,38 +1754,48 @@ struct AIScheduleTests {
     @Test func systemAIRemindersIsolatesRemovalAndReconcilesInFlightAdd() async throws {
         final class FakeBackend: NotificationCenterBackend, @unchecked Sendable {
             private let lock = NSLock()
-            private var _pending: [String] = []
+            private var _pending: [String: PendingNotificationInfo] = [:]
             private var _removedPending: [String] = []
-            private var _removedDelivered: [String] = []
             var onPendingRead: (@MainActor @Sendable () -> Void)?
             var onAdd: (@MainActor @Sendable () -> Void)?
 
-            var pending: [String] {
-                get { lock.withLock { _pending } }
-                set { lock.withLock { _pending = newValue } }
-            }
+            var pendingIDs: [String] { Array(lock.withLock { _pending.keys }).sorted() }
             var removedPending: [String] { lock.withLock { _removedPending } }
-            var removedDelivered: [String] { lock.withLock { _removedDelivered } }
+            func seed(_ id: String, owner: String?, session: String?) {
+                lock.withLock { _pending[id] = PendingNotificationInfo(identifier: id, owner: owner, session: session) }
+            }
+            func owner(of id: String) -> String? { lock.withLock { _pending[id]?.owner } }
 
-            func pendingIdentifiers() async -> [String] {
+            func pendingRequests() async -> [PendingNotificationInfo] {
                 if let hook = lock.withLock({ defer { onPendingRead = nil }; return onPendingRead }) {
                     await MainActor.run { hook() }
                 }
-                return lock.withLock { _pending }
+                return lock.withLock { Array(_pending.values) }
             }
             func removePending(identifiers: [String]) {
                 lock.withLock {
-                    _removedPending.append(contentsOf: identifiers)
-                    _pending.removeAll { identifiers.contains($0) }
+                    for id in identifiers {
+                        _removedPending.append(id)
+                        _pending.removeValue(forKey: id)
+                    }
                 }
             }
-            func removeDelivered(identifiers: [String]) {
-                lock.withLock { _removedDelivered.append(contentsOf: identifiers) }
+            func removeMatching(identifier: String, session: String) async {
+                lock.withLock {
+                    if _pending[identifier]?.session == session {
+                        _removedPending.append(identifier)
+                        _pending.removeValue(forKey: identifier)
+                    }
+                }
             }
             func isAuthorized() async -> Bool { true }
             func add(_ request: UNNotificationRequest) async throws {
-                let id = request.identifier
-                lock.withLock { _pending.append(id) }
+                let info = PendingNotificationInfo(
+                    identifier: request.identifier,
+                    owner: NotificationTarget(userInfo: request.content.userInfo)?.owner,
+                    session: request.content.userInfo[DefaultNotificationCenterBackend.sessionUserInfoKey] as? String
+                )
+                lock.withLock { _pending[info.identifier] = info }
                 if let hook = lock.withLock({ defer { onAdd = nil }; return onAdd }) {
                     await MainActor.run { hook() }
                 }
@@ -1795,22 +1805,37 @@ struct AIScheduleTests {
         let prefix = AIReminderPlanner.prefix
         let defaults = UserDefaults(suiteName: "ai.rem.race." + UUID().uuidString)!
         let hub = NotificationHub(store: NotificationSettingsStore(defaults: defaults), seen: SeenAlerts(defaults: defaults), poster: nil, clearDelivered: {})
+        hub.activity = ActivityLog(directory: FileManager.default.temporaryDirectory.appendingPathComponent("activity-" + UUID().uuidString))
 
         let b1 = FakeBackend()
-        b1.pending = [prefix + "b"]
+        b1.seed(prefix + "b", owner: "account-b", session: "s-b")
         hub.activate(owner: "account-a")
         b1.onPendingRead = { hub.activate(owner: "account-b") }
         let staleA = SystemAIReminders(owner: "account-a", backend: b1, hub: { hub }, now: { now })
         await staleA.replace(with: [AIPlannedReminder(id: prefix + "a", title: "A", body: "", fireDate: now.addingTimeInterval(60))])
-        #expect(b1.pending == [prefix + "b"])
+        #expect(b1.pendingIDs == [prefix + "b"])
 
         let b2 = FakeBackend()
         hub.activate(owner: "account-a")
         b2.onAdd = { hub.resetAccount() }
         let activeA = SystemAIReminders(owner: "account-a", backend: b2, hub: { hub }, now: { now })
         await activeA.replace(with: [AIPlannedReminder(id: prefix + "inflight", title: "AI", body: "", fireDate: now.addingTimeInterval(60))])
-        #expect(!b2.pending.contains(prefix + "inflight"))
-        #expect(b2.removedPending.contains(prefix + "inflight"))
-        #expect(b2.removedDelivered.contains(prefix + "inflight"))
+        #expect(b2.pendingIDs.isEmpty)
+        #expect(b2.removedPending == [prefix + "inflight"])
+
+        // Same-ID overwrite by B during add preserves B's replacement; delayed cleanup removes A's leftover only.
+        let b3 = FakeBackend()
+        hub.activate(owner: "account-a")
+        b3.onAdd = {
+            hub.activate(owner: "account-b")
+            b3.seed(prefix + "shared", owner: "account-b", session: hub.accountRevision.uuidString)
+            b3.seed(prefix + "leftover", owner: "account-a", session: "old")
+        }
+        let overwritingA = SystemAIReminders(owner: "account-a", backend: b3, hub: { hub }, now: { now })
+        await overwritingA.replace(with: [AIPlannedReminder(id: prefix + "shared", title: "Shared", body: "", fireDate: now.addingTimeInterval(60))])
+        #expect(b3.owner(of: prefix + "shared") == "account-b")
+        await SystemAIReminders.clearPending(departingOwner: "account-a", backend: b3, hub: { hub })
+        #expect(b3.pendingIDs == [prefix + "shared"])
+        #expect(b3.removedPending == [prefix + "leftover"])
     }
 }

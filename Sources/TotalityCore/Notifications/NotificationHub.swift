@@ -248,7 +248,7 @@ public final class NotificationHub: NSObject {
                let active = sources[module],
                ObjectIdentifier(active) == sourceID,
                !notes.isEmpty {
-                posted += await post(notes, revision: revision, owner: owner, poster: poster)
+                posted += await post(notes, module: module, sourceID: sourceID, revision: revision, owner: owner, poster: poster)
             }
             if heard == modules.count { break }
         }
@@ -259,13 +259,17 @@ public final class NotificationHub: NSObject {
     }
 
     /// Posts what one module found, or in front only marks it seen, so it isn't alerted later.
-    private func post(_ notes: [AppNotification], revision: UUID, owner: String, poster: any AlertPoster) async -> Int {
+    private func post(_ notes: [AppNotification], module: ModuleID, sourceID: ObjectIdentifier, revision: UUID, owner: String, poster: any AlertPoster) async -> Int {
+        func sourceMatches() -> Bool {
+            guard accountRevision == revision, let active = sources[module] else { return false }
+            return ObjectIdentifier(active) == sourceID
+        }
         func seenID(_ id: String) -> String {
             let input = "\(owner.utf8.count):\(owner)\(id)"
             return Data(SHA256.hash(data: Data(input.utf8))).base64EncodedString()
         }
         var posted = 0
-        if accountRevision == revision {
+        if sourceMatches() {
             activity.record(notes.filter { preferences.isOn($0.kind) }, owner: owner)
         }
         do {
@@ -275,10 +279,10 @@ public final class NotificationHub: NSObject {
                 return 0
             }
             for note in notes.sorted(by: { $0.date < $1.date }) where !seen.contains(seenID(note.id)) {
-                guard accountRevision == revision else { return posted }
+                guard sourceMatches() else { return posted }
                 seen.add([seenID(note.id)])
                 if shownByPush(note) { continue }
-                guard accountRevision == revision else { return posted }
+                guard sourceMatches() else { return posted }
                 guard let alert = PlannedAlert.plan(note, preferences: preferences, now: clock(), owner: owner) else { continue }
                 await poster.post(alert)
                 posted += 1

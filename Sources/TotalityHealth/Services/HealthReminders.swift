@@ -69,11 +69,11 @@ public enum HealthReminders {
     ) async {
         guard let owner = hub.owner else { return }
         let revision = hub.accountRevision
-        let pending = await backend.pendingIdentifiers()
+        let pending = await backend.pendingRequests()
         guard hub.owner == owner, hub.accountRevision == revision else { return }
         backend.removePending(identifiers: times.keys.map { prefix + $0 })
         guard hub.preferences.isOn(.health) else { return }
-        let room = PendingAlertBudget.available(replacing: prefix, pending: pending)
+        let room = PendingAlertBudget.available(replacing: prefix, pending: pending.map(\.identifier))
         let candidates = eligible(planned, room: room) { key in
             NotificationHub.healthGoalKinds.first { $0.key == key }.map(hub.allows) ?? false
         }
@@ -88,7 +88,9 @@ public enum HealthReminders {
             if hub.preferences.isQuiet(at: item.at) { content.interruptionLevel = .passive }
             else { content.sound = .default }
             content.threadIdentifier = "health.goals"
-            content.userInfo = NotificationTarget(module: .health, kind: item.key, item: item.key, owner: owner).userInfo
+            var userInfo = NotificationTarget(module: .health, kind: item.key, item: item.key, owner: owner).userInfo
+            userInfo[DefaultNotificationCenterBackend.sessionUserInfoKey] = revision.uuidString
+            content.userInfo = userInfo
             let parts = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: item.at)
             let trigger = UNCalendarNotificationTrigger(dateMatching: parts, repeats: false)
             do {
@@ -98,8 +100,7 @@ public enum HealthReminders {
             }
             let stillValid = owner == hub.owner && hub.accountRevision == revision && hub.preferences.isOn(.health) && hub.allows(kind)
             if !stillValid {
-                backend.removePending(identifiers: [id])
-                backend.removeDelivered(identifiers: [id])
+                await backend.removeMatching(identifier: id, session: revision.uuidString)
                 if owner != hub.owner || hub.accountRevision != revision { return }
             }
         }

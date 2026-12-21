@@ -57,29 +57,42 @@ import UserNotifications
     @MainActor @Test func scheduleReconcilesPreferenceDisableOrAccountSwitchDuringAdd() async throws {
         final class FakeBackend: NotificationCenterBackend, @unchecked Sendable {
             private let lock = NSLock()
-            private var _pending: [String] = []
+            private var _pending: [String: PendingNotificationInfo] = [:]
             private var _removedPending: [String] = []
-            private var _removedDelivered: [String] = []
             var onAdd: (@MainActor @Sendable () -> Void)?
 
-            var pending: [String] { lock.withLock { _pending } }
+            var pendingIDs: [String] { Array(lock.withLock { _pending.keys }).sorted() }
             var removedPending: [String] { lock.withLock { _removedPending } }
-            var removedDelivered: [String] { lock.withLock { _removedDelivered } }
+            func seed(_ id: String, owner: String?, session: String?) {
+                lock.withLock { _pending[id] = PendingNotificationInfo(identifier: id, owner: owner, session: session) }
+            }
+            func owner(of id: String) -> String? { lock.withLock { _pending[id]?.owner } }
 
-            func pendingIdentifiers() async -> [String] { lock.withLock { _pending } }
+            func pendingRequests() async -> [PendingNotificationInfo] { lock.withLock { Array(_pending.values) } }
             func removePending(identifiers: [String]) {
                 lock.withLock {
-                    _removedPending.append(contentsOf: identifiers)
-                    _pending.removeAll { identifiers.contains($0) }
+                    for id in identifiers {
+                        _removedPending.append(id)
+                        _pending.removeValue(forKey: id)
+                    }
                 }
             }
-            func removeDelivered(identifiers: [String]) {
-                lock.withLock { _removedDelivered.append(contentsOf: identifiers) }
+            func removeMatching(identifier: String, session: String) async {
+                lock.withLock {
+                    if _pending[identifier]?.session == session {
+                        _removedPending.append(identifier)
+                        _pending.removeValue(forKey: identifier)
+                    }
+                }
             }
             func isAuthorized() async -> Bool { true }
             func add(_ request: UNNotificationRequest) async throws {
-                let id = request.identifier
-                lock.withLock { _pending.append(id) }
+                let info = PendingNotificationInfo(
+                    identifier: request.identifier,
+                    owner: NotificationTarget(userInfo: request.content.userInfo)?.owner,
+                    session: request.content.userInfo[DefaultNotificationCenterBackend.sessionUserInfoKey] as? String
+                )
+                lock.withLock { _pending[info.identifier] = info }
                 if let hook = lock.withLock({ defer { onAdd = nil }; return onAdd }) {
                     await MainActor.run { hook() }
                 }
@@ -87,13 +100,23 @@ import UserNotifications
         }
         let defaults = UserDefaults(suiteName: "health.race." + UUID().uuidString)!
         let hub = NotificationHub(store: NotificationSettingsStore(defaults: defaults), seen: SeenAlerts(defaults: defaults), poster: nil, clearDelivered: {})
+        hub.activity = ActivityLog(directory: FileManager.default.temporaryDirectory.appendingPathComponent("activity-" + UUID().uuidString))
         hub.activate(owner: "account-a")
         let backend = FakeBackend()
         backend.onAdd = { hub.preferences.set(.health, on: false) }
         let plan = [HealthReminders.Planned(key: "calories", title: "Cal", body: "", at: at(20))]
         await HealthReminders.schedule(plan, backend: backend, hub: hub)
-        #expect(!backend.pending.contains(HealthReminders.prefix + "calories"))
-        #expect(backend.removedPending.contains(HealthReminders.prefix + "calories"))
-        #expect(backend.removedDelivered.contains(HealthReminders.prefix + "calories"))
+        #expect(backend.pendingIDs.isEmpty)
+        #expect(backend.removedPending.last == HealthReminders.prefix + "calories")
+
+        // Switching to account-b and replacing fixed "health.goal.calories" mid-add must not get wiped by A's reconciliation.
+        hub.preferences.set(.health, on: true)
+        let switchBackend = FakeBackend()
+        switchBackend.onAdd = {
+            hub.activate(owner: "account-b")
+            switchBackend.seed(HealthReminders.prefix + "calories", owner: "account-b", session: hub.accountRevision.uuidString)
+        }
+        await HealthReminders.schedule(plan, backend: switchBackend, hub: hub)
+        #expect(switchBackend.owner(of: HealthReminders.prefix + "calories") == "account-b")
     }
 }

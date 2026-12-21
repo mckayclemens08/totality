@@ -41,19 +41,24 @@ public struct SystemAIReminders: AIReminderScheduling {
         )
     }
 
-    /// Clears pending Ask reminders only when the active session revision is still departing or signed out.
+    /// Clears pending Ask reminders owned by the departing account without touching a newly active account.
     public static func clearPending(
-        expectedRevision: UUID? = nil,
+        departingOwner: String?,
         backend: any NotificationCenterBackend = DefaultNotificationCenterBackend.shared,
         hub hubProvider: @escaping @MainActor @Sendable () -> NotificationHub = { @MainActor in NotificationHub.shared }
     ) async {
-        @MainActor func matches(_ hub: NotificationHub) -> Bool {
-            hub.owner == nil && (expectedRevision == nil || hub.accountRevision == expectedRevision)
+        let pending = await backend.pendingRequests()
+        let idsToRemove = await MainActor.run { () -> [String] in
+            let hub = hubProvider()
+            return SystemReminders.clearableIdentifiers(
+                in: pending,
+                prefix: AIReminderPlanner.prefix,
+                departingOwner: departingOwner,
+                activeOwner: hub.owner,
+                activeRevision: hub.accountRevision
+            )
         }
-        guard await MainActor.run(body: { matches(hubProvider()) }) else { return }
-        let pending = await backend.pendingIdentifiers()
-        guard await MainActor.run(body: { matches(hubProvider()) }) else { return }
-        backend.removePending(identifiers: pending.filter { $0.hasPrefix(AIReminderPlanner.prefix) })
+        backend.removePending(identifiers: idsToRemove)
     }
 
     public func replace(with reminders: [AIPlannedReminder]) async {
@@ -63,16 +68,16 @@ public struct SystemAIReminders: AIReminderScheduling {
             return hub.owner == owner ? hub.accountRevision : nil
         }
         guard let revision else { return }
-        let pending = await backend.pendingIdentifiers()
+        let pending = await backend.pendingRequests()
         let authorized = await backend.isAuthorized()
         let (stillOwner, enabledNow) = await MainActor.run {
             let hub = hubProvider()
             return (hub.owner == owner && hub.accountRevision == revision, hub.preferences.isOn(.ai))
         }
         guard stillOwner else { return }
-        backend.removePending(identifiers: pending.filter { $0.hasPrefix(AIReminderPlanner.prefix) })
+        backend.removePending(identifiers: pending.map(\.identifier).filter { $0.hasPrefix(AIReminderPlanner.prefix) })
         guard authorized, enabledNow else { return }
-        let room = PendingAlertBudget.available(replacing: AIReminderPlanner.prefix, pending: pending)
+        let room = PendingAlertBudget.available(replacing: AIReminderPlanner.prefix, pending: pending.map(\.identifier))
         for reminder in Self.eligible(reminders, room: room, now: now()) {
             let (stillAllowed, preferences) = await MainActor.run {
                 let hub = hubProvider()
@@ -85,7 +90,9 @@ public struct SystemAIReminders: AIReminderScheduling {
             if preferences.isQuiet(at: reminder.fireDate) { content.interruptionLevel = .passive }
             else { content.sound = .default }
             content.threadIdentifier = "ai"
-            content.userInfo = NotificationTarget(module: .ai, kind: "schedule", item: reminder.id, owner: owner).userInfo
+            var userInfo = NotificationTarget(module: .ai, kind: "schedule", item: reminder.id, owner: owner).userInfo
+            userInfo[DefaultNotificationCenterBackend.sessionUserInfoKey] = revision.uuidString
+            content.userInfo = userInfo
             let parts = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: reminder.fireDate)
             let trigger = UNCalendarNotificationTrigger(dateMatching: parts, repeats: false)
             do {
@@ -98,8 +105,7 @@ public struct SystemAIReminders: AIReminderScheduling {
                 return hub.owner == owner && hub.accountRevision == revision && hub.preferences.isOn(.ai)
             }
             if !postAddAllowed {
-                backend.removePending(identifiers: [reminder.id])
-                backend.removeDelivered(identifiers: [reminder.id])
+                await backend.removeMatching(identifier: reminder.id, session: revision.uuidString)
                 return
             }
         }
