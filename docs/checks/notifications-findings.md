@@ -1,5 +1,7 @@
 # Notifications · December 19
 
+**Approved targets (B3, 2026-12-21):** 5 s delivery when the app is open, 30 s in the background.
+
 Use notifications.md for targets. No real delivery measurements were authorized.
 
 - **Necessary** NotificationHub.swift:128,198–221,248–275. An old round can block the next account for 25 seconds and fetch its replacement source. Bind work to the original session, discard stale results and recheck delivered alerts after suspension. Deduplicate within each account.

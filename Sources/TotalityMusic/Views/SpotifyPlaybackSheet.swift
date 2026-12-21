@@ -98,18 +98,10 @@ struct SpotifyPlayerSheet: View {
             .aspectRatio(1, contentMode: .fit)
             .frame(maxWidth: Space.s8 * 5)
             .overlay {
-                AsyncImage(url: spotify.track?.artwork ?? request.artwork) { phase in
-                    if let image = phase.image {
-                        GeometryReader { proxy in
-                            image.resizable().scaledToFill()
-                                .frame(width: proxy.size.width, height: proxy.size.height)
-                                .clipped()
-                        }
-                    } else {
-                        Image(systemName: "opticaldisc")
-                            .font(Typeface.heroNumber)
-                            .foregroundStyle(theme.textTertiary.color)
-                    }
+                RemoteDownsampledImage(url: spotify.track?.artwork ?? request.artwork, maxPixels: 960) {
+                    Image(systemName: "opticaldisc")
+                        .font(Typeface.heroNumber)
+                        .foregroundStyle(theme.textTertiary.color)
                 }
             }
             .clipShape(shape)
