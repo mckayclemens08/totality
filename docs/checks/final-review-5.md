@@ -1,0 +1,18 @@
+# Final review: step 5 (notifications)
+
+**Decision:** Combine Codex's `claude/notification-sweep` as the base with Antigravity's `/push/health` observability signal from `agy/notification-sweep`, fixing the confirmed bugs from both cross-reviews.
+
+## Confirmed issues in Codex (`claude/notification-sweep`)
+1. **`Sources/TotalityAI/Services/SystemAIReminders.swift:25` — Unsorted budget slice:** `reminders.filter(...).prefix(room)` sliced without sorting by `fireDate`, risking scheduling far-future reminders ahead of imminent ones when approaching the 64-slot iOS cap. Fixed via `SystemAIReminders.eligible(_:room:now:)` sorting earliest-first before `.prefix(room)`.
+2. **`Sources/TotalityAI/Services/SystemAIReminders.swift:19-35` & `Sources/TotalityCore/Notifications/SystemReminders.swift:57-83` — Missing owner recheck across `await` and on-add loop:** Neither rechecked `NotificationHub.shared.owner == owner` and preference state after awaiting `pendingNotificationRequests()` / `notificationSettings()` or before each `center.add(...)`. Also `App/Totality/RootView.swift:2275` cleared personal Calendar reminders on sign-out without clearing group Calendar reminders (`SystemReminders(groups: true).replace(with: [])`). Fixed all three.
+3. **`Sources/TotalityHealth/Services/HealthReminders.swift:59-81` — Missing post-await preference check in `schedule(_:)`:** Rechecked `hub.owner == owner` after awaiting `pendingNotificationRequests()`, but not `hub.preferences.isOn(.health)` or per-kind `hub.allows(kind)` inside the scheduling loop. Extracted `HealthReminders.eligible(_:room:allowed:)` and enforced both module and per-kind preference checks after suspension.
+4. **Missing unit tests for `SystemAIReminders` and `HealthReminders` budget/filtering:** Added deterministic unit tests in `Tests/TotalityAITests/AITests.swift` and `Tests/TotalityHealthTests/HealthRemindersTests.swift`.
+
+## Confirmed issues in Antigravity (`agy/notification-sweep`)
+1. **`server/push/push.mjs:460` & `server/push/push.test.mjs:395-396` — False positive `persistentNameKey`:** Reported `Boolean(this.store?.nameKey)`, which is always `true` because `PushStore` generates an ephemeral `randomBytes(32)` fallback (`push.mjs:102`) when no persistent `nameKey` is configured. The actual boolean flag is `this.store?.lastingNames` (`push.mjs:101`), and `push.test.mjs` only asserted `typeof === 'boolean'`. Fixed by using `Boolean(this.store?.lastingNames)` and testing both unkeyed (`false`) and keyed (`true`) `/push/health` responses.
+2. **`Sources/TotalityHealth/Services/HealthReminders.swift` — Default `owner: String? = nil` fallback:** Allowed `schedule(_:owner:)` to silently drop owner isolation when callers omitted `owner`. Rejected in favor of Codex's explicit `HealthModel.reminderOwner` + `hub.owner` binding + `NotificationsSetup.disconnect` cancellation.
+3. **Skipped `NotificationHub` fixes:** Omitted the cross-account `NotificationHub` session revision guard, owner-scoped SHA-256 `seenID`, post-suspension abort, and shared `PendingAlertBudget`.
+
+## Cross-review points adjudicated
+- **Rejected:** Antigravity's per-module hard cap (`maxPending = 6` in `SystemAIReminders` / `HealthReminders`). Codex's shared `PendingAlertBudget` chronologically allocates whatever remains of iOS's 64 pending slots across modules without wasting capacity when other modules have few alerts.
+- **Accepted:** Codex's catch on `push.mjs` `persistentNameKey` using `lastingNames`, Antigravity's catches on `SystemAIReminders` chronological sorting + owner/preference post-await checks and `HealthReminders` post-await preference checks, and `NotificationsSetup` wiring verification (`ContentSetup.swift:277,357,381` and `NotificationsSetup.swift:111`).

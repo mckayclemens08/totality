@@ -50,19 +50,41 @@ public enum HealthReminders {
     /// Where plans go. Does nothing until the app points it at iOS (tests have no notification centre).
     @MainActor public static var scheduler: @MainActor ([Planned]) async -> Void = { _ in }
 
+    public static func cancelPending() {
+        UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: times.keys.map { prefix + $0 })
+    }
+
+    /// Soonest eligible Health reminders within the remaining notification slot budget.
+    static func eligible(_ planned: [Planned], room: Int, allowed: (String) -> Bool) -> [Planned] {
+        guard room > 0 else { return [] }
+        return Array(planned.filter { allowed($0.key) }.sorted { $0.at < $1.at }.prefix(room))
+    }
+
     /// Replaces today's planned reminders with these, in iOS.
     @MainActor
     public static func schedule(_ planned: [Planned]) async {
         let center = UNUserNotificationCenter.current()
-        let ids = HealthReminders.times.keys.map { prefix + $0 }
-        center.removePendingNotificationRequests(withIdentifiers: ids)
-        for item in planned {
+        let hub = NotificationHub.shared
+        let owner = hub.owner
+        let pending = await center.pendingNotificationRequests()
+        guard hub.owner == owner else { return }
+        cancelPending()
+        guard let owner, hub.preferences.isOn(.health) else { return }
+        let room = PendingAlertBudget.available(replacing: prefix, pending: pending.map(\.identifier))
+        let candidates = eligible(planned, room: room) { key in
+            NotificationHub.healthGoalKinds.first { $0.key == key }.map(hub.allows) ?? false
+        }
+        for item in candidates {
+            guard owner == hub.owner,
+                  let kind = NotificationHub.healthGoalKinds.first(where: { $0.key == item.key }),
+                  hub.allows(kind) else { continue }
             let content = UNMutableNotificationContent()
             content.title = item.title
             content.body = item.body
-            content.sound = .default
+            if hub.preferences.isQuiet(at: item.at) { content.interruptionLevel = .passive }
+            else { content.sound = .default }
             content.threadIdentifier = "health.goals"
-            content.userInfo = NotificationTarget(module: .health, kind: item.key, item: item.key).userInfo
+            content.userInfo = NotificationTarget(module: .health, kind: item.key, item: item.key, owner: owner).userInfo
             let parts = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: item.at)
             let trigger = UNCalendarNotificationTrigger(dateMatching: parts, repeats: false)
             try? await center.add(UNNotificationRequest(identifier: prefix + item.key, content: content, trigger: trigger))
@@ -74,6 +96,7 @@ extension HealthModel {
     /// Plans tonight's goal reminders from what's logged now. Only once goals are set.
     public func planGoalReminders() async {
         let hub = NotificationHub.shared
+        guard let reminderOwner, reminderOwner == hub.owner else { return }
         let today = now()
         let trained = finishedWorkouts.contains { Calendar.current.isDate($0.startedAt, inSameDayAs: today) }
             || activities.contains { Calendar.current.isDate($0.start, inSameDayAs: today) }

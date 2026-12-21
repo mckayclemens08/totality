@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Observation
 import UserNotifications
@@ -127,6 +128,8 @@ public final class NotificationHub: NSObject {
 
     public func resetAccount(clearDeliveredAlerts: Bool = true) {
         if clearDeliveredAlerts { clearDelivered() }
+        collecting?.cancel()
+        collecting = nil
         owner = nil
         activity.reset()
         // The notification extension stops opening the old account's messages at once, and the share
@@ -197,10 +200,14 @@ public final class NotificationHub: NSObject {
     @discardableResult
     public func collect() async -> Int {
         if let collecting { return await collecting.value }
-        let task = Task { @MainActor in await self.round() }
+        let revision = accountRevision
+        let task = Task { @MainActor in
+            guard revision == self.accountRevision else { return 0 }
+            return await self.round()
+        }
         collecting = task
         let posted = await task.value
-        collecting = nil
+        if revision == accountRevision { collecting = nil }
         return posted
     }
 
@@ -214,7 +221,15 @@ public final class NotificationHub: NSObject {
         let modules = sources.keys.sorted { $0.rawValue < $1.rawValue }
         let (results, finish) = AsyncStream.makeStream(of: (ModuleID, [AppNotification]).self)
         for module in modules {
-            Task { @MainActor in finish.yield((module, await self.sources[module]?.newNotifications() ?? [])) }
+            guard let source = sources[module] else { continue }
+            Task { @MainActor in
+                guard revision == self.accountRevision, self.sources[module] === source else {
+                    finish.yield((module, []))
+                    return
+                }
+                let notes = await source.newNotifications()
+                finish.yield((module, self.sources[module] === source ? notes : []))
+            }
         }
         var heard = 0
         if modules.isEmpty { finish.finish() }
@@ -241,6 +256,10 @@ public final class NotificationHub: NSObject {
 
     /// Posts what one module found, or in front only marks it seen, so it isn't alerted later.
     private func post(_ notes: [AppNotification], revision: UUID, owner: String, poster: any AlertPoster) async -> Int {
+        func seenID(_ id: String) -> String {
+            let input = "\(owner.utf8.count):\(owner)\(id)"
+            return Data(SHA256.hash(data: Data(input.utf8))).base64EncodedString()
+        }
         var posted = 0
         if accountRevision == revision {
             activity.record(notes.filter { preferences.isOn($0.kind) }, owner: owner)
@@ -248,11 +267,12 @@ public final class NotificationHub: NSObject {
         do {
             // Fetched even in front, so what's seen there isn't alerted later.
             guard !isInFront() else {
-                seen.add(notes.map(\.id))
+                seen.add(notes.map { seenID($0.id) })
                 return 0
             }
-            for note in notes.sorted(by: { $0.date < $1.date }) where !seen.contains(note.id) {
-                seen.add([note.id])
+            for note in notes.sorted(by: { $0.date < $1.date }) where !seen.contains(seenID(note.id)) {
+                guard accountRevision == revision else { return posted }
+                seen.add([seenID(note.id)])
                 if shownByPush(note) { continue }
                 guard accountRevision == revision else { return posted }
                 guard let alert = PlannedAlert.plan(note, preferences: preferences, now: clock(), owner: owner) else { continue }
@@ -267,11 +287,13 @@ public final class NotificationHub: NSObject {
     /// scheduled itself that have gone off (Tasks, Calendar, Health). Nothing rings while doing it.
     public func refreshActivity() async {
         await collect()
-        guard let owner else { return }
+        guard owner != nil else { return }
+        let revision = accountRevision
         let delivered = await UNUserNotificationCenter.current().deliveredNotifications()
+        guard revision == accountRevision else { return }
         for note in delivered where !note.request.identifier.hasPrefix("totality.") {
             let content = note.request.content
-            guard let target = NotificationTarget(userInfo: content.userInfo), target.owner == nil || target.owner == owner,
+            guard let target = NotificationTarget(userInfo: content.userInfo), accepts(target),
                   preferences.isOn(target.module) else { continue }
             activity.recordDelivered(
                 id: "delivered." + note.request.identifier, title: content.title, body: content.body,

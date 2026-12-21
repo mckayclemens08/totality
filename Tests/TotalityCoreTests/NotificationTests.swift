@@ -118,6 +118,44 @@ struct NotificationHubTests {
         return (hub, poster, source)
     }
 
+    @Test func replacingOneKindPreservesOtherPendingAlerts() {
+        let others = (0..<63).map { "tasks.\($0)" }
+        #expect(PendingAlertBudget.available(replacing: "calendar.", pending: others + ["calendar.1"]) == 1)
+        #expect(PendingAlertBudget.available(replacing: "calendar.", pending: others + ["groupCalendar.1"]) == 0)
+        #expect(PendingAlertBudget.available(replacing: "ai.", pending: others + others) == 0)
+        #expect(PendingAlertBudget.available(replacing: "health.goal.", pending: []) == 64)
+    }
+
+    @Test func identicalIDsBelongToDifferentAccounts() async {
+        let (hub, poster, source) = hub()
+        source.next = [note("same")]
+        #expect(await hub.collect() == 1)
+        hub.activate(owner: "account-b")
+        let second = FakeSource()
+        hub.register(second)
+        second.next = [note("same")]
+        #expect(await hub.collect() == 1)
+        #expect(poster.posted.count == 2)
+    }
+
+    @Test func oldRoundCannotConsumeNewAccountAlerts() async throws {
+        let (hub, poster, source) = hub()
+        hub.register(StalledSource())
+        hub.roundLimit = .seconds(2)
+        source.next = [note("old")]
+        let old = Task { await hub.collect() }
+        for _ in 0..<100 where poster.posted.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+        try #require(!poster.posted.isEmpty)
+        hub.activate(owner: "account-b")
+        let second = FakeSource()
+        hub.register(second)
+        second.next = [note("fresh")]
+        #expect(await hub.collect() == 1)
+        _ = await old.value
+        #expect(hub.activity.entries.map(\.id) == ["fresh"])
+        #expect(poster.posted.last?.identifier == "totality.fresh")
+    }
+
     @Test func postsOnceAndCountsBadges() async {
         let (hub, poster, source) = hub()
         source.next = [note("x"), note("y")]

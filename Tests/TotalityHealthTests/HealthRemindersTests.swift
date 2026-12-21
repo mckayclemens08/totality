@@ -39,4 +39,16 @@ import Testing
                                          trainedToday: true, allowed: { _ in true }, now: at(9), calendar: calendar)
         #expect(plans.isEmpty)
     }
+
+    @Test func eligibleSortsChronologicallyRespectsBudgetAndKindFilter() {
+        let plans = [
+            HealthReminders.Planned(key: "calories", title: "Cal", body: "", at: at(20)),
+            HealthReminders.Planned(key: "workout", title: "Workout", body: "", at: at(18)),
+            HealthReminders.Planned(key: "steps", title: "Steps", body: "", at: at(20)),
+        ]
+        let filtered = HealthReminders.eligible(plans, room: 1) { $0 != "workout" }
+        #expect(filtered.map(\.key) == ["calories"])
+        let chronological = HealthReminders.eligible(plans, room: 2) { _ in true }
+        #expect(chronological.map(\.key) == ["workout", "calories"])
+    }
 }

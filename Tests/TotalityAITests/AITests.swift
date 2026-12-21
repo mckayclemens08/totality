@@ -1735,4 +1735,18 @@ struct AIScheduleTests {
         )
         #expect(fitted == [1, 2, 3, 13, 14, 98, 99])
     }
+
+    @Test func systemAIRemindersPickSoonestEligibleWithinBudget() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let prefix = AIReminderPlanner.prefix
+        let reminders = [
+            AIPlannedReminder(id: prefix + "later", title: "Later", body: "", fireDate: now.addingTimeInterval(600)),
+            AIPlannedReminder(id: prefix + "past", title: "Past", body: "", fireDate: now.addingTimeInterval(-60)),
+            AIPlannedReminder(id: "other.prefix", title: "Foreign", body: "", fireDate: now.addingTimeInterval(10)),
+            AIPlannedReminder(id: prefix + "soonest", title: "Soonest", body: "", fireDate: now.addingTimeInterval(120)),
+            AIPlannedReminder(id: prefix + "middle", title: "Middle", body: "", fireDate: now.addingTimeInterval(300)),
+        ]
+        #expect(SystemAIReminders.eligible(reminders, room: 2, now: now).map(\.id) == [prefix + "soonest", prefix + "middle"])
+        #expect(SystemAIReminders.eligible(reminders, room: 0, now: now).isEmpty)
+    }
 }

@@ -2273,6 +2273,7 @@ struct RootView: View {
                 // The last account's reminders stop ringing here. They come back when it signs in again.
                 await SystemTaskReminders.shared.replace(with: [], places: [])
                 await SystemReminders().replace(with: [])
+                await SystemReminders(groups: true).replace(with: [])
                 await SystemAIReminders().replace(with: [])
                 await followAccount()
                 await tellWhoIsHere()

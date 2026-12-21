@@ -25,6 +25,13 @@ public protocol ReminderScheduler: Sendable {
     func replace(with reminders: [PlannedReminder]) async
 }
 
+public enum PendingAlertBudget {
+    public static func available(replacing prefix: String, pending: [String]) -> Int {
+        guard !prefix.isEmpty else { return 0 }
+        return max(0, 64 - pending.filter { !$0.hasPrefix(prefix) }.count)
+    }
+}
+
 public struct SystemReminders: ReminderScheduler {
     private let groups: Bool
     private var prefix: String { groups ? "groupCalendar." : "calendar." }
@@ -48,13 +55,15 @@ public struct SystemReminders: ReminderScheduler {
             withIdentifiers: pending.map(\.identifier).filter { $0.hasPrefix(prefix) }
         )
         // The Notifications page's switch for event alerts (issue 232).
-        let (allowed, preferences) = await MainActor.run {
-            (NotificationHub.shared.allows(NotificationHub.reminderKinds[1]), NotificationHub.shared.preferences)
-        }
-        guard allowed else { return }
-        // Keep the nearest group alerts within the slots left by other modules.
-        let available = max(0, 64 - pending.filter { !$0.identifier.hasPrefix(prefix) }.count)
-        for reminder in reminders.prefix(groups ? available : reminders.count) where reminder.id.hasPrefix(prefix) {
+        guard let owner else { return }
+        let available = PendingAlertBudget.available(replacing: prefix, pending: pending.map(\.identifier))
+        let eligible = reminders.filter { $0.id.hasPrefix(prefix) }.sorted { $0.fireDate < $1.fireDate }
+        for reminder in eligible.prefix(available) {
+            let (allowed, preferences) = await MainActor.run {
+                let hub = NotificationHub.shared
+                return (hub.owner == owner && hub.allows(NotificationHub.reminderKinds[1]), hub.preferences)
+            }
+            guard allowed else { return }
             let content = UNMutableNotificationContent()
             content.title = reminder.title
             content.subtitle = NotificationWording.subtitle(for: .calendar)

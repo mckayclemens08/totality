@@ -354,6 +354,7 @@ enum ContentSetup {
         let healthSource: (any HealthReading)? = nil
         #endif
         let health = HealthModel(
+            reminderOwner: SignedInAccount.shared.id,
             vault: healthVault,
             book: HealthBook(store: stores.health, rootKey: rootKey),
             source: healthSource,
