@@ -107,6 +107,9 @@ public final class GroupsModel {
     /// Agent jobs by group, read with each Calendar room.
     public internal(set) var agentBoards: [String: AgentBoard] = [:]
     /// Groups this phone shares free/busy with without asking, and what Ask did for groups here.
+    var askReview: GroupAskReview?
+    @ObservationIgnored public var showAskReview: ((String) -> Void)?
+    @ObservationIgnored public var modelSettings: GroupModelSettingsProvider?
     public internal(set) var agentGrants: [AgentGrant] = []
     public internal(set) var agentActivity: [AgentActivity] = []
     /// Groups where this person turned on Ask.
@@ -556,8 +559,9 @@ public final class GroupsModel {
                 pendingOpen = nil
                 openChannel?(created.room, "#\(created.name)")
             }
-            let readable = groups.filter { !behind.contains($0.room) }.flatMap { channels(of: $0) }
-                .filter { $0.kind == .wiki || $0.kind == .adminWiki }
+            let currentGroups = groups.filter { !behind.contains($0.room) }
+            let visibleChannels: [GroupChannel] = currentGroups.flatMap { self.channels(of: $0) }
+            let readable = visibleChannels.filter { $0.kind == .wiki || $0.kind == .adminWiki }
             let allowed = Set(readable.map(\.room))
             wikis = wikis.filter { allowed.contains($0.key) }
             wikiFailures = Set(groups.filter { behind.contains($0.room) }.flatMap(\.channels)

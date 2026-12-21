@@ -176,6 +176,23 @@ public struct GroupView: View {
                 model.linkedDoc = nil
             }, onDone: { model.linkedDoc = nil })
         }
+        .sheet(item: Binding(
+            get: { model.askReview?.room == group.room ? model.askReview : nil },
+            set: { if $0 == nil { model.askReview = nil } }
+        )) { request in
+            switch request.screen {
+            case .time(let draft):
+                NewAgentJobSheet(model: model, group: group, draft: draft) { model.askReview = nil }
+            case .overlap(let id):
+                AgentJobSheet(model: model, group: group, id: id, onEdit: { draft in
+                    model.askReview = GroupAskReview(room: group.room, screen: .time(draft))
+                }, onClose: { model.askReview = nil })
+            case .update(let people, let text):
+                NewUpdateSheet(model: model, group: group, question: text, people: people) { model.askReview = nil }
+            case .sources(let question):
+                GroupAskView(model: model, group: group, question: question) { model.askReview = nil }
+            }
+        }
         .sheet(isPresented: $addingChannel) {
             ChannelEditor(model: model, group: group)
         }

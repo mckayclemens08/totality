@@ -150,6 +150,22 @@ public actor WebVault {
         do { return try bookmark(id) } catch WebVaultError.notFound { return nil }
     }
 
+    // Compare and mutate in one actor turn so a sync or edit cannot race Undo.
+    func insertForAsk(_ bookmark: WebBookmark) throws -> Bool {
+        let url = bookmark.url
+        guard ["https", "http"].contains(url.scheme?.lowercased() ?? ""), !(url.host ?? "").isEmpty,
+              url.user == nil, url.password == nil,
+              try !bookmarks().contains(where: { $0.url == url || $0.id == bookmark.id }) else { return false }
+        try save(bookmark)
+        return true
+    }
+
+    func undoForAsk(_ original: WebBookmark) throws -> Bool {
+        guard try bookmark(original.id) == original else { return false }
+        try delete(original.id)
+        return true
+    }
+
     public func delete(_ id: UUID) throws {
         guard !isClosed else { throw WebVaultError.closed }
         // The record goes first, so a crash can't lose the fact that this was deleted on purpose.

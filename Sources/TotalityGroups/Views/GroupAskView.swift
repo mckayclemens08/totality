@@ -2,12 +2,32 @@ import SwiftUI
 import TotalityCore
 import TotalityUI
 
+/// Supplies Ask's Model & privacy sheet to Groups without coupling the two modules.
+public struct GroupModelSettingsProvider {
+    public let makeView: @MainActor (@escaping () -> Void) -> AnyView
+
+    public init(_ makeView: @escaping @MainActor (@escaping () -> Void) -> AnyView) {
+        self.makeView = makeView
+    }
+}
+
 /// Ask Totality inside a group (mockup screens 17–23): pick sources, ask, and read an answer in which every
 /// line cites the passage it came from. Sources are opened on this phone for each answer and never kept.
 struct GroupAskView: View {
     let model: GroupsModel
     let group: Group
     let onClose: () -> Void
+
+    @State private var settings = false
+    @State private var chooseOnLoad: Bool
+
+    init(model: GroupsModel, group: Group, question: String = "", onClose: @escaping () -> Void) {
+        self.model = model
+        self.group = group
+        self.onClose = onClose
+        _question = State(initialValue: question)
+        _chooseOnLoad = State(initialValue: !question.isEmpty)
+    }
 
     enum Phase: Equatable {
         case idle
@@ -16,7 +36,7 @@ struct GroupAskView: View {
         case answered(CitedAnswer, [AskSource], [AskSourceOption])
         case unavailable([AskSourceOption])
         case nothingFound
-        case failed(title: String, detail: String)
+        case failed(title: String, detail: String, showModelSettings: Bool = false)
     }
 
     @State private var options: [AskSourceOption] = []
@@ -62,7 +82,13 @@ struct GroupAskView: View {
         .foregroundStyle(theme.textPrimary.color)
         .tint(theme.accent.color)
         .background(Backdrop().ignoresSafeArea())
-        .task { options = await model.askSourceOptions(in: group) }
+         .task {
+            options = await model.askSourceOptions(in: group)
+            if chooseOnLoad { chooseOnLoad = false; picking = true }
+        }
+        .sheet(isPresented: $settings) {
+            model.modelSettings?.makeView { settings = false }
+        }
         .sheet(isPresented: $picking) {
             AskSourcePicker(options: options, picked: picked, once: selection.once) { chosen, duration in
                 selection = AskSelection(picked: chosen, once: duration)
@@ -125,16 +151,31 @@ struct GroupAskView: View {
                 }
             }
             .itemCard()
-        case .failed(let title, let detail):
+        case .failed(let title, let detail, let showModelSettings):
             VStack(alignment: .leading, spacing: Space.s3) {
                 Text(title).font(Typeface.headline)
                 Text(detail).font(Typeface.callout).foregroundStyle(theme.textSecondary.color)
-                HeaderPill("Try again", isProminent: true, expands: true) {
-                    if picked.isEmpty {
-                        question = asked ?? ""
-                        picking = true
-                    } else if let asked {
-                        run(asked)
+                if showModelSettings, model.modelSettings != nil {
+                    HeaderPill("Open model settings", isProminent: true, expands: true) {
+                        if question.isEmpty { question = asked ?? "" }
+                        settings = true
+                    }
+                    HeaderPill("Try again", expands: true) {
+                        if picked.isEmpty {
+                            question = asked ?? ""
+                            picking = true
+                        } else if let asked {
+                            run(asked)
+                        }
+                    }
+                } else {
+                    HeaderPill("Try again", isProminent: true, expands: true) {
+                        if picked.isEmpty {
+                            question = asked ?? ""
+                            picking = true
+                        } else if let asked {
+                            run(asked)
+                        }
                     }
                 }
             }
@@ -247,7 +288,7 @@ struct GroupAskView: View {
             } catch is CancellationError {
                 settle(.idle, restore: true)
             } catch SourceAnsweringError.unavailable(let detail) {
-                settle(.failed(title: "Ask couldn’t start", detail: detail))
+                settle(.failed(title: "Ask couldn’t start", detail: detail, showModelSettings: true), restore: true)
             } catch SourceAnsweringError.nothingFound {
                 settle(.nothingFound)
             } catch {

@@ -942,12 +942,13 @@ public actor ReaderVault {
     }
 
     /// Every word must appear in the title or text. Files with no readable text match on title only.
-    public func search(_ query: String) throws -> [ReaderSearchHit] {
+    public func search(_ query: String, includeJournal: Bool = true) throws -> [ReaderSearchHit] {
         let terms = SearchText.terms(in: query)
         guard !terms.isEmpty else { return [] }
         // The journal is searched too, though it's listed apart.
-        let journal = try everything().0.filter { $0.kind == .journal }.sorted { $0.updatedAt > $1.updatedAt }
+        let journal = includeJournal ? try everything().0.filter { $0.kind == .journal }.sorted { $0.updatedAt > $1.updatedAt } : []
         return try (try list().items + journal).compactMap { item in
+            guard includeJournal || (item.kind != .journal && item.journal == nil) else { return nil }
             // A newer search is waiting on this actor, so a stale one stops between items.
             try Task.checkCancellation()
             let text = (try? text(of: item.id)) ?? ""
