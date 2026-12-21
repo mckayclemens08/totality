@@ -311,6 +311,11 @@ final class FakeRooms: GroupRooms {
         rooms[room]?.sessionRotations += 1
     }
 
+    var privateMessages: [(sender: String, recipients: [String], title: String?, text: String)] = []
+    func sendPrivateMessage(_ text: String, to recipients: [String], title: String?) async throws {
+        privateMessages.append((sender: me, recipients: recipients, title: title, text: text))
+    }
+
     var redactions: [String] = []
     func redact(_ event: String, in room: String) async throws { redactions.append(event) }
 

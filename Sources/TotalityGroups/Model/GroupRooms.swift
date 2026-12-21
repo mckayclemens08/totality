@@ -80,6 +80,9 @@ public protocol GroupRooms: AnyObject {
     func uploadEncryptedBlob(_ file: URL, progress: @escaping @Sendable (Double) -> Void) async throws -> String
     /// Downloads encrypted ciphertext bytes previously uploaded at `location`.
     func downloadEncryptedBlob(from location: String) async throws -> Data
+    /// Sends a message inside an encrypted one-to-one or small-group Messages room containing only the
+    /// sender and `recipients`. Never posts to a group room or group calendar.
+    func sendPrivateMessage(_ text: String, to recipients: [String], title: String?) async throws
 }
 
 /// Authoritative server-side member and power state for link processing and recovery.
@@ -180,6 +183,10 @@ extension GroupRooms {
 
     public func downloadEncryptedBlob(from location: String) async throws -> Data {
         throw SharedRoomError.failed("Encrypted file downloads aren’t available right now.")
+    }
+
+    public func sendPrivateMessage(_ text: String, to recipients: [String], title: String?) async throws {
+        throw SharedRoomError.unavailable("Private messages aren’t available right now.")
     }
 }
 

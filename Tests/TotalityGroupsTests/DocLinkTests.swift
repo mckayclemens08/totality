@@ -67,17 +67,23 @@ struct DocLinkTests {
         await member.load()
         #expect(await member.openDocLink(link.url) == room)
         #expect(await member.docLinkState(link) == .noAccess)
+        // Decision A1 (X3): restricted doc requests go privately to the owner, never to the whole group room.
+        let timelineBefore = rooms.rooms[room]?.timeline.count
         #expect(await member.requestDocAccess(link))
         #expect(await member.docLinkState(link) == .pending)
-        let before = rooms.rooms[room]?.timeline.count
+        #expect(rooms.rooms[room]?.timeline.count == timelineBefore)
+        #expect(rooms.privateMessages.count == 1)
+        #expect(rooms.privateMessages[0].recipients == ["mckay"])
+        #expect(rooms.privateMessages[0].text.contains(link.url.absoluteString))
+        #expect(!rooms.privateMessages[0].text.contains("Board minutes"))
+        // Repeating the request is a no-op while pending.
         #expect(await member.requestDocAccess(link))
-        #expect(rooms.rooms[room]?.timeline.count == before)
-        let groupBodies = rooms.rooms[room]?.timeline.compactMap { event -> String? in
-            if case .post(_, _, _, let body) = event { return body } else { return nil }
-        } ?? []
-        #expect(!groupBodies.contains { $0.contains("Board minutes") })
+        #expect(rooms.privateMessages.count == 1)
+        #expect(rooms.rooms[room]?.timeline.count == timelineBefore)
 
-        // Declined: back to no access, and the request can be sent again.
+        // Ledger still handles historical group-room requests for approval and decline.
+        let historical = GroupDocAccessPost.request(docRoom)
+        rooms.post(try historical.encoded(), to: room, as: "priya")
         rooms.me = "mckay"
         await owner.load()
         let doc = try #require(owner.group(room)?.docs.first { $0.room == docRoom })
@@ -87,10 +93,12 @@ struct DocLinkTests {
         #expect(try await owner.accessRequests(for: snap, in: try live(owner, room)).count == 1)
         #expect(await owner.answer(requests[0], approve: false, snapshot: snap, in: try live(owner, room)))
         rooms.me = "priya"
+        member.localPendingDocRequests.remove(docRoom)
         #expect(await member.docLinkState(link) == .noAccess)
 
         // Approved: Priya gets view access and the link opens.
-        #expect(await member.requestDocAccess(link))
+        let historical2 = GroupDocAccessPost.request(docRoom)
+        rooms.post(try historical2.encoded(), to: room, as: "priya")
         rooms.me = "mckay"
         let again = await owner.reviewableRequests(in: try live(owner, room))
         let snap2 = try await owner.docAccessSnapshot(doc, in: try live(owner, room))

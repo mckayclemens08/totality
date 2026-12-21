@@ -31,7 +31,7 @@ struct UpdateRequestCard: View {
 }
 
 enum UpdateText {
-    static func privacy(_ author: String) -> String { "Your reply goes to @\(author) on the group’s agent board, where group members can read it. Your documents stay private." }
+    static func privacy(_ author: String) -> String { "Your reply goes only to @\(author) in an encrypted one-to-one Messages chat. Other group members don’t see it. Your documents stay private." }
 }
 
 /// Write the reply, then approve it (mockup screens 11–12). Nothing leaves the phone before Approve and send.

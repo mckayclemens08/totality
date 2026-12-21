@@ -854,6 +854,37 @@ final class MatrixGroupRooms: GroupRooms, GroupTranscript {
         let service = try await groupRooms.service()
         return try await service.groupPhoto(location)
     }
+
+    func sendPrivateMessage(_ text: String, to recipients: [String], title: String?) async throws {
+        let service = try await groupRooms.service()
+        let own = MessagesUsername.display(service.userID).lowercased()
+        let targets = Array(Set(recipients.map {
+            $0.trimmingCharacters(in: .whitespacesAndNewlines)
+                .trimmingCharacters(in: CharacterSet(charactersIn: "@"))
+                .lowercased()
+        }))
+        .filter { !$0.isEmpty && $0 != own }
+        .sorted()
+        guard !targets.isEmpty else {
+            throw SharedRoomError.failed("Choose at least one recipient.")
+        }
+        let chatID: String?
+        if targets.count == 1 {
+            chatID = await messages.startChat(with: targets[0])
+        } else {
+            // Never put private content (such as a meeting title) into an unencrypted Matrix room name.
+            chatID = await messages.startGroup(with: targets.joined(separator: ", "), name: "")
+        }
+        guard let chatID else {
+            throw SharedRoomError.failed(messages.notice ?? "That private chat couldn’t be started.")
+        }
+        let chat = try await messages.open(chatID)
+        defer { chat.close() }
+        chat.draft = text
+        guard await chat.send() else {
+            throw SharedRoomError.failed(chat.notice ?? "That private message couldn’t be sent.")
+        }
+    }
 }
 
 private final class UploadProgressDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {

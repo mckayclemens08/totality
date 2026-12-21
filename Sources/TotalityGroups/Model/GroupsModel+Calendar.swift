@@ -11,7 +11,18 @@ extension GroupsModel: GroupEventSource {
         guard history.isEncrypted else { throw SharedRoomError.notEncrypted }
         guard !closed, rooms.membership(in: channel.room) == .joined,
               rooms.membership(in: group.room) == .joined else { throw SharedRoomError.notAllowed }
-        agentBoards[group.room] = AgentBoard.reading(history)
+        var board = AgentBoard.reading(history)
+        if let own = ownUsername {
+            let replies = agentStore.privateReplies().merging(localPrivateReplies) { _, mem in mem }
+            for (id, text) in replies where board.updates[id] != nil {
+                board.updates[id]?.answers[own] = text
+            }
+        }
+        let invites = agentStore.privateInvites().merging(localPrivateInvites) { _, mem in mem }
+        for (id, slot) in invites where board.jobs[id] != nil && board.jobs[id]?.invited == nil {
+            board.jobs[id]?.invited = slot
+        }
+        agentBoards[group.room] = board
         return GroupCalendar.reading(history)
     }
 

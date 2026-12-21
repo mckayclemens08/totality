@@ -148,11 +148,16 @@ extension GroupsModel {
             throw SharedRoomError.failed("Keep the reply under \(AgentPost.maxReply) characters.")
         }
         let post = AgentPost(kind: .upReply, id: job.id, text: words)
-        try await postAgent(post, in: group)
+        let body = "Update reply (\(group.name))\nRe: \(job.question)\n\n\(words)"
+        // Decision A1 (X1): route private replies only through an encrypted one-to-one Messages chat.
+        try await rooms.sendPrivateMessage(body, to: [job.author], title: nil)
         record(AgentActivity(date: Date(), kind: .replied, group: group.room, groupName: group.name,
                              person: "@\(job.author)", title: job.question, sent: words))
+        localPrivateReplies[job.id] = words
+        var savedReplies = agentStore.privateReplies()
+        savedReplies[job.id] = words
+        agentStore.savePrivateReplies(savedReplies)
         applyOwn(post, in: group)
-        await reloadAgents(in: group)
     }
 
     public func decline(_ asked: UpdateJob, in shown: Group) async throws {
@@ -214,28 +219,28 @@ extension GroupsModel {
         return FreeBusy.firstOpening(in: job.window, minutes: job.minutes, busy: counted(in: job).values.flatMap { $0 })
     }
 
-    /// Adds the meeting to the group's calendar, asking everyone to answer, after the person approved it.
+    /// Sends the meeting invitation through an encrypted one-to-one or small-group Messages chat containing
+    /// only the invited people (Decision A1, X2), never to the whole group calendar.
     public func sendAgentInvite(_ job: AgentJob, slot: DateInterval, in shown: Group) async throws {
-        guard let group = group(shown.room), job.author == ownUsername, job.invited == nil, !job.cancelled,
+        guard let group = group(shown.room), let own = ownUsername, job.author == own, job.invited == nil, !job.cancelled,
               job.window.contains(slot.start) else { throw SharedRoomError.notAllowed }
-        if calendars[group.room] == nil { calendars[group.room] = try await calendar(in: group) }
         guard !closed, let current = agentBoards[group.room]?.jobs[job.id], current == job,
               current.isOpen(at: Date()), opening(for: current) == slot else { throw SharedRoomError.notAllowed }
-        // The event takes the job's ID, so trying again after a failure never adds it twice.
-        if calendars[group.room]?.items[job.id] == nil {
-            var event = CalendarPost(kind: .event)
-            event.id = job.id
-            event.title = job.title
-            event.start = slot.start
-            event.end = slot.end
-            event.allDay = false
-            event.askAnswers = true
-            try await send(event, in: group)
+        let recipients = Array(counted(in: job).keys).filter { $0 != own }.sorted()
+        guard !recipients.isEmpty else { throw SharedRoomError.failed("Choose at least one person to invite.") }
+        let day = slot.start.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day())
+        let message = "Invitation (\(group.name)): \(job.title)\n\(day) · \(AgentText.slot(slot))"
+        try await rooms.sendPrivateMessage(message, to: recipients, title: nil)
+        localPrivateInvites[job.id] = slot.start
+        var savedInvites = agentStore.privateInvites()
+        savedInvites[job.id] = slot.start
+        agentStore.savePrivateInvites(savedInvites)
+        if var board = agentBoards[group.room] {
+            board.jobs[job.id]?.invited = slot.start
+            agentBoards[group.room] = board
         }
-        try await postAgent(AgentPost(kind: .fbDone, id: job.id, slot: slot.start), in: group)
         record(AgentActivity(date: Date(), kind: .invited, group: group.room, groupName: group.name,
-                             person: job.to.map { "@\($0)" }.joined(separator: ", "), title: job.title, window: slot))
-        await reloadAgents(in: group)
+                             person: recipients.map { "@\($0)" }.joined(separator: ", "), title: job.title, window: slot))
     }
 
     // MARK: Answering
