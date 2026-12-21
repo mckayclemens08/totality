@@ -152,6 +152,81 @@ private actor CountingStore: MailStore {
         #expect(await store.sends.isEmpty)
     }
 
+    @Test func emptyEditIsNotDiscard() async throws {
+        let store = CountingStore(mailbox())
+        let model = await ready(store)
+        let composer = MailComposer.new(in: model)
+        composer.draft.subject = "Camping dates"
+        await composer.autosave()
+        composer.draft.subject = ""
+        await composer.autosave()
+        #expect(await store.discards.isEmpty)
+        #expect(await store.saves.last == composer.draft)
+        #expect(model.mailbox.drafts.first == composer.draft)
+    }
+
+    @Test func queuedApprovalExpiresOnSwitchOrEdit() async throws {
+        for mode in 0..<3 {
+            let store = CountingStore(mailbox())
+            let accounts = MailAccountModel { _ in store }
+            accounts.use(account: "first")
+            let model = accounts.current
+            await model.load()
+            var draft = MailDraft(to: [dana], subject: "Trip dates")
+            draft.from = UUID()
+            let composer = MailComposer(draft: draft, model: model, hold: .milliseconds(5))
+            await composer.pressSend()
+            guard case .holding = composer.phase else { Issue.record("Missing Undo window"); return }
+            switch mode {
+            case 0:
+                accounts.use(account: "second")
+                await #expect(throws: MailStoreError.noAccount) { try await model.send(draft) }
+            case 1: model.cancelQueuedSends()
+            default: composer.draft.subject = "Different dates"
+            }
+            await composer.waitForSend()
+            #expect(await store.sends.isEmpty)
+            #expect(await store.discards.isEmpty)
+            #expect(composer.phase == .writing)
+        }
+    }
+
+    @Test func doubleTapSendDuringDraftSaveStartsOnlyOneHold() async throws {
+        actor SlowSaveStore: MailStore {
+            let mailbox: Mailbox
+            var saves: [MailDraft] = []
+            var sends: [MailDraft] = []
+            init(_ mailbox: Mailbox) { self.mailbox = mailbox }
+            func open(progress: @escaping @Sendable (MailDownload) -> Void) async throws -> MailOpening {
+                MailOpening(mailbox: mailbox)
+            }
+            func save(_ marks: [UUID: MailMarks]) async throws {}
+            func save(_ settings: MailSettings) async throws {}
+            func erase(_ messages: Set<UUID>) async throws {}
+            func data(of attachment: UUID) async throws -> Data { Data() }
+            func save(_ draft: MailDraft) async throws {
+                saves.append(draft)
+                try? await Task.sleep(for: .milliseconds(30))
+            }
+            func discard(draft: UUID) async throws {}
+            func send(_ draft: MailDraft) async throws -> MailSendResult {
+                sends.append(draft)
+                let everyone = draft.recipients.map { MailSendResult.Recipient(address: $0, outcome: .delivered) }
+                return MailSendResult(recipients: everyone, sent: UUID(), keptCopy: true, remaining: nil)
+            }
+        }
+        let store = SlowSaveStore(mailbox())
+        let model = MailModel(store: store)
+        await model.load()
+        let composer = MailComposer(draft: MailDraft(to: [dana], subject: "Second tap"), model: model, hold: .milliseconds(5))
+        async let first: Void = composer.pressSend()
+        async let second: Void = composer.pressSend()
+        _ = await (first, second)
+        await composer.waitForSend()
+        #expect(await store.saves.count == 1)
+        #expect(await store.sends.count == 1)
+    }
+
     // MARK: Undo
 
     @Test("Undo inside the window stops the send, and nothing reaches the store")
