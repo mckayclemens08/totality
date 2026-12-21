@@ -167,10 +167,9 @@ public final class ReaderModel {
 
     public func load() async {
         do {
-            try? await vault.adoptCollections()
             // Sync does this too, but "30 days" has to hold on a device that's offline.
             try? await vault.emptyOldTrash()
-            let listing = try await vault.list()
+            let listing = try await vault.libraryForDisplay()
             let loadedTrash = try await vault.trashed()
             let wasTrashed = Set(trash.map(\.item.id))
             let retainedItems = library.items.filter { listing.unreadableIDs.contains($0.id) }

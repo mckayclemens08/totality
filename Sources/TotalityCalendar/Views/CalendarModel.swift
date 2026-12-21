@@ -654,9 +654,15 @@ public final class CalendarModel {
     func connectionEntries(on day: CalendarDay) async -> [CalendarEntry] {
         let from = day.start(in: display)
         let to = day.adding(days: 1, in: display).start(in: display)
-        let chosen = Set(devices.calendars().map(\.id)).subtracting(hiddenCalendars)
-        let outside = devices.events(from: from, to: to, calendarIDs: chosen)
+        guard !connectionsClosed, !Task.isCancelled else { return [] }
+        let hidden = hiddenCalendars
+        let outside = await Task.detached(priority: .userInitiated) { [devices] in
+            let chosen = Set(devices.calendars().map(\.id)).subtracting(hidden)
+            return devices.events(from: from, to: to, calendarIDs: chosen)
+        }.value
+        guard !connectionsClosed, !Task.isCancelled, hidden == hiddenCalendars else { return [] }
         let connected = await google?.events(from: from, to: to, display: display) ?? []
+        guard !connectionsClosed, !Task.isCancelled, hidden == hiddenCalendars else { return [] }
         return (outside + connected).map { CalendarEntry(source: .device($0)) }
     }
 

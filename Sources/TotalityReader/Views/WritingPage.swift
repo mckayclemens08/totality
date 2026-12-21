@@ -12,6 +12,9 @@ import WebKit
 enum WritingPage {
     static let handlerName = "editor"
 
+    // Only app resources are shared. Each web view gets a fresh document and policy.
+    static let bundledResources = Task.detached(priority: .userInitiated) { resources() }
+
     /// The bundled script and stylesheet. Missing files mean a broken build, so the page doesn't start.
     static func resources(bundle: Bundle = .module) -> (script: String, style: String)? {
         guard let folder = bundle.url(forResource: "Editor", withExtension: nil),

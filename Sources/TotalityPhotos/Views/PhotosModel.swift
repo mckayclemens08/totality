@@ -28,7 +28,41 @@ public final class PhotosModel {
 
     public private(set) var phase: Phase = .loading
     /// Every photo, Recently Deleted included. `items(in:)` picks the ones a screen shows.
-    public private(set) var items: [PhotoItem] = []
+    public private(set) var items: [PhotoItem] = [] {
+        didSet { cachedSummaries = nil }
+    }
+    @ObservationIgnored private var cachedSummaries: [Scope: AlbumSummary]?
+
+    struct AlbumSummary {
+        var count = 0
+        var first: PhotoItem?
+    }
+
+    func summary(for scope: Scope) -> AlbumSummary {
+        // Observe the source even when this view hits the cache.
+        let current = items
+        if cachedSummaries == nil { cachedSummaries = Self.summaries(current) }
+        return cachedSummaries?[scope] ?? AlbumSummary()
+    }
+
+    nonisolated static func summaries(_ items: [PhotoItem]) -> [Scope: AlbumSummary] {
+        var result: [Scope: AlbumSummary] = [:]
+        func add(_ scope: Scope, _ item: PhotoItem) {
+            if result[scope] == nil { result[scope] = AlbumSummary(first: item) }
+            result[scope, default: AlbumSummary()].count += 1
+        }
+        for item in items {
+            if item.details.trashed != nil {
+                result[.recentlyDeleted, default: AlbumSummary()].count += 1
+                continue
+            }
+            add(.library, item)
+            if item.details.favourite { add(.favourites, item) }
+            if item.details.isVideo { add(.videos, item) }
+            for id in Set(item.details.albumIDs) { add(.album(id), item) }
+        }
+        return result
+    }
     public internal(set) var albums: [PhotoAlbum] = []
     public private(set) var usage: SealedStoreUsage?
     public private(set) var waitingCount = 0
