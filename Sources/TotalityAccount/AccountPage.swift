@@ -63,6 +63,9 @@ struct AccountPage: View {
                 NavigationLink { SyncScreen(model: model) } label: {
                     SettingsRow("Sync", value: Self.syncValue(model.sync))
                 }
+                NavigationLink { ChangePasswordScreen(model: model) } label: {
+                    SettingsRow("Change password", value: nil)
+                }
             }
 
             SettingsGroup("App") {
@@ -330,6 +333,8 @@ struct ProfileScreen: View {
 
 private struct DevicesScreen: View {
     let model: AccountModel
+    @State private var confirmingSignOutOthers = false
+    @State private var signedOutOthers = false
 
     var body: some View {
         DetailScreen(title: "Devices") {
@@ -348,8 +353,76 @@ private struct DevicesScreen: View {
                     .buttonStyle(.plain)
                 }
             }
+            HeaderPill(
+                signedOutOthers ? "Other devices signed out" : "Sign out all other devices",
+                systemImage: "rectangle.portrait.and.arrow.right",
+                expands: true
+            ) {
+                confirmingSignOutOthers = true
+            }
+            .disabled(model.isWorking)
+            if let notice = model.notice {
+                AccountDetail(text: notice)
+            }
         }
         .refreshable { await model.browsers?.load() }
+        .confirmationDialog("Sign out all other devices?", isPresented: $confirmingSignOutOthers, titleVisibility: .visible) {
+            Button("Sign out other devices", role: .destructive) {
+                Task {
+                    if await model.signOutOtherDevices() { signedOutOthers = true }
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Every other signed-in phone and browser will need your password to sign in again. Loaded paired browsers are removed too; check Browsers above if Messages stays connected on another browser. This device stays signed in.")
+        }
+    }
+}
+
+private struct ChangePasswordScreen: View {
+    let model: AccountModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var current = ""
+    @State private var next = ""
+    @State private var confirm = ""
+    @State private var signOutOthers = true
+    @State private var done = false
+
+    var body: some View {
+        DetailScreen(title: "Change password") {
+            if done {
+                StateBanner("Password updated", systemImage: "checkmark.circle")
+                HeaderPill("Done", isProminent: true, expands: true) { dismiss() }
+            } else {
+                SecureField("", text: $current, prompt: placeholder("Current password"))
+                    .font(Typeface.body)
+                    .raisedField()
+                SecureField("", text: $next, prompt: placeholder("New password"))
+                    .font(Typeface.body)
+                    .raisedField()
+                SecureField("", text: $confirm, prompt: placeholder("Confirm new password"))
+                    .font(Typeface.body)
+                    .raisedField()
+                Toggle("Sign out other devices", isOn: $signOutOthers)
+                    .font(Typeface.body)
+                    .itemCard()
+                AccountDetail(text: "Your password only signs you in. It never unlocks or derives your encryption keys.")
+                if let notice = model.notice {
+                    StateBanner(notice, systemImage: "exclamationmark.circle")
+                }
+                HeaderPill(model.isWorking ? "Updating…" : "Change password", isProminent: true, expands: true) {
+                    let cur = current, updated = next, check = confirm, out = signOutOthers
+                    Task {
+                        if await model.changePassword(current: cur, new: updated, confirmation: check, signOutOthers: out) {
+                            current = ""; next = ""; confirm = ""
+                            done = true
+                        }
+                    }
+                }
+                .disabled(model.isWorking || current.isEmpty || next.isEmpty || confirm.isEmpty)
+            }
+        }
+        .onDisappear { current = ""; next = ""; confirm = "" }
     }
 }
 
