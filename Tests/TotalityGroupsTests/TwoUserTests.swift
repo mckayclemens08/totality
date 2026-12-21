@@ -301,12 +301,17 @@ private struct DocAccessNoGroup: Error {}
         await member.load()
         #expect(await member.docLinkState(link) == .noAccess)
         #expect(await member.requestDocAccess(link))
+        #expect(await member.docLinkState(link) == .pending)
+        // Decision A1 (X3): the request goes privately to the owner, never to the whole group room.
+        #expect(rooms.privateMessages.count == 1)
+        #expect(rooms.privateMessages[0].recipients == ["mckay"])
+        #expect(rooms.privateMessages[0].text.contains(link.url.absoluteString))
 
         rooms.me = "mckay"
         let doc = try #require(owner.group(room)?.docs.first { $0.room == docRoom })
-        let request = try #require(await owner.reviewableRequests(in: try g(owner, room)).first)
         let snap = try await owner.docAccessSnapshot(doc, in: try g(owner, room))
-        #expect(await owner.answer(request, approve: true, snapshot: snap, in: try g(owner, room)))
+        let priyaMember = try #require(snap.roster.first { $0.username == "priya" })
+        #expect(await owner.saveDocAccess(snap.setting(.view, for: priyaMember), for: snap, in: try g(owner, room)))
 
         rooms.me = "priya"
         await member.load()
@@ -470,9 +475,15 @@ private struct ExportTwoUserMissing: Error {}
         #expect(member.updateRequests(in: theirs).isEmpty)
         await #expect(throws: (any Error).self) { try await member.reply(to: asked, with: "Again", in: theirs) }
 
+        // Decision A1 (X1): reply goes only to the requester in an encrypted 1-to-1 Messages chat,
+        // never to the group's agent board.
+        #expect(rooms.privateMessages.count == 1)
+        #expect(rooms.privateMessages[0].sender == "priya")
+        #expect(rooms.privateMessages[0].recipients == ["mckay"])
+        #expect(rooms.privateMessages[0].text.contains("The mobile proofs are ready."))
         rooms.me = "mckay"
         await owner.load()
-        #expect(owner.updateJobs(in: group).first?.answers == ["priya": "The mobile proofs are ready."])
+        #expect(owner.updateJobs(in: group).first?.answers.isEmpty == true)
     }
 
     @Test("Free/busy search: approve once, find a time, invite; standing grant answers; revoke stops it")
@@ -521,9 +532,12 @@ private struct ExportTwoUserMissing: Error {}
         let slot = try #require(owner.opening(for: answered))
         #expect(slot.start == window.start.addingTimeInterval(5400))
         try await owner.sendAgentInvite(answered, slot: slot, in: group)
+        // Decision A1 (X2): invitation goes privately to the invited people, never to the whole group calendar.
         #expect(owner.agentJobs(in: group).first?.invited == slot.start)
-        #expect(owner.calendars[room]?.items[answered.id]?.post.start == slot.start)
-        #expect(owner.calendars[room]?.items.values.filter { $0.post.title == "Launch review" }.count == 1)
+        #expect(owner.calendars[room]?.items[answered.id] == nil)
+        #expect(rooms.privateMessages.count == 1)
+        #expect(rooms.privateMessages[0].recipients == ["priya"])
+        #expect(rooms.privateMessages[0].text.contains("Launch review"))
         await #expect(throws: (any Error).self) {
             try await owner.startAgentJob(title: "Too late", window: DateInterval(start: Date().addingTimeInterval(-60), duration: 3600),
                                           minutes: 30, people: ["priya"], includeMe: false, in: group)

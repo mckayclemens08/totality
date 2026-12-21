@@ -196,7 +196,10 @@ extension GroupsModel {
                     // Fall through: in the room but without access counts as no access.
                 }
             }
-            return ledger.ownPending.contains(doc.room) ? .pending : .noAccess
+            if ledger.ownPending.contains(doc.room)
+                || localPendingDocRequests.contains(doc.room)
+                || agentStore.pendingDocRequests().contains(doc.room) { return .pending }
+            return .noAccess
         } catch {
             return .failed(Self.describe(error))
         }
@@ -218,8 +221,28 @@ extension GroupsModel {
             }
             let own = await rooms.ownUsername
             let members = Set(history.members.filter { !$0.isInvited }.map { $0.username.lowercased() })
-            if GroupDocAccessLedger.reading(history, own: own, members: members).ownPending.contains(link.doc) { return true }
-            try await rooms.post(GroupDocAccessPost.request(link.doc).encoded(), to: shown.room)
+            if GroupDocAccessLedger.reading(history, own: own, members: members).ownPending.contains(link.doc)
+                || localPendingDocRequests.contains(link.doc)
+                || agentStore.pendingDocRequests().contains(link.doc) {
+                return true
+            }
+            let ownHandle = own?.lowercased()
+            let owners = live.members
+                .filter { !$0.isInvited && $0.role == .owner && $0.username.lowercased() != ownHandle }
+                .map(\.username)
+            let targets = owners.isEmpty
+                ? live.members.filter { !$0.isInvited && $0.role >= .admin && $0.username.lowercased() != ownHandle }.map(\.username)
+                : owners
+            guard !targets.isEmpty else {
+                notice = "Couldn’t find an owner to send this request to."
+                return false
+            }
+            // Decision A1 (X3): send restricted doc access requests privately in an encrypted Messages chat,
+            // never to the whole group room. Never include a doc title.
+            let body = "Access request (\(live.name)): view access to a restricted doc\n\(link.url.absoluteString)"
+            try await rooms.sendPrivateMessage(body, to: targets, title: nil)
+            localPendingDocRequests.insert(link.doc)
+            agentStore.savePendingDocRequests(localPendingDocRequests.union(agentStore.pendingDocRequests()))
             return true
         } catch {
             notice = Self.describe(error)

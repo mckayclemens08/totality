@@ -331,7 +331,40 @@ struct AgentLocalStore {
     private var grantsKey: String { "groups.agents.grants.\(account)" }
     private var activityKey: String { "groups.agents.activity.\(account)" }
     private var askKey: String { "groups.agents.askOn.\(account)" }
+    private var privateRepliesKey: String { "groups.agents.privateReplies.\(account)" }
+    private var privateInvitesKey: String { "groups.agents.privateInvites.\(account)" }
+    private var pendingDocRequestsKey: String { "groups.agents.pendingDocRequests.\(account)" }
     static let activityLimit = 200
+
+    func privateReplies() -> [UUID: String] {
+        guard let data = defaults?.data(forKey: privateRepliesKey),
+              let raw = try? JSONDecoder().decode([String: String].self, from: data) else { return [:] }
+        return Dictionary(uniqueKeysWithValues: raw.compactMap { k, v in UUID(uuidString: k).map { ($0, v) } })
+    }
+
+    func savePrivateReplies(_ replies: [UUID: String]) {
+        let raw = Dictionary(uniqueKeysWithValues: replies.map { ($0.key.uuidString, $0.value) })
+        defaults?.set(try? JSONEncoder().encode(raw), forKey: privateRepliesKey)
+    }
+
+    func privateInvites() -> [UUID: Date] {
+        guard let data = defaults?.data(forKey: privateInvitesKey),
+              let raw = try? JSONDecoder().decode([String: Date].self, from: data) else { return [:] }
+        return Dictionary(uniqueKeysWithValues: raw.compactMap { k, v in UUID(uuidString: k).map { ($0, v) } })
+    }
+
+    func savePrivateInvites(_ invites: [UUID: Date]) {
+        let raw = Dictionary(uniqueKeysWithValues: invites.map { ($0.key.uuidString, $0.value) })
+        defaults?.set(try? JSONEncoder().encode(raw), forKey: privateInvitesKey)
+    }
+
+    func pendingDocRequests() -> Set<String> {
+        Set(defaults?.stringArray(forKey: pendingDocRequestsKey) ?? [])
+    }
+
+    func savePendingDocRequests(_ rooms: Set<String>) {
+        defaults?.set(Array(rooms).sorted(), forKey: pendingDocRequestsKey)
+    }
 
     func grants() -> [AgentGrant] {
         guard let data = defaults?.data(forKey: grantsKey) else { return [] }

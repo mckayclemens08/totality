@@ -116,6 +116,11 @@ public final class GroupsModel {
     public internal(set) var askOn: Set<String> = []
     /// People the asker chose to go on without, by job; on this phone only.
     public internal(set) var skippedAgentPeople: [UUID: Set<String>] = [:]
+    /// Restricted doc rooms this account requested access to via encrypted private message in this session.
+    var localPendingDocRequests: Set<String> = []
+    /// X1 replies and X2 invites sent privately, merged back whenever `agentBoards` reloads from group history.
+    var localPrivateReplies: [UUID: String] = [:]
+    var localPrivateInvites: [UUID: Date] = [:]
     var answeringAgentJobs = Set<UUID>()
     let agentStore: AgentLocalStore
     /// This person's busy times from their calendars, for a free/busy reply they allowed. The app sets it, so Groups

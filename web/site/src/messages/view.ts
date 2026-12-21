@@ -5,7 +5,7 @@ import { h, svg } from "../dom";
 import type { Ctx } from "../reader/view";
 import type { Engine, ChatSummary, KeysState } from "./engine";
 import { handle as handleOf, ownerOf, type Group, type Doc } from "../groups/rules";
-import { accessLabel, docRoomState, docTitle, listedDoc, ownAccess, ownRequests, readDatabase, readList, readerDoc, requestBody, VOID_MESSAGE, type Access, type ReadDatabase, type ReadList, type ReaderDoc } from "../groups/docs";
+import { accessLabel, docRoomState, docTitle, listedDoc, ownAccess, ownRequests, readDatabase, readList, readerDoc, VOID_MESSAGE, type Access, type ReadDatabase, type ReadList, type ReaderDoc } from "../groups/docs";
 import { blobUrl, revoke, revokeAll, preparePhoto, prepareVideo, prepareGroupPhoto } from "./media";
 import { cancelConnecting } from "./session";
 import { searchMessages } from "../groups/channel";
@@ -931,17 +931,9 @@ function groupsScreen(body: HTMLElement, e: Engine, startGroup: string | null, s
     place(); draw(); showDoc();
   };
 
-  const askAccess = async (row: DocRow) => {
-    const yes = await confirmDialog("Request view access?", "The owner will see your name and the permission you're requesting.", "Send request", false);
-    if (!yes) return;
-    const g = group();
-    if (!g) return;
-    asking.set(row.doc.room, "sending"); showDoc();
-    try {
-      await e.postToGroup(g.room, requestBody(row.doc.room));
-      asking.delete(row.doc.room);
-      row.status = "pending";
-    } catch { asking.set(row.doc.room, "failed"); }
+  const askAccess = async (_row: DocRow) => {
+    // Decision A1 (X3): never post restricted doc access requests to the whole group room.
+    // Requesting on iPhone routes through an encrypted one-to-one Messages chat.
     draw(); showDoc();
   };
 
@@ -960,12 +952,10 @@ function groupsScreen(body: HTMLElement, e: Engine, startGroup: string | null, s
     if (!row) { chatPane.replaceChildren(h("p", { class: "status" }, docs.value.some(listedDoc) ? "Pick a document." : "")); return; }
     if (row.status === "voided") { chatPane.replaceChildren(h("div", { class: "chat-head" }, back), h("div", { class: "card empty" }, h("h2", {}, "Couldn't open document"), h("p", { class: "status" }, VOID_MESSAGE))); return; }
     if (row.status !== "open") {
-      const state = asking.get(row.doc.room);
-      const card = state === "failed"
-        ? h("div", { class: "card empty" }, h("h2", {}, "Your request didn't reach the owner."), h("button", { type: "button", onclick: () => void askAccess(row) }, "Retry"))
-        : row.status === "pending" ? h("div", { class: "card empty" }, icon(ICONS.check, 22), h("h2", {}, "Request sent"))
+      const card = row.status === "pending"
+        ? h("div", { class: "card empty" }, icon(ICONS.check, 22), h("h2", {}, "Request sent"))
         : h("div", { class: "card empty" }, icon(ICONS.lock, 22), h("h2", {}, "You don't have access"),
-          h("button", { type: "button", disabled: state === "sending", onclick: () => void askAccess(row) }, state === "sending" ? "Sending…" : "Request access"));
+          h("p", { class: "status" }, "Request access on your iPhone to send it privately."));
       chatPane.replaceChildren(h("div", { class: "chat-head" }, back, h("span", { class: "grow" }, h("div", { class: "chat-head-title" }, "Shared document"), h("div", { class: "chat-head-sub" }, "Private link"))), card);
       return;
     }

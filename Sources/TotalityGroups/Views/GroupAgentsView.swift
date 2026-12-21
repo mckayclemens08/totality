@@ -542,7 +542,9 @@ struct AgentJobSheet: View {
             if !guests.isEmpty {
                 Text("With \(AgentText.people(guests))").font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
             }
-            Text("Adds it to \(group.name)’s calendar. Everyone in the group can see it and answer.")
+            Text(guests.count == 1
+                 ? "Sends an encrypted invitation in Messages only to @\(guests[0]). Nobody else in \(group.name) sees it."
+                 : "Sends an encrypted invitation in a small-group Messages chat with \(AgentText.people(guests)). Nobody else in \(group.name) sees it.")
                 .font(Typeface.caption)
                 .foregroundStyle(theme.textSecondary.color)
             HeaderPill(working ? "Sending…" : "Approve and send invite", isProminent: true, expands: true) {
