@@ -9,6 +9,7 @@ struct BackupView: View {
     @State private var typed = ""
     @State private var verifying = false
     @State private var verified: Bool?
+    @State private var copyFailed = false
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
@@ -34,7 +35,7 @@ struct BackupView: View {
         .navigationBarBackButtonHidden(model.phase == .working)
         .interactiveDismissDisabled(isMidCeremony)
         .task { await model.load() }
-        .onChange(of: model.phase) { typed = ""; verifying = false; verified = nil }
+        .onChange(of: model.phase) { typed = ""; verifying = false; verified = nil; copyFailed = false }
         .onDisappear { model.leave() }
     }
 
@@ -81,8 +82,13 @@ struct BackupView: View {
                     .opacity(keyOpacity)
             }
             .itemCard()
-            Button("Copy for 2 minutes") { RecoveryKeyClipboard.copy(key) }
+            Button("Copy for 2 minutes") { copyFailed = !RecoveryKeyClipboard.copy(key) }
                 .font(Typeface.callout)
+            if copyFailed {
+                Text("Couldn't copy your recovery key securely.")
+                    .font(Typeface.caption)
+                    .foregroundStyle(Theme.current.danger.color)
+            }
             warning
             AccountButton(title: "I've saved it", isWorking: false) { model.continueToConfirm() }
             Button("Cancel") { model.cancel() }

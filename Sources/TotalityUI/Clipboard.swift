@@ -43,20 +43,26 @@ import AppKit
 /// Copying a recovery key has to be easy, because a password manager is the best place for it, but
 /// it mustn't linger or travel to other devices.
 public enum RecoveryKeyClipboard {
-    @MainActor public static func copy(_ key: String, lifetime: Duration = .seconds(120)) {
+    @discardableResult
+    @MainActor public static func copy(_ key: String, lifetime: Duration = .seconds(120)) -> Bool {
         #if canImport(UIKit)
         let expiry = Date().addingTimeInterval(Double(lifetime.components.seconds))
         UIPasteboard.general.setItems(
             [[UTType.plainText.identifier: key]],
             options: [.localOnly: true, .expirationDate: expiry]
         )
+        return true
         #elseif canImport(AppKit)
         let board = NSPasteboard.general
         board.prepareForNewContents(with: .currentHostOnly)
-        board.setString(key, forType: .string)
-        // The marker asks clipboard managers to leave it alone. `.currentHostOnly` is what keeps it here.
-        board.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
         let change = board.changeCount
+        let wrote = board.setString(key, forType: .string)
+        // The marker asks clipboard managers to leave it alone. `.currentHostOnly` is what keeps it here.
+        let concealed = wrote && board.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
+        guard wrote, concealed else {
+            if board.changeCount == change { board.clearContents() }
+            return false
+        }
         let clear = { @MainActor in
             if board.changeCount == change { board.clearContents() }
         }
@@ -69,6 +75,9 @@ public enum RecoveryKeyClipboard {
             clear()
             if let observer { NotificationCenter.default.removeObserver(observer) }
         }
+        return true
+        #else
+        return false
         #endif
     }
 }

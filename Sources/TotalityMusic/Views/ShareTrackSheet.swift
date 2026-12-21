@@ -81,8 +81,8 @@ struct ShareTrackSheet: View {
     }
 
     private func copyLink() {
-        guard Clipboard.copy(item.url.absoluteString) else { return }
-        withMotion(Motion.snappy) { copied = true }
+        let ok = Clipboard.copy(item.url.absoluteString)
+        withMotion(Motion.snappy) { copied = ok }
     }
 }
 
