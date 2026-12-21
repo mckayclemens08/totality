@@ -157,7 +157,7 @@ import TotalityUI
             ]
             let day = VStack(alignment: .leading, spacing: Space.s4) {
                 JournalPastDay(day: past, entry: entry, notes: [note, kept], texts: texts,
-                               onListen: { _ in }, onAddNote: {}, onEditNote: { _ in })
+                               onAddNote: {}, onEditNote: { _ in })
                 Divider()
                 ReaderMessage(
                     systemImage: "lock.slash", title: "Your journal didn't open",

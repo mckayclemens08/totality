@@ -11,6 +11,7 @@ struct NoteEditor<ReaderActions: View>: View {
     let item: ReaderItem
     let model: ReaderModel
     let readAlong: Bool
+    var onListen: (() -> Void)? = nil
     @ViewBuilder let readerActions: () -> ReaderActions
 
     private struct Draft: Equatable {
@@ -125,7 +126,8 @@ struct NoteEditor<ReaderActions: View>: View {
                 ReadAlongView(
                     item: item, model: model, text: MarkdownText.plainText(words),
                     headings: Set(MarkdownText.headings(words).map(\.text)),
-                    chapter: $chapter
+                    chapter: $chapter,
+                    onListen: onListen
                 )
                 .navigationTitle(item.displayTitle)
             } else {
@@ -483,15 +485,25 @@ struct NoteEditor<ReaderActions: View>: View {
                         .padding(.bottom, Space.s2)
                     }
                 } else if saved != nil, editor.phase == .ready {
-                    WritingFormatBar(
-                        controller: editor,
-                        sourceMode: settings.sourceMode,
-                        compact: true,
-                        onCommands: { showsCommands = true },
-                        onCite: { showsCite = true },
-                        onCrossRef: { showsCrossRef = true },
-                        onDocLink: { showsDocLink = true }
-                    )
+                    HStack(spacing: Space.s2) {
+                        HeaderButton("Listen", systemImage: "play.fill") {
+                            Task {
+                                await editor.flush()
+                                await save()
+                                guard draft == saved else { return }
+                                await model.openListenPlayer(for: item.id)
+                            }
+                        }
+                        WritingFormatBar(
+                            controller: editor,
+                            sourceMode: settings.sourceMode,
+                            compact: true,
+                            onCommands: { showsCommands = true },
+                            onCite: { showsCite = true },
+                            onCrossRef: { showsCrossRef = true },
+                            onDocLink: { showsDocLink = true }
+                        )
+                    }
                     .padding(.bottom, Space.s2)
                 }
             }

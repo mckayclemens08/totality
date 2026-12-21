@@ -60,6 +60,7 @@ struct JournalView: View {
     @State private var showsExport = false
     @State private var place = JournalPlace()
     @State private var query = ""
+    @State private var readingFocusID = UUID()
     @Environment(\.dismiss) private var dismiss
 
     struct NoteDraft: Identifiable {
@@ -106,6 +107,11 @@ struct JournalView: View {
             if today != nil, place.isToday {
                 WritingFormatBar(controller: editor)
                     .background(Backdrop())
+            } else if let entryID = visibleDayEntryID {
+                HeaderButton("Listen", systemImage: "play.fill") {
+                    Task { await model.openListenPlayer(for: entryID) }
+                }
+                .padding(.bottom, Space.s2)
             }
         }
         .navigationTitle("Journal")
@@ -155,6 +161,15 @@ struct JournalView: View {
         }
         .task { await open() }
         .onChange(of: model.journal) { Task { await loadTexts() } }
+        .onChange(of: visibleDayEntryID, initial: true) { _, id in
+            model.beginReading(id, token: readingFocusID)
+        }
+        .onChange(of: model.requestedJournalDay, initial: true) { _, day in
+            guard let day, today != nil else { return }
+            model.requestedJournalDay = nil
+            withMotion(Motion.smooth) { place.open(day, today: todayDay) }
+        }
+        .onDisappear { model.endReading(token: readingFocusID) }
     }
 
     private func back() {
@@ -193,10 +208,10 @@ struct JournalView: View {
 
     /// One earlier day on its own, read-only.
     private func dayPage(_ day: String) -> some View {
-        ScrollView {
+        let dayEntry = entry(on: day)
+        return ScrollView {
             JournalDayPage(
-                day: day, entry: entry(on: day), notes: model.journal.notes[day] ?? [], texts: texts,
-                onListen: { id in Task { await model.startListening(to: id) } },
+                day: day, entry: dayEntry, notes: model.journal.notes[day] ?? [], texts: texts,
                 onAddNote: { addNote(under: day) },
                 onEditNote: { note in noteFor = NoteDraft(item: note) },
                 onToday: { withMotion(Motion.smooth) { place.goToToday() } }
@@ -205,6 +220,7 @@ struct JournalView: View {
             .padding(.top, Space.s2)
         }
         .background(Backdrop())
+        .id(day)
     }
 
     private var searchPage: some View {
@@ -217,6 +233,10 @@ struct JournalView: View {
         .background(Backdrop())
     }
 
+    private var visibleDayEntryID: UUID? {
+        place.day.flatMap { entry(on: $0)?.id }
+    }
+
     private func entry(on day: String) -> ReaderItem? {
         model.journal.entries.first { $0.journal?.day == day }
     }
@@ -225,7 +245,12 @@ struct JournalView: View {
         do {
             await model.loadJournal()
             today = try await model.journalToday()
-            if let showing { place.open(showing, today: todayDay) }
+            if let requested = model.requestedJournalDay {
+                model.requestedJournalDay = nil
+                place.open(requested, today: todayDay)
+            } else if let showing {
+                place.open(showing, today: todayDay)
+            }
             await loadTexts()
         } catch {
             failed = true
@@ -332,7 +357,6 @@ struct JournalDayPage: View {
     let entry: ReaderItem?
     let notes: [ReaderItem]
     let texts: [UUID: String]
-    let onListen: (UUID) -> Void
     let onAddNote: () -> Void
     let onEditNote: (ReaderItem) -> Void
     let onToday: () -> Void
@@ -341,13 +365,12 @@ struct JournalDayPage: View {
         VStack(alignment: .leading, spacing: Space.s4) {
             if entry == nil && notes.isEmpty {
                 ReaderMessage(
-                    systemImage: "calendar", title: "Nothing written that day",
-                    detail: "\(JournalClock.heading(day)) has no entry."
+                    systemImage: "calendar", title: "Nothing written that day"
                 )
             } else {
                 JournalPastDay(
                     day: day, entry: entry, notes: notes, texts: texts,
-                    onListen: onListen, onAddNote: onAddNote, onEditNote: onEditNote
+                    onAddNote: onAddNote, onEditNote: onEditNote
                 )
                 .itemCard()
             }
@@ -396,13 +419,10 @@ struct JournalSearchResults: View {
         let theme = Theme.current
         LazyVStack(alignment: .leading, spacing: Space.s3) {
             if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                Text("Find a day by something you wrote in it. To go to a date, use the calendar.")
-                    .font(Typeface.callout)
-                    .foregroundStyle(theme.textSecondary.color)
+                EmptyView()
             } else if hits.isEmpty {
                 ReaderMessage(
-                    systemImage: "magnifyingglass", title: "Nothing matches",
-                    detail: "No day in your journal has “\(query.trimmingCharacters(in: .whitespacesAndNewlines))”."
+                    systemImage: "magnifyingglass", title: "Nothing matches"
                 )
             } else {
                 ForEach(hits) { hit in
@@ -433,7 +453,6 @@ struct JournalPastDay: View {
     let entry: ReaderItem?
     let notes: [ReaderItem]
     let texts: [UUID: String]
-    let onListen: (UUID) -> Void
     let onAddNote: () -> Void
     let onEditNote: (ReaderItem) -> Void
 
@@ -448,16 +467,6 @@ struct JournalPastDay: View {
                     .font(Typeface.micro)
                     .foregroundStyle(theme.textTertiary.color)
                     .accessibilityLabel("Locked")
-                Spacer(minLength: 0)
-                if let entry {
-                    Button { onListen(entry.id) } label: {
-                        Image(systemName: "speaker.wave.2")
-                            .font(Typeface.caption)
-                            .foregroundStyle(theme.textSecondary.color)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Listen to \(JournalClock.heading(day))")
-                }
             }
             if let entry { JournalWords(text: texts[entry.id] ?? "") }
             ForEach(notes) { note in

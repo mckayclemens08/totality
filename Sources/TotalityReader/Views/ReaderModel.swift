@@ -619,6 +619,43 @@ public final class ReaderModel {
         }
     }
 
+    var showsListenPlayer = false
+    var activeReadingID: UUID?
+    private var activeReadingToken: UUID?
+    var requestedJournalDay: String?
+    let playerTimer = ListenSleepTimer()
+
+    func beginReading(_ id: UUID?, token: UUID) {
+        if let id {
+            activeReadingID = id
+            activeReadingToken = token
+        } else if activeReadingToken == token {
+            activeReadingID = nil
+            activeReadingToken = nil
+        }
+    }
+
+    func endReading(token: UUID) {
+        guard activeReadingToken == token else { return }
+        activeReadingID = nil
+        activeReadingToken = nil
+    }
+
+    func visibleReadingID(routeReadingID: UUID?) -> UUID? {
+        activeReadingID ?? routeReadingID
+    }
+
+    func showsFloatingPlaybackBar(routeOpens: UUID?) -> Bool {
+        guard listen.isActive, listen.audioFocus?.summary?.source == nil else { return false }
+        if listen.isPreparing { return true }
+        return visibleReadingID(routeReadingID: routeOpens) != listen.current?.id
+    }
+
+    func openListenPlayer(for id: UUID) async {
+        if listen.current?.id != id { await startListening(to: id) }
+        if listen.current?.id == id { showsListenPlayer = true }
+    }
+
     public func startListening(to id: UUID) async {
         let opened = listen.open(id, title: title(of: id))
         if let track = await track(for: id) { listen.play(track, opened: opened) } else { listen.cancel(opened) }

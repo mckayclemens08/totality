@@ -17,7 +17,16 @@ public enum ReaderSort: String, CaseIterable, Sendable {
 
 /// The Reader's filters at the top of the library (redesign, 2026-11-17).
 enum ReaderFilter: CaseIterable, Hashable {
-    case all, books, docs, articles, drive, journal
+    case all, books, docs, articles, shared, drive, journal
+
+    static var libraryPills: [Self] { allCases.filter { $0 != .journal } }
+
+    static func searchGroup(for item: ReaderItem) -> Self {
+        if item.kind == .journal { return .journal }
+        if item.isBook { return .books }
+        if item.isArticle || item.article != nil { return .articles }
+        return .docs
+    }
 
     var title: String {
         switch self {
@@ -25,6 +34,7 @@ enum ReaderFilter: CaseIterable, Hashable {
         case .books: "Books"
         case .docs: "Docs"
         case .articles: "Articles"
+        case .shared: "Shared"
         case .drive: "Drive"
         case .journal: "Journal"
         }
@@ -32,10 +42,10 @@ enum ReaderFilter: CaseIterable, Hashable {
 
     var emptyMessage: String {
         switch self {
-        case .books: "No books yet. Import a PDF or an EPUB with the + button."
-        case .docs: "No docs yet. Start one with the + button."
-        case .articles: "No articles yet. Start a draft with the + button."
-        case .all, .drive, .journal: "Nothing here yet."
+        case .books: "No books yet"
+        case .docs: "No docs yet"
+        case .articles: "No articles yet"
+        case .all, .shared, .drive, .journal: "Nothing here yet."
         }
     }
 }
@@ -154,7 +164,7 @@ public struct ReaderLibrary: Sendable, Equatable {
         case .books: matches = items.filter(\.isBook)
         case .docs: matches = items.filter { $0.isDoc && $0.article == nil }
         case .articles: matches = items.filter { $0.isArticle || ($0.kind == .note && $0.article != nil) }
-        case .drive, .journal: matches = []
+        case .shared, .drive, .journal: matches = []
         }
         return sorted(matches, by: sort)
     }

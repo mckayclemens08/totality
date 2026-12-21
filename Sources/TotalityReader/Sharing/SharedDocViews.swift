@@ -95,11 +95,7 @@ struct SharedDocsView: View {
                         .modifier(CardRow())
                 }
                 if shared.docs.isEmpty, shared.invites.isEmpty {
-                    ReaderMessage(
-                        systemImage: "person.2",
-                        title: "Nothing shared yet",
-                        detail: "Long press a doc and choose Share to write it with someone. Docs others share with you show up here."
-                    )
+                    ReaderMessage(systemImage: "person.2", title: "Nothing shared yet")
                     .listRowBackground(Color.clear)
                     .listRowSeparator(.hidden)
                 }

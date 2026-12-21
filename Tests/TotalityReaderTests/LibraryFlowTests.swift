@@ -7,6 +7,18 @@ import UniformTypeIdentifiers
 @testable import TotalityReader
 
 @Suite struct LibraryFlowTests {
+    @Test func libraryPillsAndSearchKeepEveryLocalKindReachable() {
+        #expect(ReaderFilter.libraryPills == [.all, .books, .docs, .articles, .shared, .drive])
+        for filter in ReaderFilter.allCases {
+            #expect(!filter.emptyMessage.localizedCaseInsensitiveContains("+ button"))
+        }
+        #expect(ReaderLibrary(items: [item("Trail note", kind: .note)], folders: []).matching(.shared, sortedBy: .opened).isEmpty)
+        #expect(ReaderFilter.searchGroup(for: item("Book", mime: "application/pdf")) == .books)
+        #expect(ReaderFilter.searchGroup(for: item("Web", mime: "text/html")) == .articles)
+        #expect(ReaderFilter.searchGroup(for: item("Entry", kind: .journal)) == .journal)
+        #expect(ReaderFilter.searchGroup(for: item("Other")) == .docs)
+    }
+
     @Test func quickSwitcherRanksTitlesThenActualOpens() {
         let exact = item("Éverest")
         let prefix = item("Everest expedition")

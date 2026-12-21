@@ -12,6 +12,12 @@ public struct ListenBar: View {
         self.onReadHeadings = onReadHeadings
     }
 
+    init(listen: ListenController, timer: ListenSleepTimer, onReadHeadings: @escaping () -> Void) {
+        self.listen = listen
+        self.onReadHeadings = onReadHeadings
+        _sleepTimer = State(initialValue: timer)
+    }
+
     @AppStorage(ReaderItemView.readAlongKey) private var readAlong = false
     @AppStorage(ListenSkips.readHeadingsKey) private var readHeadings = false
     @State private var sleepTimer = ListenSleepTimer()
