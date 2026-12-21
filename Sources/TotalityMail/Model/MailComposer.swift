@@ -405,8 +405,10 @@ public final class MailComposer: Identifiable {
         // Saved before the window, changed or not, so a quit or a failed send can't lose it.
         let generation = model.sendGeneration
         let approved = draft
+        let approvedTyped = typed
         if !isStored || draft != lastSaved { await saveNow() }
-        guard phase == .writing, !Task.isCancelled, model.sendGeneration == generation, draft == approved else { return }
+        guard phase == .writing, !Task.isCancelled, model.sendGeneration == generation,
+              draft == approved, typed == approvedTyped else { return }
         phase = .holding(until: now().addingTimeInterval(TimeInterval(hold.components.seconds)))
         let hold = hold
         sending = Task { [weak self] in
@@ -415,7 +417,7 @@ public final class MailComposer: Identifiable {
             } catch {
                 return
             }
-            await self?.sendNow(approved, generation: generation)
+            await self?.sendNow(approved, approvedTyped: approvedTyped, generation: generation)
         }
     }
 
@@ -427,9 +429,9 @@ public final class MailComposer: Identifiable {
         phase = .writing
     }
 
-    private func sendNow(_ approved: MailDraft, generation: UUID) async {
+    private func sendNow(_ approved: MailDraft, approvedTyped: [MailField: String], generation: UUID) async {
         guard case .holding = phase, !Task.isCancelled else { return }
-        guard generation == model.sendGeneration, approved == draft else {
+        guard generation == model.sendGeneration, approved == draft, approvedTyped == typed else {
             phase = .writing
             sending = nil
             return

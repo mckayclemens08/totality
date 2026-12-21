@@ -859,4 +859,43 @@ private struct Person {
         await model.save(MailDraft())
         #expect(model.mailbox.drafts.isEmpty, "An empty draft isn't kept")
     }
+
+    @MainActor @Test func retiringDuringSuspendedPreparationStopsTransport() async throws {
+        let office = PostOffice()
+        let rootKey = try ContentRootKey.generate()
+        let account = UUID()
+        let id = account.uuidString.lowercased()
+        let vault = MailVault(store: MailMemoryStore(), rootKey: rootKey, account: id)
+        let server = Counter(office: office, name: "mckay", account: account, date: date)
+        let entered = AsyncStream<Void>.makeStream()
+        let allow = AsyncStream<Bool>.makeStream()
+        let store = try ServerMailStore(
+            account: id,
+            rootKey: rootKey,
+            vault: vault,
+            server: server,
+            canPublish: {
+                entered.continuation.yield()
+                for await value in allow.stream { return value }
+                return false
+            },
+            username: { "mckay" },
+            now: { date }
+        )
+        let accounts = MailAccountModel { requested in
+            if requested == id { return store }
+            return UnavailableMailStore(.noAccount)
+        }
+        accounts.use(account: id)
+        let model = accounts.current
+        let draft = MailDraft(to: [MailAddress(address: "sam@ortizbuilds.example")], subject: "Confidential", body: "Hold")
+        let sendTask = Task { try await model.send(draft) }
+        for await _ in entered.stream { break }
+        accounts.use(account: UUID().uuidString.lowercased())
+        allow.continuation.yield(true)
+        allow.continuation.finish()
+        await #expect(throws: MailStoreError.noAccount) { try await sendTask.value }
+        #expect(await office.outside.isEmpty)
+        #expect(await office.deliveries == 0)
+    }
 }

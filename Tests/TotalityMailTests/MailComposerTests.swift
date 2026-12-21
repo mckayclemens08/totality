@@ -225,6 +225,19 @@ private actor CountingStore: MailStore {
         await composer.waitForSend()
         #expect(await store.saves.count == 1)
         #expect(await store.sends.count == 1)
+
+        // Editing uncommitted typed recipient text during a slow save must abort queuing rather than dropping it.
+        let store2 = SlowSaveStore(mailbox())
+        let model2 = MailModel(store: store2)
+        await model2.load()
+        let composer2 = MailComposer(draft: MailDraft(to: [dana], subject: "With extra recipient"), model: model2, hold: .milliseconds(5))
+        let sendTask = Task { await composer2.pressSend() }
+        for _ in 0..<50 where await store2.saves.isEmpty { try? await Task.sleep(for: .milliseconds(2)) }
+        composer2.typed[.to] = sam.address
+        await sendTask.value
+        await composer2.waitForSend()
+        #expect(await store2.sends.isEmpty)
+        #expect(composer2.phase == .writing)
     }
 
     // MARK: Undo

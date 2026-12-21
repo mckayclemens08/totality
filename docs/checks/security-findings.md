@@ -29,7 +29,7 @@
 
 **Unnecessary: disregard** treating all 25 scanner matches as confirmed exposures. Thirteen matched generated editor code, six Gmail test fixtures, three Swift type declarations, two web/vector fixtures and one public client key in App/Backend.xcconfig. No values reproduced. No history or generated assets edited.
 
-**Necessary · High** S6 review. The old model is retired before asynchronous teardown and the generation changes before push unregister. Account nil constructs UnavailableMailStore (ContentSetup.swift:547–549). A retired composer cannot save, discard or start transport. An already accepted provider request cannot be recalled. No provider calls exercised. S5 retains the sealed vault write path and suppresses never-stored blank drafts. Tests use an in-memory counting store.
+**Necessary · High** S6 review. `MailModel.retire()` invalidates `sendGeneration` and calls `store.retireSynchronously()` so `ServerMailStore` aborts suspended send preparation (`MailStoreError.noAccount`) before publishing, outside sending, recipient delivery, or provider submission, while `ContentSetup.makeStore` binds `MailServerClient` HTTP requests atomically to `AccountService.accessToken(forAccount:)`. Account nil constructs `UnavailableMailStore` (`ContentSetup.swift:549`). An already-transmitted HTTP provider request cannot be recalled; no live provider calls were exercised. S5 retains the sealed vault write path and suppresses never-stored blank drafts while preserving stored drafts emptied during editing.
 
 ## Not checked
 

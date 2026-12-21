@@ -108,6 +108,7 @@ public final class MailModel {
     func retire() {
         cancelQueuedSends()
         mailboxIsCurrent = false
+        store.retireSynchronously()
         people = nil
         receiver = nil
         readerAttachments = nil
