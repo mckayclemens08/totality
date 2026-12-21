@@ -14,14 +14,12 @@ enum ReaderRoute: Hashable {
     /// Docs shared with other Totality users (issue 228), and one of them by its room.
     case shared
     case sharedDoc(String)
-    /// The library or the books, from the front's Notes and Books tiles.
-    case library(ReaderFilter)
 
     var opens: UUID? {
         switch self {
         case .folder(let id): id
         case .item(let item): item.id
-        case .trash, .drive, .driveFile, .journal, .shared, .sharedDoc, .library: nil
+        case .trash, .drive, .driveFile, .journal, .shared, .sharedDoc: nil
         }
     }
 }
@@ -42,22 +40,45 @@ public struct ReaderHomeView: View {
         self.onClose = onClose
     }
 
-    private var showsDocument: Bool {
-        switch path.last {
-        case .item, .driveFile, .journal, .sharedDoc: true
-        default: false
+    @ViewBuilder private var playbackControls: some View {
+        if model.listen.isPreparing {
+            ProgressView("Preparing audio")
+        } else if let current = model.listen.current {
+            Button {
+                model.showsListenPlayer = true
+            } label: {
+                Label(current.title, systemImage: "headphones")
+                    .font(Typeface.callout)
+                    .lineLimit(1)
+                    .padding(.horizontal, Space.s4)
+                    .frame(minHeight: Metric.headerButton)
+                    .neumorphic(.raised, in: Capsule())
+            }
+            .buttonStyle(SoftPress())
+            .accessibilityHint("Opens the player")
         }
     }
 
-    @ViewBuilder private var playbackControls: some View {
-        if !showsDocument, !model.listen.isPreparing,
-           let transport = model.listen.audioFocus, transport.summary?.module == .reader {
-            ReaderMiniPlayer(transport: transport) { summary in
-                model.requestedItem = summary.itemID
+    private var player: some View {
+        VStack(spacing: Space.s4) {
+            ModuleHeader("Listen", backTitle: "Close", onBack: { model.showsListenPlayer = false }) { EmptyView() }
+                .padding(.horizontal, Space.s4)
+                .padding(.top, Space.s2)
+            ScrollView {
+                if let current = model.listen.current {
+                    Button(current.title) {
+                        model.showsListenPlayer = false
+                        if path.last?.opens != current.id { model.requestedItem = current.id }
+                    }
+                    .font(Typeface.headline)
+                }
+                ListenBar(listen: model.listen, timer: model.playerTimer) {
+                    Task { await model.readHeadingsChanged() }
+                }
+                .padding(Space.s4)
             }
-        } else {
-            ListenBar(listen: model.listen) { Task { await model.readHeadingsChanged() } }
         }
+        .background(Backdrop())
     }
 
     public var body: some View {
@@ -77,8 +98,6 @@ public struct ReaderHomeView: View {
                             ReaderItemView(item: item, model: model)
                         case .journal(let day):
                             JournalView(model: model, showing: day)
-                        case .library(let listing):
-                            ReaderFolderView(folder: nil, model: model, path: $path, searching: $searching, onClose: nil, listing: listing)
                         case .trash:
                             ReaderTrashView(model: model)
                         case .drive(let location):
@@ -95,7 +114,7 @@ public struct ReaderHomeView: View {
                     }
             }
             .tint(Theme.current.accent.color)
-            if model.listen.isActive, showsPlaybackControls, model.listen.audioFocus?.summary?.source == nil {
+            if model.listen.isActive, showsPlaybackControls, path.last?.opens != model.listen.current?.id || model.listen.isPreparing, model.listen.audioFocus?.summary?.source == nil {
                 playbackControls
                     .padding(.horizontal, Space.s4)
                     .padding(.vertical, Space.s2)
@@ -104,6 +123,12 @@ public struct ReaderHomeView: View {
         // One backdrop under the pages and the player, so the player floats as glass rather than sitting
         // in a strip of its own (canvas, 2026-12-03).
         .background(Backdrop())
+        .sheet(isPresented: $model.showsListenPlayer) { player }
+        .onChange(of: model.listen.isActive) {
+            if !model.listen.isActive { model.showsListenPlayer = false }
+        }
+        .onChange(of: model.listen.sentence) { model.playerTimer.observePlayback(listen: model.listen) }
+        .onChange(of: model.listen.current?.id) { model.playerTimer.observePlayback(listen: model.listen) }
         .alert("Reader", isPresented: noticeShown) {
             Button("OK", role: .cancel) { model.notice = nil }
         } message: {
@@ -292,7 +317,7 @@ struct ReaderCover: View {
 struct ReaderMessage: View {
     let systemImage: String
     let title: String
-    let detail: String
+    var detail: String? = nil
 
     var body: some View {
         // The glass canvas's empty board (2026-12-02).

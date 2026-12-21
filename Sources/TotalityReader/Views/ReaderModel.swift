@@ -619,6 +619,14 @@ public final class ReaderModel {
         }
     }
 
+    var showsListenPlayer = false
+    let playerTimer = ListenSleepTimer()
+
+    func openListenPlayer(for id: UUID) async {
+        if listen.current?.id != id { await startListening(to: id) }
+        if listen.current?.id == id { showsListenPlayer = true }
+    }
+
     public func startListening(to id: UUID) async {
         let opened = listen.open(id, title: title(of: id))
         if let track = await track(for: id) { listen.play(track, opened: opened) } else { listen.cancel(opened) }

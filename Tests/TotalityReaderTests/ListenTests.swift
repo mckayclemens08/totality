@@ -705,6 +705,18 @@ import TotalityCore
         #expect(try await model.currentItem(note.id).title == "Budget plan")
     }
 
+    @Test func reopeningPlayerKeepsCurrentSpeech() async throws {
+        let (model, engine) = try model()
+        let note = try #require(await model.newNote())
+        await model.saveNote(note.id, title: "Note", body: "One. Two.")
+        await model.openListenPlayer(for: note.id)
+        #expect(model.showsListenPlayer)
+        model.showsListenPlayer = false
+        await model.openListenPlayer(for: note.id)
+        #expect(model.showsListenPlayer)
+        #expect(engine.spoken == ["One."])
+    }
+
     @Test func deletingAnItemStopsItPlaying() async throws {
         let (model, engine) = try model()
         let note = try #require(await model.newNote())

@@ -483,15 +483,25 @@ struct NoteEditor<ReaderActions: View>: View {
                         .padding(.bottom, Space.s2)
                     }
                 } else if saved != nil, editor.phase == .ready {
-                    WritingFormatBar(
-                        controller: editor,
-                        sourceMode: settings.sourceMode,
-                        compact: true,
-                        onCommands: { showsCommands = true },
-                        onCite: { showsCite = true },
-                        onCrossRef: { showsCrossRef = true },
-                        onDocLink: { showsDocLink = true }
-                    )
+                    HStack(spacing: Space.s2) {
+                        HeaderButton("Listen", systemImage: "play.fill") {
+                            Task {
+                                await editor.flush()
+                                await save()
+                                guard draft == saved else { return }
+                                await model.openListenPlayer(for: item.id)
+                            }
+                        }
+                        WritingFormatBar(
+                            controller: editor,
+                            sourceMode: settings.sourceMode,
+                            compact: true,
+                            onCommands: { showsCommands = true },
+                            onCite: { showsCite = true },
+                            onCrossRef: { showsCrossRef = true },
+                            onDocLink: { showsDocLink = true }
+                        )
+                    }
                     .padding(.bottom, Space.s2)
                 }
             }

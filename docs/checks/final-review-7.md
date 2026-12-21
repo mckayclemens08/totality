@@ -1,0 +1,19 @@
+# Final review: step 7 (Reader redesign)
+
+**Decision:** Take Codex's `claude/reader-refresh` as the base and pull in Antigravity's caption removals (`no-mockup-captions.md`) plus layout and player polish fixes.
+
+## Confirmed issues in Antigravity (`agy/reader-refresh`)
+1. **Incomplete scope:** Only added the `.shared` filter pill, removed the `DriveLinksSection` from `All`, deleted the folder grid switcher, and trimmed empty-state subtitles on `ReaderLibrary` / `ReaderFolderView`.
+2. **Deferred core requirements:** Left `ReaderRecent`, separate `ListenBar` / `ReaderMiniPlayer` strips, Listen in the reading `More` menu rather than the bottom bar opening a shared player sheet, stock `confirmationDialog` for Add, flat Search results without type grouping, and folder view separate from Library's shelf row.
+
+## Confirmed issues in Codex (`claude/reader-refresh`)
+1. **Double `.safeAreaInset(edge: .bottom)` on EPUB books (`ReaderItemView.swift:64` & `BookPages.swift:505`):** Wrapped `BookPagesReader`'s existing `pageBar` bottom inset in a second bottom inset for `HeaderButton("Listen")`. Fixed by embedding the `Listen` play button directly inside `BookPagesReader.pageBar` alongside page controls and limiting `ReaderItemView`'s bottom inset to PDFs, plain files, and read-along notes.
+2. **Explanatory empty-state captions (`ReaderFolderView.swift:401,438` & `SharedDocViews.swift:98`):** Kept `"Write a doc, or import a PDF, EPUB, or Word file."`, `"Search looks through names and the text of your docs and files."`, and `"Long press a doc and choose Share..."` subtitles in violation of `no-mockup-captions`. Replaced with clean empty titles/required encryption disclosures only (making `ReaderMessage.detail` optional).
+3. **Unavailable `.shared` filter layout (`ReaderFolderView.swift:362`):** Rendered a `List`-styled `filterEmpty(...)` text row outside a `List`. Switched to `ReaderMessage`.
+4. **Sheet header spacing (`ReaderHomeView.swift:899`):** `Listen` sheet `ModuleHeader` lacked horizontal/top padding matching Library and Add sheets. Added standard `Space.s4` horizontal / `Space.s2` top padding.
+
+## Owner decisions verified
+- `Drive` is a filter pill in `ReaderFilter.libraryPills` (`All / Books / Docs / Articles / Shared / Drive`), not duplicated inside `All`.
+- Folders have no list/grid switch and share the horizontal 1-row shelf + `.glassGroupRow` glass list layout.
+- While reading, Listen appears only as the play button in the bottom bar opening the shared player sheet (`model.showsListenPlayer`), preserving timer state (`model.playerTimer`).
+- `ReaderHomeTile.swift` is untouched (`git diff main -- Sources/TotalityReader/Views/ReaderHomeTile.swift` empty).

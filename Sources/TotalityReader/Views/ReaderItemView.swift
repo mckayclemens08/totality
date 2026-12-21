@@ -49,7 +49,9 @@ struct ReaderItemView: View {
             } else if item.mime == "application/pdf" {
                 PDFReader(item: item, model: model, readAlong: along)
             } else if isBook, !plainText {
-                BookPagesReader(item: item, model: model, readAlong: along)
+                BookPagesReader(item: item, model: model, readAlong: along) {
+                    Task { await model.openListenPlayer(for: item.id) }
+                }
             } else {
                 FileReader(item: item, model: model, readAlong: along)
             }
@@ -62,6 +64,14 @@ struct ReaderItemView: View {
         .navigationBarBackButtonHidden()
         #endif
         .edgeSwipeBack { dismiss() }
+        .safeAreaInset(edge: .bottom) {
+            if item.kind != .note && (!isBook || plainText) || (item.kind == .note && along) {
+                HeaderButton("Listen", systemImage: "play.fill") {
+                    Task { await model.openListenPlayer(for: item.id) }
+                }
+                .padding(.bottom, Space.s2)
+            }
+        }
         .task(id: item.id) {
             // Listen pressed on the home tile for something that had to open first.
             guard model.listenWhenOpened else { return }
@@ -131,9 +141,6 @@ struct ReaderItemView: View {
         if let extraActions {
             extraActions
             Divider()
-        }
-        Button("Listen", systemImage: "headphones") {
-            Task { await model.startListening(to: item.id) }
         }
         if item.journal == nil {
             Button("Remind me", systemImage: "bell") {

@@ -405,6 +405,7 @@ struct BookPagesReader: View {
     let item: ReaderItem
     let model: ReaderModel
     let readAlong: Bool
+    var onListen: (() -> Void)? = nil
 
     @State private var controller = BookPageController()
     @State private var script: ListenScript?
@@ -656,6 +657,9 @@ struct BookPagesReader: View {
                 }
             }
             .frame(maxWidth: .infinity)
+            if let onListen {
+                HeaderButton("Listen", systemImage: "play.fill", action: onListen)
+            }
             ToolbarIcon("Next page", systemImage: "chevron.right") { Task { await controller.turn(1) } }
                 .disabled(controller.phase != .ready || (controller.chapter == controller.chapters.count - 1 && controller.page >= controller.pages))
         }
