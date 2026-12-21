@@ -121,6 +121,8 @@ public final class GroupsModel {
     /// X1 replies and X2 invites sent privately, merged back whenever `agentBoards` reloads from group history.
     var localPrivateReplies: [UUID: String] = [:]
     var localPrivateInvites: [UUID: Date] = [:]
+    /// Decision A3: timestamps for pending invites per group room, holding seats for 7 days.
+    var inviteTimestamps: [String: [String: Date]] = [:]
     var answeringAgentJobs = Set<UUID>()
     let agentStore: AgentLocalStore
     /// This person's busy times from their calendars, for a free/busy reply they allowed. The app sets it, so Groups
@@ -1155,7 +1157,40 @@ public final class GroupsModel {
         var failure: (any Error)?
         var added = existing == nil
         do {
-            if existing == nil { try await rooms.invite(handle, level: level, to: group.room) }
+            // Decision A3 (X13): pending invitations hold a seat for 7 days, then expire and free it.
+            let inviteAt = Date()
+            let expiredExisting = existing.map { $0.isInvited && isInviteExpired($0.username, in: group.room, now: inviteAt) } ?? false
+            if existing == nil || expiredExisting {
+                let expired = expiredPendingInvites(in: group, now: inviteAt)
+                for staleInvite in expired {
+                    let staleHandle = staleInvite.username.lowercased()
+                    var cleaned = true
+                    for channel in channels(of: group) + retiredChannels(of: group) {
+                        if !(await removeAndCheck(staleHandle, from: channel.room)) { cleaned = false }
+                    }
+                    for doc in docs(of: group) + poolDocs(of: group) + retiredDocs(of: group) {
+                        if !(await removeAndRotate(staleHandle, from: doc.room)) { cleaned = false }
+                    }
+                    if cleaned, await removeAndCheck(staleHandle, from: group.room) {
+                        clearInviteTimestamp(staleInvite.username, in: group.room)
+                    }
+                }
+                let fresh = try await rooms.freshMembers(of: group.room)
+                let usedSeats = fresh.filter { member in
+                    guard member.isInvited else { return true }
+                    return member.username.lowercased() != handle
+                        && !isInviteExpired(member.username, in: group.room, now: inviteAt)
+                }.count
+                guard usedSeats < GroupLimits.maxMembers else {
+                    notice = "This group is full (\(GroupLimits.maxMembers) people, including pending invitations that hold a seat for 7 days)."
+                    return false
+                }
+            }
+            if existing == nil || expiredExisting {
+                let freshHas = try await rooms.freshMembers(of: group.room).contains { $0.username.lowercased() == handle }
+                if !freshHas { try await rooms.invite(handle, level: level, to: group.room) }
+                recordInviteTimestamp(handle, in: group.room, at: inviteAt)
+            }
             // A Guest is added to channels one at a time, from their member page, never all at once.
             for channel in channels(of: group) where level >= GroupRole.member.rawValue {
                 if channel.kind == .adminWiki && level < GroupRole.manageLevel { continue }
@@ -1565,12 +1600,18 @@ public final class GroupsModel {
         }
     }
 
-    /// Leaves every channel and the group. The owner can't leave while they own it.
+    /// Whether this account can leave `group` now. Owners must transfer ownership first (Decision A4).
+    public func canLeave(_ group: Group) -> Bool {
+        ownRole(in: group) != .owner
+    }
+
+    /// Leaves every channel and the group. The owner can't leave while they own it (Decision A4: leaving
+    /// never deletes the group; another member must accept ownership first).
     @discardableResult
     public func leave(_ shown: Group) async -> Bool {
         guard let group = await current(shown) else { return false }
         guard ownRole(in: group) != .owner else {
-            notice = "You own \(group.name), so you can't leave it yet."
+            notice = "Choose a new owner first. Once they accept ownership, you can leave \(group.name). Leaving never deletes the group."
             return false
         }
         guard !isWorking else { return false }
