@@ -115,8 +115,7 @@ struct GroupInviteLinksView: View {
                     .buttonStyle(SoftPress())
 
                     HeaderPill(copiedLinkId == link.id ? "Copied" : "Copy") {
-                        copy(originalString)
-                        copiedLinkId = link.id
+                        copiedLinkId = Clipboard.copy(originalString) ? link.id : nil
                     }
                 } else {
                     HeaderPill("Copy") {}
@@ -147,15 +146,6 @@ struct GroupInviteLinksView: View {
         } catch {
             errorMessage = (error as? LocalizedError)?.errorDescription ?? GroupInviteServiceError.unusableCodeMessage
         }
-    }
-
-    private func copy(_ value: String) {
-        #if os(iOS)
-        UIPasteboard.general.string = value
-        #elseif os(macOS)
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(value, forType: .string)
-        #endif
     }
 }
 

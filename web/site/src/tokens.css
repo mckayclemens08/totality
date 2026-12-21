@@ -1,5 +1,6 @@
 /* Mirrors Sources/TotalityUI/Tokens.swift. Change both together; test/tokens.test.mjs checks they agree.
    Mono Light and Dark (owner, 2026-12-02). With no choice saved, the page follows the system. */
+html { --press-scale: 0.97; --press-opacity: 0.82; }
 :root,
 :root[data-theme="default"] {
   --bg: #ececed; --surface: #fafafa;

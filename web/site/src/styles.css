@@ -39,11 +39,11 @@ button {
   font-size: 14px; font-weight: 600; background: var(--accent); color: var(--accent-on);
   transition: transform 0.12s ease, opacity 0.12s ease;
 }
-button:active { transform: scale(0.97); opacity: 0.9; }
+button:active { transform: scale(var(--press-scale)); opacity: var(--press-opacity); }
 .note { font-size: 13px; color: var(--text-secondary); line-height: 1.5; display: flex; gap: 8px; }
 .note svg { flex: none; margin-top: 2px; stroke: var(--text-secondary); fill: none; }
 .status { font-size: 13px; line-height: 1.5; color: var(--text-secondary); margin: 0; min-height: 1.5em; }
-@media (prefers-reduced-motion: reduce) { button { transition: none; } }
+@media (prefers-reduced-motion: reduce) { button { transition: opacity 0.18s ease-out; } button:active { transform: none; } *, *::before, *::after { animation: none !important; } *:not(button), *::before, *::after { transition: none !important; } }
 
 /* Fields are raised, like the app's: the same surface as the card, lifted by the shadow pair. Never inset. */
 .lede.small { font-size: 15px; line-height: 1.5; }
@@ -74,7 +74,6 @@ input.switch {
 input.switch::after { content: ""; position: absolute; top: 2px; left: 2px; width: 24px; height: 24px; border-radius: 12px; background: #ffffff; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25); transition: transform 0.15s ease; }
 input.switch:checked { background: var(--accent); }
 input.switch:checked::after { transform: translateX(20px); }
-@media (prefers-reduced-motion: reduce) { input.switch::after { transition: none; } }
 
 /* ---- signed-in shell: sidebar and module (website canvas, Home and Reader boards) ---- */
 .shell { display: flex; flex-wrap: wrap; min-height: 100vh; }

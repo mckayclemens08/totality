@@ -39,8 +39,6 @@ public struct ReaderHomeView: View {
     @State private var path: [ReaderRoute] = []
     @State private var searching = false
 
-    private static let searchPause = Duration.milliseconds(250)
-
     public init(model: ReaderModel, showsPlaybackControls: Bool = true, onClose: (() -> Void)? = nil) {
         self.model = model
         self.showsPlaybackControls = showsPlaybackControls
@@ -223,7 +221,7 @@ public struct ReaderHomeView: View {
             model.linkedItem = nil
         }
         .task(id: model.query) {
-            try? await Task.sleep(for: Self.searchPause)
+            try? await Task.sleep(for: Motion.typingPause)
             guard !Task.isCancelled else { return }
             await model.search()
         }

@@ -1091,13 +1091,7 @@ private struct SpotifySetupSheet: View {
                                 .textSelection(.enabled)
                             Spacer(minLength: 0)
                             HeaderPill(copiedRedirect ? "Copied" : "Copy") {
-                                #if canImport(UIKit)
-                                UIPasteboard.general.string = MusicProviderManager.spotifyRedirectURI
-                                #elseif canImport(AppKit)
-                                NSPasteboard.general.clearContents()
-                                NSPasteboard.general.setString(MusicProviderManager.spotifyRedirectURI, forType: .string)
-                                #endif
-                                copiedRedirect = true
+                                copiedRedirect = Clipboard.copy(MusicProviderManager.spotifyRedirectURI)
                             }
                         }
                     }

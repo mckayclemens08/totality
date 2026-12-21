@@ -29,7 +29,7 @@ public struct SetAlarmSheet: View {
                         .font(Typeface.body)
                         .foregroundStyle(theme.textPrimary.color)
                         .raisedField()
-                    DatePicker("Rings once", selection: $time, in: Date()..., displayedComponents: [.date, .hourAndMinute])
+                    DateTimeField("Rings once", selection: $time, in: Date()..., displayedComponents: [.date, .hourAndMinute])
                         .font(Typeface.body)
                         .foregroundStyle(theme.textPrimary.color)
                         .itemCard()

@@ -138,8 +138,8 @@ struct ExportSheet: View {
                                     VStack(alignment: .leading, spacing: Space.s3) {
                                         Toggle("Only some days", isOn: $someDays)
                                         if someDays {
-                                            DatePicker("From", selection: $firstDay, in: first...max(first, last), displayedComponents: .date)
-                                            DatePicker("To", selection: $lastDay, in: first...max(first, last), displayedComponents: .date)
+                                            DateTimeField("From", selection: $firstDay, in: first...max(first, last), displayedComponents: .date)
+                                            DateTimeField("To", selection: $lastDay, in: first...max(first, last), displayedComponents: .date)
                                         }
                                     }
                                     .padding(.vertical, Space.s2)

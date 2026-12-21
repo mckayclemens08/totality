@@ -393,9 +393,9 @@ struct NewAgentJobSheet: View {
             .itemCard()
             VStack(alignment: .leading, spacing: Space.s3) {
                 Text("When").font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
-                DatePicker("Day", selection: $day, in: Calendar.current.startOfDay(for: Date())..., displayedComponents: [.date])
-                DatePicker("From", selection: $from, displayedComponents: [.hourAndMinute])
-                DatePicker("To", selection: $to, displayedComponents: [.hourAndMinute])
+                DateTimeField("Day", selection: $day, in: Calendar.current.startOfDay(for: Date())..., displayedComponents: [.date])
+                DateTimeField("From", selection: $from, displayedComponents: [.hourAndMinute])
+                DateTimeField("To", selection: $to, displayedComponents: [.hourAndMinute])
                 FilterPills([15, 30, 60], selection: $minutes) { "\($0) min" }
                 Toggle("Include my free/busy", isOn: $includeMe)
             }

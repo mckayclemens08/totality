@@ -50,12 +50,6 @@ public struct AddressLine: View {
     }
 
     private func copy() {
-        #if os(iOS)
-        UIPasteboard.general.string = address
-        #else
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(address, forType: .string)
-        #endif
-        copied = true
+        copied = Clipboard.copy(address)
     }
 }

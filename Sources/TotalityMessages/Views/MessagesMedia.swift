@@ -110,17 +110,6 @@ struct PhotoViewer: View {
     }
 }
 
-enum Pasteboard {
-    static func copy(_ text: String) {
-        #if canImport(UIKit)
-        UIPasteboard.general.string = text
-        #elseif canImport(AppKit)
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
-        #endif
-    }
-}
-
 /// A short video in a chat: its still, with a play mark and its length.
 struct VideoBubble: View {
     let message: ChatMessage

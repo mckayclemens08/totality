@@ -188,37 +188,3 @@ struct BackupView: View {
             .raisedField(.block)
     }
 }
-
-/// Copying a recovery key has to be easy, because a password manager is the best place for it, but
-/// it mustn't linger or travel to other devices.
-private enum RecoveryKeyClipboard {
-    private static let lifetime = Duration.seconds(120)
-
-    @MainActor static func copy(_ key: String) {
-        #if os(iOS)
-        UIPasteboard.general.setItems(
-            [[UTType.plainText.identifier: key]],
-            options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(120)]
-        )
-        #else
-        let board = NSPasteboard.general
-        board.prepareForNewContents(with: .currentHostOnly)
-        board.setString(key, forType: .string)
-        // The marker asks clipboard managers to leave it alone. `.currentHostOnly` is what keeps it here.
-        board.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
-        let change = board.changeCount
-        let clear = { @MainActor in
-            if board.changeCount == change { board.clearContents() }
-        }
-        var observer: NSObjectProtocol?
-        observer = NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { _ in
-            MainActor.assumeIsolated { clear() }
-        }
-        Task { @MainActor in
-            try? await Task.sleep(for: lifetime)
-            clear()
-            if let observer { NotificationCenter.default.removeObserver(observer) }
-        }
-        #endif
-    }
-}

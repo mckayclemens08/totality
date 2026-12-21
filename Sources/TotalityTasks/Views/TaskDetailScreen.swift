@@ -476,7 +476,7 @@ private struct TaskTimeControl: View {
     var body: some View {
         if let time {
             HStack(spacing: Space.s1) {
-                DatePicker("Time", selection: Binding(
+                DateTimeField("Time", selection: Binding(
                     get: { TaskDay(year: 2026, month: 1, day: 15).date(at: time, in: calendar) },
                     set: { self.time = TaskTime($0, in: calendar) }
                 ), displayedComponents: .hourAndMinute)

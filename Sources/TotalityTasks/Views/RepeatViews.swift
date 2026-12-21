@@ -118,7 +118,7 @@ struct RepeatSheet: View {
                         OptionPill(title: "After \(endTimes) times", isOn: endKind == .times) { endKind = .times }
                     }
                     if endKind == .date {
-                        DatePicker("Last day", selection: $endDate, displayedComponents: .date)
+                        DateTimeField("Last day", selection: $endDate, displayedComponents: .date)
                             .font(Typeface.body)
                             .environment(\.calendar, calendar)
                             .environment(\.timeZone, calendar.timeZone)

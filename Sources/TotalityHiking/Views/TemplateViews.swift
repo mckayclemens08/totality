@@ -227,7 +227,7 @@ struct TripTemplateEditor: View {
                     }
                     VStack(alignment: .leading, spacing: Space.s2) {
                         label("Start time")
-                        DatePicker("Start time", selection: startTime, displayedComponents: [.hourAndMinute])
+                        DateTimeField("Start time", selection: startTime, displayedComponents: [.hourAndMinute])
                         Stepper(value: $template.hours, in: TripTemplate.hoursRange, step: 0.5) {
                             Text("Takes about \(Self.hoursText(template.hours))")
                         }
@@ -389,7 +389,7 @@ struct ReviewTripView: View {
                 Text(template.displayName)
                     .font(Typeface.title)
                     .foregroundStyle(theme.textPrimary.color)
-                DatePicker("Day", selection: $day, in: Calendar.current.startOfDay(for: Date())..., displayedComponents: [.date])
+                DateTimeField("Day", selection: $day, in: Calendar.current.startOfDay(for: Date())..., displayedComponents: [.date])
                     .font(Typeface.body)
                 Text(plan.start.formatted(.dateTime.weekday(.wide).month(.abbreviated).day().hour().minute()))
                     .font(Typeface.caption)

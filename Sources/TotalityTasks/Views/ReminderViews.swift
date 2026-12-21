@@ -416,7 +416,7 @@ struct TimeReminderSheet: View {
                         OptionPill(title: "Pick a date", isOn: pickingDay) { pickingDay.toggle() }
                     }
                     if pickingDay {
-                        DatePicker("Day", selection: dayBinding, in: model.today.start(in: calendar)..., displayedComponents: .date)
+                        DateTimeField("Day", selection: dayBinding, in: model.today.start(in: calendar)..., displayedComponents: .date)
                             .datePickerStyle(.graphical)
                             .environment(\.calendar, calendar)
                             .environment(\.timeZone, calendar.timeZone)
@@ -443,7 +443,7 @@ struct TimeReminderSheet: View {
                     }
                     .buttonStyle(.plain)
                     if pickingTime {
-                        DatePicker("Time", selection: timeBinding, displayedComponents: .hourAndMinute)
+                        DateTimeField("Time", selection: timeBinding, displayedComponents: .hourAndMinute)
                             #if os(iOS)
                             .datePickerStyle(.wheel)
                             #endif

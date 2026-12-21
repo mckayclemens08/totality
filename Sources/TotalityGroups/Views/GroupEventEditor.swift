@@ -60,12 +60,7 @@ struct GroupEventEditor: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.s4) {
                     TextField("", text: $title, prompt: placeholder("Title")).font(Typeface.headline).raisedField()
-                    Toggle("All day", isOn: $allDay)
-                    DatePicker("Starts", selection: $start, displayedComponents: allDay ? [.date] : [.date, .hourAndMinute])
-                        .onChange(of: start) { old, new in
-                            end = new.addingTimeInterval(max(end.timeIntervalSince(old), 0))
-                        }
-                    DatePicker("Ends", selection: $end, displayedComponents: allDay ? [.date] : [.date, .hourAndMinute])
+                    EventTimeFields(allDay: $allDay, start: $start, end: $end)
                     TextField("", text: $place, prompt: placeholder("Place")).raisedField()
                     links
                     Picker("Reminder", selection: $minutes) {

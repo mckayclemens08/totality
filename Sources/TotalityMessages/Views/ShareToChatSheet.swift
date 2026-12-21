@@ -297,7 +297,6 @@ public struct ShareToChatSheet: View {
 
     private func copyLink() {
         guard let link = request.link else { return }
-        Pasteboard.copy(link.absoluteString)
-        copied = true
+        copied = Clipboard.copy(link.absoluteString)
     }
 }

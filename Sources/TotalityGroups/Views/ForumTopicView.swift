@@ -253,11 +253,6 @@ struct ForumTopicView: View {
     }
 
     private func copy(_ reply: Forum.Item) {
-        #if os(iOS)
-        UIPasteboard.general.string = link(reply)
-        #elseif os(macOS)
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(link(reply), forType: .string)
-        #endif
+        Clipboard.copy(link(reply))
     }
 }

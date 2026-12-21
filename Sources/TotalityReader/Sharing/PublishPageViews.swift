@@ -119,10 +119,7 @@ struct PublishPageSheet: View {
     }
 
     private func copy(_ url: URL) {
-        #if os(iOS)
-        UIPasteboard.general.url = url
-        #endif
-        copied = true
+        copied = Clipboard.copy(url)
     }
 
     private func load() async {

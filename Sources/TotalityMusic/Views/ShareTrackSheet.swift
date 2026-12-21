@@ -81,12 +81,7 @@ struct ShareTrackSheet: View {
     }
 
     private func copyLink() {
-        #if canImport(UIKit)
-        UIPasteboard.general.string = item.url.absoluteString
-        #elseif canImport(AppKit)
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(item.url.absoluteString, forType: .string)
-        #endif
+        guard Clipboard.copy(item.url.absoluteString) else { return }
         withMotion(Motion.snappy) { copied = true }
     }
 }

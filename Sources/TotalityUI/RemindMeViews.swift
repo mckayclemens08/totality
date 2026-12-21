@@ -78,8 +78,8 @@ public struct RemindMeSheet: View {
                     VStack(alignment: .leading, spacing: Space.s3) {
                         FilterPills(choices, selection: $choice) { $0.title }
                         if choice == .custom {
-                            DatePicker("Date", selection: $custom, in: Calendar.current.startOfDay(for: Date())..., displayedComponents: [.date])
-                            DatePicker("Time", selection: $custom, displayedComponents: [.hourAndMinute])
+                            DateTimeField("Date", selection: $custom, in: Calendar.current.startOfDay(for: Date())..., displayedComponents: [.date])
+                            DateTimeField("Time", selection: $custom, displayedComponents: [.hourAndMinute])
                         } else {
                             Text(fireDate.formatted(.dateTime.weekday(.wide).month(.abbreviated).day().hour().minute()))
                                 .font(Typeface.callout)
