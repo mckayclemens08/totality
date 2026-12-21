@@ -5,10 +5,16 @@ import TotalityCore
 /// and executes approved proposals without importing any sibling module.
 @MainActor
 public protocol AISourceBridge: AnyObject {
+    var defaultMailbox: String? { get }
     var outsideMailboxes: [AIOutsideMailbox] { get }
     /// Groups this phone always shares free/busy with, set from a group's Agents tab.
     var groupSharing: [AIGroupSharing] { get }
     func revokeGroupSharing(_ id: String)
+    /// All events intersecting the window, including linked calendars. Throw if coverage is incomplete.
+    func calendarEvents(in window: DateInterval, access: AIReadAccess) async throws -> [AIContextItem]
+    /// Open a prefilled Groups review only, or save an approved Web bookmark and return Undo data.
+    func performGroupOrBookmark(_ action: AIProposedAction, editedBody: String?) async throws -> AIExecution
+    func canOpen(_ hit: SearchHit, access: AIReadAccess) -> Bool
     func fetchItems(for module: ModuleID, limit: Int, access: AIReadAccess) async throws -> [AIContextItem]
     func fetchItem(_ selection: AIAskContext, access: AIReadAccess) async throws -> AIContextItem?
     func execute(_ action: AIProposedAction, editedBody: String?) async throws -> String
@@ -47,6 +53,17 @@ public struct AIGroupSharing: Identifiable, Sendable, Equatable {
 }
 
 public extension AISourceBridge {
+    func canOpen(_ hit: SearchHit, access: AIReadAccess) -> Bool { false }
+
+    func calendarEvents(in window: DateInterval, access: AIReadAccess) async throws -> [AIContextItem] {
+        throw AISourceBridgeError.notSupported
+    }
+
+    func performGroupOrBookmark(_ action: AIProposedAction, editedBody: String?) async throws -> AIExecution {
+        try await perform(action, editedBody: editedBody)
+    }
+
+    var defaultMailbox: String? { nil }
     var outsideMailboxes: [AIOutsideMailbox] { [] }
     var groupSharing: [AIGroupSharing] { [] }
     func revokeGroupSharing(_ id: String) {}
@@ -72,14 +89,36 @@ public extension AISourceBridge {
 
 /// The scope of a single bridge call. Exact-item approval never opens a module or a sensitive source.
 public struct AIReadAccess: Sendable {
+    public let question: String
     private let grant: AIAccessGrant
     private let oneTimeSelection: AIAskContext?
     private let mailGrant: AIAccessGrant?
 
-    init(grant: AIAccessGrant, oneTimeSelection: AIAskContext? = nil, mailGrant: AIAccessGrant? = nil) {
+    init(grant: AIAccessGrant, oneTimeSelection: AIAskContext? = nil, mailGrant: AIAccessGrant? = nil, question: String = "") {
+        self.question = question
         self.grant = grant
         self.oneTimeSelection = oneTimeSelection
         self.mailGrant = mailGrant
+    }
+
+    /// Local dates stay in the calendar of the source, including a saved forecast place.
+    public func requestedDay(now: Date, calendar: Calendar) -> Date? {
+        if question.localizedCaseInsensitiveContains("yesterday") {
+            return calendar.date(byAdding: .day, value: -1, to: now)
+        }
+        guard let found = AIDateResolver.find(in: question, now: now, calendar: calendar), found.hasDay else { return nil }
+        return found.date
+    }
+
+    /// Prefer matching local items before clipping to the model's budget. Preserve source order on ties.
+    public func ranked<Item>(_ items: [Item], limit: Int, text: (Item) -> String) -> [Item] {
+        let terms = Set(question.lowercased().split { !$0.isLetter && !$0.isNumber }
+            .map(String.init).filter { $0.count > 2 && !["the", "from", "what", "with", "and", "for"].contains($0) })
+        guard !terms.isEmpty else { return Array(items.prefix(max(0, limit))) }
+        return items.map { item in
+            let value = text(item).lowercased()
+            return (item, terms.filter { value.contains($0) }.count)
+        }.sorted { $0.1 > $1.1 }.prefix(max(0, limit)).map { $0.0 }
     }
 
     public func allowsListing(_ module: ModuleID) -> Bool {

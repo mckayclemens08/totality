@@ -110,6 +110,7 @@ public struct AIAccessGrant: Codable, Sendable, Equatable, Identifiable {
         (.hiking, "Hiking", true),
         (.news, "News", true),
         (.web, "Web", true),
+        (.groups, "Groups", true),
         (.calls, "Calls", false),
     ]
 
@@ -194,6 +195,7 @@ public enum AIProposedActionKind: String, Codable, Sendable, CaseIterable {
     case queueTrack
     /// A Social post, public or to Friends or Close friends. Always its own approval.
     case draftPost
+    case findGroupTime, requestGroupUpdate, askGroupSources, saveBookmark
 
     public var module: ModuleID {
         switch self {
@@ -203,6 +205,8 @@ public enum AIProposedActionKind: String, Codable, Sendable, CaseIterable {
         case .setAlarm, .startTimer: .clock
         case .queueTrack: .player
         case .draftPost: .social
+        case .findGroupTime, .requestGroupUpdate, .askGroupSources: .groups
+        case .saveBookmark: .web
         case .createTask, .completeTask, .rescheduleTask: .tasks
         case .createCalendarEvent, .moveCalendarEvent, .deleteCalendarEvent: .calendar
         case .saveReaderNote: .reader
@@ -215,16 +219,16 @@ public enum AIProposedActionKind: String, Codable, Sendable, CaseIterable {
         switch self {
         case .replyEmail, .newEmail, .sendMessage, .deleteCalendarEvent, .draftPost: true
         case .createTask, .completeTask, .rescheduleTask, .createCalendarEvent, .moveCalendarEvent, .saveReaderNote,
-             .scheduleReview, .watchReply, .setAlarm, .startTimer, .queueTrack: false
+             .scheduleReview, .watchReply, .setAlarm, .startTimer, .queueTrack, .saveBookmark, .findGroupTime, .requestGroupUpdate, .askGroupSources: false
         }
     }
 
     /// Kinds that only add something new, so they need no read of the module they add to.
-    public static let creating: Set<AIProposedActionKind> = [.createTask, .createCalendarEvent, .saveReaderNote]
+    public static let creating: Set<AIProposedActionKind> = [.createTask, .createCalendarEvent, .saveReaderNote, .saveBookmark]
     static let creationModules: Set<ModuleID> = Set(creating.map(\.module))
 
     /// Inward changes the person can take back for five seconds after approving.
-    public var isReversible: Bool { !isOutward }
+    public var isReversible: Bool { !isOutward && module != .groups }
 
     /// Outward-facing sends/posts/deletes always carry explicit warning labels.
     public var requiresExplicitSendWarning: Bool { isOutward }
@@ -255,6 +259,8 @@ public enum AIProposedActionKind: String, Codable, Sendable, CaseIterable {
         case .startTimer: "Start timer"
         case .queueTrack: "Play next"
         case .draftPost: "Approve and post"
+        case .findGroupTime, .requestGroupUpdate, .askGroupSources: "Review in Groups"
+        case .saveBookmark: "Save bookmark"
         }
     }
 }
@@ -280,7 +286,7 @@ public struct AIProposedAction: Codable, Sendable, Equatable, Identifiable {
     }
 
     public func isValid(body: String) -> Bool {
-        guard module == kind.module, !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+        guard module == kind.module || (kind == .scheduleReview && module == .mail), !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
         switch kind {
         case .replyEmail, .newEmail:
@@ -312,8 +318,22 @@ public struct AIProposedAction: Codable, Sendable, Equatable, Identifiable {
             return !(metadata["itemID"] ?? "").isEmpty
         case .draftPost:
             return ["public", "friends", "close_friends"].contains(metadata["audience"] ?? "") && body.count <= 2000
+        case .findGroupTime, .requestGroupUpdate, .askGroupSources:
+            return metadata["group"] == recipientOrTarget && !(metadata["group"] ?? "").isEmpty
+        case .saveBookmark:
+            guard let raw = metadata["url"], raw == subtitle, let url = URL(string: raw),
+                  ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
+                  url.user == nil, url.password == nil else { return false }
+            return !(url.host ?? "").isEmpty
         case .scheduleReview:
-            guard !(metadata["chat"] ?? "").isEmpty, let when = metadata["when"].flatMap(TimeInterval.init) else { return false }
+            if module == .mail {
+                guard metadata["repeats"] == "once", !(metadata["itemID"] ?? "").isEmpty,
+                      AIProposedAction(kind: .replyEmail, module: .mail, title: title, recipientOrTarget: recipientOrTarget,
+                                       body: body, metadata: metadata).isValid(body: body) else { return false }
+            } else if (metadata["chat"] ?? "").isEmpty || !["once", "weekly"].contains(metadata["repeats"] ?? "once") {
+                return false
+            }
+            guard let when = metadata["when"].flatMap(TimeInterval.init) else { return false }
             return (Date.distantPast.timeIntervalSince1970...Date.distantFuture.timeIntervalSince1970).contains(when)
         case .watchReply:
             let email = metadata["email"] ?? ""
@@ -386,7 +406,7 @@ public struct AIPlan: Codable, Sendable, Equatable {
 
     public var isValid: Bool {
         !steps.isEmpty && steps.allSatisfy { $0.kind.isReversible && $0.isValid(body: $0.body) }
-            && followUps.allSatisfy { $0.kind.isOutward && $0.isValid(body: $0.body) }
+            && followUps.allSatisfy { !$0.kind.isReversible && $0.isValid(body: $0.body) }
     }
 }
 
@@ -444,6 +464,7 @@ public struct AIMessage: Codable, Sendable, Equatable, Identifiable {
     public let sourcesRead: [AIToolUsage]
     public var proposal: AIProposedAction?
     /// When a request could mean more than one item, Ask offers these and proposes nothing until one is picked.
+    var pendingSteps: [[AIProposedAction]]?
     public var choices: [AIProposedAction]?
     public var choicePrompt: String?
     public var plan: AIPlan?
@@ -591,6 +612,7 @@ extension AIMessage {
         var copy = self
         copy.text = AISecretRedactor.redact(text)
         copy.proposal = proposal?.redactingSecrets()
+        copy.pendingSteps = pendingSteps?.map { $0.map { $0.redactingSecrets() } }
         copy.choices = choices?.map { $0.redactingSecrets() }
         if var plan {
             plan.steps = plan.steps.map { $0.redactingSecrets() }

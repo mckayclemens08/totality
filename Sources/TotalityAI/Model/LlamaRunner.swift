@@ -62,7 +62,7 @@ private final class LoadedLlamaModel: @unchecked Sendable {
 /// The LoRA adapter bundled for planning with the pinned Qwen 2.5 1.5B. It's checked against its pinned hash
 /// before use, and skipped (plain model) if it's missing or changed.
 enum PlanAdapter {
-    static let sha256 = "672ea9fe251ce860c2fc7dc0c3882fc5e0c8b6e6290ca95e1c627cb1032ac44b"
+    static let sha256 = "e1faa79d0a458de4bc39d5fa5a4a4c3918387f0cc4e5949f550fadcb9ebc4c69"
 
     static func applies(to file: VerifiedGGUF) -> Bool {
         file.url.lastPathComponent == LocalOpenModel.qwen1_5B.filename

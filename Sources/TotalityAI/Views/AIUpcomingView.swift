@@ -12,19 +12,32 @@ struct AIUpcomingView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.s3) {
-                    Text("Each scheduled send comes back as its own card for you to approve. Nothing sends on a timer.")
-                        .font(Typeface.body)
-                        .foregroundStyle(theme.textSecondary.color)
-                        .fixedSize(horizontal: false, vertical: true)
+                    if !model.needsReview.isEmpty {
+                        Text("Needs review").font(Typeface.body).foregroundStyle(theme.textPrimary.color)
+                        ForEach(model.needsReview) { message in
+                            if let proposal = message.proposal, let item = proposal.metadata["occurrence"] {
+                                Button {
+                                    model.openReminder(item)
+                                    onDone()
+                                } label: {
+                                    row(icon: "bell", title: proposal.recipientOrTarget ?? proposal.title,
+                                        detail: message.text + " · " + String(proposal.body.prefix(80)), cancel: nil)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
                     ForEach(model.schedules.reviews) { review in
                         row(icon: "bubble.left", title: review.title,
                             detail: reviewDetail(review), cancel: review.id)
                     }
-                    ForEach(model.schedules.followUps) { followUp in
+                    ForEach(model.schedules.followUps.sorted { lhs, rhs in
+                        lhs.id == model.requestedFollowUp && rhs.id != model.requestedFollowUp
+                    }) { followUp in
                         row(icon: "clock", title: "Check for \(followUp.senderName)’s reply",
                             detail: followUpDetail(followUp), cancel: followUp.status == .watching ? followUp.id : nil)
                     }
-                    if model.schedules.reviews.isEmpty && model.schedules.followUps.isEmpty {
+                    if model.needsReview.isEmpty && model.schedules.reviews.isEmpty && model.schedules.followUps.isEmpty {
                         EmptyCard("Nothing scheduled", systemImage: "bell")
                     }
                 }
@@ -32,6 +45,9 @@ struct AIUpcomingView: View {
             }
             .background(Backdrop())
             .navigationTitle("Upcoming")
+            .onDisappear {
+                if model.requestedFollowUp != nil { model.requestedReminder = nil }
+            }
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
@@ -79,6 +95,7 @@ struct AIUpcomingView: View {
         switch followUp.status {
         case .watching: return "\(followUp.subject) · Alert if no reply by \(by)"
         case .replied: return "\(followUp.subject) · Replied"
+        case .unknown: return "\(followUp.subject) · Couldn’t check by \(by)"
         case .noReply: return "\(followUp.subject) · No reply by \(by)"
         }
     }

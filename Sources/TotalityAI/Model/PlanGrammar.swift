@@ -1,6 +1,6 @@
 /// Output format for the Ask planning prompt. Tool names are the planner's wire names.
 public enum PlanGrammar {
-    /// Each planner tool, quoted, as alternatives of the `tool` rule.
+    /// Keep the grammar and planner in lockstep, including Groups reviews and Web bookmarks.
     static let toolRule = AIPlanner.tools.map { #""\""# + $0 + #"\"""# }.joined(separator: " | ")
 
     public static var gbnf: String { grammar }

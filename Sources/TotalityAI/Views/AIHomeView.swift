@@ -12,6 +12,7 @@ public struct AIHomeView: View {
     private let canUse: @MainActor () -> Bool
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
+    @State private var detent: PresentationDetent = .medium
     @State private var didSummarize = false
     @State private var conversation = UUID()
     @State private var prompt = ""
@@ -35,6 +36,7 @@ public struct AIHomeView: View {
         self.model = model
         // Words carried in from Search wait in the field; nothing is asked until the person sends them.
         _prompt = State(initialValue: String(prompt.prefix(2000)))
+        _detent = State(initialValue: about == nil ? .large : .medium)
         self.initialAbout = about
         self.onClose = onClose
         self.onOpenActivitySource = onOpenActivitySource
@@ -103,12 +105,23 @@ public struct AIHomeView: View {
                         // A chat starts at its newest message; with no messages yet the page starts at the top,
                         // so the status pill doesn't sit over the welcome card (sim walkthrough 2026-12-14).
                         .defaultScrollAnchor(visibleMessages.isEmpty ? .top : .bottom)
+                        .task(id: model.requestedReview) {
+                            guard scopedConversation == nil, let id = model.requestedReview else { return }
+                            showingUpcoming = false
+                            startedAtBottom = true
+                            atBottom = false
+                            await Task.yield()
+                            guard model.requestedReview == id else { return }
+                            proxy.scrollTo(id, anchor: .top)
+                            model.requestedReminder = nil
+                        }
                         .onAppear {
-                            guard !startedAtBottom, !visibleMessages.isEmpty else { return }
+                            guard model.requestedReview == nil, !startedAtBottom, !visibleMessages.isEmpty else { return }
                             startedAtBottom = true
                             proxy.scrollTo(AIScroll.bottom, anchor: .bottom)
                             Task {
                                 try? await Task.sleep(for: .milliseconds(150))
+                                guard atBottom else { return }
                                 proxy.scrollTo(AIScroll.bottom, anchor: .bottom)
                             }
                         }
@@ -119,6 +132,7 @@ public struct AIHomeView: View {
                                 proxy.scrollTo(AIScroll.bottom, anchor: .bottom)
                                 Task {
                                     try? await Task.sleep(for: .milliseconds(150))
+                                    guard atBottom else { return }
                                     proxy.scrollTo(AIScroll.bottom, anchor: .bottom)
                                 }
                             } else if AIScroll.follows(atBottom: atBottom, newestIsOwn: last.role == .user) {
@@ -157,6 +171,11 @@ public struct AIHomeView: View {
                 if let id = reviewingSearch { searchSheet(messageID: id) }
             }
             .onDisappear { dictation.stop() }
+            .onChange(of: model.requestedReminder, initial: true) {
+                if scopedConversation == nil, model.requestedFollowUp != nil {
+                    showingUpcoming = true
+                }
+            }
             .sheet(isPresented: $showingUpcoming) { AIUpcomingView(model: model) { showingUpcoming = false } }
             .alert("Ask Totality", isPresented: Binding(get: { model.notice != nil }, set: { if !$0 { model.notice = nil } })) {
                 Button("OK", role: .cancel) { model.notice = nil }
@@ -164,6 +183,7 @@ public struct AIHomeView: View {
                 Text(model.notice ?? "")
             }
         }
+        .presentationDetents(initialAbout == nil ? [.large] : [.medium, .large], selection: $detent)
         .edgeSwipeBack(onClose)
         .task {
             guard canUse() else { return }
@@ -200,7 +220,15 @@ public struct AIHomeView: View {
 
     @ViewBuilder
     private func toolButtons(expands: Bool) -> some View {
-        if !model.schedules.reviews.isEmpty || !model.schedules.followUps.isEmpty {
+        if initialAbout != nil, detent == .medium {
+            HeaderPill("Expand", systemImage: "arrow.up.left.and.arrow.down.right", expands: expands) { detent = .large }
+        }
+        if model.canRetryRead(in: scopedConversation) {
+            HeaderPill("Retry", systemImage: "arrow.clockwise", expands: expands) {
+                Task { if canUse() { await model.retryRead(in: scopedConversation) } }
+            }
+        }
+        if !model.needsReview.isEmpty || !model.schedules.reviews.isEmpty || !model.schedules.followUps.isEmpty {
             HeaderPill("Upcoming", systemImage: "bell", expands: expands) { showingUpcoming = true }
         }
         HeaderPill("Activity log", systemImage: "clock.arrow.circlepath", expands: expands) { showingActivity = true }
@@ -391,6 +419,12 @@ public struct AIHomeView: View {
             HStack(spacing: Space.s2) {
                 VStack(alignment: .leading, spacing: Space.s1) {
                     Text(proposal.title)
+                    if let mailbox = proposal.metadata["mailbox"] {
+                        Text("From \(mailbox)")
+                    }
+                    if proposal.kind == .scheduleReview, let subject = proposal.metadata["subject"] {
+                        Text(subject)
+                    }
                     if proposal.kind == .replyEmail || proposal.kind == .newEmail {
                         let subject = proposal.metadata["subject"] ?? proposal.subtitle ?? "Reply"
                         Text("To \(proposal.recipientEmail) · \(subject)")
@@ -486,19 +520,18 @@ public struct AIHomeView: View {
                 }
                 .fixedSize(horizontal: false, vertical: true)
             }
-            if let reason = plan.steps.first?.reason {
-                Text(reason)
-                    .font(Typeface.caption)
-                    .foregroundStyle(theme.textSecondary.color)
-                    .fixedSize(horizontal: false, vertical: true)
+            ForEach(plan.steps + plan.followUps) { action in
+                if let reason = action.reason {
+                    Text("\(action.title) · \(reason)")
+                        .font(Typeface.caption)
+                        .foregroundStyle(theme.textSecondary.color)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
-            if !plan.followUps.isEmpty {
-                Text(plan.followUps.count == 1
-                     ? "Review the \(plan.followUps[0].kind == .sendMessage ? "message" : "email") to \(plan.followUps[0].recipientOrTarget ?? "them") separately once these are applied."
-                     : "Review the \(plan.followUps.count) sends separately once these are applied.")
+            ForEach(plan.followUps) { action in
+                Text("Review separately · \(action.title) \(action.recipientOrTarget ?? "")")
                     .font(Typeface.caption)
                     .foregroundStyle(theme.textPrimary.color)
-                    .fixedSize(horizontal: false, vertical: true)
             }
             if let receipt = plan.receipt {
                 Text(receipt)
@@ -694,6 +727,11 @@ public struct AIHomeView: View {
                         Text(choice.kind == .sendMessage ? (choice.recipientOrTarget ?? choice.body) : choice.body)
                             .font(Typeface.body)
                             .foregroundStyle(theme.textPrimary.color)
+                        if choice.module == .mail, let recipient = choice.recipientOrTarget {
+                            Text([choice.metadata["mailbox"], recipient, choice.metadata["subject"]].compactMap { $0 }.joined(separator: " · "))
+                                .font(Typeface.caption)
+                                .foregroundStyle(theme.textSecondary.color)
+                        }
                         if let subtitle = choice.kind == .sendMessage ? choice.body : choice.subtitle {
                             Text(subtitle)
                                 .font(Typeface.caption)
@@ -781,7 +819,7 @@ public struct AIHomeView: View {
         guard let source = pendingActivitySource else { return }
         pendingActivitySource = nil
         guard canUse() else { return }
-        onOpenActivitySource?(source)
+        if model.canOpen(source) { onOpenActivitySource?(source) }
     }
 
     @ViewBuilder
