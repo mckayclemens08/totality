@@ -43,7 +43,10 @@ public final class RestHikeBoards: HikeBoardService {
     }
 
     public func board(trailRef: String, season: String?, scope: BoardScope) async throws -> [BoardEntry] {
-        let args: [String: Any] = ["p_trail": trailRef, "p_season": season ?? NSNull(), "p_scope": scope.rawValue]
+        // Decision A12: backend RPC accepts "everyone" or "following"; group filtering runs client-side
+        // to include only members who opted into sharing with that group.
+        let rpcScope = scope == .group ? BoardScope.everyone.rawValue : scope.rawValue
+        let args: [String: Any] = ["p_trail": trailRef, "p_season": season ?? NSNull(), "p_scope": rpcScope]
         return try JSONDecoder().decode([EntryRow].self, from: try await rpc("hike_board", args)).map {
             BoardEntry(rank: $0.rank, timeID: $0.time_id, handle: $0.handle, displayName: $0.display_name, seconds: $0.seconds, mine: $0.mine)
         }

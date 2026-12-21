@@ -81,10 +81,43 @@ extension HikingModel {
         }.min()
     }
 
-    public func board(for trail: Trail, allTime: Bool, scope: BoardScope) async throws -> [BoardEntry] {
+    public func board(
+        for trail: Trail, allTime: Bool, scope: BoardScope, groupOptedIn: Set<String> = []
+    ) async throws -> [BoardEntry] {
         guard let boards else { throw BoardError.notSignedIn }
         guard let ref = TimedClimb.boardRef(trail) else { return [] }
-        return try await boards.board(trailRef: ref, season: allTime ? nil : Season.current(now()), scope: scope)
+        let entries = try await boards.board(trailRef: ref, season: allTime ? nil : Season.current(now()), scope: scope)
+        if scope == .group {
+            return GroupBoardFilter.filter(entries, optedInHandles: groupOptedIn)
+        }
+        return entries
+    }
+
+    /// Decision A13 (X66): computes this phone's season points and tier locally, resetting every UTC quarter.
+    public func seasonSummary(for season: String? = nil) -> (season: String, points: Double, tier: SeasonTier) {
+        let target = season ?? Season.current(now())
+        var seenTrails = Set<String>()
+        let ordered = hikes.filter { Season.current($0.endedAt) == target }.sorted { $0.endedAt < $1.endedAt }
+        var total: Double = 0
+        for hike in ordered {
+            let trailKey = hike.trailID ?? hike.id.uuidString
+            let isNew = seenTrails.insert(trailKey).inserted
+            let difficulty = (saved + nearby).first(where: { $0.id == hike.trailID }).map { SeasonDifficulty($0.difficulty) } ?? .moderate
+            total += SeasonScoring.points(
+                metres: hike.metres,
+                gainMetres: hike.climb,
+                difficulty: difficulty,
+                isNewTrail: isNew
+            )
+        }
+        let rounded = (total * 100).rounded() / 100
+        return (target, rounded, SeasonTier.forPoints(rounded))
+    }
+
+    /// Decision A14 (X68): builds a shareable team total containing only the summed season score.
+    public func teamScoreTotal(teamID: String, season: String? = nil, peerTotals: [Double] = []) -> TeamScoreTotal {
+        let own = seasonSummary(for: season)
+        return TeamScoreTotal.aggregate(teamID: teamID, season: own.season, contributions: [own.points] + peerTotals)
     }
 
     public func flag(_ entry: BoardEntry, reason: FlagReason) async -> Bool {

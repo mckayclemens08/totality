@@ -27,6 +27,18 @@ struct RankedSection: View {
                     HeaderPill("Try again") { Task { await load() } }
                 }
             case .ready:
+                let season = model.seasonSummary()
+                HStack {
+                    VStack(alignment: .leading, spacing: Space.s1) {
+                        Text(season.tier.name).font(Typeface.headline).foregroundStyle(theme.textPrimary.color)
+                        Text(season.season).font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
+                    }
+                    Spacer(minLength: Space.s2)
+                    Text("\(Int(season.points.rounded())) pts")
+                        .font(Typeface.statNumber)
+                        .foregroundStyle(theme.textPrimary.color)
+                }
+                .itemCard()
                 if let settings = model.ranked { settingsCard(settings) }
             }
             Text("Timed climbs")
@@ -304,13 +316,13 @@ struct TrailBoardView: View {
                     ScreenTitle(trail.name, subtitle: "Fastest up · Board results are not encrypted")
                     FilterPills(["This season", "All-time"], selection: Binding(get: { allTime ? "All-time" : "This season" }, set: { allTime = $0 == "All-time" })) { $0 }
                         .padding(.horizontal, -Space.s2)
-                    FilterPills(["Everyone", "Following"], selection: Binding(get: { scope == .everyone ? "Everyone" : "Following" }, set: { scope = $0 == "Everyone" ? .everyone : .following })) { $0 }
+                    FilterPills(BoardScope.allCases, selection: $scope) { $0.label }
                         .padding(.horizontal, -Space.s2)
                     switch state {
                     case .loading:
                         StateBanner("Loading times…", systemImage: "clock")
                     case .failed:
-                        ProblemCard("Couldn't load times", systemImage: "exclamationmark.triangle", detail: "Check your connection and try again.") {
+                        ProblemCard("Couldn't load times", systemImage: "exclamationmark.triangle", detail: "Sign in and check your connection, then try again.") {
                             HeaderPill("Try again") { Task { await load() } }
                         }
                     case .ready(let entries) where entries.isEmpty:

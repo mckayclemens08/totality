@@ -90,7 +90,7 @@ export async function showHikeBoard(into: HTMLElement, ctx: Ctx, id: string | nu
       }));
     } catch {
       if (at !== number) return;
-      status.textContent = "Couldn’t load times. Check your connection and try again.";
+      status.textContent = "Sign in to view trail boards, or check your connection and try again.";
       retry.hidden = false;
     }
   };
