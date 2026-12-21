@@ -16,6 +16,36 @@ enum ChannelCommand: String, CaseIterable {
     }
 }
 
+/// Decision A5 (X20): slash commands offered in composers are limited to features that already exist.
+public enum ComposerSlashCommand: String, CaseIterable, Sendable, Identifiable {
+    case event = "/event"
+    case task = "/task"
+    case doc = "/doc"
+    case ask = "/ask"
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .event: "Event"
+        case .task: "Task"
+        case .doc: "Doc"
+        case .ask: "Ask"
+        }
+    }
+
+    public static func parse(_ text: String) -> Self? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return allCases.first { trimmed == $0.rawValue || trimmed.hasPrefix($0.rawValue + " ") }
+    }
+
+    public static func suggestions(for text: String) -> [Self] {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard trimmed.first == "/" else { return [] }
+        return allCases.filter { $0.rawValue.hasPrefix(trimmed) }
+    }
+}
+
 /// The account store supplies the key and directory. Room and thread IDs never become paths.
 public struct ComposerStore: Sendable {
     // All room and thread stores share one revocation boundary with account deletion.

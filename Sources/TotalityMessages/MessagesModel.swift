@@ -1376,7 +1376,9 @@ public final class ChatModel {
             notice = ChannelLabels.followerNote
             return false
         }
-        guard !sendingText, !chatClosed, ChannelCommand.parse(draft) == nil else { return false }
+        guard !sendingText, !chatClosed,
+              ChannelCommand.parse(draft) == nil,
+              ComposerSlashCommand.parse(draft) == nil else { return false }
         sendingText = true
         defer { sendingText = false }
         let original = draft
@@ -1387,7 +1389,8 @@ public final class ChatModel {
                 guard await settleBeforeRetry(), !chatClosed, draft == original, !Task.isCancelled else { return false }
             }
             let prepared = prepare(text)
-            guard ChannelCommand.parse(prepared) == nil else { return false }
+            guard ChannelCommand.parse(prepared) == nil,
+                  ComposerSlashCommand.parse(prepared) == nil else { return false }
             try await channel.send(prepared, replyingTo: reply?.id)
             if draft == original { draft = "" }
             if replyingTo?.id == reply?.id { replyingTo = nil }

@@ -193,10 +193,15 @@ struct PublicFormSheet: View {
         problem = nil
         do {
             status = try await service.form(form.id)
-            // Keep the public copy of the questions in step with the form, then show what the server has.
-            if let current = status, current.mine, !questions.isEmpty {
-                try await service.updateForm(form.id, title: title, groupName: group, questions: questions,
-                                             accepting: current.accepting && form.accepting)
+            // Decision A7 (X31): losing the last question pauses the public link ("This form is closed")
+            // without sending an empty questions array that violates the 1–40 question constraint.
+            if let current = status, current.mine {
+                if questions.isEmpty {
+                    if current.accepting { try await service.pauseForm(form.id) }
+                } else {
+                    try await service.updateForm(form.id, title: title, groupName: group, questions: questions,
+                                                 accepting: current.accepting && form.accepting)
+                }
                 status = try await service.form(form.id)
             }
             if let status, status.mine, (status.waiting ?? 0) > 0 {

@@ -37,14 +37,24 @@ extension MessagesModel: OutboxSource {
             let words = message.body.trimmingCharacters(in: .whitespacesAndNewlines)
             let isText = message.kind == .text && message.decrypted && !words.isEmpty
             let title = isText ? String(MentionText.plain(words).prefix(80)) : (message.attachmentName ?? "Attachment")
-            // Only a send that has stopped can be cancelled: one still going may already have arrived.
+            // Decision A8 (X38): a queued post can be cancelled while still waiting on this phone.
+            // Matrix's `.sending` state may already be in flight to the server, so only stopped/local items cancel.
+            let canCancel = live && message.canDelete && Self.canCancelQueued(
+                state: state, onServer: state == .waiting, canDelete: message.canDelete
+            )
             return OutboxItem(
                 id: chat.chatID + "|" + message.id, module: .messages, title: title,
                 detail: "Messages · " + chat.title, state: state,
-                canRetry: live && canRetry, canCancel: live && state == .failed && message.canDelete,
+                canRetry: live && canRetry, canCancel: canCancel,
                 place: chat.title, keepsDraft: isText
             )
         }
+    }
+
+    /// Decision A8 (X38): cancel into a private draft only before the server receives the post.
+    public static func canCancelQueued(state: OutboxItem.State, onServer: Bool, canDelete: Bool) -> Bool {
+        guard canDelete, !onServer else { return false }
+        return state == .waiting || state == .failed
     }
 
     private func chatAndMessage(_ id: String) -> (ChatModel, ChatMessage)? {

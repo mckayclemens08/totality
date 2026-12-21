@@ -271,7 +271,7 @@ struct UpdateJobSheet: View {
                                 if let answer = job.answers[person] {
                                     Text(answer).font(Typeface.body).textSelection(.enabled)
                                 } else {
-                                    Text(job.declined.contains(person) ? "Declined" : job.isOpen(at: Date()) ? "Waiting for a reply" : "No reply")
+                                    Text(job.declined.contains(person) ? "Declined" : job.isOpen(at: Date()) ? "No reply yet" : "No reply")
                                         .font(Typeface.caption)
                                         .foregroundStyle(theme.textSecondary.color)
                                 }
