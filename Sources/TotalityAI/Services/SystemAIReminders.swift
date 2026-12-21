@@ -74,11 +74,13 @@ public struct SystemAIReminders: AIReminderScheduling {
         let authorized = await backend.isAuthorized()
         let (stillOwner, enabledNow) = await MainActor.run {
             let hub = hubProvider()
-            return (hub.owner == owner && hub.accountRevision == revision, hub.preferences.isOn(.ai))
+            guard hub.owner == owner, hub.accountRevision == revision else {
+                return (false, false)
+            }
+            backend.removePending(identifiers: pending.map(\.identifier).filter { $0.hasPrefix(AIReminderPlanner.prefix) })
+            return (true, hub.preferences.isOn(.ai))
         }
-        guard stillOwner else { return }
-        backend.removePending(identifiers: pending.map(\.identifier).filter { $0.hasPrefix(AIReminderPlanner.prefix) })
-        guard authorized, enabledNow else { return }
+        guard stillOwner, authorized, enabledNow else { return }
         let room = PendingAlertBudget.available(replacing: AIReminderPlanner.prefix, pending: pending.map(\.identifier))
         for reminder in Self.eligible(reminders, room: room, now: now()) {
             let (stillAllowed, preferences) = await MainActor.run {

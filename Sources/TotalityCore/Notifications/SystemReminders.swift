@@ -234,15 +234,13 @@ public struct SystemReminders: ReminderScheduler {
         let pending = await backend.pendingRequests()
         let (stillOwner, allowedNow, preferences) = await MainActor.run {
             let hub = hubProvider()
-            return (
-                hub.owner == owner && hub.accountRevision == session.revision,
-                hub.allows(NotificationHub.reminderKinds[1]),
-                hub.preferences
-            )
+            guard hub.owner == owner, hub.accountRevision == session.revision else {
+                return (false, false, hub.preferences)
+            }
+            backend.removePending(identifiers: pending.map(\.identifier).filter { $0.hasPrefix(prefix) })
+            return (true, hub.allows(NotificationHub.reminderKinds[1]), hub.preferences)
         }
-        guard stillOwner else { return }
-        backend.removePending(identifiers: pending.map(\.identifier).filter { $0.hasPrefix(prefix) })
-        guard allowedNow else { return }
+        guard stillOwner, allowedNow else { return }
         let available = PendingAlertBudget.available(replacing: prefix, pending: pending.map(\.identifier))
         let selected = Self.eligible(reminders, prefix: prefix, room: available, now: now())
         for reminder in selected {
