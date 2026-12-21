@@ -4,7 +4,7 @@ import Testing
 import TotalityCore
 @testable import TotalityMusic
 
-private final class MusicMemoryStore: BlobStore, @unchecked Sendable {
+final class MusicMemoryStore: BlobStore, @unchecked Sendable {
     private let lock = NSLock()
     private var blobs: [String: Data] = [:]
 

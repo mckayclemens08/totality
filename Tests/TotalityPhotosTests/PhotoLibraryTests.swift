@@ -157,7 +157,7 @@ func samplePhoto(width: Int = 1_600, height: Int = 1_200, taken: String = "2026:
     return data as Data
 }
 
-private func newLibrary(
+func newLibrary(
     account: String, key: ContentRootKey, store: FakeStore, rows: FakeRows, cache: FileBlobStore? = nil, clock: Clock = Clock()
 ) throws -> (PhotoLibrary, FileBlobStore) {
     let cache = try cache ?? FileBlobStore(directory: FileManager.default.temporaryDirectory.appendingPathComponent("photos-\(UUID().uuidString)"))

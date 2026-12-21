@@ -1,0 +1,11 @@
+appId: app.totality.ios
+---
+- launchApp:
+    clearState: false
+- tapOn: "Tasks"
+- extendedWaitUntil:
+    visible: ".*Trail check ${OWN}.*"
+    timeout: 15000
+- assertVisible: ".*Shared camp supplies.*"
+- waitForAnimationToEnd
+- assertNotVisible: ".*Trail check ${FOREIGN}.*"

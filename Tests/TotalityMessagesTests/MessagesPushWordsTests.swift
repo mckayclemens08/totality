@@ -104,7 +104,7 @@ import TotalityCore
     }
 }
 
-private final class KeysInMemory: KeyStore, @unchecked Sendable {
+final class KeysInMemory: KeyStore, @unchecked Sendable {
     private let lock = NSLock()
     private var secrets: [String: Data] = [:]
     func load(_ name: String) throws -> Data? { lock.withLock { secrets[name] } }
