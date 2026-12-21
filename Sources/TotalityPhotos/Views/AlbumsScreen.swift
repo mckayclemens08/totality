@@ -14,10 +14,10 @@ struct AlbumsScreen: View {
         let columns = [GridItem(.adaptive(minimum: 150), spacing: Space.s4)]
         ScrollView {
             LazyVGrid(columns: columns, alignment: .leading, spacing: Space.s5) {
-                AlbumCard(model: model, title: "Favourites", systemImage: "heart", items: model.items(in: .favourites)) { onOpen(.favourites) }
-                AlbumCard(model: model, title: "Videos", systemImage: "video", items: model.items(in: .videos)) { onOpen(.videos) }
+                AlbumCard(model: model, title: "Favourites", systemImage: "heart", items: model.summary(for: .favourites)) { onOpen(.favourites) }
+                AlbumCard(model: model, title: "Videos", systemImage: "video", items: model.summary(for: .videos)) { onOpen(.videos) }
                 ForEach(model.albums) { album in
-                    AlbumCard(model: model, title: album.name, systemImage: "rectangle.stack", items: model.items(in: .album(album.id))) {
+                    AlbumCard(model: model, title: album.name, systemImage: "rectangle.stack", items: model.summary(for: .album(album.id))) {
                         onOpen(.album(album.id))
                     }
                 }
@@ -44,7 +44,7 @@ struct AlbumsScreen: View {
                 HStack {
                     Label("Recently deleted", systemImage: "trash")
                     Spacer()
-                    Text("\(model.items(in: .recentlyDeleted).count)").foregroundStyle(theme.textSecondary.color)
+                    Text("\(model.summary(for: .recentlyDeleted).count)").foregroundStyle(theme.textSecondary.color)
                     Image(systemName: "chevron.right").foregroundStyle(theme.textTertiary.color)
                 }
                 .font(Typeface.body)
@@ -84,7 +84,7 @@ struct AlbumCard: View {
     let model: PhotosModel
     let title: String
     let systemImage: String
-    let items: [PhotoItem]
+    let items: PhotosModel.AlbumSummary
     let onOpen: () -> Void
 
     var body: some View {

@@ -6,8 +6,11 @@ import WebKit
 
 @Suite struct WritingPageTests {
     @Test("The bundled page is there and never closes its own script tag")
-    func bundled() throws {
+    func bundled() async throws {
+        let cached = await WritingPage.bundledResources.value
         let resources = try #require(WritingPage.resources())
+        #expect(cached?.script == resources.script)
+        #expect(cached?.style == resources.style)
         #expect(resources.script.count > 100_000)
         #expect(!resources.script.contains("</script"))
         #expect(resources.style.contains("--tl-accent"))

@@ -78,7 +78,7 @@ final class WritingEditorController: NSObject {
     /// Makes the page once. The doc goes in when it's ready.
     func start() async {
         guard webView == nil else { return }
-        guard let resources = WritingPage.resources() else {
+        guard let resources = await WritingPage.bundledResources.value else {
             phase = .failed("The writing page is missing from this build.")
             return
         }
@@ -86,6 +86,7 @@ final class WritingEditorController: NSObject {
             phase = .failed("The writing page couldn't be shut off from the internet, so it didn't open.")
             return
         }
+        guard webView == nil, !Task.isCancelled else { return }
         let view = WritingWebView(frame: .zero, configuration: WritingPage.configuration(rules: list, handler: MessageRelay(self)))
         view.navigationDelegate = self
         view.uiDelegate = self
@@ -457,8 +458,11 @@ extension WritingEditorController: WKNavigationDelegate, WKUIDelegate {
     /// The page's process can be ended by the system. What was last sent is put back, so at most the
     /// last pause's worth of typing is lost, and only if it hadn't been sent yet.
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-        guard let resources = WritingPage.resources() else { return }
-        loadPage(webView, resources: resources)
+        Task { [weak self, weak webView] in
+            guard let resources = await WritingPage.bundledResources.value,
+                  let self, let webView, self.webView === webView else { return }
+            self.loadPage(webView, resources: resources)
+        }
     }
 }
 

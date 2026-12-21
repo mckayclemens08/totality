@@ -260,12 +260,13 @@ public enum Handle {
 /// Tags typed as #words in a post, the way the server stores them: lower case, at most ten, no repeats.
 public enum PostTags {
     public static let limit = 10
+    private static let findPattern = try! NSRegularExpression(pattern: "(?:^|[^\\w#])#([A-Za-z0-9_]{1,30})(?![\\w])")
+    private static let linkPattern = try! NSRegularExpression(pattern: "(?:^|[^\\w#])(#([A-Za-z0-9_]{1,30}))(?![\\w])")
 
     public static func find(in text: String) -> [String] {
         var tags: [String] = []
-        let pattern = try! NSRegularExpression(pattern: "(?:^|[^\\w#])#([A-Za-z0-9_]{1,30})(?![\\w])")
         let range = NSRange(text.startIndex..., in: text)
-        for match in pattern.matches(in: text, range: range) {
+        for match in findPattern.matches(in: text, range: range) {
             guard let r = Range(match.range(at: 1), in: text) else { continue }
             let tag = text[r].lowercased()
             if tag.allSatisfy(\.isNumber) { continue }
@@ -287,9 +288,8 @@ public enum PostTags {
     /// The text with each #tag made a link the app handles itself (totality-tag://tag).
     public static func linked(_ text: String) -> AttributedString {
         var out = AttributedString(text)
-        let pattern = try! NSRegularExpression(pattern: "(?:^|[^\\w#])(#([A-Za-z0-9_]{1,30}))(?![\\w])")
         let range = NSRange(text.startIndex..., in: text)
-        for match in pattern.matches(in: text, range: range) {
+        for match in linkPattern.matches(in: text, range: range) {
             guard let whole = Range(match.range(at: 1), in: text), let name = Range(match.range(at: 2), in: text) else { continue }
             let tag = text[name].lowercased()
             if tag.allSatisfy(\.isNumber) { continue }

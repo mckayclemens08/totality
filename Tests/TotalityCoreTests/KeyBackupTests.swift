@@ -537,6 +537,27 @@ struct LockedSecretVectorTests {
         #expect(throws: KeyStoreError.keyMissing) { _ = try device.ring.current() }
     }
 
+    @Test("With no key and only chunked encrypted files remaining, the app stops rather than making a new key")
+    func missingKeyStopsWhenOnlyChunkedContentRemains() throws {
+        let keys = Keys()
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("ring-chunked-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let files = try FileBlobStore(directory: folder)
+        let ring = ContentKeyRing(keys: keys, areas: [
+            SealedArea(files: files, purposes: [:], chunked: [".waiting-video": .photoVideo]),
+        ])
+        let old = try ring.current()
+        let id = UUID()
+        let plain = folder.appendingPathComponent("plain-input")
+        try Data("video-bytes".utf8).write(to: plain)
+        try ChunkedCipher.seal(file: plain, to: files.location(of: id.uuidString.lowercased() + ".waiting-video"),
+                               key: old.objectKey(for: id, purpose: .photoVideo), objectID: id)
+        try FileManager.default.removeItem(at: plain)
+        keys.secrets = [:]
+        #expect(try ring.hasSealedContent())
+        #expect(throws: KeyStoreError.keyMissing) { _ = try ring.current() }
+    }
+
     @Test("A recovery key restores a device that lost its key, like after a restore")
     func recoveryOpensSealedDataOnAKeylessDevice() throws {
         let device = try device()

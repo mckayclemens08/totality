@@ -221,7 +221,9 @@ public struct ContentKeyRing: Sendable {
     }
 
     public func hasSealedContent() throws -> Bool {
-        try areas.contains { area in try area.store.names().contains { area.identify($0) != nil } }
+        try areas.contains { area in
+            try area.store.names().contains { area.identify($0) != nil || area.identifyChunked($0) != nil }
+        }
     }
 
     /// The fingerprint of the backup this device joined, if any.

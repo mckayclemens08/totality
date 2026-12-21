@@ -70,11 +70,11 @@ extension ContentRootKey {
         try loadOrCreate(in: store, hasSealedData: stores.contains { try !$0.names().isEmpty })
     }
 
-    static func loadOrCreate(in store: any KeyStore, hasSealedData: Bool) throws -> ContentRootKey {
+    static func loadOrCreate(in store: any KeyStore, hasSealedData: @autoclosure () throws -> Bool) throws -> ContentRootKey {
         if let stored = try store.load(keyStoreName) {
             return try ContentRootKey(bytes: stored)
         }
-        guard !hasSealedData else { throw KeyStoreError.keyMissing }
+        guard try !hasSealedData() else { throw KeyStoreError.keyMissing }
         let key = try generate()
         try store.save(key.bytes, as: keyStoreName)
         return key

@@ -107,7 +107,12 @@ public final class MusicModel {
     @ObservationIgnored public let vault: MusicVault
     @ObservationIgnored public let subsonic: OpenSubsonicClient
     @ObservationIgnored public let providers: MusicProviderManager
-    @ObservationIgnored private var artworkCache: [UUID: Data] = [:]
+    @ObservationIgnored private let artworkCache: NSCache<NSUUID, NSData> = {
+        let cache = NSCache<NSUUID, NSData>()
+        cache.totalCostLimit = 16 * 1024 * 1024
+        cache.countLimit = 128
+        return cache
+    }()
 
     public init(
         vault: MusicVault,
@@ -193,10 +198,11 @@ public final class MusicModel {
     }
 
     public func artwork(for track: MusicTrack) async -> Data? {
-        guard let artID = track.artworkID else { return nil }
-        if let cached = artworkCache[artID] { return cached }
+        guard !closed, let artID = track.artworkID else { return nil }
+        if let cached = artworkCache.object(forKey: artID as NSUUID) { return cached as Data }
         if let loaded = await vault.loadArtwork(for: track) {
-            artworkCache[artID] = loaded
+            guard !closed, !Task.isCancelled else { return nil }
+            artworkCache.setObject(loaded as NSData, forKey: artID as NSUUID, cost: loaded.count)
             return loaded
         }
         return nil
@@ -261,7 +267,7 @@ public final class MusicModel {
         activeYouTubeTrack = nil
         stopSpotify()
         queue = []
-        artworkCache = [:]
+        artworkCache.removeAllObjects()
         catalog = MusicCatalog()
         await vault.close()
         phase = .idle
@@ -459,7 +465,7 @@ public final class MusicModel {
             do {
                 let playableURL = try await vault.preparePlayableFile(for: track)
                 let art = await artwork(for: track)
-                guard !Task.isCancelled else { return }
+                guard !closed, !Task.isCancelled else { return }
                 player.playLocalFile(url: playableURL, track: track, artwork: art)
             } catch {
                 notice = error.localizedDescription
@@ -474,6 +480,7 @@ public final class MusicModel {
                 let streamURL = try subsonic.streamURL(for: track, server: server)
                 player.playStream(url: streamURL, track: track, artwork: nil)
                 if let art = try? await subsonic.coverArtwork(for: track, server: server) {
+                    guard !closed, !Task.isCancelled else { return }
                     player.setArtwork(art, for: track.id)
                 }
             } catch {

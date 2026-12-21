@@ -411,7 +411,18 @@ public actor ReaderVault {
     /// tidying up isn't an edit.
     public func adoptCollections() throws {
         guard !isClosed else { return }
-        for var item in try list().items {
+        try adoptCollections(in: list())
+    }
+
+    func libraryForDisplay() throws -> ReaderListing {
+        let listing = try list()
+        guard !isClosed, listing.items.contains(where: { $0.collection != nil }) else { return listing }
+        try? adoptCollections(in: listing)
+        return try list()
+    }
+
+    private func adoptCollections(in listing: ReaderListing) throws {
+        for var item in listing.items {
             guard let collection = item.collection else { continue }
             item.folderID = try namedFolder(collection).id
             item.collection = nil
