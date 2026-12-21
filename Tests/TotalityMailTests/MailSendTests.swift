@@ -898,4 +898,105 @@ private struct Person {
         #expect(await office.outside.isEmpty)
         #expect(await office.deliveries == 0)
     }
+
+    @MainActor @Test func retiringDuringSMTPAuthStopsBeforeMailFrom() async throws {
+        final class ActiveFlag: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value = true
+            func stop() { lock.withLock { value = false } }
+            var isActive: Bool { lock.withLock { value } }
+        }
+        let flag = ActiveFlag()
+        let wire = ScriptedWire(greeting: "220 smtp.mail.me.com ESMTP ready\r\n") { line in
+            if line.hasPrefix("EHLO ") { return "250-smtp\r\n250-STARTTLS\r\n250 AUTH PLAIN\r\n" }
+            if line == "STARTTLS" { return "220 2.0.0 Ready to start TLS\r\n" }
+            if line.hasPrefix("AUTH PLAIN ") {
+                flag.stop()
+                return "235 2.7.0 Authentication successful\r\n"
+            }
+            if line == "QUIT" { return "221 bye\r\n" }
+            return "500 unexpected \(line)\r\n"
+        }
+        let sender = OutsideSender(
+            maker: ScriptedMaker(wire: wire, expected: OutsideProvider.icloud.sending!),
+            google: nil,
+            isActive: { flag.isActive }
+        )
+        let outside = OutsideAccount(id: UUID(), provider: .icloud, address: "mckay@icloud.com", canSend: true, addedAt: date)
+        await #expect(throws: MailStoreError.noAccount) {
+            try await sender.send(
+                outside,
+                credential: .appPassword("abcd efgh ijkl mnop"),
+                raw: Data("Subject: Test\r\n\r\nHi".utf8),
+                sentCopy: Data("Subject: Test\r\n\r\nHi".utf8),
+                recipients: ["dana@example.com"]
+            )
+        }
+        #expect(!wire.sent.contains { $0.hasPrefix("MAIL FROM") || $0.hasPrefix("DATA") })
+        #expect(wire.sent.contains("QUIT"))
+    }
+
+    @MainActor @Test func retiringAfterFirstDeliveryStillRecordsSentAndTrimsDraft() async throws {
+        let office = PostOffice()
+        await office.set(outsideAnswer: .sent)
+        let sender = try await person("mckay", at: office)
+        let dana = try await person("dana", at: office)
+        _ = dana
+        let draft = MailDraft(
+            to: [MailAddress(address: "sam@ortizbuilds.example"), MailAddress(address: "dana@usetotality.com")],
+            subject: "Split delivery"
+        )
+        // Once outside delivery leaves, retiring before remaining recipients must preserve local Sent & prune draft.
+        let gateServer = PostDeliveryRetiringServer(
+            inner: Counter(office: office, name: "mckay", account: sender.account, date: date),
+            onSendOutside: { sender.store.retireSynchronously() }
+        )
+        let gatedStore = try ServerMailStore(
+            account: sender.account.uuidString.lowercased(),
+            rootKey: sender.root,
+            vault: sender.vault,
+            server: gateServer,
+            canPublish: { true },
+            username: { "mckay" },
+            now: { date }
+        )
+        // Trigger retirement via gatedStore right as sendOutside completes.
+        gateServer.setRetire { gatedStore.retireSynchronously() }
+        let result = try await gatedStore.send(draft)
+        #expect(result.sent != nil)
+        #expect(result.recipients.first?.outcome == .sentOutside)
+        #expect(result.remaining?.to.map(\.address) == ["dana@usetotality.com"])
+        #expect(await office.deliveries == 0)
+    }
+}
+
+private final class PostDeliveryRetiringServer: MailServer, @unchecked Sendable {
+    private let inner: Counter
+    private let lock = NSLock()
+    private var retire: @Sendable () -> Void = {}
+
+    init(inner: Counter, onSendOutside: @escaping @Sendable () -> Void) {
+        self.inner = inner
+        self.retire = onSendOutside
+    }
+
+    func setRetire(_ block: @escaping @Sendable () -> Void) {
+        lock.withLock { retire = block }
+    }
+
+    func publish(publicKey: Data) async throws -> MailKeyPublication { try await inner.publish(publicKey: publicKey) }
+    func list() async throws -> MailServerList { try await inner.list() }
+    func message(_ id: UUID) async throws -> Data { try await inner.message(id) }
+    func delete(_ ids: Set<UUID>) async throws -> Int { try await inner.delete(ids) }
+    func recipientKey(_ name: String) async throws -> Data? { try await inner.recipientKey(name) }
+    func deliver(to recipient: String, id: UUID, sealed: Data) async throws -> MailDeliveryAnswer {
+        try await inner.deliver(to: recipient, id: id, sealed: sealed)
+    }
+    func keep(id: UUID, sealed: Data) async throws { try await inner.keep(id: id, sealed: sealed) }
+    func sendOutside(_ message: MailOutsideMessage) async throws -> MailOutsideAnswer {
+        let answer = try await inner.sendOutside(message)
+        let block = lock.withLock { retire }
+        block()
+        return answer
+    }
 }

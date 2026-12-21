@@ -121,6 +121,7 @@ extension IMAPConnection {
 struct OutsideSender: Sendable {
     let maker: any OutsideWireMaker
     let google: GoogleOAuth?
+    var isActive: @Sendable () -> Bool = { !Task.isCancelled }
 
     struct Result: Sendable {
         var outcomes: [String: MailSendResult.Outcome]
@@ -132,15 +133,22 @@ struct OutsideSender: Sendable {
     /// envelope, and `sentCopy` (with Bcc) is what goes in iCloud's Sent.
     func send(
         _ account: OutsideAccount, credential: OutsideCredential, raw: Data, sentCopy: Data, recipients: [String]
-    ) async -> Result {
+    ) async throws -> Result {
         func everyone(_ outcome: MailSendResult.Outcome) -> Result {
             Result(outcomes: Dictionary(recipients.map { ($0.lowercased(), outcome) }, uniquingKeysWith: { first, _ in first }))
         }
+        guard isActive() else { throw MailStoreError.noAccount }
         switch credential {
         case .google(let grant):
             guard grant.canSend, let google else { return everyone(.failed) }
+            let token: String
             do {
-                let token = try await google.accessToken(for: grant)
+                token = try await google.accessToken(for: grant)
+            } catch {
+                return everyone(Self.outcome(error, maybeSent: false))
+            }
+            guard isActive() else { throw MailStoreError.noAccount }
+            do {
                 let id = try await google.send(raw, accessToken: token)
                 var result = everyone(.sentOutside)
                 result.providerID = id
@@ -158,6 +166,10 @@ struct OutsideSender: Sendable {
             } catch {
                 return everyone(Self.outcome(error, maybeSent: false))
             }
+            guard isActive() else {
+                await connection.signOut()
+                throw MailStoreError.noAccount
+            }
             let sent: SMTPConnection.Sent
             do {
                 sent = try await connection.send(sentCopy.removingBcc, from: account.address, to: recipients)
@@ -171,7 +183,7 @@ struct OutsideSender: Sendable {
             for recipient in sent.taken { outcomes[recipient.lowercased()] = went }
             for recipient in sent.refused { outcomes[recipient.lowercased()] = .refused }
             // iCloud doesn't keep what's sent by SMTP, so it goes in its Sent folder as a mail app would.
-            if sent.accepted || sent.unsure, let imap = try? await IMAPConnection.signIn(signIn, with: maker) {
+            if sent.accepted || sent.unsure, isActive(), let imap = try? await IMAPConnection.signIn(signIn, with: maker) {
                 if let folder = try? await imap.sentMailbox() { try? await imap.append(sentCopy, to: folder) }
                 await imap.signOut()
             }

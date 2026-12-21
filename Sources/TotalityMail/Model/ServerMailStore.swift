@@ -756,12 +756,23 @@ public actor ServerMailStore: MailStore {
         } else {
             try await sendOutside(draft, message: messageID)
         }
+        let outsideDelivered = outsideOutcome?.left == true
         for address in draft.recipients {
-            try ensureActive()
-            let outcome = if let outsideOutcome, address.isWellFormed, address.totalityName == nil {
-                outsideOutcome
-            } else {
-                try await deliver(raw, to: address, from: me)
+            if let outsideOutcome, address.isWellFormed, address.totalityName == nil {
+                outcomes.append(MailSendResult.Recipient(address: address, outcome: outsideOutcome))
+                continue
+            }
+            let hasDelivered = outsideDelivered || outcomes.contains(where: \.outcome.left)
+            if sendGate.isRetired || Task.isCancelled {
+                if !hasDelivered { throw MailStoreError.noAccount }
+                outcomes.append(MailSendResult.Recipient(address: address, outcome: .offline))
+                continue
+            }
+            let outcome: MailSendResult.Outcome
+            do {
+                outcome = try await deliver(raw, to: address, from: me)
+            } catch MailStoreError.noAccount where hasDelivered {
+                outcome = .offline
             }
             outcomes.append(MailSendResult.Recipient(address: address, outcome: outcome))
         }
@@ -782,8 +793,8 @@ public actor ServerMailStore: MailStore {
                 parsedCache[stored.id] = nil
                 keptCopy = true
                 StorageActivity.didChange()
-            } catch is MailServerError {
-                // Kept here and marked, so the next open tries the server again instead of pruning it.
+            } catch let error where error is MailServerError || (error as? MailStoreError) == .noAccount {
+                // Always persist local Sent tracking once a message left so a retired retry cannot resend it.
                 try await vault.keepUnkept(stored)
                 keptCopy = false
             }
@@ -818,8 +829,12 @@ public actor ServerMailStore: MailStore {
         guard withBcc.count <= MailDraft.maxBytes else { throw MailSendError.tooBig }
         let recipients = draft.recipients.filter(\.isWellFormed)
         try ensureActive()
-        let sender = OutsideSender(maker: outsideCheck.maker, google: google)
-        let result = await sender.send(account, credential: credential, raw: withBcc, sentCopy: withBcc, recipients: recipients.map(\.address))
+        let sender = OutsideSender(
+            maker: outsideCheck.maker,
+            google: google,
+            isActive: { [sendGate] in !sendGate.isRetired && !Task.isCancelled }
+        )
+        let result = try await sender.send(account, credential: credential, raw: withBcc, sentCopy: withBcc, recipients: recipients.map(\.address))
         var outcomes: [MailSendResult.Recipient] = []
         for address in draft.recipients {
             let outcome = address.isWellFormed ? result.outcomes[address.address.lowercased()] ?? .failed : .notAnAddress
