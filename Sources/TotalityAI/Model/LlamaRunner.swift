@@ -62,7 +62,7 @@ private final class LoadedLlamaModel: @unchecked Sendable {
 /// The LoRA adapter bundled for planning with the pinned Qwen 2.5 1.5B. It's checked against its pinned hash
 /// before use, and skipped (plain model) if it's missing or changed.
 enum PlanAdapter {
-    static let sha256 = "672ea9fe251ce860c2fc7dc0c3882fc5e0c8b6e6290ca95e1c627cb1032ac44b"
+    static let sha256 = "e1faa79d0a458de4bc39d5fa5a4a4c3918387f0cc4e5949f550fadcb9ebc4c69"
 
     static func applies(to file: VerifiedGGUF) -> Bool {
         file.url.lastPathComponent == LocalOpenModel.qwen1_5B.filename
@@ -216,7 +216,11 @@ public actor LlamaRunner {
         var promptTokens = try tokenize(formatted, vocab: vocab, addSpecial: true, parseSpecial: true)
         let maxPromptTokens = Int(ctxParams.n_ctx) - maxTokens - 32
         if promptTokens.count > maxPromptTokens, maxPromptTokens > 64 {
-            promptTokens = Array(promptTokens.suffix(maxPromptTokens))
+            let envelope = (try? tokenize(
+                formatPrompt(model: model, systemPrompt: systemPrompt, userPrompt: ""),
+                vocab: vocab, addSpecial: true, parseSpecial: true
+            )) ?? []
+            promptTokens = Self.fitPromptTokens(full: promptTokens, envelope: envelope, maxCount: maxPromptTokens)
         }
 
         var cursor = 0
@@ -368,5 +372,24 @@ public actor LlamaRunner {
         }
         guard length > 0 else { return [] }
         return buf.prefix(Int(length)).map { UInt8(bitPattern: $0) }
+    }
+
+    static func fitPromptTokens(full: [llama_token], envelope: [llama_token], maxCount: Int) -> [llama_token] {
+        guard full.count > maxCount, maxCount > 0 else { return full }
+        guard !envelope.isEmpty, envelope.count < maxCount else { return Array(full.suffix(maxCount)) }
+        var prefixCount = 0
+        while prefixCount < min(full.count, envelope.count), full[prefixCount] == envelope[prefixCount] {
+            prefixCount += 1
+        }
+        var suffixCount = 0
+        let remainingEnvelope = envelope.count - prefixCount
+        let remainingFull = full.count - prefixCount
+        while suffixCount < min(remainingEnvelope, remainingFull),
+              full[full.count - 1 - suffixCount] == envelope[envelope.count - 1 - suffixCount] {
+            suffixCount += 1
+        }
+        let userBudget = max(0, maxCount - prefixCount - suffixCount)
+        let userSlice = full[prefixCount..<(full.count - suffixCount)].suffix(userBudget)
+        return Array(full.prefix(prefixCount)) + userSlice + full.suffix(suffixCount)
     }
 }

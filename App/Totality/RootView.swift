@@ -1349,8 +1349,6 @@ struct RootView: View {
                 },
                 onClose: { if askTarget?.id == target.id { clearAsk() } }
             )
-            // Half height over the module, so the item stays in view; drag up for the full conversation.
-            .presentationDetents(target.context == nil ? [.large] : [.medium, .large])
             .presentationBackground { Backdrop() }
         } else {
             contentMessage { if askTarget?.id == target.id { clearAsk() } }
@@ -1742,6 +1740,7 @@ struct RootView: View {
                 stageShare(request, from: .health)
             }
             content.ai.bridge = AppAIToolBridge(
+                busySources: content.registry.busySources,
                 calendar: content.calendar, mail: mail, tasks: content.tasks, reader: content.reader,
                 weather: content.weather, messages: messages, contacts: content.contacts, hiking: content.hiking,
                 health: content.health, music: content.music, web: content.web, clock: content.clock, news: content.news,
@@ -1772,6 +1771,16 @@ struct RootView: View {
             groupModel?.docHosts = content.registry.groupDocHosts
             // Ask with sources reads only what the person picks in a group, on this phone.
             groupModel?.sourceAnswering = content.ai
+            groupModel?.modelSettings = GroupModelSettingsProvider { [weak model = content.ai] done in
+                guard let model else { return AnyView(EmptyView()) }
+                return AnyView(AIModelView(model: model, onDone: done))
+            }
+            groupModel?.showAskReview = { [weak groupModel] room in
+                guard let groupModel, groups === groupModel else { return }
+                clearAsk()
+                open = nil
+                homeGroup = room
+            }
             // Busy times for a free/busy reply the person allowed: timed calendar events only, never their details.
             groupModel?.busyTimes = { [registry = content.registry] start, end in
                 let sources = registry.busySources
@@ -1829,7 +1838,7 @@ struct RootView: View {
                 showingOutbox = false
             }
             NotificationsSetup.connect(calendar: content.calendar)
-            NotificationsSetup.connect(tasks: content.tasks, clock: content.clock, weather: content.weather, reader: content.reader)
+            NotificationsSetup.connect(tasks: content.tasks, clock: content.clock, weather: content.weather, reader: content.reader, ai: content.ai)
             #endif
             // A pull also brings in the person's other devices. The app already syncs with them on
             // opening and on coming back, so the minute-by-minute refresh leaves it out.

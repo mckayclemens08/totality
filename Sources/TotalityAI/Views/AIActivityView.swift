@@ -212,7 +212,7 @@ public struct AIActivityView: View {
                 Text([entry.moduleName, entry.result ?? entry.kind.rawValue].joined(separator: " · "))
                     .font(Typeface.caption)
                     .foregroundStyle(theme.textSecondary.color)
-                if let source = entry.source, let onOpenSource {
+                if let source = entry.source, model.canOpen(source), let onOpenSource {
                     Button("Open \(AISecretRedactor.redact(source.title))") { onOpenSource(source) }
                         .font(Typeface.caption)
                 }

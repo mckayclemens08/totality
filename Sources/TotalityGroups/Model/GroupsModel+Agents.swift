@@ -219,6 +219,8 @@ extension GroupsModel {
         guard let group = group(shown.room), job.author == ownUsername, job.invited == nil, !job.cancelled,
               job.window.contains(slot.start) else { throw SharedRoomError.notAllowed }
         if calendars[group.room] == nil { calendars[group.room] = try await calendar(in: group) }
+        guard !closed, let current = agentBoards[group.room]?.jobs[job.id], current == job,
+              current.isOpen(at: Date()), opening(for: current) == slot else { throw SharedRoomError.notAllowed }
         // The event takes the job's ID, so trying again after a failure never adds it twice.
         if calendars[group.room]?.items[job.id] == nil {
             var event = CalendarPost(kind: .event)
@@ -280,15 +282,20 @@ extension GroupsModel {
                 answeringAgentJobs.insert(job.id)
                 defer { answeringAgentJobs.remove(job.id) }
                 // A failure leaves the request waiting; the next load tries again.
-                try? await shareBusy(for: job, in: group)
+                try? await shareBusy(for: job, in: group, standing: grant)
                 guard !closed else { return }
             }
         }
     }
 
-    private func shareBusy(for job: AgentJob, in group: Group) async throws {
+    private func shareBusy(for job: AgentJob, in group: Group, standing: AgentGrant? = nil) async throws {
         guard let busy = await busyTimes?(job.start, job.end) else {
             throw SharedRoomError.failed("Couldn’t read your calendar, so nothing was shared. Try again.")
+        }
+        if let standing {
+            guard !closed, !Task.isCancelled, !stale.contains(group.room), grant(for: group) == standing,
+                  let current = self.group(group.room), agentsAvailable(in: current),
+                  agentRequests(in: current).contains(job) else { return }
         }
         let post = reply(job.id, busy: busy, within: job.window)
         try await postAgent(post, in: group)
@@ -323,5 +330,80 @@ extension GroupsModel {
     private func record(_ entry: AgentActivity) {
         agentActivity = Array(([entry] + agentActivity).prefix(AgentLocalStore.activityLimit))
         agentStore.saveActivity(agentActivity)
+    }
+}
+
+struct GroupAskReview: Identifiable {
+    enum Screen {
+        case time(AgentDraft)
+        case overlap(UUID)
+        case update(Set<String>, String)
+        case sources(String)
+    }
+    let id = UUID()
+    let room: String
+    let screen: Screen
+}
+
+extension GroupsModel {
+    private func reviewGroup(_ name: String) -> Group? {
+        let matches = groups.filter { $0.room == name || $0.name.localizedCaseInsensitiveCompare(name) == .orderedSame }
+        guard !closed, matches.count == 1, let group = matches.first, !stale.contains(group.room), agentsAvailable(in: group),
+              askOn.contains(group.room), showAskReview != nil, askReview == nil else { return nil }
+        return group
+    }
+
+    private func review(_ screen: GroupAskReview.Screen, in group: Group) -> Bool {
+        askReview = GroupAskReview(room: group.room, screen: screen)
+        showAskReview?(group.room)
+        return true
+    }
+
+    static func participants(_ text: String) -> Set<String> {
+        Set(text.lowercased().components(separatedBy: CharacterSet(charactersIn: ",; ").union(.newlines))
+            .filter { !$0.isEmpty && $0 != "and" }.map { $0.hasPrefix("@") ? String($0.dropFirst()) : $0 })
+    }
+
+    private func membersForReview(_ text: String, in group: Group) -> Set<String>? {
+        let names = Self.participants(text)
+        let available = group.members.filter { !$0.isInvited && $0.role >= .member && $0.username != ownUsername }
+        guard names.isSubset(of: available.map { $0.username.lowercased() }), names.count <= AgentPost.maxPeople else { return nil }
+        return names
+    }
+
+    public func findGroupTime(group name: String, people: String, when: String) -> Bool {
+        guard let group = reviewGroup(name), let names = membersForReview(people, in: group) else { return false }
+        let calendar = Calendar.current
+        let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.date.rawValue)
+        let match = detector?.firstMatch(in: when, range: NSRange(when.startIndex..., in: when))
+        let date = ISO8601DateFormatter().date(from: when) ?? match?.date
+        if let date, !names.isEmpty {
+            let matches = agentJobs(in: group).filter { job in
+                job.isOpen(at: Date()) && job.invited == nil && Set(job.to) == names &&
+                    calendar.isDate(job.start, inSameDayAs: date) && opening(for: job) != nil &&
+                    (skippedAgentPeople[job.id] ?? []).isEmpty
+            }
+            if matches.count == 1, let job = matches.first {
+                return review(.overlap(job.id), in: group)
+            }
+        }
+        let day = date ?? calendar.date(byAdding: .day, value: 1, to: Date()) ?? Date()
+        let hasClock = when.lowercased().firstMatch(of: /\d(:\d\d|\s*[ap]m\b)|\b(noon|midnight)\b/) != nil
+        let start = hasClock ? day : calendar.date(bySettingHour: 13, minute: 0, second: 0, of: day) ?? day
+        let duration = match?.duration ?? 0
+        let end = start.addingTimeInterval(duration > 0 && duration < 86400 ? duration : 14400)
+        return review(.time(AgentDraft(title: when.isEmpty ? "Find a time" : when, people: names,
+                                       day: day, from: start, to: end, minutes: 30)), in: group)
+    }
+
+    public func requestGroupUpdate(group name: String, person: String, text: String) -> Bool {
+        guard let group = reviewGroup(name), let names = membersForReview(person, in: group),
+              names.count == 1, !text.isEmpty else { return false }
+        return review(.update(names, text), in: group)
+    }
+
+    public func askGroupSources(group name: String, question: String) -> Bool {
+        guard let group = reviewGroup(name), !question.isEmpty else { return false }
+        return review(.sources(question), in: group)
     }
 }

@@ -25,6 +25,8 @@ public final class AIModel {
         guard let request = permissionRequest, grants[request.module]?.read == false else { return nil }
         return request.module
     }
+    private var failedRead: PermissionRequest?
+    private var checkingSchedules = false
     private var permissionRequest: PermissionRequest?
 
     private struct PermissionRequest {
@@ -259,6 +261,9 @@ public final class AIModel {
         do {
             try await vault.commitGrantChange(change)
             guard !closed else { return }
+            if change.revokesAccess, change.entry.module == nil {
+                for sharing in groupSharing { bridge?.revokeGroupSharing(sharing.id) }
+            }
             restoreGrants(change.grants)
             pendingGrantChange = nil
             accessSaveFailed = false
@@ -271,13 +276,9 @@ public final class AIModel {
     public func turnEverythingOff() async {
         guard !closed, phase == .ready || phase == .thinking, !isSavingAccess, pendingGrantChange == nil else { return }
         stopThinking()
+        for sharing in groupSharing { bridge?.revokeGroupSharing(sharing.id) }
         for key in grants.keys { grants[key]?.setMode(.off) }
         await saveGrantChange(nil, what: "Turned everything off", revokesAccess: true)
-        // Group free/busy grants go once the module change is saved, so the two never disagree. Each one is
-        // logged in that group's Ask activity.
-        if !accessSaveFailed {
-            for sharing in groupSharing { bridge?.revokeGroupSharing(sharing.id) }
-        }
     }
 
     // MARK: Local model setup
@@ -374,6 +375,17 @@ public final class AIModel {
                   conversationID: conversationID, readOnce: once, retrying: true)
     }
 
+    func canRetryRead(in conversation: UUID?) -> Bool {
+        guard let failedRead else { return false }
+        return failedRead.conversationID == conversation
+    }
+
+    func retryRead(in conversation: UUID?) async {
+        guard let request = failedRead, request.conversationID == conversation else { return }
+        await ask(request.question, about: request.about, summaryOnly: request.summaryOnly,
+                  conversationID: conversation, retrying: true)
+    }
+
     private func ask(_ rawQuestion: String, about: AIAskContext?, summaryOnly: Bool,
                      conversationID: UUID?, readOnce: Bool = false, retrying: Bool = false) async {
         let question = rawQuestion.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -386,6 +398,7 @@ public final class AIModel {
             return
         }
         stopThinking()
+        failedRead = nil
         let id = UUID()
         turnID = id
         let now = clock()
@@ -451,6 +464,11 @@ public final class AIModel {
                     try await self.answerAboutItem(selected, question: question, readOnce: readOnce,
                                                    propose: proposeSet, id: id, now: now)
                 } ?? (AIEngineReply(answer: Self.tooSlow), selected.isEphemeral)
+            } else if bridge == nil, scope.modules.contains(.calendar),
+                      AIFindTime.request(in: question, now: now, calendar: .current) != nil {
+                failedRead = PermissionRequest(module: .calendar, question: question, about: about,
+                                               summaryOnly: summaryOnly, conversationID: conversationID)
+                reply = AIEngineReply(answer: "I couldn’t read Calendar.")
             } else if about == nil, scope.modules.isEmpty, AIReadScope.pointsAtSomething(question) {
                 // "What is this?" from Home: nothing is selected, so nothing is read.
                 reply = AIEngineReply(answer: "Open the thing you mean, then tap Ask there, and I’ll look at just that.")
@@ -459,9 +477,29 @@ public final class AIModel {
                 if let bridge {
                     for (module, _, _) in AIAccessGrant.defaultOrder where scope.modules.contains(module) {
                         guard turnID == id, !Task.isCancelled, let grant = grants[module], grant.read else { return }
-                        let access = AIReadAccess(grant: grant, mailGrant: grants[.mail])
-                        let items = (try? await bridge.fetchItems(for: module, limit: 25, access: access))?
-                            .filter { $0.module == module } ?? []
+                        let access = AIReadAccess(grant: grant, mailGrant: grants[.mail], question: question)
+                        let items: [AIContextItem]
+                        do {
+                            if module == .calendar, let request = AIFindTime.request(in: question, now: now, calendar: .current),
+                               let day = Calendar.current.dateInterval(of: .day, for: request.day) {
+                                items = try await bridge.calendarEvents(in: day, access: access)
+                                guard items.allSatisfy({ item in
+                                    guard item.module == .calendar, let start = item.date,
+                                          let end = item.metadata["end"].flatMap(TimeInterval.init) else { return false }
+                                    return end.isFinite && end > start.timeIntervalSince1970
+                                }) else { throw AISourceBridgeError.notSupported }
+                            } else {
+                                items = try await bridge.fetchItems(for: module, limit: 25, access: access)
+                                    .filter { $0.module == module }
+                            }
+                        } catch {
+                            guard turnID == id, !Task.isCancelled else { return }
+                            failedRead = PermissionRequest(module: module, question: question, about: about,
+                                                           summaryOnly: summaryOnly, conversationID: conversationID)
+                            await appendMessage(AIMessage(role: .assistant, text: "I couldn’t read \(grant.name).",
+                                                          date: now, conversationID: conversationID), ephemeral: ephemeral)
+                            return
+                        }
                         guard turnID == id, !Task.isCancelled, grants[module]?.read == true else { return }
                         if !items.isEmpty {
                             context[module] = items
@@ -490,20 +528,29 @@ public final class AIModel {
             }
             guard turnID == id, !Task.isCancelled else { return }
             func allowed(_ proposal: AIProposedAction) -> Bool {
-                let reachable = scope.modules.contains(proposal.kind.module)
+                let reachable = scope.modules.contains(proposal.module)
                     || (selected != nil && !readOnce && AIProposedActionKind.creating.contains(proposal.kind))
                 return !ephemeral && proposal.status == .pending && proposal.isValid(body: proposal.body)
-                    && proposeSet.contains(proposal.kind.module) && reachable
-                    && grantedProposeModules.contains(proposal.kind.module)
+                    && proposeSet.contains(proposal.module) && reachable
+                    && grantedProposeModules.contains(proposal.module)
             }
-            let steps = reply.proposals.filter(allowed)
+            func reviewed(_ action: AIProposedAction) -> AIProposedAction {
+                var copy = action
+                if copy.kind == .newEmail { copy.metadata["mailbox"] = bridge?.defaultMailbox }
+                return copy
+            }
+            let allowedChoices = reply.choices.filter(allowed).map(reviewed)
+            let pending = reply.pendingSteps.isEmpty
+                ? reply.proposals.map { [$0] } + [reply.choices]
+                : reply.pendingSteps
+            let steps = reply.choices.isEmpty ? reply.proposals.filter(allowed).map(reviewed) : []
             let reversible = steps.filter(\.kind.isReversible)
-            let outward = steps.filter(\.kind.isOutward)
+            let outward = steps.filter { !$0.kind.isReversible }
             // Two or more steps with something reversible become a plan; sends wait until it's approved.
             let plan = steps.count > 1 && !reversible.isEmpty ? AIPlan(steps: reversible, followUps: outward) : nil
             let allowedProposal = plan == nil ? steps.first : nil
             let separate = plan == nil ? Array(steps.dropFirst()) : []
-            let allowedChoices = steps.isEmpty ? reply.choices.filter(allowed) : []
+
             for proposal in plan?.steps ?? (allowedProposal.map { [$0] } ?? []) + separate {
                 await appendActivity(AIActivityEntry(
                     id: proposal.id, date: now, moduleName: grants[proposal.module]?.name ?? proposal.module.rawValue,
@@ -516,13 +563,22 @@ public final class AIModel {
                 permissionRequest = PermissionRequest(module: missing, question: question, about: about,
                                                       summaryOnly: summaryOnly, conversationID: conversationID)
             }
-            await appendMessage(AIMessage(
+            var message = AIMessage(
                 role: .assistant, text: reply.answer, date: now, conversationID: conversationID,
                 sourcesRead: reply.readSummary, proposal: allowedProposal,
                 choices: allowedChoices.isEmpty ? nil : allowedChoices,
                 choicePrompt: allowedChoices.isEmpty ? nil : reply.choicePrompt,
                 plan: plan, brief: reply.brief
-            ), ephemeral: ephemeral)
+            )
+            if !allowedChoices.isEmpty {
+                let safe = pending.map { $0.filter(allowed).map(reviewed) }
+                guard !safe.contains(where: \.isEmpty) else {
+                    notice = "A step is no longer available. Ask again after checking access."
+                    return
+                }
+                message.pendingSteps = safe
+            }
+            await appendMessage(message, ephemeral: ephemeral)
             // Each further send gets its own card.
             for proposal in separate {
                 await appendMessage(AIMessage(role: .assistant, text: "Also for your review:", date: now,
@@ -540,7 +596,7 @@ public final class AIModel {
         guard turnID == id, !Task.isCancelled, let grant = grants[module], readOnce || grant.read else {
             throw CancellationError()
         }
-        let access = AIReadAccess(grant: grant, oneTimeSelection: readOnce ? selection : nil, mailGrant: grants[.mail])
+        let access = AIReadAccess(grant: grant, oneTimeSelection: readOnce ? selection : nil, mailGrant: grants[.mail], question: question)
         let unavailable = "This item is no longer available to Ask Totality."
         let item: AIContextItem
         do {
@@ -579,7 +635,7 @@ public final class AIModel {
         guard !closed, let index = messages.firstIndex(where: { $0.id == messageID }),
               var proposal = messages[index].proposal,
               proposal.status == .pending, !approving.contains(proposal.id) else { return }
-        guard grantedProposeModules.contains(proposal.kind.module) else {
+        guard mayApprove(proposal) else {
             notice = "Allow proposals for this module before approving this action."
             return
         }
@@ -596,7 +652,13 @@ public final class AIModel {
         approving.insert(proposal.id)
         defer { approving.remove(proposal.id) }
         do {
-            let resultText = try await perform(proposal, editedBody: body, bridge: bridge).result
+            let execution = try await perform(proposal, editedBody: body, bridge: bridge)
+            if proposal.kind.isReversible {
+                let applied = AIPlan.Applied(stepID: proposal.id, result: execution.result, undo: execution.undo)
+                await complete(AIPlan(steps: [proposal], followUps: []), applied: [applied], messageID: messageID)
+                return
+            }
+            let resultText = execution.result
             proposal.status = .approved
             if let currentIndex = messages.firstIndex(where: { $0.id == messageID }) {
                 messages[currentIndex].proposal = proposal
@@ -614,6 +676,18 @@ public final class AIModel {
     private func perform(_ action: AIProposedAction, editedBody: String?, bridge: any AISourceBridge) async throws -> AIExecution {
         let body = (editedBody ?? action.body).trimmingCharacters(in: .whitespacesAndNewlines)
         switch action.kind {
+        case .findGroupTime, .requestGroupUpdate, .askGroupSources, .saveBookmark:
+            var reviewed = action
+            reviewed.body = body
+            let field: String
+            switch action.kind {
+            case .findGroupTime: field = "when"
+            case .requestGroupUpdate: field = "text"
+            case .askGroupSources: field = "question"
+            default: field = "title"
+            }
+            reviewed.metadata[field] = body
+            return try await bridge.performGroupOrBookmark(reviewed, editedBody: body)
         case .scheduleReview:
             guard action.isValid(body: body), let when = action.metadata["when"].flatMap(TimeInterval.init) else {
                 throw AISourceBridgeError.failed("This schedule is incomplete.")
@@ -621,11 +695,17 @@ public final class AIModel {
             var template = AIProposedAction(
                 kind: .sendMessage, module: .messages, title: "Send this message?", recipientOrTarget: action.recipientOrTarget,
                 subtitle: "Messages", body: body, metadata: ["chat": action.metadata["chat"] ?? ""])
+            if action.module == .mail {
+                template = AIProposedAction(kind: .replyEmail, module: .mail, title: "Send this reply?",
+                    recipientOrTarget: action.recipientEmail, subtitle: action.metadata["subject"],
+                    body: body, metadata: action.metadata)
+            }
             template.metadata["reason"] = "You scheduled a review of this message. This occurrence is waiting for your decision."
             let review = AIScheduledReview(id: UUID(), template: template, firstDue: Date(timeIntervalSince1970: when),
                                            repeatsWeekly: action.metadata["repeats"] == "weekly", handledThrough: nil)
             schedules.reviews.append(review)
-            try await saveSchedules()
+            do { try await saveSchedules() }
+            catch { schedules.reviews.removeAll { $0.id == review.id }; throw error }
             return AIExecution(result: "Approved · scheduled", undo: ["schedule": review.id.uuidString])
         case .watchReply:
             guard action.isValid(body: body), let when = action.metadata["when"].flatMap(TimeInterval.init) else {
@@ -637,7 +717,8 @@ public final class AIModel {
                 since: action.metadata["since"].flatMap(TimeInterval.init).map(Date.init(timeIntervalSince1970:)) ?? clock(),
                 deadline: Date(timeIntervalSince1970: when), status: .watching)
             schedules.followUps.append(followUp)
-            try await saveSchedules()
+            do { try await saveSchedules() }
+            catch { schedules.followUps.removeAll { $0.id == followUp.id }; throw error }
             return AIExecution(result: "Approved · watching", undo: ["schedule": followUp.id.uuidString])
         default:
             return try await bridge.perform(action, editedBody: editedBody)
@@ -657,47 +738,90 @@ public final class AIModel {
         await reminders?.replace(with: AIReminderPlanner.plan(schedules, now: clock()))
     }
 
-    /// Turns due review occurrences into approval cards, and settles follow-ups whose deadline passed.
-    /// Called when Ask opens and when the app comes back to the front.
+    var requestedReminder: String?
+
+    var needsReview: [AIMessage] {
+        messages.filter { $0.proposal?.status == .pending && $0.proposal?.metadata["occurrence"] != nil }
+    }
+
+    var requestedFollowUp: UUID? {
+        let prefix = AIReminderPlanner.prefix + "followup."
+        guard let requestedReminder, requestedReminder.hasPrefix(prefix) else { return nil }
+        return UUID(uuidString: String(requestedReminder.dropFirst(prefix.count)))
+    }
+
+    var requestedReview: UUID? {
+        guard let requestedReminder else { return nil }
+        return messages.first { $0.proposal?.metadata["occurrence"] == requestedReminder }?.id
+    }
+
+    public func openReminder(_ item: String) {
+        guard !closed, item.hasPrefix(AIReminderPlanner.prefix) else { return }
+        requestedReminder = item
+        Task { await checkSchedules() }
+    }
+
+    private func mayApprove(_ action: AIProposedAction) -> Bool {
+        guard grantedProposeModules.contains(action.module) else { return false }
+        guard action.module == .mail, let account = action.metadata["accountID"], account != "totality" else { return true }
+        guard let id = UUID(uuidString: account) else { return false }
+        return grants[.mail]?.allows(.outsideMailbox(id)) == true && outsideMailboxes.contains { $0.id == id }
+    }
+
+    /// Turns due reviews into separate approval cards without sending on a timer.
     public func checkSchedules() async {
         guard !closed, phase == .ready || phase == .thinking else { return }
         let now = clock()
         var changed = false
-        for index in schedules.reviews.indices {
-            guard let due = schedules.reviews[index].dueOccurrence(at: now) else { continue }
-            schedules.reviews[index].handledThrough = due
-            changed = true
-            let review = schedules.reviews[index]
-            guard grantedProposeModules.contains(.messages) else { continue }
-            var proposal = review.template
-            proposal = AIProposedAction(kind: proposal.kind, module: proposal.module, title: proposal.title,
-                                        recipientOrTarget: proposal.recipientOrTarget,
-                                        subtitle: "Originally due \(due.formatted(date: .abbreviated, time: .shortened))",
-                                        body: proposal.body, metadata: proposal.metadata)
-            guard proposal.isValid(body: proposal.body) else { continue }
-            await appendActivity(AIActivityEntry(
-                id: proposal.id, date: now, moduleName: grants[.messages]?.name ?? "Messages", module: .messages, kind: .proposed,
-                what: "Scheduled review \(proposal.body.prefix(80))", result: "Waiting for you", outcome: .info))
-            await appendMessage(AIMessage(role: .assistant, text: "A review you scheduled is due. This approval covers this occurrence only.",
-                                          date: now, proposal: proposal), ephemeral: false)
+        guard !checkingSchedules else { return }
+        checkingSchedules = true
+        defer { checkingSchedules = false }
+        for id in schedules.reviews.map(\.id) {
+            while !closed, let index = schedules.reviews.firstIndex(where: { $0.id == id }),
+                  let due = schedules.reviews[index].dueOccurrence(at: now) {
+                let template = schedules.reviews[index].template
+                guard [.replyEmail, .sendMessage].contains(template.kind),
+                      mayApprove(template), template.isValid(body: template.body) else { break }
+                let occurrence = AIReminderPlanner.occurrence(id, at: due)
+                if messages.contains(where: { $0.proposal?.metadata["occurrence"] == occurrence }) {
+                    schedules.reviews[index].handledThrough = due
+                    changed = true
+                    continue
+                }
+                let original = "Originally due \(due.formatted(date: .abbreviated, time: .shortened))"
+                var metadata = template.metadata
+                metadata["occurrence"] = occurrence
+                let proposal = AIProposedAction(kind: template.kind, module: template.module, title: template.title,
+                    recipientOrTarget: template.recipientOrTarget, subtitle: template.subtitle,
+                    body: template.body, metadata: metadata)
+                schedules.reviews[index].handledThrough = due
+                changed = true
+                await appendMessage(AIMessage(role: .assistant, text: original, date: now, proposal: proposal), ephemeral: false)
+                await appendActivity(AIActivityEntry(
+                    id: proposal.id, date: now, moduleName: grants[proposal.module]?.name ?? proposal.module.rawValue,
+                    module: proposal.module, kind: .proposed, what: "Scheduled review \(proposal.body.prefix(80))",
+                    result: "Waiting for you", outcome: .info))
+            }
         }
-        for index in schedules.followUps.indices where schedules.followUps[index].status == .watching {
-            let followUp = schedules.followUps[index]
-            // Checking needs Mail read access still on; without it nothing is read.
+        for followUp in schedules.followUps where followUp.status == .watching {
             let mailGrant = grants[.mail]
-            let replied: Bool? = mailGrant?.read != true ? nil : await bridge?.replied(inThread: followUp.threadID, from: followUp.senderEmail, since: followUp.since,
-                                                access: AIReadAccess(grant: mailGrant!, mailGrant: mailGrant))
+            var replied: Bool?
+            if let mailGrant, grantedReadModules.contains(.mail) {
+                replied = await bridge?.replied(inThread: followUp.threadID, from: followUp.senderEmail, since: followUp.since,
+                                                access: AIReadAccess(grant: mailGrant, mailGrant: mailGrant))
+            }
+            guard !closed, grants[.mail] == mailGrant,
+                  let index = schedules.followUps.firstIndex(of: followUp) else { continue }
+            if replied == true || followUp.deadline <= now {
+                schedules.followUps[index].status = replied == true ? .replied : replied == false ? .noReply : .unknown
+                changed = true
+            }
             if replied != nil, replied == true || followUp.deadline <= now {
                 await appendActivity(AIActivityEntry(
                     date: now, moduleName: mailGrant?.name ?? "Mail", module: .mail, kind: .read,
                     what: "Checked one thread for a reply", result: replied == true ? "Replied" : "No reply yet", outcome: .info))
             }
-            if replied == true {
-                schedules.followUps[index].status = .replied
-                changed = true
-            } else if followUp.deadline <= now {
-                schedules.followUps[index].status = .noReply
-                changed = true
+            if replied != true, followUp.deadline <= now {
                 let by = followUp.deadline.formatted(date: .abbreviated, time: .shortened)
                 let text = replied == false
                     ? "Follow-up: \(followUp.senderName) hasn't replied to “\(followUp.subject)” by \(by)."
@@ -770,7 +894,7 @@ public final class AIModel {
         guard !closed, let index = messages.firstIndex(where: { $0.id == messageID }),
               var plan = messages[index].plan, plan.status == .pending, plan.isValid,
               !approving.contains(messageID) else { return }
-        guard plan.steps.allSatisfy({ grantedProposeModules.contains($0.kind.module) }) else {
+        guard plan.steps.allSatisfy({ mayApprove($0) }) else {
             notice = "Allow proposals for each module in this plan before approving it."
             return
         }
@@ -783,6 +907,9 @@ public final class AIModel {
         var applied: [AIPlan.Applied] = []
         for step in plan.steps {
             do {
+                guard !closed, !Task.isCancelled, plan.steps.allSatisfy({ mayApprove($0) }) else {
+                    throw AISourceBridgeError.failed("Access changed during the plan.")
+                }
                 let execution = try await perform(step, editedBody: nil, bridge: bridge)
                 applied.append(AIPlan.Applied(stepID: step.id, result: execution.result, undo: execution.undo))
             } catch {
@@ -797,6 +924,11 @@ public final class AIModel {
                 return
             }
         }
+        await complete(plan, applied: applied, messageID: messageID)
+    }
+
+    private func complete(_ original: AIPlan, applied: [AIPlan.Applied], messageID: UUID) async {
+        var plan = original
         plan.applied = applied
         plan.status = .applied
         plan.undoUntil = clock().addingTimeInterval(AIPlan.undoWindow)
@@ -815,7 +947,7 @@ public final class AIModel {
     public func undoPlan(messageID: UUID) async {
         guard !closed, let index = messages.firstIndex(where: { $0.id == messageID }),
               var plan = messages[index].plan, plan.status == .applied,
-              let until = plan.undoUntil, clock() <= until.addingTimeInterval(1),
+              let until = plan.undoUntil, clock() <= until,
               let bridge, !approving.contains(messageID) else { return }
         approving.insert(messageID)
         defer { approving.remove(messageID) }
@@ -846,7 +978,7 @@ public final class AIModel {
         undoTasks[messageID] = nil
         guard !closed, let index = messages.firstIndex(where: { $0.id == messageID }),
               var plan = messages[index].plan, plan.status == .applied, plan.undoUntil != nil else { return }
-        let followUps = plan.followUps.filter { grantedProposeModules.contains($0.kind.module) && $0.isValid(body: $0.body) }
+        let followUps = plan.followUps.filter { mayApprove($0) && $0.isValid(body: $0.body) }
         let conversation = messages[index].conversationID
         plan.undoUntil = nil
         plan.followUps = []
@@ -882,6 +1014,7 @@ public final class AIModel {
 
     private func save(_ plan: AIPlan, messageID: UUID) async {
         guard let index = messages.firstIndex(where: { $0.id == messageID }) else { return }
+        messages[index].proposal = nil
         messages[index].plan = plan
         await persistMessages()
     }
@@ -892,15 +1025,45 @@ public final class AIModel {
               messages[index].proposal == nil,
               let choice = messages[index].choices?.first(where: { $0.id == choiceID }),
               choice.status == .pending, choice.isValid(body: choice.body),
-              grantedProposeModules.contains(choice.kind.module) else { return }
-        messages[index].proposal = choice
+              mayApprove(choice) else { return }
+        var groups = messages[index].pendingSteps ?? [[choice]]
+        guard let slot = groups.firstIndex(where: { $0.contains(where: { $0.id == choiceID }) }) else { return }
+        groups[slot] = [choice]
+        guard groups.joined().allSatisfy({ $0.status == .pending && $0.isValid(body: $0.body)
+            && mayApprove($0) }) else {
+            notice = "Access changed. Ask again after checking access."
+            return
+        }
+        if let next = groups.first(where: { $0.count > 1 }) {
+            messages[index].pendingSteps = groups
+            messages[index].choices = next
+            messages[index].choicePrompt = "Which item did you mean?"
+            await persistMessages()
+            return
+        }
+        let steps = groups.flatMap { $0 }
+        let inward = steps.filter(\.kind.isReversible)
+        let separate = steps.filter { !$0.kind.isReversible }
+        let conversation = messages[index].conversationID
+        messages[index].pendingSteps = nil
         messages[index].choices = nil
+        messages[index].choicePrompt = nil
+        if steps.count > 1, !inward.isEmpty {
+            messages[index].plan = AIPlan(steps: inward, followUps: separate)
+        } else {
+            messages[index].proposal = steps.first
+            for action in steps.dropFirst() {
+                messages.append(AIMessage(role: .assistant, text: "Also for your review", date: clock(),
+                                          conversationID: conversation, proposal: action))
+            }
+        }
         await persistMessages()
-        await appendActivity(AIActivityEntry(
-            id: choice.id, date: clock(), moduleName: grants[choice.module]?.name ?? choice.module.rawValue,
-            module: choice.module, kind: .proposed, what: "\(choice.title) \(choice.body.prefix(80))",
-            result: "Waiting for you", outcome: .info
-        ))
+        for action in inward.isEmpty ? steps : inward {
+            await appendActivity(AIActivityEntry(
+                id: action.id, date: clock(), moduleName: grants[action.module]?.name ?? action.module.rawValue,
+                module: action.module, kind: .proposed, what: "\(action.title) \(action.body.prefix(80))",
+                result: "Waiting for you", outcome: .info))
+        }
     }
 
     public func decline(messageID: UUID) async {
@@ -995,6 +1158,11 @@ public final class AIModel {
         try? await vault.saveMessages(messages.filter { !ephemeralMessageIDs.contains($0.id) })
     }
 
+    func canOpen(_ hit: SearchHit) -> Bool {
+        guard !closed, grantedReadModules.contains(hit.module), let grant = grants[hit.module] else { return false }
+        return bridge?.canOpen(hit, access: AIReadAccess(grant: grant, mailGrant: grants[.mail])) == true
+    }
+
     private func recordRead(for module: ModuleID, items: [AIContextItem], at date: Date) async {
         grants[module]?.lastUsed = date
         let name = grants[module]?.name ?? module.rawValue.capitalized
@@ -1010,7 +1178,7 @@ public final class AIModel {
             module: module,
             kind: .read,
             what: description,
-            source: items.count == 1 ? auditableItems.first?.reference : nil
+            source: auditableItems.first?.reference
         ))
         try? await vault.noteRead(module, at: date)
     }

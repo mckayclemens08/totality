@@ -510,21 +510,59 @@ public final class ReaderModel {
         try await vault.file(of: id)
     }
 
+    public static func askSearchQuery(_ question: String) -> String? {
+        let query = question.lowercased()
+        let phrase = question.firstMatch(of: /["“]([^"”]+)["”]/).map { String($0.1) }
+        let markers = ["mentioning ", "containing ", "about ", "search reader for ", "find in reader "]
+        let term = phrase ?? markers.compactMap { marker in
+            query.range(of: marker).map { String(query[$0.upperBound...]) }
+        }.first
+        let cleaned = term?.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters)) ?? ""
+        return cleaned.isEmpty ? nil : cleaned
+    }
+
     /// Text from the selected item, preferring the active listening passage or saved PDF page.
+    public func askSearch(_ question: String, includeJournal: Bool) async throws -> [ReaderSearchHit] {
+        guard let term = Self.askSearchQuery(question) else { return [] }
+        return try await vault.search(term, includeJournal: includeJournal)
+    }
+
     public func askExcerpt(of item: ReaderItem) async throws -> String {
         if let current = listen.current, current.id == item.id {
             let passage = current.script.sentences.dropFirst(listen.sentence).prefix(8).map(\.text).joined(separator: " ")
             if !passage.isEmpty { return String(passage.prefix(1400)) }
         }
-        let body: String
+        let place = await opening(of: item)
         if item.mime == "application/pdf" {
             let page: Int
-            if case .spot(.pdf(let savedPage)) = await opening(of: item) { page = savedPage } else { page = 0 }
-            body = try await vault.pdfExcerpt(of: item.id, startingAt: page)
-        } else {
-            body = try await text(of: item.id)
+            if case .spot(.pdf(let saved)) = place { page = saved } else { page = 0 }
+            let body = try await vault.pdfExcerpt(of: item.id, startingAt: page)
+            return "Page \(page + 1)\n" + body.prefix(6000)
         }
-        return String(body.trimmingCharacters(in: .whitespacesAndNewlines).prefix(1400))
+        if case .spot(.book(let chapter, let progress)) = place,
+           let document = try? await vault.document(of: item.id),
+           let section = document.sections.first(where: { $0.source == chapter }) {
+            let text = section.blocks.map(\.text).joined(separator: "\n")
+            return "\(section.title ?? chapter) · \(progress.formatted(.percent))\n" + Self.askPassage(text, progress: progress)
+        }
+        let text = try await text(of: item.id)
+        switch place {
+        case .spot(.doc(let scroll, let cursor)):
+            return "\(scroll.formatted(.percent)) through document\n" + Self.askPassage(text, progress: scroll, offset: cursor)
+        case .listen(let offset):
+            return Self.askPassage(text, progress: 0, offset: offset)
+        default:
+            return Self.askPassage(text, progress: 0)
+        }
+    }
+
+    static func askPassage(_ text: String, progress: Double, offset: Int = 0) -> String {
+        let length = text.utf16.count
+        let fraction = progress.isFinite ? min(1, max(0, progress)) : 0
+        let position = offset > 0 ? min(length, offset) : Int(Double(length) * fraction)
+        let start = max(0, min(length - 6000, position - 1200))
+        return String(decoding: text.utf16.dropFirst(start).prefix(6000), as: UTF16.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     public func text(of id: UUID) async throws -> String {

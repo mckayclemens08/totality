@@ -106,6 +106,9 @@ extension GroupsModel: GroupEventSource {
         mutedLayers = []
         openReference = nil
         documents = nil
+        askReview = nil
+        showAskReview = nil
+        modelSettings = nil
         await updateReminders()
     }
 

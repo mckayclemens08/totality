@@ -12,6 +12,22 @@ import WebKit
         WebVault(store: store, rootKey: try .generate())
     }
 
+    @Test func askOnlyReversesItsOwnUnchangedBookmark() async throws {
+        let vault = try vault()
+        let original = WebBookmark(title: "Tram 28", url: site)
+        #expect(try await vault.insertForAsk(original))
+        #expect(try await !vault.insertForAsk(WebBookmark(title: "Duplicate", url: site)))
+        #expect(try await vault.undoForAsk(original))
+        #expect(try await vault.bookmarks().isEmpty)
+        var edited = WebBookmark(title: "Tram 28", url: site)
+        let snapshot = edited
+        #expect(try await vault.insertForAsk(snapshot))
+        edited.title = "Lisbon route"
+        try await vault.save(edited)
+        #expect(try await !vault.undoForAsk(snapshot))
+        #expect(try await vault.bookmarks() == [edited])
+    }
+
     @Test func aBookmarkComesBack() async throws {
         let vault = try vault()
         let saved = WebBookmark(title: "Tram 28", url: site, folder: "Lisbon")

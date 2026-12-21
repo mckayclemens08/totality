@@ -788,18 +788,46 @@ public final class SocialModel {
     public func postForAsk(_ id: UUID) -> SocialPost? {
         guard let me, !deletedPostIDs.contains(id) else { return nil }
         if let post = postForDetail(id) { return post }
+        if let own = cachedPosts(by: me)?.first(where: { $0.id == id && Self.same($0.author, me) }),
+           own.audience == .everyone || canShowPrivatePost(own, to: me) { return own }
         guard let post = openedSharedPost, post.id == id, !blockedAuthors.contains(post.author.lowercased()),
               post.audience == .everyone || canShowPrivatePost(post, to: me) else { return nil }
         return post
     }
 
-    /// Home Ask uses only public posts already in the visible feed.
-    public func headlinesForAsk(limit: Int) -> [SocialPost] {
-        guard me != nil else { return [] }
-        return Array(posts.lazy.filter { [self] post in
-            post.audience == .everyone && !blockedAuthors.contains(post.author.lowercased())
-                && !deletedPostIDs.contains(post.id)
-        }.prefix(limit))
+    /// Keep the same audience checks as opening a post, including for cached private feeds.
+    public func headlinesForAsk(limit: Int, question: String = "") -> [SocialPost] {
+        guard let me else { return [] }
+        var seen = Set<UUID>()
+        let query = question.lowercased()
+        let candidates: [SocialPost]
+        if query.contains("my posts") || query.contains("own posts") {
+            candidates = (mixedForYou + mixedFollowing + saved + (cachedPosts(by: me) ?? []))
+                .filter { Self.same($0.author, me) }.sorted { $0.date > $1.date }
+        } else if query.contains("following") {
+            candidates = mixedFollowing
+        } else if query.contains("for you") {
+            candidates = mixedForYou
+        } else {
+            candidates = (mixedForYou + mixedFollowing).sorted { $0.date > $1.date }
+        }
+        return Array(candidates.lazy.filter { seen.insert($0.id).inserted }
+            .compactMap { [self] in postForAsk($0.id) }.prefix(limit))
+    }
+
+    public func feedsForAsk(_ post: SocialPost) -> String {
+        var labels: [String] = []
+        if mixedForYou.contains(where: { $0.id == post.id }) { labels.append("For You") }
+        if mixedFollowing.contains(where: { $0.id == post.id }) { labels.append("Following") }
+        if let me, Self.same(post.author, me) { labels.append("My posts") }
+        return labels.joined(separator: ", ")
+    }
+
+    public func repliesForAsk(_ post: SocialPost) async throws -> [SocialComment] {
+        guard postForAsk(post.id) == post else { return [] }
+        let replies = try await comments(on: post)
+        guard postForAsk(post.id) == post else { return [] }
+        return replies.filter { !blockedAuthors.contains($0.author.lowercased()) }
     }
 
     /// A local check for a task's chip. Opening a post still requires current access.
