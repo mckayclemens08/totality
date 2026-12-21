@@ -227,6 +227,16 @@ private final class FakeKeyStore: KeyStore, @unchecked Sendable {
 @Suite struct RootKeyStorageTests {
     private let name = "content-root-key"
 
+    @Test func onlyMissingKeysRequireAStorageScan() throws {
+        let store = FakeKeyStore()
+        func failedScan() throws -> Bool { throw CocoaError(.fileReadUnknown) }
+        #expect(throws: CocoaError.self) { try ContentRootKey.loadOrCreate(in: store, hasSealedData: failedScan()) }
+        #expect(store.saves == 0)
+        let first = try ContentRootKey.loadOrCreate(in: store, hasSealedData: false)
+        #expect(try ContentRootKey.loadOrCreate(in: store, hasSealedData: failedScan()) == first)
+        #expect(store.saves == 1)
+    }
+
     @Test func createsOnceThenKeepsTheSameKey() throws {
         let store = FakeKeyStore()
         let first = try ContentRootKey.loadOrCreate(in: store, hasSealedData: false)

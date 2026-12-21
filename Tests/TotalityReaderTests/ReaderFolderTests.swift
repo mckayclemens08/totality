@@ -283,9 +283,9 @@ import TotalityCore
         try writeOldItem(note, key: key, store: firstStore)
         try writeOldItem(other, key: key, store: secondStore)
         let (first, second) = (ReaderVault(store: firstStore, rootKey: key), ReaderVault(store: secondStore, rootKey: key))
-        try await first.adoptCollections()
+        let displayed = try await first.libraryForDisplay()
         try await second.adoptCollections()
-        let folders = try await first.list().folders
+        let folders = displayed.folders
         #expect(folders.map(\.title) == ["Reading list"])
         #expect(try await second.list().folders.map(\.id) == folders.map(\.id))
         let adopted = try await first.item(one)
@@ -293,7 +293,7 @@ import TotalityCore
         #expect(adopted.collection == nil)
         #expect(adopted.updatedAt == note.updatedAt)
         try await first.adoptCollections()
-        #expect(try await first.list().folders.count == 1)
+        #expect(try await first.libraryForDisplay().folders.count == 1)
     }
 
     @Test("An older app's metadata, with no folder field, still opens")

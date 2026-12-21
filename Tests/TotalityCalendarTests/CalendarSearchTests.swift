@@ -367,6 +367,19 @@ import TotalityCore
         #expect(model.takeRequestedEntry()?.title == "Budget review")
     }
 
+    @Test func linkedDayStopsReadingAfterKeyChange() async throws {
+        allowDevices()
+        let model = model(try vault())
+        await model.load()
+        let day = CalendarDay(year: 2026, month: 10, day: 20)
+        let entries = await model.connectionEntries(on: day)
+        #expect(entries.map(\.title) == ["Budget review"])
+        await model.stopForKeyChange()
+        let queries = devices.askedFor.count
+        #expect(await model.connectionEntries(on: day).isEmpty)
+        #expect(devices.askedFor.count == queries)
+    }
+
     @Test func deviceBacklinkReadsItsOccurrenceOutsideTheVisibleWindow() async throws {
         allowDevices()
         let eventDate = Dates.date(2027, 6, 3, 13)
