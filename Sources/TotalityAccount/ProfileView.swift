@@ -122,14 +122,10 @@ struct ProfilePicture: View {
         let theme = Theme.current
         Group {
             if let url {
-                AsyncImage(url: url) { phase in
-                    if let image = phase.image {
-                        image.resizable().scaledToFill()
-                    } else if phase.error != nil {
-                        placeholder
-                    } else {
-                        ProgressView()
-                    }
+                RemoteDownsampledImage(url: url, maxPixels: diameter * 3) {
+                    ProgressView()
+                } failure: {
+                    placeholder
                 }
             } else {
                 placeholder

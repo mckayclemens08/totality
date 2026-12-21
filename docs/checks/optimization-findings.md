@@ -1,5 +1,7 @@
 # Speed · December 19
 
+**Approved targets (B1, 2026-12-21):** 1 s cold launch and 0.5 s module open on the owner's iPhone. Website: Lighthouse performance score 90 or higher.
+
 Use optimization.md's targets and device procedure. Static counts below measure work, not iPhone latency.
 
 - **Necessary** O3. AlbumsScreen.swift:17–20,47 scans the library once per album plus three times and sorts trash just to count it. For 5,000 photos and 20 albums that's 115,000 predicates before sorting. Keep counts and first covers in one pass on demand, invalidate on mutation.

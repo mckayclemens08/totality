@@ -91,8 +91,8 @@ import Testing
         #expect(notificationFiles.count <= 5, "New UNNotificationRequest side door(s): \(notificationFiles.sorted())")
 
         let asyncImageHits = matches(pattern: #"\bAsyncImage\("#, in: files)
-        // F17 baseline at main a027fd59: 5 call sites across ProfileView, SpotifyPlaybackSheet, MusicHomeView (2), MusicOverview.
-        #expect(asyncImageHits.count <= 5, "New AsyncImage call(s):\n\(asyncImageHits.joined(separator: "\n"))")
+        // Decision B13 (F17): all 5 AsyncImage sites moved to RemoteDownsampledImage.
+        #expect(asyncImageHits.isEmpty, "Unexpected AsyncImage call(s):\n\(asyncImageHits.joined(separator: "\n"))")
 
         let textEditorFiles = Set(files.filter { file in
             file.lines.contains {

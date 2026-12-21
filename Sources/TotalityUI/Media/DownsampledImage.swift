@@ -108,3 +108,97 @@ final class DownsampledImageCache: @unchecked Sendable {
         return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
     }
 }
+
+/// Decision B13 (F17): shared remote image loader that downloads bounded bytes, downsamples off the main
+/// actor to `maxPixels`, and caches the decoded thumbnail in `DownsampledImageCache`.
+public struct RemoteDownsampledImage<Placeholder: View, Failure: View>: View {
+    public static var maxBytes: Int { 10 * 1024 * 1024 }
+
+    let url: URL?
+    let maxPixels: CGFloat
+    let placeholder: Placeholder
+    let failure: Failure
+
+    @State private var image: CGImage?
+    @State private var failed = false
+    @State private var loadedURL: URL?
+
+    public init(
+        url: URL?,
+        maxPixels: CGFloat = 512,
+        @ViewBuilder placeholder: () -> Placeholder,
+        @ViewBuilder failure: () -> Failure
+    ) {
+        self.url = url
+        self.maxPixels = maxPixels
+        self.placeholder = placeholder()
+        self.failure = failure()
+    }
+
+    public init(
+        url: URL?,
+        maxPixels: CGFloat = 512,
+        @ViewBuilder placeholder: () -> Placeholder
+    ) where Failure == Placeholder {
+        self.init(url: url, maxPixels: maxPixels, placeholder: placeholder, failure: placeholder)
+    }
+
+    public var body: some View {
+        Group {
+            if let image, loadedURL == url {
+                Image(decorative: image, scale: 1)
+                    .resizable()
+                    .scaledToFill()
+            } else if failed, loadedURL == url {
+                failure
+            } else {
+                placeholder
+            }
+        }
+        .task(id: url) {
+            guard let target = url, let scheme = target.scheme?.lowercased(), scheme == "https" else {
+                image = nil
+                failed = url != nil
+                loadedURL = url
+                return
+            }
+            if loadedURL != target {
+                image = nil
+                failed = false
+                loadedURL = target
+            }
+            let maxPx = maxPixels
+            let maxBytes = Self.maxBytes
+            let decoded = await Self.fetchAndDecode(url: target, maxPixels: maxPx, maxBytes: maxBytes)
+            guard !Task.isCancelled, loadedURL == target else { return }
+            image = decoded
+            failed = decoded == nil
+        }
+    }
+
+    nonisolated private static func fetchAndDecode(url: URL, maxPixels: CGFloat, maxBytes: Int) async -> CGImage? {
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 15
+        guard let (stream, response) = try? await URLSession.shared.bytes(for: request),
+              let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
+            return nil
+        }
+        if http.expectedContentLength > Int64(maxBytes) { return nil }
+        var bytes = Data()
+        do {
+            for try await byte in stream {
+                if Task.isCancelled { return nil }
+                if bytes.count >= maxBytes { return nil }
+                bytes.append(byte)
+            }
+        } catch {
+            return nil
+        }
+        guard !Task.isCancelled, !bytes.isEmpty else { return nil }
+        let key = DownsampledImageCache.Key(data: bytes, maxPixels: maxPixels)
+        if let cached = DownsampledImageCache.shared.image(for: key) { return cached }
+        guard let made = DownsampledImageCache.decode(bytes, maxPixels: maxPixels) else { return nil }
+        DownsampledImageCache.shared.store(made, for: key)
+        return made
+    }
+}

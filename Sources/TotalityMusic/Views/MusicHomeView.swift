@@ -656,9 +656,7 @@ public struct MusicHomeView: View {
                 ZStack {
                     theme.textPrimary.color.opacity(Glass.chip)
                     if let artwork {
-                        AsyncImage(url: artwork) { image in
-                            image.resizable().scaledToFill()
-                        } placeholder: {
+                        RemoteDownsampledImage(url: artwork, maxPixels: 192) {
                             Image(systemName: "music.note.list").foregroundStyle(theme.textSecondary.color)
                         }
                     } else {
@@ -991,9 +989,7 @@ public struct MusicHomeView: View {
                     ZStack {
                         theme.highlight.color
                         if let url = playing.artworkURL {
-                            AsyncImage(url: url) { image in
-                                image.resizable().scaledToFill()
-                            } placeholder: {
+                            RemoteDownsampledImage(url: url, maxPixels: 192) {
                                 Image(systemName: playing.systemImage)
                                     .foregroundStyle(theme.accent.color)
                             }

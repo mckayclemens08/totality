@@ -111,9 +111,7 @@ struct MusicOverview: View {
         ZStack {
             theme.highlight.color
             if let url = playing.artworkURL {
-                AsyncImage(url: url) { image in
-                    image.resizable().scaledToFill()
-                } placeholder: {
+                RemoteDownsampledImage(url: url, maxPixels: 256) {
                     Image(systemName: playing.systemImage)
                         .font(Typeface.headline)
                         .foregroundStyle(theme.textPrimary.color)
