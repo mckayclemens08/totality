@@ -79,6 +79,12 @@ enum ReadableText {
         if ext.lowercased() == "epub" { return epubMime }
         if ext.lowercased() == "docx" { return wordMime }
         if ext.lowercased() == "md" || ext.lowercased() == "markdown" { return markdownMime }
-        return UTType(filenameExtension: ext)?.preferredMIMEType
+        if let mime = UTType(filenameExtension: ext)?.preferredMIMEType { return mime }
+        // Launch Services can be unavailable. Export still verifies and re-encodes the image.
+        switch ext.lowercased() {
+        case "png": return "image/png"
+        case "jpg", "jpeg": return "image/jpeg"
+        default: return nil
+        }
     }
 }
