@@ -8,6 +8,10 @@ ingress:
   - hostname: matrix.usetotality.com
     path: ^/_matrix/(client|media)/
     service: http://matrix-guard:8080
+  # Group invite links: the group-invites Edge function calls these, with the shared secret.
+  - hostname: matrix.usetotality.com
+    path: ^/group-invites/
+    service: http://matrix-guard:8080
   - hostname: usetotality.com
     path: ^/\.well-known/matrix/
     service: http://tuwunel:8008
