@@ -334,7 +334,18 @@ struct AgentLocalStore {
     private var privateRepliesKey: String { "groups.agents.privateReplies.\(account)" }
     private var privateInvitesKey: String { "groups.agents.privateInvites.\(account)" }
     private var pendingDocRequestsKey: String { "groups.agents.pendingDocRequests.\(account)" }
+    private var inviteTimestampsKey: String { "groups.inviteTimestamps.\(account)" }
     static let activityLimit = 200
+
+    func inviteTimestamps() -> [String: [String: Date]] {
+        guard let data = defaults?.data(forKey: inviteTimestampsKey),
+              let raw = try? JSONDecoder().decode([String: [String: Date]].self, from: data) else { return [:] }
+        return raw
+    }
+
+    func saveInviteTimestamps(_ map: [String: [String: Date]]) {
+        defaults?.set(try? JSONEncoder().encode(map), forKey: inviteTimestampsKey)
+    }
 
     func privateReplies() -> [UUID: String] {
         guard let data = defaults?.data(forKey: privateRepliesKey),

@@ -131,7 +131,7 @@ public struct GroupView: View {
                             .font(Typeface.screenTitle)
                             .foregroundStyle(theme.textPrimary.color)
                             .accessibilityAddTraits(.isHeader)
-                        Text("Choose a new owner before leaving \(group.name).")
+                        Text("Choose a new owner first. You can leave \(group.name) only after they accept ownership. Leaving never deletes the group.")
                             .font(Typeface.callout)
                             .foregroundStyle(theme.textSecondary.color)
                         Button {} label: {
