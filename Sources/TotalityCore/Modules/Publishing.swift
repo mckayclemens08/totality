@@ -68,9 +68,17 @@ public protocol PublishingService: Sendable {
     func form(_ form: UUID) async throws -> PublicFormStatus?
     func openForm(_ form: UUID, slug: String, title: String, groupName: String, questions: [PublicFormQuestion]) async throws
     func updateForm(_ form: UUID, title: String, groupName: String, questions: [PublicFormQuestion], accepting: Bool) async throws
+    /// Decision A7 (X31): pauses a public form without touching its questions (avoids violating 1–40 question check).
+    func pauseForm(_ form: UUID) async throws
     func closeForm(_ form: UUID) async throws
     func waitingAnswers(_ form: UUID) async throws -> [PublicFormAnswer]
     func deleteAnswer(_ id: UUID) async throws
+}
+
+public extension PublishingService {
+    func pauseForm(_ form: UUID) async throws {
+        throw PublishingError.rejected
+    }
 }
 
 /// What a doc or form screen needs to publish: the service and the name of the group that holds a room.
@@ -215,6 +223,13 @@ public final class RestPublishing: PublishingService {
     public func updateForm(_ form: UUID, title: String, groupName: String, questions: [PublicFormQuestion], accepting: Bool) async throws {
         let data = try await send("rest/v1/public_forms?form_id=eq.\(form.uuidString)", method: "PATCH", body: [
             "title": title, "group_name": groupName, "questions": try Self.json(questions), "accepting": accepting,
+        ], prefer: "return=representation")
+        if (try? JSONSerialization.jsonObject(with: data) as? [Any])?.isEmpty == true { throw PublishingError.rejected }
+    }
+
+    public func pauseForm(_ form: UUID) async throws {
+        let data = try await send("rest/v1/public_forms?form_id=eq.\(form.uuidString)", method: "PATCH", body: [
+            "accepting": false,
         ], prefer: "return=representation")
         if (try? JSONSerialization.jsonObject(with: data) as? [Any])?.isEmpty == true { throw PublishingError.rejected }
     }

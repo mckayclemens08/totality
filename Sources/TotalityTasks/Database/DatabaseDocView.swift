@@ -67,9 +67,11 @@ struct DatabaseDocView: View {
         personalAccount = account
         let mine = built.docID.map { Self.loadPersonal($0, account: account) } ?? []
         _personal = State(initialValue: mine)
-        let first = built.schema?.views.first ?? mine.first ?? DBView(name: "All rows")
+        let isEditor = accessLevel >= 50 && !replay.isClosed && !replay.isVoided
+        let editorViews = isEditor ? (built.schema?.views ?? []) : []
+        let first = editorViews.first ?? mine.first ?? DBView(name: "All rows")
         _current = State(initialValue: first)
-        _savedID = State(initialValue: built.schema?.views.first?.id ?? mine.first?.id)
+        _savedID = State(initialValue: editorViews.first?.id ?? mine.first?.id)
     }
 
     var canEdit: Bool { accessLevel >= 50 && !isClosed && !isVoided && !accessLost }
@@ -77,7 +79,7 @@ struct DatabaseDocView: View {
     var properties: [DBProperty] { state.schema?.properties ?? [] }
     var shown: [DBRow] { DatabaseQuery.rows(state.rows, view: current, properties: properties) }
     var saved: DBView? {
-        (state.schema?.views ?? []).first { $0.id == savedID } ?? personal.first { $0.id == savedID }
+        (canEdit ? (state.schema?.views ?? []) : []).first { $0.id == savedID } ?? personal.first { $0.id == savedID }
     }
 
     var body: some View {
@@ -196,7 +198,8 @@ struct DatabaseDocView: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: Space.s2) {
                     Menu {
-                        let shared = state.schema?.views ?? []
+                        // Decision A16 (X78): shared views belong to editors only; readers never see them.
+                        let shared = canEdit ? (state.schema?.views ?? []) : []
                         if !shared.isEmpty {
                             Section("Shared") { ForEach(shared) { view in pick(view) } }
                         }
@@ -365,14 +368,18 @@ struct DatabaseDocView: View {
     }
 
     /// Keeps the public copy of a form's questions in step with the form and its properties.
+    /// Decision A7 (X31): losing the last question pauses the link ("This form is closed").
     func syncPublic(_ form: DBForm) async {
         guard canEdit, let publishing, let schema = state.schema,
               let status = try? await publishing.service.form(form.id), status.mine else { return }
         let questions = PublicFormSheet.questions(form, schema)
-        guard !questions.isEmpty else { return }
-        try? await publishing.service.updateForm(form.id, title: PublicFormSheet.cleanTitle(form.title),
-                                                 groupName: PublicFormSheet.cleanGroup(publishing.groupName(room)),
-                                                 questions: questions, accepting: status.accepting && form.accepting)
+        if questions.isEmpty {
+            if status.accepting { try? await publishing.service.pauseForm(form.id) }
+        } else {
+            try? await publishing.service.updateForm(form.id, title: PublicFormSheet.cleanTitle(form.title),
+                                                     groupName: PublicFormSheet.cleanGroup(publishing.groupName(room)),
+                                                     questions: questions, accepting: status.accepting && form.accepting)
+        }
     }
 
     /// On open and whenever a form or the properties change, the publisher's phone updates the public questions

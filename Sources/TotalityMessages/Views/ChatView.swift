@@ -943,10 +943,19 @@ struct ChatView: View {
     }
 
     @ViewBuilder private var composerControls: some View {
-        if model.isManaged, writing, !ChannelCommand.suggestions(model.draft).isEmpty {
-            HStack(spacing: Space.s2) {
-                ForEach(ChannelCommand.suggestions(model.draft), id: \.rawValue) { command in
-                    HeaderPill(command.rawValue) { model.draft = command.rawValue }
+        if writing {
+            let channelCommands = model.isManaged ? ChannelCommand.suggestions(model.draft) : []
+            let slashCommands = ComposerSlashCommand.suggestions(for: model.draft)
+            if !channelCommands.isEmpty || !slashCommands.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: Space.s2) {
+                        ForEach(channelCommands, id: \.rawValue) { command in
+                            HeaderPill(command.rawValue) { model.draft = command.rawValue }
+                        }
+                        ForEach(slashCommands) { command in
+                            HeaderPill(command.rawValue) { model.draft = command.rawValue + " " }
+                        }
+                    }
                 }
             }
         }
@@ -965,6 +974,9 @@ struct ChatView: View {
             model.draft = ""
             let room = model.chatID
             Task { await messages.setRoomMuted(room, muted: command == .mute) }
+        } else if let slash = ComposerSlashCommand.parse(model.draft) {
+            // Never send slash commands or their arguments as ordinary chat messages.
+            model.notice = "Use \(slash.rawValue) from its button in this group."
         } else if model.delivery.sendableItems.isEmpty {
             confirmSend()
         } else {

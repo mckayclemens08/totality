@@ -567,7 +567,7 @@ struct AgentJobSheet: View {
                     Text("@\(name)").font(Typeface.callout)
                     Spacer(minLength: 0)
                     Text(skipped.contains(name) ? "Left out" : job.replies[name] != nil ? "Availability received"
-                         : job.declined.contains(name) ? "Declined" : "Waiting for a reply")
+                         : job.declined.contains(name) ? "Declined" : "No reply yet")
                         .font(Typeface.caption)
                         .foregroundStyle(theme.textSecondary.color)
                 }

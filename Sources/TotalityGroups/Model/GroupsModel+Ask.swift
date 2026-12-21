@@ -12,6 +12,15 @@ public struct AskSourceOption: Identifiable, Equatable, Sendable, Hashable {
     public let kind: Kind
     public let title: String
     public let detail: String
+    /// Decision A6 (X25): view-only docs may only be read by the on-device Ask model.
+    public var onDeviceOnly: Bool
+
+    public init(kind: Kind, title: String, detail: String, onDeviceOnly: Bool = false) {
+        self.kind = kind
+        self.title = title
+        self.detail = detail
+        self.onDeviceOnly = onDeviceOnly
+    }
 
     public var id: String {
         switch kind {
@@ -54,8 +63,11 @@ extension GroupsModel {
         guard let group = group(shown.room) else { return [] }
         var options: [AskSourceOption] = []
         if case .ready(let rows) = await loadedDocRows(in: group) {
-            for row in rows where row.problem == nil && row.accessLevel > 0 {
-                options.append(AskSourceOption(kind: .doc(room: row.doc.room), title: row.title, detail: "\(group.name) · Doc"))
+            for row in rows where row.problem == nil && row.accessLevel >= 0 {
+                options.append(AskSourceOption(
+                    kind: .doc(room: row.doc.room), title: row.title, detail: "\(group.name) · Doc",
+                    onDeviceOnly: row.accessLevel == 0
+                ))
             }
         }
         for channel in channels(of: group) where channel.kind == .wiki || channel.kind == .adminWiki {
@@ -84,7 +96,7 @@ extension GroupsModel {
             case .doc(let room):
                 guard let doc = await docRows(in: group).first(where: { $0.doc.room == room })?.doc,
                       let kind = doc.docKind, let host = docHosts[kind],
-                      let opened = try? await openDocState(doc, in: group), opened.accessLevel > 0,
+                      let opened = try? await openDocState(doc, in: group), opened.accessLevel >= 0,
                       let export = host.export(room: doc.room, replay: opened.state.replay) else { continue }
                 sources.append(AskSource(id: option.id, title: export.title, detail: option.detail, text: export.text))
             case .wiki(let channelRoom, let pageID):
