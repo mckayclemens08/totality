@@ -11,6 +11,7 @@ struct NoteEditor<ReaderActions: View>: View {
     let item: ReaderItem
     let model: ReaderModel
     let readAlong: Bool
+    var onListen: (() -> Void)? = nil
     @ViewBuilder let readerActions: () -> ReaderActions
 
     private struct Draft: Equatable {
@@ -125,7 +126,8 @@ struct NoteEditor<ReaderActions: View>: View {
                 ReadAlongView(
                     item: item, model: model, text: MarkdownText.plainText(words),
                     headings: Set(MarkdownText.headings(words).map(\.text)),
-                    chapter: $chapter
+                    chapter: $chapter,
+                    onListen: onListen
                 )
                 .navigationTitle(item.displayTitle)
             } else {

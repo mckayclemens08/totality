@@ -60,6 +60,7 @@ struct JournalView: View {
     @State private var showsExport = false
     @State private var place = JournalPlace()
     @State private var query = ""
+    @State private var readingFocusID = UUID()
     @Environment(\.dismiss) private var dismiss
 
     struct NoteDraft: Identifiable {
@@ -155,6 +156,10 @@ struct JournalView: View {
         }
         .task { await open() }
         .onChange(of: model.journal) { Task { await loadTexts() } }
+        .onChange(of: visibleDayEntryID, initial: true) { _, id in
+            model.beginReading(id, token: readingFocusID)
+        }
+        .onDisappear { model.endReading(token: readingFocusID) }
     }
 
     private func back() {
@@ -206,8 +211,7 @@ struct JournalView: View {
             .padding(.top, Space.s2)
         }
         .background(Backdrop())
-        .onAppear { if let id = dayEntry?.id { model.activeReadingID = id } }
-        .onDisappear { if let id = dayEntry?.id, model.activeReadingID == id { model.activeReadingID = nil } }
+        .id(day)
     }
 
     private var searchPage: some View {
@@ -218,6 +222,10 @@ struct JournalView: View {
             withMotion(Motion.smooth) { place.open(day, today: todayDay) }
         }
         .background(Backdrop())
+    }
+
+    private var visibleDayEntryID: UUID? {
+        place.day.flatMap { entry(on: $0)?.id }
     }
 
     private func entry(on day: String) -> ReaderItem? {

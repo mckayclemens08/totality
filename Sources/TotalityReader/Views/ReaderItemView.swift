@@ -37,7 +37,12 @@ struct ReaderItemView: View {
     @State private var chatShare: ShareRequest?
     @State private var preparingShare = false
     @State private var remindDraft: RemindMeDraft?
+    @State private var readingFocusID = UUID()
     @Environment(\.chatSharePresenter) private var chatSharePresenter
+
+    private var openListen: () -> Void {
+        { Task { await model.openListenPlayer(for: item.id) } }
+    }
 
     private var isBook: Bool { item.kind == .file && BookPage.opens(item.mime) }
 
@@ -45,15 +50,13 @@ struct ReaderItemView: View {
         let along = Self.appliesReadAlong(isOn: readAlong, listen: model.listen, for: item.id)
         Group {
             if item.kind == .note {
-                NoteEditor(item: item, model: model, readAlong: along) { readerActions }
+                NoteEditor(item: item, model: model, readAlong: along, onListen: openListen) { readerActions }
             } else if item.mime == "application/pdf" {
-                PDFReader(item: item, model: model, readAlong: along)
+                PDFReader(item: item, model: model, readAlong: along, onListen: openListen)
             } else if isBook, !plainText {
-                BookPagesReader(item: item, model: model, readAlong: along) {
-                    Task { await model.openListenPlayer(for: item.id) }
-                }
+                BookPagesReader(item: item, model: model, readAlong: along, onListen: openListen)
             } else {
-                FileReader(item: item, model: model, readAlong: along)
+                FileReader(item: item, model: model, readAlong: along, onListen: openListen)
             }
         }
         #if os(iOS)
@@ -64,16 +67,8 @@ struct ReaderItemView: View {
         .navigationBarBackButtonHidden()
         #endif
         .edgeSwipeBack { dismiss() }
-        .onAppear { model.activeReadingID = item.id }
-        .onDisappear { if model.activeReadingID == item.id { model.activeReadingID = nil } }
-        .safeAreaInset(edge: .bottom) {
-            if item.kind != .note && (!isBook || plainText) || (item.kind == .note && along) {
-                HeaderButton("Listen", systemImage: "play.fill") {
-                    Task { await model.openListenPlayer(for: item.id) }
-                }
-                .padding(.bottom, Space.s2)
-            }
-        }
+        .onChange(of: item.id, initial: true) { _, id in model.beginReading(id, token: readingFocusID) }
+        .onDisappear { model.endReading(token: readingFocusID) }
         .task(id: item.id) {
             // Listen pressed on the home tile for something that had to open first.
             guard model.listenWhenOpened else { return }
@@ -197,6 +192,7 @@ private struct FileReader: View {
     let item: ReaderItem
     let model: ReaderModel
     let readAlong: Bool
+    var onListen: (() -> Void)? = nil
 
     @State private var document: ReadableDocument?
     /// What Listen reads, which isn't always what the document's paragraphs add up to.
@@ -221,7 +217,7 @@ private struct FileReader: View {
         let theme = Theme.current
         Group {
             if readAlong, let text, let document {
-                ReadAlongView(item: item, model: model, text: text, headings: headings(of: document), chapter: $chapter)
+                ReadAlongView(item: item, model: model, text: text, headings: headings(of: document), chapter: $chapter, onListen: onListen)
             } else if document != nil, blocks.isEmpty {
                 ReaderMessage(systemImage: "doc.text", title: "Nothing to read here", detail: "This file has no text to display.")
             } else if let document {
@@ -293,6 +289,12 @@ private struct FileReader: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Backdrop())
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if !(readAlong && text != nil && document != nil), let onListen {
+                HeaderButton("Listen", systemImage: "play.fill", action: onListen)
+                    .padding(.bottom, Space.s2)
+            }
+        }
         .navigationTitle(item.displayTitle)
         .preference(
             key: ReaderSectionTitle.self,
@@ -452,6 +454,7 @@ private struct PDFReader: View {
     let item: ReaderItem
     let model: ReaderModel
     let readAlong: Bool
+    var onListen: (() -> Void)? = nil
 
     @State private var document: PDFDocument?
     @State private var large: LargePDF?
@@ -498,17 +501,22 @@ private struct PDFReader: View {
                     .ignoresSafeArea(edges: .bottom)
                     .modifier(NoTopEdgeEffect())
                     .safeAreaInset(edge: .bottom, spacing: 0) {
-                        if readAlong, along?.script.sentences.isEmpty == true {
-                            Text("This PDF has no text to follow.")
-                                .font(Typeface.callout)
-                                .foregroundStyle(theme.textSecondary.color)
-                                .padding(.horizontal, Space.s4)
-                                .padding(.vertical, Space.s3)
-                                .neumorphic(.raised, in: Capsule())
-                                .padding(.bottom, Space.s3)
-                        } else if highlight != nil, !isFollowing {
-                            BackToReading { isFollowing = true }
+                        VStack(spacing: Space.s2) {
+                            if readAlong, along?.script.sentences.isEmpty == true {
+                                Text("This PDF has no text to follow.")
+                                    .font(Typeface.callout)
+                                    .foregroundStyle(theme.textSecondary.color)
+                                    .padding(.horizontal, Space.s4)
+                                    .padding(.vertical, Space.s3)
+                                    .neumorphic(.raised, in: Capsule())
+                            } else if highlight != nil, !isFollowing {
+                                BackToReading { isFollowing = true }
+                            }
+                            if let onListen {
+                                HeaderButton("Listen", systemImage: "play.fill", action: onListen)
+                            }
                         }
+                        .padding(.bottom, Space.s2)
                     }
             } else if let problem {
                 ReaderMessage(systemImage: "doc.questionmark", title: "This can't be shown", detail: problem)

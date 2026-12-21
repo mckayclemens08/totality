@@ -13,6 +13,7 @@ struct ReadAlongView: View {
     var headings: Set<String> = []
     /// A chapter to go to, cleared once the page has gone there.
     @Binding var chapter: String?
+    var onListen: (() -> Void)? = nil
 
     @State private var page: ReadAlongPage?
     @State private var loadedKey: ScriptKey?
@@ -110,8 +111,16 @@ struct ReadAlongView: View {
                 return .handled
             })
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                if highlight != nil, !isFollowing {
-                    BackToReading { isFollowing = true }
+                if (highlight != nil && !isFollowing) || onListen != nil {
+                    VStack(spacing: Space.s2) {
+                        if highlight != nil, !isFollowing {
+                            BackToReading { isFollowing = true }
+                        }
+                        if let onListen {
+                            HeaderButton("Listen", systemImage: "play.fill", action: onListen)
+                        }
+                    }
+                    .padding(.bottom, Space.s2)
                 }
             }
             .task(id: FollowPlace(sentence: highlight?.sentence, isFollowing: isFollowing)) {

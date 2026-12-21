@@ -22,6 +22,13 @@ enum ReaderRoute: Hashable {
         case .trash, .drive, .driveFile, .journal, .shared, .sharedDoc: nil
         }
     }
+
+    var readingItemID: UUID? {
+        switch self {
+        case .item(let item) where item.kind != .journal: item.id
+        default: nil
+        }
+    }
 }
 
 /// The Reader's front door: the top of the library, and everything that outlives one screen.
@@ -68,7 +75,9 @@ public struct ReaderHomeView: View {
                 if let current = model.listen.current {
                     Button(current.title) {
                         model.showsListenPlayer = false
-                        if path.last?.opens != current.id { model.requestedItem = current.id }
+                        if model.visibleReadingID(routeReadingID: path.last?.readingItemID) != current.id {
+                            model.requestedItem = current.id
+                        }
                     }
                     .font(Typeface.headline)
                 }
@@ -114,7 +123,7 @@ public struct ReaderHomeView: View {
                     }
             }
             .tint(Theme.current.accent.color)
-            if showsPlaybackControls, model.showsFloatingPlaybackBar(routeOpens: path.last?.opens) {
+            if showsPlaybackControls, model.showsFloatingPlaybackBar(routeOpens: path.last?.readingItemID) {
                 playbackControls
                     .padding(.horizontal, Space.s4)
                     .padding(.vertical, Space.s2)

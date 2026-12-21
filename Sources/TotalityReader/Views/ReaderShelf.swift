@@ -113,10 +113,17 @@ extension ReaderModel {
 
     /// Up to `shelfDepth` recently opened local items, unaffected by how many Drive files were opened.
     var localRecentlyOpenedShelf: [ShelfEntry] {
-        let items = library.items.compactMap { item -> (entry: ShelfEntry, at: Date)? in
+        localRecentlyOpenedShelf(in: nil)
+    }
+
+    /// Up to `shelfDepth` recently opened local items across the library or inside one folder,
+    /// sorted strictly by opening timestamp with deterministic tie-breaking.
+    func localRecentlyOpenedShelf(in folder: UUID?) -> [ShelfEntry] {
+        let candidates = folder.map { library.contents(of: $0).items } ?? library.items
+        return candidates.compactMap { item -> (entry: ShelfEntry, at: Date)? in
             library.openingDate(of: item).map { (.item(item), $0) }
         }
-        return items.sorted {
+        .sorted {
             $0.at == $1.at ? $0.entry.id.uuidString < $1.entry.id.uuidString : $0.at > $1.at
         }
         .prefix(Self.shelfDepth)

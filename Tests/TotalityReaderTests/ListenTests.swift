@@ -714,14 +714,47 @@ import TotalityCore
         #expect(model.showsListenPlayer)
         #expect(model.playerTimer.isActive)
         #expect(!model.showsFloatingPlaybackBar(routeOpens: note.id))
-        model.activeReadingID = note.id
+        let journalToken = UUID()
+        let otherNote = try #require(await model.newNote())
+        await model.saveNote(otherNote.id, title: "Day 2", body: "Alpha")
+        model.beginReading(note.id, token: journalToken)
         #expect(!model.showsFloatingPlaybackBar(routeOpens: nil))
+        #expect(model.visibleReadingID(routeReadingID: nil) == note.id)
+        model.beginReading(otherNote.id, token: journalToken)
+        #expect(model.showsFloatingPlaybackBar(routeOpens: nil))
+        #expect(model.visibleReadingID(routeReadingID: nil) == otherNote.id)
+        let staleToken = UUID()
+        model.endReading(token: staleToken)
+        #expect(model.visibleReadingID(routeReadingID: nil) == otherNote.id)
+        model.beginReading(nil, token: journalToken)
+        #expect(model.visibleReadingID(routeReadingID: nil) == nil)
+        model.endReading(token: journalToken)
         #expect(model.showsFloatingPlaybackBar(routeOpens: UUID()))
         model.showsListenPlayer = false
         await model.openListenPlayer(for: note.id)
         #expect(model.showsListenPlayer)
         #expect(model.playerTimer.isActive)
         #expect(engine.spoken == ["One."])
+    }
+
+    @Test func folderShelfSortsByOpenedTimestampNotEditTime() async throws {
+        let (model, _) = try model()
+        await model.newFolder("Reading", in: nil)
+        let folder = try #require(model.library.folders.first { $0.title == "Reading" })
+        var folderNotes: [ReaderItem] = []
+        for i in 1...7 {
+            let item = try #require(await model.newNote(in: folder.id))
+            await model.saveNote(item.id, title: "Folder \(i)", body: "Body \(i)")
+            await model.markOpened(item.id)
+            folderNotes.append(item)
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        // Editing the earliest opened item bumps updatedAt, not openingDate, so it must not enter or evict the top 6.
+        await model.saveNote(folderNotes[0].id, title: "Folder 1 Edited", body: "New text")
+        let folderShelfIDs = model.localRecentlyOpenedShelf(in: folder.id).map(\.id)
+        #expect(folderShelfIDs.count == 6)
+        #expect(!folderShelfIDs.contains(folderNotes[0].id))
+        #expect(Set(folderShelfIDs) == Set(folderNotes.dropFirst().map(\.id)))
     }
 
     @Test func localShelfIsNotEvictedByDriveActivity() async throws {
