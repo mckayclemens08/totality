@@ -11,7 +11,7 @@
 4. **`Sources/TotalityAI/Model/AIEngine.swift:455,469` (Important — `"bookmark"` → `"book"` scope leak, also missed in `review-codex-by-agy.md`):** `LocalOpenModelEngine.modulesMatching(_:)` matches `"book"` as a substring inside `"bookmark ..."`, adding `.reader` even on plain Web bookmark requests. Fixed by skipping `.reader` when `"bookmark"` triggered only via `"book"` substring without whole-word `"book"` or other Reader terms.
 5. **`Sources/TotalityAI/Model/AIPlanner.swift` (`AIDateResolver`) (Important — `"this afternoon"` / `"noon"`):** `"afternoon"` lacked default-hour handling and `"noon"` matched inside `"afternoon"` as a substring. Fixed using word-boundary `/\bnoon\b/`, `/\bmidnight\b/`, and explicit `"morning"` (`9`) / `"afternoon"` (`14`) handling.
 6. **`Sources/TotalityAI/Model/AIStepResolver.swift:75` (Nit — URL punctuation capture):** `/https?:\/\/[^\s<>"”]+/` captures trailing `.`, `,`, `;`, `!`, `?`, or `)`. Fixed with `AIStepResolver.webURL(in:)`.
-7. **`Sources/TotalityGroups/Model/GroupsModel.swift:3` & `Views/GroupAskView.swift` (Nit — UI import in model & settings prominence):** Imported `SwiftUI` solely for `AnyView` `modelSettings`, and showed `"Open model settings"` at low prominence for all failures. Replaced with `GroupModelSettingsProvider` environment injection and prominent button styling on `SourceAnsweringError.unavailable`.
+7. **`Sources/TotalityGroups/Model/GroupsModel.swift:3` & `Views/GroupAskView.swift` (Nit — UI import in model & settings prominence):** Imported `SwiftUI` solely for `AnyView` `modelSettings`, and showed `"Open model settings"` at low prominence for all failures. Replaced with `GroupModelSettingsProvider` property injection on `GroupsModel.modelSettings` (wired in `RootView`) and prominent button styling on `SourceAnsweringError.unavailable`.
 8. **`Sources/TotalityGroups/Model/GroupsModel+Agents.swift:369-372` (Nit — case-sensitive username check):** `membersForReview` lowercases parsed names but compared against raw `available.map(\.username)`. Fixed with `.lowercased()`.
 9. **`docs/checks/ask-totality.md` (Nit — stale schema text):** Earlier section still described 17 tools and unresolved future names alongside the 21-tool summary at the bottom. Updated to reflect the 21-tool schema.
 
@@ -34,11 +34,13 @@
 
 **Winner:** **`claude/ask-fixes` + targeted fixes and three improvements from `agy/ask-fixes`** (`GroupModelSettingsProvider`, `SourceAnsweringError.unavailable` settings button emphasis, and `AIDateResolver` `"afternoon"`/`\bnoon\b` handling).
 
-**LoRA comparison (`llama-server`, pinned Q4_K_M base + 21-tool GBNF grammar, `data-groups/test.jsonl`):**
+**LoRA comparison (final arbitration benchmark using `llama-server`, pinned Q4_K_M base + 21-tool GBNF grammar, on 30 older-tool and 32 new-tool rows from `data-groups/test.jsonl`):**
 
 | Adapter | `old30` right tools | `old30` exact | `new32` right tools | `new32` exact |
 |---|---:|---:|---:|---:|
 | `v1` (`ask-plan-1.5b-lora.gguf`) | 24 / 30 (80.0%) | 16 / 30 (53.3%) | 32 / 32 (100.0%) | 0 / 32 (0.0%) |
 | `codex-peft600` (`peft-600/groups.gguf`) | **26 / 30 (86.7%)** | **24 / 30 (80.0%)** | **32 / 32 (100.0%)** | **30 / 32 (93.8%)** |
+
+Codex review of `claude/final-ask` also flagged 4 important issues (since fixed and covered by tests): outside-mailbox `accountID` missing from `watch_reply`, `"ask .+ about"` triggering all unrelated granted modules on ambiguous group queries like `"Ask Band about lunch"`, `chat.lastMessage` preview fallback bypassing `SharedContentLink` exclusion, and `LlamaRunner` suffix truncation dropping system instructions when prompts exceed context budget.
 
 `codex-peft600` beats `v1` on both existing tools and the 4 new tools, and Antigravity's `qwen15b-agy` lacks the 3 Groups tools. Ship `peft-600/groups.gguf` as `Sources/TotalityAI/Resources/ask-plan-1.5b-lora.gguf` and pin its SHA-256 (`e1faa79d...c4c69`) in `PlanAdapter`.

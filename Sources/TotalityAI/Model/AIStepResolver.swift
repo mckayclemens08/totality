@@ -377,12 +377,22 @@ enum AIStepResolver {
                     }
                 if let proposal = pick(threads, prompt: "Which email thread should I watch?", into: &result, make: { thread in
                     let name = thread.metadata["sender"] ?? thread.detail
+                    var meta: [String: String] = [
+                        "itemID": thread.metadata["threadID"] ?? thread.id,
+                        "email": thread.metadata["senderEmail"] ?? thread.metadata["email"] ?? "",
+                        "sender": name,
+                        "subject": thread.title,
+                        "when": String(found.date.timeIntervalSince1970),
+                        "since": String((thread.date ?? now).timeIntervalSince1970),
+                        "reason": reason
+                    ]
+                    if let accountID = thread.metadata["accountID"], !accountID.isEmpty {
+                        meta["accountID"] = accountID
+                    }
                     return AIProposedAction(
                         kind: .watchReply, module: .mail, title: "Watch for \(name)’s reply?", recipientOrTarget: thread.metadata["senderEmail"] ?? thread.metadata["email"],
                         subtitle: thread.title, body: "Alert if \(name) hasn't replied by \(timeText(found.date, calendar: calendar)).",
-                        metadata: ["itemID": thread.metadata["threadID"] ?? thread.id, "email": thread.metadata["senderEmail"] ?? thread.metadata["email"] ?? "", "sender": name,
-                                   "subject": thread.title, "when": String(found.date.timeIntervalSince1970),
-                                   "since": String((thread.date ?? now).timeIntervalSince1970), "reason": reason])
+                        metadata: meta)
                 }) {
                     result.proposals.append(proposal)
                 } else if threads.isEmpty {
@@ -586,9 +596,14 @@ enum AIStepResolver {
     }
 
     static func webURL(in text: String) -> String? {
-        text.firstMatch(of: /https?:\/\/[^\s<>"”')]+/).map {
-            String($0.0).trimmingCharacters(in: CharacterSet(charactersIn: ".,;!?"))
+        guard let match = text.firstMatch(of: /https?:\/\/[^\s<>"”']+/) else { return nil }
+        var raw = String(match.0).trimmingCharacters(in: CharacterSet(charactersIn: ".,;!?"))
+        while raw.hasSuffix(")"),
+              raw.count(where: { $0 == ")" }) > raw.count(where: { $0 == "(" }) {
+            raw.removeLast()
         }
+        raw = raw.trimmingCharacters(in: CharacterSet(charactersIn: ".,;!?"))
+        return raw.isEmpty ? nil : raw
     }
 
     /// The words after "saying", "that" or a colon in the person's request.

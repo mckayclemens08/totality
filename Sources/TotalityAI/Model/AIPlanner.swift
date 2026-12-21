@@ -212,7 +212,8 @@ enum AIIntentGuard {
         if matches("bookmark|save (a |this )?bookmark|save .*as a bookmark") { return "save_bookmark" }
         if matches("find (a )?(group )?(time|slot|meeting time)") { return "find_group_time" }
         if matches("request (a |an )?(group )?update|ask .+ for (an )?update") { return "request_group_update" }
-        if matches("ask .+ sources|ask group|ask .+ about|search .+ group sources") { return "ask_group_sources" }
+        if matches("ask .+ sources|ask group|search .+ group sources")
+            || (matches("ask .+ about") && (q.contains("group") || q.contains("sources"))) { return "ask_group_sources" }
         return nil
     }
 

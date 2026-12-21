@@ -589,7 +589,7 @@ final class AppAIToolBridge: AISourceBridge {
                 let lines = history.reversed().map { message in
                     "\(message.time.formatted()) · \(messages.people.name(ofMatrixID: message.sender)): \((message.copyableText ?? "").prefix(600))"
                 }
-                let preview = chat.lastOnce == nil && !unread ? chat.lastMessage ?? "" : ""
+                let preview = unread ? "" : (MessagesModel.askPreview(chat) ?? "")
                 let detail = unread && history.isEmpty ? "\(chat.unread) unread · Text unavailable" : "\(chat.unread) unread"
                 return selection(chat.id, .messages, chat.title, detail: detail,
                                  body: lines.isEmpty ? preview : lines.joined(separator: "\n"), date: chat.lastActivity,

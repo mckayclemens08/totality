@@ -240,10 +240,13 @@ public struct LocalOpenModelEngine: AIInferenceEngine {
         var lines: [String] = []
         var contextBlocks: [String] = []
 
+        var remainingBudget = 9000
         if let focusedItem {
             usages.append(Self.usage(module: focusedItem.module, items: [focusedItem]))
             lines.append(Self.summarizeFocusedItem(focusedItem))
-            contextBlocks.append(Self.formatContextBlock(title: "Focused item (\(focusedItem.module.rawValue))", items: [focusedItem], maxItems: 1, maxBodyChars: 6000))
+            let block = Self.formatContextBlock(title: "Focused item (\(focusedItem.module.rawValue))", items: [focusedItem], maxItems: 1, maxBodyChars: 6000)
+            contextBlocks.append(String(block.prefix(remainingBudget)))
+            remainingBudget = max(0, remainingBudget - block.count)
         }
 
         for module in AIAccessGrant.defaultOrder.map(\.module) where grantedRead.contains(module) {
@@ -252,8 +255,11 @@ public struct LocalOpenModelEngine: AIInferenceEngine {
                 let usage = Self.usage(module: module, items: items)
                 usages.append(usage)
                 lines.append(Self.summarize(module: module, items: items, now: now))
+                guard remainingBudget > 256 else { continue }
                 let moduleName = AIAccessGrant.defaultOrder.first { $0.module == module }?.name ?? module.rawValue.capitalized
-                contextBlocks.append(Self.formatContextBlock(title: moduleName, items: items, maxItems: module == .weather ? 2 : 6, maxBodyChars: module == .weather ? 6000 : 1000))
+                let block = Self.formatContextBlock(title: moduleName, items: items, maxItems: module == .weather ? 2 : 6, maxBodyChars: module == .weather ? 4000 : 1000)
+                contextBlocks.append(String(block.prefix(remainingBudget)))
+                remainingBudget = max(0, remainingBudget - block.count)
             }
         }
 
@@ -565,7 +571,11 @@ struct AIReadScope {
         // A scheduled review reads only the person's chats; a reply watch reads only Mail. Their day
         // words name when, not a calendar event.
         let instructions = AIIntentGuard.instructions(question)
-        let groupReview = instructions.contains { $0.tool.contains("group") } && question.lowercased().contains("group")
+        let lowerQuestion = question.lowercased()
+        let groupReview = instructions.contains {
+            $0.tool == "ask_group_sources" || $0.tool == "request_group_update"
+                || ($0.tool == "find_group_time" && lowerQuestion.contains("group"))
+        }
         if focusedModule == nil, instructions.count == 1, groupReview {
             requested = [.groups]
         } else if focusedModule == nil, instructions.count == 1, instructions.first?.tool == "save_bookmark" {

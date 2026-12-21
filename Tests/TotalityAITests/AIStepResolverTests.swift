@@ -453,6 +453,8 @@ struct AIModuleBatchTwoTests {
     @Test func webURLStripsTrailingPunctuation() {
         #expect(AIStepResolver.webURL(in: "Bookmark https://swift.org.") == "https://swift.org")
         #expect(AIStepResolver.webURL(in: "Check (https://example.com/path?a=1), please!") == "https://example.com/path?a=1")
+        #expect(AIStepResolver.webURL(in: "Bookmark https://en.wikipedia.org/wiki/Swift_(programming_language).") == "https://en.wikipedia.org/wiki/Swift_(programming_language)")
+        #expect(AIStepResolver.webURL(in: "(https://en.wikipedia.org/wiki/Swift_(programming_language))") == "https://en.wikipedia.org/wiki/Swift_(programming_language)")
     }
 
     @Test func dateResolverResolvesThisAfternoonAtTwoPM() throws {

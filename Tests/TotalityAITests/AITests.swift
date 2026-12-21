@@ -1683,4 +1683,56 @@ struct AIScheduleTests {
         #expect(LocalOpenModelEngine.modulesMatching("bookmark https://example.org") == [.web])
         #expect(LocalOpenModelEngine.modulesMatching("bookmark this book") == [.reader, .web])
     }
+
+    @Test func revokingAnOutsideMailboxDeniesWatchReplyApproval() async throws {
+        let mailbox = UUID()
+        let bridge = FakeAIBridge()
+        bridge.outsideMailboxes = [AIOutsideMailbox(id: mailbox, label: "Gmail · rowan@example.com")]
+        let threadID = MailMessageReference(id: UUID()).itemID
+        let thread = AIContextItem(
+            id: threadID, module: .mail, title: "Permit renewal", detail: "Mara Chen",
+            body: "Can you send the permit today?",
+            metadata: ["sender": "Mara Chen", "senderEmail": "mara@example.com", "accountID": mailbox.uuidString]
+        )
+        let steps = [AIPlanStep(tool: "watch_reply", args: ["Mara Chen", "Friday at 5pm"])]
+        let now = Date(timeIntervalSince1970: 1_796_724_000)
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = .gmt
+        let proposal = try #require(
+            AIStepResolver.resolve(steps, question: "Tell me if Mara hasn't replied by Friday at 5pm",
+                                   about: thread, context: [:], propose: [.mail], now: now, calendar: cal).proposals.first
+        )
+        #expect(proposal.metadata["accountID"] == mailbox.uuidString)
+        bridge.itemsByModule[.mail] = [thread]
+        bridge.sensitiveSourceByItem[thread.id] = .outsideMailbox(mailbox)
+        let engine = RecordingAIEngine(reply: AIEngineReply(answer: "OK", proposal: proposal))
+        let model = AIModel(vault: AIVault(store: AIMemoryStore(), rootKey: try ContentRootKey.generate()),
+                            engine: engine, modelStore: LocalOpenModelStore(directory: nil), bridge: bridge)
+        await model.load()
+        await model.setAccessMode(.mail, to: .act)
+        await model.setSensitiveSource(.outsideMailbox(mailbox), enabled: true)
+        await model.ask("Tell me if Mara hasn't replied by Friday at 5pm", about: AIAskContext(id: threadID, module: .mail))
+        let id = try #require(model.messages.last?.id)
+        await model.setSensitiveSource(.outsideMailbox(mailbox), enabled: false)
+        await model.approve(messageID: id)
+        #expect(bridge.executedActions.isEmpty)
+        #expect(model.schedules.followUps.isEmpty)
+        #expect(model.messages.last?.proposal?.status == .pending)
+    }
+
+    @Test func ambiguousGroupAskDoesNotReadUnrelatedModules() {
+        let allGranted = Set(AIAccessGrant.emptyGrants.keys)
+        #expect(AIReadScope(question: "Ask Band about lunch", focusedModule: nil, granted: allGranted).modules.isEmpty)
+        #expect(AIReadScope(question: "Ask Band sources about lunch", focusedModule: nil, granted: allGranted).modules == [.groups])
+        #expect(AIReadScope(question: "Request an update from Jordan", focusedModule: nil, granted: allGranted).modules == [.groups])
+    }
+
+    @Test func promptFittingPreservesSystemAndAssistantEnvelope() {
+        let fitted = LlamaRunner.fitPromptTokens(
+            full: [1, 2, 3, 10, 11, 12, 13, 14, 98, 99],
+            envelope: [1, 2, 3, 98, 99],
+            maxCount: 7
+        )
+        #expect(fitted == [1, 2, 3, 13, 14, 98, 99])
+    }
 }

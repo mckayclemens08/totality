@@ -32,6 +32,12 @@ extension MessagesModel {
         return Self.askText(model.messages, unread: chat.unread, unreadOnly: unreadOnly)
     }
 
+    public static func askPreview(_ chat: ChatSummary) -> String? {
+        guard chat.lastOnce == nil, let body = chat.lastMessage,
+              SharedContentLink.parse(body)?.roomLink == nil else { return nil }
+        return body
+    }
+
     static func askText(_ messages: [ChatMessage], unread: Int, unreadOnly: Bool = false) -> [ChatMessage] {
         guard !unreadOnly || unread > 0 else { return [] }
         let exchange = unreadOnly ? Array(messages.filter { !$0.isOwn }.suffix(unread)) : messages

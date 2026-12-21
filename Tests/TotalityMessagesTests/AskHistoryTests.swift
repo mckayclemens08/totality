@@ -31,4 +31,16 @@ struct AskHistoryTests {
         ]
         #expect(MessagesModel.askText(messages, unread: 0).map(\.id) == ["ok"])
     }
+
+    @Test func askPreviewSkipsRoomLinksAndOpenOnceChats() throws {
+        let link = try #require(SharedRoomLink(kind: .doc, room: "!crew:usetotality.com", item: UUID()))
+        let roomBody = ShareRequest(roomLink: link, title: "Hidden doc").messageText
+        let plain = ChatSummary(id: "c1", title: "Mara", lastMessage: "See you at the trailhead", unread: 0)
+        let shared = ChatSummary(id: "c2", title: "Crew", lastMessage: roomBody, unread: 0)
+        let once = ChatSummary(id: "c3", title: "Mara", lastMessage: "Secret", unread: 0,
+                               lastOnce: LastOncePreview(kind: .incomingNewPhoto, label: "New photo"))
+        #expect(MessagesModel.askPreview(plain) == "See you at the trailhead")
+        #expect(MessagesModel.askPreview(shared) == nil)
+        #expect(MessagesModel.askPreview(once) == nil)
+    }
 }
