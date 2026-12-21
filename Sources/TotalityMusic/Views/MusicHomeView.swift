@@ -1053,15 +1053,11 @@ public struct MusicHomeView: View {
         }
         .buttonStyle(.plain)
         .task(id: model.player.artworkData) {
-            miniArtwork = model.player.artworkData.flatMap { data in
-                guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
-                let options: [CFString: Any] = [
-                    kCGImageSourceCreateThumbnailFromImageAlways: true,
-                    kCGImageSourceCreateThumbnailWithTransform: true,
-                    kCGImageSourceThumbnailMaxPixelSize: 120
-                ]
-                return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
-            }
+            miniArtwork = nil
+            guard let data = model.player.artworkData else { return }
+            let decoded = await MusicCoverDecoder.thumbnail(data, pixels: 120)
+            guard !Task.isCancelled, data == model.player.artworkData else { return }
+            miniArtwork = decoded
         }
     }
 }

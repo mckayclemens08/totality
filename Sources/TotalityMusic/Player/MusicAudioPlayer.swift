@@ -52,6 +52,9 @@ public final class MusicAudioPlayer {
 
     @ObservationIgnored private var streamPlayer: AVPlayer?
     @ObservationIgnored private var streamEndObserver: NSObjectProtocol?
+    @ObservationIgnored private var cachedArtworkData: Data?
+    @ObservationIgnored private var cachedNowPlayingArtwork: MPMediaItemArtwork?
+    var hasCachedNowPlayingArtwork: Bool { cachedNowPlayingArtwork != nil }
     @ObservationIgnored private var progressTask: Task<Void, Never>?
     @ObservationIgnored private var pendingStreamSeek: UUID?
     @ObservationIgnored private var listeningSample: ListeningSample?
@@ -270,6 +273,7 @@ public final class MusicAudioPlayer {
         if clearTrack {
             currentTrack = nil
             artworkData = nil
+            clearArtworkCache()
             currentTime = 0
             duration = 0
             transport.releaseFocus(for: .player)
@@ -412,6 +416,36 @@ public final class MusicAudioPlayer {
         }
     }
 
+    private func clearArtworkCache() {
+        cachedArtworkData = nil
+        cachedNowPlayingArtwork = nil
+    }
+
+    func nowPlayingArtwork(for data: Data?) -> MPMediaItemArtwork? {
+        guard let data else {
+            clearArtworkCache()
+            return nil
+        }
+        #if canImport(UIKit) || canImport(AppKit)
+        if data != cachedArtworkData {
+            cachedArtworkData = data
+            #if canImport(UIKit)
+            cachedNowPlayingArtwork = UIImage(data: data).map { image in
+                MPMediaItemArtwork(boundsSize: image.size) { _ in image }
+            }
+            #else
+            cachedNowPlayingArtwork = NSImage(data: data).map { image in
+                MPMediaItemArtwork(boundsSize: image.size) { _ in image }
+            }
+            #endif
+        }
+        return cachedNowPlayingArtwork
+        #else
+        clearArtworkCache()
+        return nil
+        #endif
+    }
+
     private func publishNowPlaying() {
         guard let track = currentTrack, transport.activeModule == .player else { return }
         transport.updateSummary(summary(for: track, playing: isPlaying))
@@ -423,15 +457,9 @@ public final class MusicAudioPlayer {
             MPNowPlayingInfoPropertyElapsedPlaybackTime: currentTime,
             MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? speed : 0.0,
         ]
-        #if canImport(UIKit)
-        if let artworkData, let image = UIImage(data: artworkData) {
-            info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
+        if let artwork = nowPlayingArtwork(for: artworkData) {
+            info[MPMediaItemPropertyArtwork] = artwork
         }
-        #elseif canImport(AppKit)
-        if let artworkData, let image = NSImage(data: artworkData) {
-            info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
-        }
-        #endif
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
     }
 }

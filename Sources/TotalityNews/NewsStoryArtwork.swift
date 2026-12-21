@@ -7,6 +7,11 @@ import TotalityUI
 private final class NewsStoryImageCache {
     static let shared = NewsStoryImageCache()
     private let cache = NSCache<NSURL, CGImage>()
+    private init() {
+        cache.totalCostLimit = 16 * 1024 * 1024
+        cache.countLimit = 128
+    }
+
     private static let session: URLSession = {
         let config = URLSessionConfiguration.ephemeral
         config.httpShouldSetCookies = false
@@ -50,7 +55,7 @@ private final class NewsStoryImageCache {
             return CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary)
         }.value
         if let decoded {
-            cache.setObject(decoded, forKey: url as NSURL)
+            cache.setObject(decoded, forKey: url as NSURL, cost: decoded.bytesPerRow * decoded.height)
         }
         return decoded
     }

@@ -425,6 +425,7 @@ struct OnceFullscreenViewer: View {
 
     @State private var media: OnceOpenedMedia?
     @State private var videoPlayer: AVPlayer?
+    @State private var videoLoopObserver: NSObjectProtocol?
     @State private var failed = false
     @State private var savedHere = false
     @State private var startedAt: Date?
@@ -487,20 +488,19 @@ struct OnceFullscreenViewer: View {
                 failed = true
                 return
             }
+            if Task.isCancelled {
+                let videoURL: URL? = if case .video(let url) = loaded { url } else { nil }
+                model.finishOnceViewing(message, videoURL: videoURL)
+                return
+            }
             media = loaded
             if case .video(let url) = loaded {
                 let player = AVPlayer(url: url)
                 player.actionAtItemEnd = .none
-                NotificationCenter.default.addObserver(
-                    forName: .AVPlayerItemDidPlayToEndTime,
-                    object: player.currentItem,
-                    queue: .main
-                ) { _ in
-                    Task { @MainActor in
-                        player.seek(to: .zero)
-                        player.play()
-                    }
+                if let existing = videoLoopObserver {
+                    NotificationCenter.default.removeObserver(existing)
                 }
+                videoLoopObserver = addLoopObserver(for: player)
                 videoPlayer = player
                 player.play()
             }
@@ -657,6 +657,10 @@ struct OnceFullscreenViewer: View {
     }
 
     private func cleanup() {
+        if let observer = videoLoopObserver {
+            NotificationCenter.default.removeObserver(observer)
+            videoLoopObserver = nil
+        }
         videoPlayer?.pause()
         videoPlayer = nil
         let videoURL: URL? = if case .video(let url) = media { url } else { nil }
@@ -710,6 +714,7 @@ struct OnceComposeSheet: View {
     @State private var pickingRecipients = false
     @State private var sending = false
     @State private var previewPlayer: AVPlayer?
+    @State private var previewLoopObserver: NSObjectProtocol?
     @State private var showingEncryptionNote = false
     @Environment(\.colorScheme) private var colorScheme
 
@@ -776,21 +781,19 @@ struct OnceComposeSheet: View {
                 let player = AVPlayer(url: url)
                 player.isMuted = true
                 player.actionAtItemEnd = .none
-                NotificationCenter.default.addObserver(
-                    forName: .AVPlayerItemDidPlayToEndTime,
-                    object: player.currentItem,
-                    queue: .main
-                ) { _ in
-                    Task { @MainActor in
-                        player.seek(to: .zero)
-                        player.play()
-                    }
+                if let existing = previewLoopObserver {
+                    NotificationCenter.default.removeObserver(existing)
                 }
+                previewLoopObserver = addLoopObserver(for: player)
                 previewPlayer = player
                 player.play()
             }
         }
         .onDisappear {
+            if let observer = previewLoopObserver {
+                NotificationCenter.default.removeObserver(observer)
+                previewLoopObserver = nil
+            }
             previewPlayer?.pause()
             previewPlayer = nil
         }
@@ -1223,5 +1226,18 @@ struct OnceSendToSheet: View {
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(chosen ? .isSelected : [])
+    }
+}
+
+private func addLoopObserver(for player: AVPlayer) -> NSObjectProtocol {
+    NotificationCenter.default.addObserver(
+        forName: .AVPlayerItemDidPlayToEndTime,
+        object: player.currentItem,
+        queue: .main
+    ) { [weak player] _ in
+        Task { @MainActor in
+            player?.seek(to: .zero)
+            player?.play()
+        }
     }
 }

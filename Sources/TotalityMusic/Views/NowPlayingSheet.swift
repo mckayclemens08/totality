@@ -3,7 +3,25 @@ import SwiftUI
 import TotalityCore
 import TotalityUI
 
+enum MusicCoverDecoder {
+    static func thumbnail(_ data: Data, pixels: Int) async -> CGImage? {
+        guard pixels > 0, !Task.isCancelled else { return nil }
+        return await Task.detached(priority: .userInitiated) { () -> CGImage? in
+            guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+            let options: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceShouldCacheImmediately: true,
+                kCGImageSourceThumbnailMaxPixelSize: pixels
+            ]
+            return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+        }.value
+    }
+}
+
 struct NowPlayingSheet: View {
+    @State private var cover: CGImage?
+    @Environment(\.displayScale) private var displayScale
     let model: MusicModel
     let onClose: () -> Void
     let onShareHandoff: (@escaping () -> Void) -> Void
@@ -113,9 +131,7 @@ struct NowPlayingSheet: View {
             .aspectRatio(1, contentMode: .fit)
             .frame(maxWidth: Space.s8 * 5)
             .overlay {
-                if let bytes = model.player.artworkData,
-                   let source = CGImageSourceCreateWithData(bytes as CFData, nil),
-                   let art = CGImageSourceCreateImageAtIndex(source, 0, nil) {
+                if let art = cover {
                     GeometryReader { proxy in
                         Image(decorative: art, scale: 1)
                             .resizable()
@@ -128,6 +144,13 @@ struct NowPlayingSheet: View {
                         .font(Typeface.heroNumber)
                         .foregroundStyle(theme.textTertiary.color)
                 }
+            }
+            .task(id: model.player.artworkData) {
+                cover = nil
+                guard let data = model.player.artworkData else { return }
+                let decoded = await MusicCoverDecoder.thumbnail(data, pixels: Int(Space.s8 * 5 * displayScale))
+                guard !Task.isCancelled, data == model.player.artworkData else { return }
+                cover = decoded
             }
             .clipShape(shape)
             .neumorphic(.raised, in: shape)
