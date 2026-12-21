@@ -89,13 +89,20 @@ public struct GroupPost: Codable, Equatable, Sendable {
     public var pool: Bool?
     public var docID: UUID?
     public var docs: [DocEntry]?
+    /// Decision A2 (X11): whether the group exposes its public summary card (name, picture, description, member count).
+    public var isPublic: Bool?
+    public var summary: String?
     var renameID: UUID?
+
+    public static let summaryLimit = 280
 
     public static func group(
         name: String, template: GroupTemplate, showStatus: Bool,
-        adminTags: Bool? = nil, docDefault: GroupDocAccess? = nil
+        adminTags: Bool? = nil, docDefault: GroupDocAccess? = nil,
+        isPublic: Bool? = nil, summary: String? = nil
     ) -> GroupPost {
-        GroupPost(kind: .group, name: name, template: template, showStatus: showStatus, adminTags: adminTags, docDefault: docDefault)
+        GroupPost(kind: .group, name: name, template: template, showStatus: showStatus,
+                  adminTags: adminTags, docDefault: docDefault, isPublic: isPublic, summary: summary)
     }
 
     public static func channel(_ room: String, name: String, order: Int, channelKind: ChannelKind = .text) -> GroupPost {
@@ -127,7 +134,9 @@ public struct GroupPost: Codable, Equatable, Sendable {
         return GroupPost(
             kind: .snapshot, name: group.name, template: group.template, showStatus: group.showStatus,
             entries: entries, adminTags: group.adminTags, docDefault: group.docDefault,
-            docs: docs.isEmpty ? nil : docs
+            docs: docs.isEmpty ? nil : docs,
+            isPublic: group.isPublic ? true : nil,
+            summary: group.summary.isEmpty ? nil : group.summary
         )
     }
 
@@ -149,7 +158,8 @@ public struct GroupPost: Codable, Equatable, Sendable {
               post.v == 1 else { return nil }
         switch post.kind {
         case .group:
-            guard let name = post.name, GroupNames.group(name) == name, post.template != nil else { return nil }
+            guard let name = post.name, GroupNames.group(name) == name, post.template != nil,
+                  (post.summary?.count ?? 0) <= summaryLimit else { return nil }
         case .channel:
             guard post.channelKind != .doc,
                   let room = post.room, GroupNames.isRoomID(room), let name = post.name,
@@ -168,6 +178,7 @@ public struct GroupPost: Codable, Equatable, Sendable {
             guard let room = post.room, GroupNames.isRoomID(room) else { return nil }
         case .snapshot:
             guard let name = post.name, GroupNames.group(name) == name, post.template != nil,
+                  (post.summary?.count ?? 0) <= summaryLimit,
                   let entries = post.entries, entries.count <= 500,
                   entries.allSatisfy({
                       $0.channelKind != .doc && GroupNames.isRoomID($0.room)
