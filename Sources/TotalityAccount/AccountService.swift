@@ -14,6 +14,7 @@ public enum AccountError: Error, Equatable {
     case rateLimited
     case offline
     case failed
+    case passwordChangedSignOutFailed
 }
 
 extension AccountError {
@@ -27,6 +28,7 @@ extension AccountError {
         case .rateLimited: "Too many tries. Wait a while, then try again."
         case .offline: "You're offline. Connect and try again."
         case .failed: "That didn't work. Try again."
+        case .passwordChangedSignOutFailed: "Your password was updated, but other devices couldn't be signed out. Try again from Account → Devices."
         }
     }
 }
@@ -55,11 +57,22 @@ public protocol AccountService: Sendable {
     /// Reads and saves the sign-in-linked Home grid layout per device kind (no recovery key needed).
     func fetchHomeLayout(deviceKind: String) async throws -> SyncedHomeLayout?
     func saveHomeLayout(_ layout: SyncedHomeLayout, deviceKind: String) async throws
+    /// Decision A9 (X43): re-authenticates with the current password, updates the password, and optionally
+    /// signs out every other session (default true). Passwords are never stored or logged.
+    func changePassword(currentPassword: String, newPassword: String, signOutOthers: Bool) async throws
+    /// Decision B9: signs out every other device/session without ending the current one.
+    func signOutOtherDevices() async throws
 }
 
 public extension AccountService {
     func fetchHomeLayout(deviceKind: String) async throws -> SyncedHomeLayout? { nil }
     func saveHomeLayout(_ layout: SyncedHomeLayout, deviceKind: String) async throws {}
+    func changePassword(currentPassword: String, newPassword: String, signOutOthers: Bool) async throws {
+        throw AccountError.failed
+    }
+    func signOutOtherDevices() async throws {
+        throw AccountError.failed
+    }
 }
 
 public enum SignOutResult: Equatable, Sendable {
@@ -131,6 +144,34 @@ public struct SupabaseAccountService: AccountService, ProfileBackgroundStore {
 
     public func signIn(username: Username, password: String) async throws {
         try await mapErrors { try await client.auth.signIn(email: username.address, password: password) }
+    }
+
+    public func changePassword(currentPassword: String, newPassword: String, signOutOthers: Bool) async throws {
+        try await mapErrors {
+            guard let raw = await currentUsername(), let name = Username(raw) else {
+                throw AccountError.wrongPassword
+            }
+            // Decision A9: require fresh re-authentication with the current password before changing it.
+            // Passwords go only to the account server over HTTPS and are never stored or logged.
+            try await client.auth.signIn(email: name.address, password: currentPassword)
+            _ = try await client.auth.update(user: UserAttributes(password: newPassword))
+            if signOutOthers {
+                do {
+                    _ = try await client.auth.user()
+                    try await client.auth.signOut(scope: .others)
+                } catch {
+                    throw AccountError.passwordChangedSignOutFailed
+                }
+            }
+        }
+    }
+
+    public func signOutOtherDevices() async throws {
+        try await mapErrors {
+            // Confirm an active session before calling logout(scope: .others), since the SDK swallows missing/401/403/404.
+            _ = try await client.auth.user()
+            try await client.auth.signOut(scope: .others)
+        }
     }
 
     /// Adds this device once. The row-level rules tie it to the signed-in user.

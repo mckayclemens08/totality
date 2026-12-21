@@ -194,6 +194,53 @@ public final class AccountModel {
         sync?.resume()
     }
 
+    /// Decision A9 (X43): verifies the current password by signing in again, updates the password,
+    /// and signs out other devices by default. Passwords are never stored or logged.
+    @discardableResult
+    public func changePassword(
+        current: String, new: String, confirmation: String, signOutOthers: Bool = true
+    ) async -> Bool {
+        guard !current.isEmpty else {
+            notice = "Enter your current password."
+            return false
+        }
+        guard new.unicodeScalars.count >= Self.minimumPasswordLength else {
+            notice = "Use at least \(Self.minimumPasswordLength) characters for your new password."
+            return false
+        }
+        guard new.utf8.count <= Self.maximumPasswordBytes else {
+            notice = "That password is too long. Use \(Self.maximumPasswordBytes) characters or fewer."
+            return false
+        }
+        guard new == confirmation else {
+            notice = "Those new passwords don't match."
+            return false
+        }
+        var succeeded = false
+        await run {
+            try await service.changePassword(currentPassword: current, newPassword: new, signOutOthers: signOutOthers)
+            if signOutOthers, let browsers, case .loaded(let list) = browsers.phase {
+                for browser in list { await browsers.remove(browser) }
+            }
+            succeeded = true
+        }
+        return succeeded
+    }
+
+    /// Decision B9: signs out every other device without signing out this phone.
+    @discardableResult
+    public func signOutOtherDevices() async -> Bool {
+        var succeeded = false
+        await run {
+            try await service.signOutOtherDevices()
+            if let browsers, case .loaded(let list) = browsers.phase {
+                for browser in list { await browsers.remove(browser) }
+            }
+            succeeded = true
+        }
+        return succeeded
+    }
+
     /// The account can change while this waits, and an answer for the old one must not land.
     public func loadProfile() async {
         let requestedFor = phase
