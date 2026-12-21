@@ -66,6 +66,9 @@ struct AccountPage: View {
                 NavigationLink { ChangePasswordScreen(model: model) } label: {
                     SettingsRow("Change password", value: nil)
                 }
+                NavigationLink { TwoFactorScreen() } label: {
+                    SettingsRow("Two-factor authentication", value: TwoFactorPolicy.statusLabel(enabled: false, isPublicGroupManager: false))
+                }
             }
 
             SettingsGroup("App") {
@@ -375,6 +378,16 @@ private struct DevicesScreen: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("Every other signed-in phone and browser will need your password to sign in again. Loaded paired browsers are removed too; check Browsers above if Messages stays connected on another browser. This device stays signed in.")
+        }
+    }
+}
+
+private struct TwoFactorScreen: View {
+    var body: some View {
+        DetailScreen(title: "Two-factor") {
+            StateBanner("Not enabled on server", systemImage: "lock.shield")
+            AccountDetail(text: TwoFactorPolicy.requirementMessage(isPublicGroupManager: false))
+            AccountDetail(text: "Server-side 2FA enrollment, enforcement for public-group owners/admins, and recovery-key reset are not enabled on this deployment yet.")
         }
     }
 }
