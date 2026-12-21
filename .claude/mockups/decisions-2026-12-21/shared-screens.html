@@ -1,0 +1,321 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Totality — Shared screens &amp; B14</title>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@200;300;400;500;600&family=Newsreader:opsz,wght@6..72,400&display=swap" rel="stylesheet">
+<style>
+:root{
+  --page-bg:#e8e8ea;--page-ink:#111111;--page-ink2:#55555a;
+  --page-glass:rgba(250,250,250,.80);--page-edge:rgba(255,255,255,.95);
+  --page-shadow:0 12px 18px rgba(0,0,0,.08);
+}
+@media(prefers-color-scheme:dark){
+  :root{
+    --page-bg:#0a0a0b;--page-ink:#f5f5f5;--page-ink2:#b3b3b8;
+    --page-glass:rgba(27,27,29,.55);--page-edge:transparent;
+    --page-shadow:0 12px 18px rgba(0,0,0,.18);
+  }
+}
+[data-mode=light]{
+  --bg:#ececed;--surface:rgba(250,250,250,.80);--raised:rgba(250,250,250,.94);
+  --edge:rgba(255,255,255,.95);--sheen:rgba(255,255,255,.33);
+  --shadow:0 12px 18px rgba(0,0,0,.08);--shadow-sm:0 6px 9px rgba(0,0,0,.08);
+  --ink:#111111;--ink2:#55555a;--ink3:#6b6b70;
+  --accent:#111111;--accent-on:#ffffff;--danger:#b3261e;--success:#1e6f4c;
+  --highlight:#dcdcdf;--chip:rgba(17,17,19,.07);--line:rgba(17,17,19,.08);
+  --band1:rgba(255,255,255,.70);--band2:rgba(255,255,255,.50);
+  --bezel:#1b1b1d;--sheet-bg:#f2f2f4;
+}
+[data-mode=dark]{
+  --bg:#0e0e0f;--surface:rgba(27,27,29,.55);--raised:rgba(38,38,42,.82);
+  --edge:transparent;--sheen:rgba(255,255,255,.028);
+  --shadow:0 12px 18px rgba(0,0,0,.18);--shadow-sm:0 6px 9px rgba(0,0,0,.18);
+  --ink:#f5f5f5;--ink2:#b3b3b8;--ink3:#8e8e93;
+  --accent:#f5f5f5;--accent-on:#111111;--danger:#ff8a80;--success:#7fd1a6;
+  --highlight:#2c2c30;--chip:rgba(255,255,255,.10);--line:rgba(255,255,255,.08);
+  --band1:rgba(255,255,255,.045);--band2:rgba(255,255,255,.030);
+  --bezel:#2c2c30;--sheet-bg:#161618;
+}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--page-bg);color:var(--page-ink);font:15px/1.45 Geist,system-ui,-apple-system,sans-serif;-webkit-font-smoothing:antialiased}
+.page{max-width:1440px;margin:0 auto;padding:32px 24px 72px}
+.page-head{display:flex;justify-content:space-between;align-items:baseline;gap:16px;flex-wrap:wrap;margin-bottom:28px}
+.page-head h1{font:400 38px/1.08 "Geist Serif",Newsreader,Georgia,serif;letter-spacing:-.02em;margin:0}
+.page-head .count{color:var(--page-ink2);font-size:13px}
+.screen-block{margin-bottom:52px}
+.screen-head{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:16px}
+.screen-head h2{font:600 16px/1.3 Geist,system-ui;margin:0;display:flex;align-items:baseline;gap:8px}
+.screen-head h2 .id{color:var(--page-ink2);font-weight:500;font-size:13px}
+.states{display:flex;gap:6px;flex-wrap:wrap}
+.states button{font:500 12.5px Geist,system-ui;border:1px solid var(--page-edge);background:var(--page-glass);color:var(--page-ink2);padding:6px 12px;border-radius:99px;cursor:pointer;box-shadow:var(--page-shadow)}
+.states button.on{background:var(--page-ink);color:var(--page-bg);border-color:transparent;box-shadow:none}
+.pair{display:grid;grid-template-columns:repeat(auto-fit,minmax(310px,360px));gap:28px}
+.variant{display:flex;flex-direction:column;gap:8px}
+.variant-tag{font:500 11px/1 Geist,system-ui;letter-spacing:.06em;text-transform:uppercase;color:var(--page-ink2);padding-left:6px}
+.phone{width:100%;max-width:356px;aspect-ratio:402/874;border-radius:46px;background:var(--bg);color:var(--ink);position:relative;overflow:hidden;box-shadow:0 0 0 8px var(--bezel),var(--shadow);font-size:14px}
+.phone::before{content:"";position:absolute;inset:-25%;pointer-events:none;z-index:0;background:linear-gradient(-24deg,transparent 14%,var(--band1) 22%,transparent 30%),linear-gradient(-24deg,transparent 61%,var(--band2) 68%,transparent 75%);filter:blur(28px)}
+.sb{position:absolute;top:14px;left:28px;right:26px;display:flex;justify-content:space-between;font:600 13px/1 Geist,system-ui;z-index:6}
+.scroll{position:absolute;inset:0;padding:48px 16px 28px;display:flex;flex-direction:column;gap:12px;overflow-y:auto;scrollbar-width:none;z-index:1}
+.top{display:flex;align-items:center;gap:10px;min-height:42px}
+.ptitle{font:400 26px/1.06 "Geist Serif",Newsreader,Georgia,serif;letter-spacing:-.02em}
+.cb{width:38px;height:38px;border-radius:50%;background:var(--surface);background-image:linear-gradient(135deg,var(--sheen),transparent 55%);border:1px solid var(--edge);box-shadow:var(--shadow-sm);display:grid;place-items:center;flex:none;color:var(--ink)}
+svg.i{width:17px;height:17px;stroke:currentColor;fill:none;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round;flex:none}
+svg.i.sm{width:14px;height:14px}
+.card{background:var(--surface);background-image:linear-gradient(135deg,var(--sheen),transparent 55%);border:1px solid var(--edge);border-radius:22px;padding:14px 15px;box-shadow:var(--shadow);display:flex;flex-direction:column;gap:10px;flex:none}
+.list{background:var(--surface);background-image:linear-gradient(135deg,var(--sheen),transparent 55%);border:1px solid var(--edge);border-radius:22px;padding:2px 14px;box-shadow:var(--shadow);display:flex;flex-direction:column;flex:none}
+.row{display:flex;align-items:center;gap:10px;padding:10px 0}.row+.row{border-top:1px solid var(--line)}
+.fc{flex:1;display:flex;flex-direction:column;gap:2px}
+.fc b{font-weight:500;font-size:14px;line-height:1.25}
+.meta{color:var(--ink2);font-size:12.5px}
+.lab{font:500 11px/1 Geist,system-ui;letter-spacing:.06em;text-transform:uppercase;color:var(--ink2);margin:4px 2px -4px}
+.badge{display:inline-flex;align-items:center;gap:4px;font:500 11.5px/1 Geist,system-ui;padding:5px 9px;border-radius:99px;background:var(--chip);color:var(--ink2);white-space:nowrap}
+.badge.ok{color:var(--success)}.badge.warn{color:var(--danger)}.badge.solid{background:var(--accent);color:var(--accent-on)}
+.btn{text-align:center;padding:11px 14px;border-radius:99px;background:var(--accent);color:var(--accent-on);font:500 13.5px/1 Geist,system-ui;width:100%}
+.btn.ghost{background:var(--raised);color:var(--ink);border:1px solid var(--edge);box-shadow:var(--shadow-sm)}
+.btn.danger{background:var(--raised);color:var(--danger);border:1px solid var(--edge);box-shadow:var(--shadow-sm)}
+.btns{display:flex;gap:8px}.btns>*{flex:1}
+.field{display:flex;justify-content:space-between;align-items:center;padding:11px 14px;border-radius:18px;background:var(--raised);border:1px solid var(--edge);box-shadow:var(--shadow-sm);font-size:13.5px}
+.priv{display:flex;gap:8px;align-items:flex-start;font-size:12px;line-height:1.38;color:var(--ink2)}
+.grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}
+.tile-img{aspect-ratio:1;border-radius:12px;background:linear-gradient(145deg,var(--highlight),var(--chip));position:relative;display:grid;place-items:center;color:var(--ink2)}
+.tile-img.sel::after{content:"✓";position:absolute;top:6px;right:6px;width:20px;height:20px;border-radius:50%;background:var(--accent);color:var(--accent-on);display:grid;place-items:center;font-size:11px}
+.viewer{flex:1;min-height:360px;border-radius:26px;background:linear-gradient(160deg,#2c2e33,#131417);color:#fff;position:relative;display:flex;flex-direction:column;justify-content:space-between;padding:14px;overflow:hidden}
+.viewer-top{display:flex;justify-content:space-between;align-items:center}
+.vchip{width:34px;height:34px;border-radius:50%;background:rgba(0,0,0,.36);color:#fff;display:grid;place-items:center}
+.player-bar{display:flex;align-items:center;gap:10px;padding:10px 12px;border-radius:99px;background:var(--surface);border:1px solid var(--edge);box-shadow:var(--shadow)}
+.track{height:4px;border-radius:99px;background:var(--chip);overflow:hidden;flex:1}.track i{display:block;height:100%;width:42%;background:var(--ink)}
+.cal-grid{display:grid;grid-template-columns:repeat(7,1fr);gap:4px;text-align:center;font-size:12px;font-variant-numeric:tabular-nums}
+.cal-grid span{padding:7px 0;border-radius:99px;color:var(--ink)}
+.cal-grid span.dimd{color:var(--ink3)}
+.cal-grid span.on{background:var(--accent);color:var(--accent-on);font-weight:600}
+.undo-bar{margin-top:auto;display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 12px 10px 16px;border-radius:99px;background:var(--accent);color:var(--accent-on);box-shadow:var(--shadow);font-size:13.5px}
+.undo-btn{padding:6px 12px;border-radius:99px;background:rgba(255,255,255,.18);color:var(--accent-on);font-weight:600;font-size:12.5px}
+[data-mode=dark] .undo-btn{background:rgba(0,0,0,.14)}
+.map{height:190px;border-radius:20px;background:linear-gradient(135deg,var(--highlight),var(--chip));position:relative;display:grid;place-items:center;overflow:hidden}
+.radius-ring{width:110px;height:110px;border-radius:50%;border:2px solid var(--ink);background:var(--chip);display:grid;place-items:center}
+.pin{width:12px;height:12px;border-radius:50%;background:var(--accent);box-shadow:0 0 0 4px var(--raised)}
+.editor{min-height:220px;background:var(--surface);border:1px solid var(--edge);border-radius:22px;padding:16px;box-shadow:var(--shadow);display:flex;flex-direction:column;gap:10px}
+.editor-bar{display:flex;gap:6px;flex-wrap:wrap;padding:6px;border-radius:99px;background:var(--surface);border:1px solid var(--edge);box-shadow:var(--shadow-sm)}
+.chip{font:500 12px/1 Geist,system-ui;padding:6px 10px;border-radius:99px;background:var(--chip);color:var(--ink)}
+.empty{align-items:center;text-align:center;padding:28px 18px;gap:12px;margin:auto 0}
+.empty .et{font:400 22px/1.1 "Geist Serif",Newsreader,Georgia,serif}
+.skel i{display:block;height:12px;border-radius:99px;background:var(--chip);animation:pulse .9s ease-in-out infinite alternate}
+.skel i.s{width:52%}.skel i.m{width:76%}.skel i.lg{height:48px;border-radius:16px}
+@keyframes pulse{from{opacity:.55}to{opacity:1}}
+.dim{position:absolute;inset:0;background:rgba(0,0,0,.28);z-index:4}
+.sheet{position:absolute;left:0;right:0;bottom:0;border-radius:28px 28px 0 0;background:var(--sheet-bg);color:var(--ink);padding:10px 16px 26px;z-index:5;display:flex;flex-direction:column;gap:11px;box-shadow:0 -10px 28px rgba(0,0,0,.18)}
+.grab{width:38px;height:5px;border-radius:9px;background:var(--ink3);opacity:.5;align-self:center}
+.stitle{font:400 22px/1.1 "Geist Serif",Newsreader,Georgia,serif}
+.usage{margin-top:56px;background:var(--page-glass);border:1px solid var(--page-edge);border-radius:24px;padding:24px 26px;box-shadow:var(--page-shadow)}
+.usage h2{font:400 28px/1.1 "Geist Serif",Newsreader,Georgia,serif;margin:0 0 16px}
+.usage table{width:100%;border-collapse:collapse;font-size:14px}
+.usage th,.usage td{text-align:left;padding:10px 12px;border-bottom:1px solid rgba(128,128,128,.18);vertical-align:top}
+.usage th{font:500 11.5px/1 Geist,system-ui;text-transform:uppercase;letter-spacing:.05em;color:var(--page-ink2)}
+.usage tr:last-child td{border-bottom:0}
+</style>
+</head>
+<body>
+<main class="page">
+  <header class="page-head">
+    <h1>Shared screens</h1>
+    <span class="count">F2 · F3–F4 · F5–F7 · F8 / B14 · F14 · F16 · F18</span>
+  </header>
+  <div id="mount"></div>
+
+  <section class="usage" aria-labelledby="modules-list">
+    <h2 id="modules-list">Modules using each shared screen</h2>
+    <table>
+      <thead><tr><th>ID</th><th>Shared screen</th><th>Modules</th></tr></thead>
+      <tbody>
+        <tr><td><b>F2</b></td><td>Camera and photo chooser</td><td>Account, Groups, Health, Messages, Photos, Reader, Social</td></tr>
+        <tr><td><b>F3</b></td><td>Photo and video viewer</td><td>Groups, Messages, Photos, Reader, Social</td></tr>
+        <tr><td><b>F4</b></td><td>Audio / video player &amp; now-playing bar</td><td>Groups (voice), Messages (voice &amp; video), Music, Photos, Reader (Listen), Social</td></tr>
+        <tr><td><b>F5</b></td><td>Share menu</td><td>Calendar, Contacts, Groups, Health, Hiking, Mail, Messages, Music, Photos, Reader, Social, Tasks, Weather</td></tr>
+        <tr><td><b>F6</b></td><td>Import / attach sheet</td><td>Calendar, Groups, Hiking (GPX), Mail, Messages, Photos, Reader, Social, Tasks</td></tr>
+        <tr><td><b>F7</b></td><td>Export / save to Files menu</td><td>Calendar, Contacts, Groups, Hiking, Mail, Photos, Reader, Tasks</td></tr>
+        <tr><td><b>F8 / B14</b></td><td>Glass date picker &amp; event time fields</td><td>Calendar, Clock, Contacts, Groups, Hiking, Reader, Tasks, TotalityUI (Remind me)</td></tr>
+        <tr><td><b>F14</b></td><td>Delete confirmation &amp; 5 s Undo bar</td><td>Calendar, Clock, Contacts, Groups, Health, Hiking, Mail, Messages, Music, Photos, Reader, Social, Tasks</td></tr>
+        <tr><td><b>F16</b></td><td>Saved places &amp; map picker</td><td>Calendar, Hiking, Photos, Social, Tasks, Weather</td></tr>
+        <tr><td><b>F18</b></td><td>Shared editor surface (plain &amp; rich)</td><td>Ask, Groups (forum, wiki, docs), Mail composer, Messages, Reader, Tasks</td></tr>
+      </tbody>
+    </table>
+  </section>
+</main>
+<script>
+const I={
+  back:'<svg class="i" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg>',
+  cam:'<svg class="i" viewBox="0 0 24 24"><path d="M4 8h4l2-3h4l2 3h4v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg>',
+  lock:'<svg class="i sm" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>',
+  alert:'<svg class="i sm" viewBox="0 0 24 24"><path d="M12 3L2 20h20z"/><path d="M12 9v4M12 17h.01"/></svg>',
+  play:'<svg class="i sm" viewBox="0 0 24 24"><path d="M7 5l12 7-12 7z"/></svg>',
+  x:'<svg class="i sm" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>',
+  share:'<svg class="i sm" viewBox="0 0 24 24"><path d="M12 3v12M8 7l4-4 4 4M5 13v7h14v-7"/></svg>',
+};
+const sb=()=>`<div class="sb"><span>9:41</span><span>5G · 92%</span></div>`;
+const stdState=(st,title,emptyLabel)=>st==='Loading'
+  ? `<div class="top"><span class="cb">${I.back}</span><span class="ptitle">${title}</span></div><div class="card skel"><i class="m"></i><i class="s"></i><i class="lg"></i></div>`
+  : st==='Error'
+  ? `<div class="top"><span class="cb">${I.back}</span><span class="ptitle">${title}</span></div><div class="card empty">${I.alert}<div class="et">Couldn’t load</div><div class="btn">Retry</div></div>`
+  : st==='Empty'
+  ? `<div class="top"><span class="cb">${I.back}</span><span class="ptitle">${title}</span></div><div class="card empty"><div class="et">${emptyLabel}</div><div class="btn ghost">Back</div></div>`
+  : null;
+
+const screens=[
+  {
+    id:'F2',title:'Camera and photo chooser',states:['Loaded','Empty','Loading','No permission'],
+    render(st){
+      if(st==='No permission') return `<div class="top"><span class="cb">${I.back}</span><span class="ptitle">Add media</span></div><div class="card empty">${I.cam}<div class="et">Camera access is off</div><div class="btn">Open Settings</div></div>`;
+      return stdState(st,'Add media','No photos yet')??`
+        <div class="top"><span class="cb">${I.x}</span><span class="ptitle">Add media</span><span class="badge solid" style="margin-left:auto">2 selected</span></div>
+        <div class="grid3">
+          <div class="tile-img">${I.cam}</div>
+          <div class="tile-img sel"></div>
+          <div class="tile-img"></div>
+          <div class="tile-img"></div>
+          <div class="tile-img sel"></div>
+          <div class="tile-img"></div>
+          <div class="tile-img"></div>
+          <div class="tile-img"></div>
+          <div class="tile-img"></div>
+        </div>
+        <div class="btns" style="margin-top:auto"><span class="btn ghost">Cancel</span><span class="btn">Add 2 items</span></div>`;
+    }
+  },
+  {
+    id:'F3–F4',title:'Photo viewer & shared player',states:['Loaded','Loading','Error'],
+    render(st){return stdState(st,'Viewer','')??`
+      <div class="viewer">
+        <div class="viewer-top">
+          <span class="vchip">${I.x}</span>
+          <span class="badge" style="background:rgba(0,0,0,.36);color:#fff">2 of 5</span>
+          <span class="vchip">${I.share}</span>
+        </div>
+        <div style="display:flex;justify-content:space-between;align-items:flex-end">
+          <div><div style="font-weight:500">Millcreek Ridge</div><div style="font-size:12px;opacity:.85">Nov 14 · 6:48 AM</div></div>
+          <span class="badge" style="background:rgba(0,0,0,.36);color:#fff">${I.lock}</span>
+        </div>
+      </div>
+      <div class="player-bar">
+        <span class="cb" style="width:32px;height:32px">${I.play}</span>
+        <div class="fc"><b>Field notes · 1:18</b><div style="display:flex;align-items:center;gap:8px"><div class="track"><i></i></div><span class="meta">3:04</span></div></div>
+      </div>`;}
+  },
+  {
+    id:'F5–F7',title:'Share, Import, and Export menus',states:['Share','Import','Export','Error'],
+    render(st){
+      if(st==='Error') return `<div class="top"><span class="cb">${I.back}</span><span class="ptitle">Transfer</span></div><div class="card empty">${I.alert}<div class="et">Couldn’t finish</div><div class="btn">Retry</div></div>`;
+      const items = st==='Import'
+        ? [['Photos &amp; video','Shared chooser'],['Files','On this iPhone or iCloud'],['Reader docs','Encrypted vault'],['Google Drive','Linked folders only'],['Scan document','Camera']]
+        : st==='Export'
+        ? [['Save to Files','PDF · Markdown · GPX'],['Export plain text','Unencrypted copy'],['Archive bundle','Encrypted backup']]
+        : [['Send in a chat','End-to-end encrypted'],['Share to…','System share sheet'],['Copy link','Copied to clipboard']];
+      return `
+        <div class="top"><span class="cb">${I.back}</span><span class="ptitle">${st}</span></div>
+        <div class="list">
+          ${items.map(([a,b])=>`<div class="row"><div class="fc"><b>${a}</b><span class="meta">${b}</span></div></div>`).join('')}
+        </div>
+        ${st==='Export'?`<div class="priv">${I.alert}<span>Exporting PDF or plain text creates an unencrypted copy outside Totality.</span></div>`:`<div class="priv">${I.lock}<span>Same order and wording in every module.</span></div>`}`;
+    }
+  },
+  {
+    id:'F8 / B14',title:'Glass date picker',states:['Loaded','Picker sheet','Error'],
+    render(st){
+      if(st==='Error') return `<div class="top"><span class="cb">${I.back}</span><span class="ptitle">New Event</span></div><div class="card empty">${I.alert}<div class="et">End must follow start</div><div class="btn">Fix time</div></div>`;
+      const base=`
+        <div class="top"><span class="cb">${I.back}</span><span class="ptitle">New Event</span></div>
+        <div class="field"><span>Title</span><b>Trailhead meetup</b></div>
+        <div class="field"><span>Starts</span><b>Sat, Dec 26 · 7:30 AM</b></div>
+        <div class="field"><span>Ends</span><b>Sat, Dec 26 · 9:00 AM</b></div>
+        <div class="field"><span>All day</span><span class="badge">Off</span></div>`;
+      if(st==='Picker sheet') return base+`
+        <div class="dim"></div>
+        <div class="sheet">
+          <span class="grab"></span>
+          <div style="display:flex;justify-content:space-between;align-items:center"><span class="stitle">December 2026</span><span class="badge">7:30 AM</span></div>
+          <div class="cal-grid">
+            <span class="dimd">S</span><span class="dimd">M</span><span class="dimd">T</span><span class="dimd">W</span><span class="dimd">T</span><span class="dimd">F</span><span class="dimd">S</span>
+            <span class="dimd">29</span><span class="dimd">30</span><span>1</span><span>2</span><span>3</span><span>4</span><span>5</span>
+            <span>20</span><span>21</span><span>22</span><span>23</span><span>24</span><span>25</span><span class="on">26</span>
+          </div>
+          <div class="btns"><span class="btn ghost">Cancel</span><span class="btn">Set time</span></div>
+        </div>`;
+      return base;
+    }
+  },
+  {
+    id:'F14',title:'Delete with Undo',states:['Undo bar','Confirm permanent','Error'],
+    render(st){
+      if(st==='Error') return `<div class="top"><span class="cb">${I.back}</span><span class="ptitle">Tasks</span></div><div class="card empty">${I.alert}<div class="et">Couldn’t undo delete</div><div class="btn">Retry</div></div>`;
+      const base=`
+        <div class="top"><span class="cb">${I.back}</span><span class="ptitle">Tasks</span></div>
+        <div class="list">
+          <div class="row"><div class="fc"><b>Check avalanche beacon</b><span class="meta">Tomorrow · 8:00 AM</span></div></div>
+          <div class="row"><div class="fc"><b>Pick up topo map</b><span class="meta">Thu, Dec 24</span></div></div>
+        </div>`;
+      if(st==='Confirm permanent') return base+`
+        <div class="dim"></div>
+        <div class="sheet">
+          <span class="grab"></span>
+          <div class="stitle">Delete permanently?</div>
+          <div class="priv">${I.alert}<span>This cannot be undone. “Winter Gear List” will be removed for you.</span></div>
+          <div class="btns"><span class="btn ghost">Cancel</span><span class="btn danger">Delete</span></div>
+        </div>`;
+      return base+`<div class="undo-bar"><span>Deleted “Buy stove fuel”</span><span class="undo-btn">Undo · 5s</span></div>`;
+    }
+  },
+  {
+    id:'F16',title:'Saved places & map picker',states:['Loaded','Empty','Loading','Error'],
+    render(st){return stdState(st,'Place','No saved places')??`
+      <div class="top"><span class="cb">${I.back}</span><span class="ptitle">Place</span></div>
+      <div class="map"><div class="radius-ring"><div class="pin"></div></div></div>
+      <div class="field"><span>Name</span><b>Trailhead Café</b></div>
+      <div class="card">
+        <div class="row" style="padding:0"><div class="fc"><b>Radius</b></div><span class="badge">500 ft</span></div>
+        <div class="track" style="height:6px"><i style="width:44%"></i></div>
+        <div style="display:flex;justify-content:space-between" class="meta"><span>100 ft</span><span>1,000 ft</span></div>
+      </div>
+      <div class="btn">Save place</div>`;}
+  },
+  {
+    id:'F18',title:'Shared editor surface',states:['Rich','Plain','Loading','Error'],
+    render(st){return stdState(st,'Editor','')??`
+      <div class="top"><span class="cb">${I.back}</span><span class="ptitle">Note</span><span class="badge" style="margin-left:auto">${st}</span></div>
+      <div class="editor">
+        <b style="font:400 22px/1.1 'Geist Serif',Newsreader,Georgia,serif">Saturday ridge route</b>
+        <span style="line-height:1.5">Start at the upper gate at 6:30 AM. @hannah brings the spare stove and @david checks the forecast.</span>
+      </div>
+      <div class="editor-bar" style="margin-top:auto">
+        <span class="chip">@ Mention</span>
+        <span class="chip">Link</span>
+        ${st==='Rich'?'<span class="chip">H2</span><span class="chip">List</span>':''}
+        <span class="chip" style="margin-left:auto">Undo</span>
+      </div>`;}
+  }
+];
+
+const mount=document.getElementById('mount');
+screens.forEach((s,idx)=>{
+  const sec=document.createElement('section');
+  sec.className='screen-block';
+  sec.innerHTML=`
+    <div class="screen-head">
+      <h2><span class="id">${idx+1} · ${s.id}</span> ${s.title}</h2>
+      <div class="states">${s.states.map((st,i)=>`<button class="${i===0?'on':''}" data-st="${st}">${st}</button>`).join('')}</div>
+    </div>
+    <div class="pair">
+      <div class="variant"><span class="variant-tag">Light</span><div class="phone" data-mode="light">${sb()}<div class="scroll"></div></div></div>
+      <div class="variant"><span class="variant-tag">Dark</span><div class="phone" data-mode="dark">${sb()}<div class="scroll"></div></div></div>
+    </div>`;
+  const paint=(st)=>{
+    sec.querySelectorAll('.scroll').forEach(el=>el.innerHTML=s.render(st));
+    sec.querySelectorAll('.states button').forEach(b=>b.classList.toggle('on',b.dataset.st===st));
+  };
+  sec.querySelectorAll('.states button').forEach(b=>b.addEventListener('click',()=>paint(b.dataset.st)));
+  paint(s.states[0]);
+  mount.appendChild(sec);
+});
+</script>
+</body>
+</html>
