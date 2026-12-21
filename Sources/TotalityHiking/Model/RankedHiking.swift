@@ -252,7 +252,107 @@ public struct BoardEntry: Hashable, Sendable, Identifiable {
     }
 }
 
-public enum BoardScope: String, CaseIterable, Sendable { case everyone, following }
+public enum BoardScope: String, CaseIterable, Sendable {
+    case everyone, following, group
+
+    public var label: String {
+        switch self {
+        case .everyone: "Everyone"
+        case .following: "Following"
+        case .group: "Group"
+        }
+    }
+}
+
+/// Decision A13 (X66): seasonal scoring rules, resetting each UTC calendar quarter.
+public enum SeasonDifficulty: String, Codable, Sendable, CaseIterable {
+    case easy, moderate, hard, veryHard
+
+    public var multiplier: Double {
+        switch self {
+        case .easy, .moderate: 1.0
+        case .hard: 1.5
+        case .veryHard: 2.0
+        }
+    }
+
+    public init(_ difficulty: Difficulty) {
+        switch difficulty {
+        case .easy: self = .easy
+        case .moderate: self = .moderate
+        case .hard: self = .hard
+        }
+    }
+}
+
+public enum SeasonTier: String, Codable, Sendable, CaseIterable {
+    case trailhead, ridge, alpine, summit
+
+    public var name: String {
+        switch self {
+        case .trailhead: "Trailhead"
+        case .ridge: "Ridge"
+        case .alpine: "Alpine"
+        case .summit: "Summit"
+        }
+    }
+
+    public static func forPoints(_ points: Double) -> Self {
+        switch points {
+        case ..<50: .trailhead
+        case ..<150: .ridge
+        case ..<300: .alpine
+        default: .summit
+        }
+    }
+}
+
+public enum SeasonScoring {
+    /// 1 pt per km + 1 pt per 10 m gain, ×1.5 hard / ×2 very hard, +25% new trail, half points for repeats.
+    public static func points(
+        metres: Double, gainMetres: Double, difficulty: SeasonDifficulty, isNewTrail: Bool
+    ) -> Double {
+        guard metres > 0 || gainMetres > 0 else { return 0 }
+        let base = max(0, metres) / 1000.0 + max(0, gainMetres) / 10.0
+        let scaled = base * difficulty.multiplier
+        let adjusted = isNewTrail ? scaled * 1.25 : scaled * 0.5
+        return (adjusted * 100).rounded() / 100
+    }
+}
+
+/// Decision A14 (X68): private team comparisons share ONLY the encrypted team total, never individual hikes.
+public struct TeamScoreTotal: Codable, Equatable, Sendable {
+    public let teamID: String
+    public let season: String
+    public let totalPoints: Double
+
+    public init(teamID: String, season: String, totalPoints: Double) {
+        self.teamID = teamID
+        self.season = season
+        self.totalPoints = (max(0, totalPoints) * 100).rounded() / 100
+    }
+
+    /// Combines per-phone totals into one team total without exposing member identities or trails.
+    public static func aggregate(teamID: String, season: String, contributions: [Double]) -> Self {
+        let sum = contributions.reduce(0) { $0 + max(0, $1) }
+        return Self(teamID: teamID, season: season, totalPoints: sum)
+    }
+}
+
+/// Decision A12 (X62): keeps only entries from members who opted into sharing with the selected group.
+public enum GroupBoardFilter {
+    public static func filter(_ entries: [BoardEntry], optedInHandles: Set<String>) -> [BoardEntry] {
+        let allowed = Set(optedInHandles.map { $0.lowercased() })
+        return entries
+            .filter { $0.mine || allowed.contains($0.handle.lowercased()) }
+            .enumerated()
+            .map { index, entry in
+                var reranked = entry
+                reranked.rank = index + 1
+                return reranked
+            }
+    }
+}
 public enum FlagReason: String, CaseIterable, Sendable, Identifiable {
     case speed, wrongClimb = "wrong_climb", other
     public var id: String { rawValue }
