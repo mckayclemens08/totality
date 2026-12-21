@@ -397,7 +397,7 @@ describe('the Matrix push gateway', () => {
 
     const root = await mkdtemp(join(tmpdir(), 'push-health-persistent-'))
     const store = new PushStore(root, { nameKey: Buffer.alloc(32, 7) })
-    const keyedGate = new PushGate({ checkSignIn: async () => null, store, refuseUnstamped: true })
+    const keyedGate = new PushGate({ checkSignIn: async () => null, store, pushGate: 'g'.repeat(40), refuseUnstamped: true })
     const keyedHealth = JSON.parse((await call(keyedGate, '/push/health', { method: 'GET', token: null })).body)
     assert.equal(keyedHealth.persistentNameKey, true)
     assert.equal(keyedHealth.refuseUnstamped, true)

@@ -2,6 +2,7 @@ import CryptoKit
 import Foundation
 import Testing
 import TotalityCore
+import UserNotifications
 @testable import TotalityAI
 
 final class AIMemoryStore: BlobStore, @unchecked Sendable {
@@ -1748,5 +1749,68 @@ struct AIScheduleTests {
         ]
         #expect(SystemAIReminders.eligible(reminders, room: 2, now: now).map(\.id) == [prefix + "soonest", prefix + "middle"])
         #expect(SystemAIReminders.eligible(reminders, room: 0, now: now).isEmpty)
+    }
+
+    @Test func systemAIRemindersIsolatesRemovalAndReconcilesInFlightAdd() async throws {
+        final class FakeBackend: NotificationCenterBackend, @unchecked Sendable {
+            private let lock = NSLock()
+            private var _pending: [String] = []
+            private var _removedPending: [String] = []
+            private var _removedDelivered: [String] = []
+            var onPendingRead: (@MainActor @Sendable () -> Void)?
+            var onAdd: (@MainActor @Sendable () -> Void)?
+
+            var pending: [String] {
+                get { lock.withLock { _pending } }
+                set { lock.withLock { _pending = newValue } }
+            }
+            var removedPending: [String] { lock.withLock { _removedPending } }
+            var removedDelivered: [String] { lock.withLock { _removedDelivered } }
+
+            func pendingIdentifiers() async -> [String] {
+                if let hook = lock.withLock({ defer { onPendingRead = nil }; return onPendingRead }) {
+                    await MainActor.run { hook() }
+                }
+                return lock.withLock { _pending }
+            }
+            func removePending(identifiers: [String]) {
+                lock.withLock {
+                    _removedPending.append(contentsOf: identifiers)
+                    _pending.removeAll { identifiers.contains($0) }
+                }
+            }
+            func removeDelivered(identifiers: [String]) {
+                lock.withLock { _removedDelivered.append(contentsOf: identifiers) }
+            }
+            func isAuthorized() async -> Bool { true }
+            func add(_ request: UNNotificationRequest) async throws {
+                let id = request.identifier
+                lock.withLock { _pending.append(id) }
+                if let hook = lock.withLock({ defer { onAdd = nil }; return onAdd }) {
+                    await MainActor.run { hook() }
+                }
+            }
+        }
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let prefix = AIReminderPlanner.prefix
+        let defaults = UserDefaults(suiteName: "ai.rem.race." + UUID().uuidString)!
+        let hub = NotificationHub(store: NotificationSettingsStore(defaults: defaults), seen: SeenAlerts(defaults: defaults), poster: nil, clearDelivered: {})
+
+        let b1 = FakeBackend()
+        b1.pending = [prefix + "b"]
+        hub.activate(owner: "account-a")
+        b1.onPendingRead = { hub.activate(owner: "account-b") }
+        let staleA = SystemAIReminders(owner: "account-a", backend: b1, hub: { hub }, now: { now })
+        await staleA.replace(with: [AIPlannedReminder(id: prefix + "a", title: "A", body: "", fireDate: now.addingTimeInterval(60))])
+        #expect(b1.pending == [prefix + "b"])
+
+        let b2 = FakeBackend()
+        hub.activate(owner: "account-a")
+        b2.onAdd = { hub.resetAccount() }
+        let activeA = SystemAIReminders(owner: "account-a", backend: b2, hub: { hub }, now: { now })
+        await activeA.replace(with: [AIPlannedReminder(id: prefix + "inflight", title: "AI", body: "", fireDate: now.addingTimeInterval(60))])
+        #expect(!b2.pending.contains(prefix + "inflight"))
+        #expect(b2.removedPending.contains(prefix + "inflight"))
+        #expect(b2.removedDelivered.contains(prefix + "inflight"))
     }
 }

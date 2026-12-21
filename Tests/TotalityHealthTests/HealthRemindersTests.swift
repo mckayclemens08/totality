@@ -1,5 +1,7 @@
 import Foundation
 import Testing
+import TotalityCore
+import UserNotifications
 @testable import TotalityHealth
 
 @Suite struct HealthRemindersTests {
@@ -50,5 +52,48 @@ import Testing
         #expect(filtered.map(\.key) == ["calories"])
         let chronological = HealthReminders.eligible(plans, room: 2) { _ in true }
         #expect(chronological.map(\.key) == ["workout", "calories"])
+    }
+
+    @MainActor @Test func scheduleReconcilesPreferenceDisableOrAccountSwitchDuringAdd() async throws {
+        final class FakeBackend: NotificationCenterBackend, @unchecked Sendable {
+            private let lock = NSLock()
+            private var _pending: [String] = []
+            private var _removedPending: [String] = []
+            private var _removedDelivered: [String] = []
+            var onAdd: (@MainActor @Sendable () -> Void)?
+
+            var pending: [String] { lock.withLock { _pending } }
+            var removedPending: [String] { lock.withLock { _removedPending } }
+            var removedDelivered: [String] { lock.withLock { _removedDelivered } }
+
+            func pendingIdentifiers() async -> [String] { lock.withLock { _pending } }
+            func removePending(identifiers: [String]) {
+                lock.withLock {
+                    _removedPending.append(contentsOf: identifiers)
+                    _pending.removeAll { identifiers.contains($0) }
+                }
+            }
+            func removeDelivered(identifiers: [String]) {
+                lock.withLock { _removedDelivered.append(contentsOf: identifiers) }
+            }
+            func isAuthorized() async -> Bool { true }
+            func add(_ request: UNNotificationRequest) async throws {
+                let id = request.identifier
+                lock.withLock { _pending.append(id) }
+                if let hook = lock.withLock({ defer { onAdd = nil }; return onAdd }) {
+                    await MainActor.run { hook() }
+                }
+            }
+        }
+        let defaults = UserDefaults(suiteName: "health.race." + UUID().uuidString)!
+        let hub = NotificationHub(store: NotificationSettingsStore(defaults: defaults), seen: SeenAlerts(defaults: defaults), poster: nil, clearDelivered: {})
+        hub.activate(owner: "account-a")
+        let backend = FakeBackend()
+        backend.onAdd = { hub.preferences.set(.health, on: false) }
+        let plan = [HealthReminders.Planned(key: "calories", title: "Cal", body: "", at: at(20))]
+        await HealthReminders.schedule(plan, backend: backend, hub: hub)
+        #expect(!backend.pending.contains(HealthReminders.prefix + "calories"))
+        #expect(backend.removedPending.contains(HealthReminders.prefix + "calories"))
+        #expect(backend.removedDelivered.contains(HealthReminders.prefix + "calories"))
     }
 }

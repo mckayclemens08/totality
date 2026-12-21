@@ -76,7 +76,7 @@ public final class NotificationHub: NSObject {
     @ObservationIgnored private var poster: (any AlertPoster)?
     @ObservationIgnored private var collecting: Task<Int, Never>?
     @ObservationIgnored private var pendingActions: [(NotificationTarget, NotificationAction, String?)] = []
-    @ObservationIgnored private var accountRevision = UUID()
+    @ObservationIgnored public private(set) var accountRevision = UUID()
     @ObservationIgnored private var acceptsLegacyResponses = true
     @ObservationIgnored private var pendingCalendarSnoozes: [(NotificationTarget, NotificationCenterBox)] = []
     @ObservationIgnored private var started = false
@@ -219,16 +219,17 @@ public final class NotificationHub: NSObject {
         // Every module fetches at once, and each posts as soon as it's ready, so a slow one (a Matrix
         // sync, say) doesn't use up a background wake's time before the others are even asked.
         let modules = sources.keys.sorted { $0.rawValue < $1.rawValue }
-        let (results, finish) = AsyncStream.makeStream(of: (ModuleID, [AppNotification]).self)
+        let (results, finish) = AsyncStream.makeStream(of: (ModuleID, ObjectIdentifier, [AppNotification]).self)
         for module in modules {
             guard let source = sources[module] else { continue }
+            let sourceID = ObjectIdentifier(source)
             Task { @MainActor in
                 guard revision == self.accountRevision, self.sources[module] === source else {
-                    finish.yield((module, []))
+                    finish.yield((module, sourceID, []))
                     return
                 }
                 let notes = await source.newNotifications()
-                finish.yield((module, self.sources[module] === source ? notes : []))
+                finish.yield((module, sourceID, self.sources[module] === source ? notes : []))
             }
         }
         var heard = 0
@@ -241,9 +242,12 @@ public final class NotificationHub: NSObject {
             finish.finish()
         }
         defer { timer.cancel() }
-        for await (_, notes) in results {
+        for await (module, sourceID, notes) in results {
             heard += 1
-            if accountRevision == revision {
+            if accountRevision == revision,
+               let active = sources[module],
+               ObjectIdentifier(active) == sourceID,
+               !notes.isEmpty {
                 posted += await post(notes, revision: revision, owner: owner, poster: poster)
             }
             if heard == modules.count { break }

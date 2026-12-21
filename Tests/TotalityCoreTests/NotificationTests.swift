@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import UserNotifications
 @testable import TotalityCore
 
 private let like = NotificationKind(module: .social, key: "like", name: "Likes", detail: "")
@@ -287,5 +288,150 @@ struct NotificationHubTests {
         hub.activate(owner: "account-b")
         #expect(hub.ownerForLocalAction(owned) == nil)
         #expect(hub.ownerForLocalAction(legacy) == "account-b")
+    }
+
+    @Test func delayedOldResultAndSameSessionReplacementCannotPost() async throws {
+        let defaults = UserDefaults(suiteName: "hub.race." + UUID().uuidString)!
+        let poster = FakePoster()
+        let gatedHub = NotificationHub(store: NotificationSettingsStore(defaults: defaults), seen: SeenAlerts(defaults: defaults), poster: poster, clearDelivered: {})
+        gatedHub.activity = ActivityLog(directory: FileManager.default.temporaryDirectory.appendingPathComponent("activity-" + UUID().uuidString))
+        gatedHub.activate(owner: "account-a")
+        gatedHub.roundLimit = .seconds(2)
+
+        final class GateSource: NotificationSource, @unchecked Sendable {
+            let module: ModuleID
+            let kinds = [like]
+            private var cont: CheckedContinuation<[AppNotification], Never>?
+            var isWaiting: Bool { cont != nil }
+            init(module: ModuleID) { self.module = module }
+            func newNotifications() async -> [AppNotification] {
+                await withCheckedContinuation { cont = $0 }
+            }
+            func release(_ notes: [AppNotification]) {
+                cont?.resume(returning: notes)
+                cont = nil
+            }
+            func badgeCount() -> Int { 0 }
+            func prepareToOpen(_ target: NotificationTarget) {}
+            func perform(_ action: NotificationAction, on target: NotificationTarget, text: String?) async {}
+        }
+
+        // Case 1: Same-session source replacement while a second module is waiting must discard the replaced adapter's buffered result.
+        let gateA = GateSource(module: .social)
+        let gateB = GateSource(module: .mail)
+        gatedHub.register(gateA)
+        gatedHub.register(gateB)
+        let firstRound = Task { await gatedHub.collect() }
+        for _ in 0..<100 where !gateA.isWaiting || !gateB.isWaiting { try await Task.sleep(for: .milliseconds(5)) }
+        try #require(gateA.isWaiting && gateB.isWaiting)
+        let replacement = FakeSource(module: .social)
+        gatedHub.register(replacement)
+        gateA.release([note("stale-social")])
+        gateB.release([note("fresh-mail")])
+        #expect(await firstRound.value == 1)
+        #expect(poster.posted.map(\.identifier) == ["totality.fresh-mail"])
+        #expect(gatedHub.activity.entries.map(\.id) == ["fresh-mail"])
+
+        // Case 2: Account switches while an old source is still suspended; delayed yield must not touch new account.
+        let oldSource = GateSource(module: .tasks)
+        gatedHub.register(oldSource)
+        let oldCollect = Task { await gatedHub.collect() }
+        for _ in 0..<100 where !oldSource.isWaiting { try await Task.sleep(for: .milliseconds(5)) }
+        try #require(oldSource.isWaiting)
+        gatedHub.activate(owner: "account-b")
+        oldSource.release([note("delayed-from-a")])
+        #expect(await oldCollect.value == 0)
+        #expect(poster.posted.count == 1)
+        #expect(gatedHub.activity.entries.isEmpty)
+    }
+
+    @Test func systemRemindersIsolateRemovalInFlightAddAndCleanupAcrossAccounts() async throws {
+        final class FakeBackend: NotificationCenterBackend, @unchecked Sendable {
+            private let lock = NSLock()
+            private var _pending: [String] = []
+            private var _removedPending: [String] = []
+            private var _removedDelivered: [String] = []
+            private var _added: [String] = []
+            var onPendingRead: (@MainActor @Sendable () -> Void)?
+            var onAdd: (@MainActor @Sendable () -> Void)?
+
+            var pending: [String] {
+                get { lock.withLock { _pending } }
+                set { lock.withLock { _pending = newValue } }
+            }
+            var removedPending: [String] { lock.withLock { _removedPending } }
+            var removedDelivered: [String] { lock.withLock { _removedDelivered } }
+            var added: [String] { lock.withLock { _added } }
+
+            func pendingIdentifiers() async -> [String] {
+                if let hook = lock.withLock({ defer { onPendingRead = nil }; return onPendingRead }) {
+                    await MainActor.run { hook() }
+                }
+                return lock.withLock { _pending }
+            }
+            func removePending(identifiers: [String]) {
+                lock.withLock {
+                    _removedPending.append(contentsOf: identifiers)
+                    _pending.removeAll { identifiers.contains($0) }
+                }
+            }
+            func removeDelivered(identifiers: [String]) {
+                lock.withLock { _removedDelivered.append(contentsOf: identifiers) }
+            }
+            func isAuthorized() async -> Bool { true }
+            func add(_ request: UNNotificationRequest) async throws {
+                let id = request.identifier
+                lock.withLock {
+                    _added.append(id)
+                    _pending.append(id)
+                }
+                if let hook = lock.withLock({ defer { onAdd = nil }; return onAdd }) {
+                    await MainActor.run { hook() }
+                }
+            }
+        }
+
+        let defaults = UserDefaults(suiteName: "sysrem.race." + UUID().uuidString)!
+        let hub = NotificationHub(store: NotificationSettingsStore(defaults: defaults), seen: SeenAlerts(defaults: defaults), poster: FakePoster(), clearDelivered: {})
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+
+        // Filtering/sorting: expired and foreign-prefix items do not take scarce budget slots.
+        let reminders = [
+            PlannedReminder(id: "calendar.later", fireDate: now.addingTimeInterval(600), title: "Later", body: "", openItem: "later"),
+            PlannedReminder(id: "calendar.past", fireDate: now.addingTimeInterval(-30), title: "Past", body: "", openItem: "past"),
+            PlannedReminder(id: "other.foreign", fireDate: now.addingTimeInterval(10), title: "Other", body: "", openItem: "foreign"),
+            PlannedReminder(id: "calendar.soonest", fireDate: now.addingTimeInterval(120), title: "Soon", body: "", openItem: "soon"),
+        ]
+        #expect(SystemReminders.eligible(reminders, prefix: "calendar.", room: 1, now: now).map(\.id) == ["calendar.soonest"])
+
+        // 1. Stale Account A scheduler resumes after Account B scheduled -> must not delete Account B's alerts.
+        let backend1 = FakeBackend()
+        backend1.pending = ["calendar.b"]
+        hub.activate(owner: "account-a")
+        backend1.onPendingRead = { hub.activate(owner: "account-b") }
+        let staleA = SystemReminders(owner: "account-a", backend: backend1, hub: { hub }, now: { now })
+        await staleA.replace(with: [PlannedReminder(id: "calendar.a", fireDate: now.addingTimeInterval(120), title: "A", body: "", openItem: "a")])
+        #expect(backend1.pending == ["calendar.b"])
+        #expect(backend1.added.isEmpty)
+
+        // 2. Account switches while center.add is in flight -> reconciles and removes newly added alert.
+        let backend2 = FakeBackend()
+        hub.activate(owner: "account-a")
+        backend2.onAdd = { hub.activate(owner: "account-b") }
+        let activeA = SystemReminders(owner: "account-a", backend: backend2, hub: { hub }, now: { now })
+        await activeA.replace(with: [PlannedReminder(id: "calendar.inflight", fireDate: now.addingTimeInterval(120), title: "InFlight", body: "", openItem: "x")])
+        #expect(!backend2.pending.contains("calendar.inflight"))
+        #expect(backend2.removedPending.contains("calendar.inflight"))
+        #expect(backend2.removedDelivered.contains("calendar.inflight"))
+
+        // 3. Delayed sign-out clearPending after rapid Account B sign-in leaves Account B's group alerts alone.
+        let backend3 = FakeBackend()
+        backend3.pending = ["groupCalendar.b"]
+        hub.resetAccount()
+        let leavingRevision = hub.accountRevision
+        hub.activate(owner: "account-b")
+        await SystemReminders.clearPending(groups: true, expectedOwner: nil, expectedRevision: leavingRevision, backend: backend3, hub: { hub })
+        #expect(backend3.pending == ["groupCalendar.b"])
+        #expect(backend3.removedPending.isEmpty)
     }
 }

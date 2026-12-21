@@ -62,20 +62,24 @@ public enum HealthReminders {
 
     /// Replaces today's planned reminders with these, in iOS.
     @MainActor
-    public static func schedule(_ planned: [Planned]) async {
-        let center = UNUserNotificationCenter.current()
-        let hub = NotificationHub.shared
-        let owner = hub.owner
-        let pending = await center.pendingNotificationRequests()
-        guard hub.owner == owner else { return }
-        cancelPending()
-        guard let owner, hub.preferences.isOn(.health) else { return }
-        let room = PendingAlertBudget.available(replacing: prefix, pending: pending.map(\.identifier))
+    public static func schedule(
+        _ planned: [Planned],
+        backend: any NotificationCenterBackend = DefaultNotificationCenterBackend.shared,
+        hub: NotificationHub = .shared
+    ) async {
+        guard let owner = hub.owner else { return }
+        let revision = hub.accountRevision
+        let pending = await backend.pendingIdentifiers()
+        guard hub.owner == owner, hub.accountRevision == revision else { return }
+        backend.removePending(identifiers: times.keys.map { prefix + $0 })
+        guard hub.preferences.isOn(.health) else { return }
+        let room = PendingAlertBudget.available(replacing: prefix, pending: pending)
         let candidates = eligible(planned, room: room) { key in
             NotificationHub.healthGoalKinds.first { $0.key == key }.map(hub.allows) ?? false
         }
         for item in candidates {
-            guard owner == hub.owner,
+            let id = prefix + item.key
+            guard owner == hub.owner, hub.accountRevision == revision, hub.preferences.isOn(.health),
                   let kind = NotificationHub.healthGoalKinds.first(where: { $0.key == item.key }),
                   hub.allows(kind) else { continue }
             let content = UNMutableNotificationContent()
@@ -87,7 +91,17 @@ public enum HealthReminders {
             content.userInfo = NotificationTarget(module: .health, kind: item.key, item: item.key, owner: owner).userInfo
             let parts = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: item.at)
             let trigger = UNCalendarNotificationTrigger(dateMatching: parts, repeats: false)
-            try? await center.add(UNNotificationRequest(identifier: prefix + item.key, content: content, trigger: trigger))
+            do {
+                try await backend.add(UNNotificationRequest(identifier: id, content: content, trigger: trigger))
+            } catch {
+                continue
+            }
+            let stillValid = owner == hub.owner && hub.accountRevision == revision && hub.preferences.isOn(.health) && hub.allows(kind)
+            if !stillValid {
+                backend.removePending(identifiers: [id])
+                backend.removeDelivered(identifiers: [id])
+                if owner != hub.owner || hub.accountRevision != revision { return }
+            }
         }
     }
 }
