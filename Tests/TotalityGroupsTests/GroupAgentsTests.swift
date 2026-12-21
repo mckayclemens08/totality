@@ -8,6 +8,12 @@ private func at(_ minutes: Double) -> Date { base.addingTimeInterval(minutes * 6
 private func span(_ from: Double, _ to: Double) -> DateInterval { DateInterval(start: at(from), end: at(to)) }
 
 struct GroupAgentsTests {
+    @MainActor @Test func reviewParticipantsAndZone() {
+        #expect(GroupsModel.participants("@Priya, Jordan and @priya") == ["priya", "jordan"])
+        #expect(AgentText.window(span(0, 30)).contains(TimeZone.current.identifier))
+        #expect(AgentText.slot(span(0, 30)).contains(TimeZone.current.identifier))
+    }
+
     let id = UUID()
     let roles = SharedRoomEvent.roles(["ana": 50, "priya": 50, "jordan": 50, "lee": 10, "mo": 75])
 

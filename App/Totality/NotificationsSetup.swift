@@ -1,5 +1,6 @@
 #if os(iOS)
 import Foundation
+import TotalityAI
 import TotalityCalendar
 import TotalityClock
 import TotalityHealth
@@ -69,7 +70,7 @@ enum NotificationsSetup {
     }
 
     /// Device-scheduled alerts use the same account-bound route as alerts collected by the hub.
-    static func connect(tasks: TasksModel, clock: ClockModel, weather: WeatherModel, reader: ReaderModel) {
+    static func connect(tasks: TasksModel, clock: ClockModel, weather: WeatherModel, reader: ReaderModel, ai: AIModel) {
         let hub = NotificationHub.shared
         // Remind me on a Reader document opens that document.
         hub.register(LocalNotificationRoute(module: .reader) { target in
@@ -85,7 +86,9 @@ enum NotificationsSetup {
             clock.requestRow(target.kind + ":" + target.item)
         })
         // Ask's scheduled reviews and follow-ups open Ask, where the card waits.
-        hub.register(LocalNotificationRoute(module: .ai) { _ in })
+        hub.register(LocalNotificationRoute(module: .ai) { [weak ai] target in
+            if target.kind == "schedule" { ai?.openReminder(target.item) }
+        })
         hub.register(LocalNotificationRoute(module: .weather) { target in
             guard target.kind == "alert" else { return }
             weather.requestedAlert = target.item

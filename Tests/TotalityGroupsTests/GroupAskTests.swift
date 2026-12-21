@@ -1,3 +1,4 @@
+import SwiftUI
 import Testing
 import TotalityCore
 @testable import TotalityGroups
@@ -26,5 +27,27 @@ struct GroupAskTests {
         #expect(throws: UnavailableAskSources(remaining: [])) {
             try UnavailableAskSources.check([guide], opened: [])
         }
+    }
+
+    @MainActor @Test func findGroupTimeMatchesMixedCaseMembersAndCloseCalendarClearsState() async throws {
+        let rooms = FakeRooms()
+        let owner = GroupsModel(rooms: rooms)
+        let room = try #require(await owner.create(name: "Studio North", template: .empty, showStatus: false))
+        rooms.rooms[room]?.joined.insert("Priya")
+        rooms.rooms[room]?.levels["Priya"] = GroupRole.member.rawValue
+
+        await owner.load()
+        let group = try #require(owner.group(room))
+        await owner.setAskOn(true, in: group)
+        owner.showAskReview = { _ in }
+        owner.modelSettings = GroupModelSettingsProvider { _ in AnyView(EmptyView()) }
+
+        #expect(owner.findGroupTime(group: "Studio North", people: "@priya", when: "tomorrow afternoon"))
+        #expect(owner.askReview?.room == room)
+
+        await owner.closeCalendar()
+        #expect(owner.askReview == nil)
+        #expect(owner.showAskReview == nil)
+        #expect(owner.modelSettings == nil)
     }
 }
