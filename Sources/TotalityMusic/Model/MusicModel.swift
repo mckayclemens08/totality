@@ -465,7 +465,7 @@ public final class MusicModel {
             do {
                 let playableURL = try await vault.preparePlayableFile(for: track)
                 let art = await artwork(for: track)
-                guard !Task.isCancelled else { return }
+                guard !closed, !Task.isCancelled else { return }
                 player.playLocalFile(url: playableURL, track: track, artwork: art)
             } catch {
                 notice = error.localizedDescription
@@ -480,6 +480,7 @@ public final class MusicModel {
                 let streamURL = try subsonic.streamURL(for: track, server: server)
                 player.playStream(url: streamURL, track: track, artwork: nil)
                 if let art = try? await subsonic.coverArtwork(for: track, server: server) {
+                    guard !closed, !Task.isCancelled else { return }
                     player.setArtwork(art, for: track.id)
                 }
             } catch {

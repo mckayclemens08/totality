@@ -757,6 +757,8 @@ public final class CalendarModel {
             return event.occurrences(from: lookupDay, through: lookupDay, in: calendar)
         }.map { CalendarEntry(source: .own($0)) }
         let outside = await connectionEntries(on: day)
+        try Task.checkCancellation()
+        guard !connectionsClosed else { throw CalendarInvite.Problem.invalid }
         let chosen = Set(devices.calendars().map(\.id)).subtracting(hiddenCalendars)
         var uidMatches = devices.events(externalID: invite.uid, calendarIDs: chosen)
         if let original = invite.originalStart, original != invite.start {

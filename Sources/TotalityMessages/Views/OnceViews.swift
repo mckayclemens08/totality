@@ -488,7 +488,7 @@ struct OnceFullscreenViewer: View {
                 failed = true
                 return
             }
-            if Task.isCancelled {
+            if Task.isCancelled || dismissed {
                 let videoURL: URL? = if case .video(let url) = loaded { url } else { nil }
                 model.finishOnceViewing(message, videoURL: videoURL)
                 return
@@ -1235,7 +1235,7 @@ private func addLoopObserver(for player: AVPlayer) -> NSObjectProtocol {
         object: player.currentItem,
         queue: .main
     ) { [weak player] _ in
-        Task { @MainActor in
+        MainActor.assumeIsolated {
             player?.seek(to: .zero)
             player?.play()
         }

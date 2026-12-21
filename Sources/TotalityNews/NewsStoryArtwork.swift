@@ -6,10 +6,14 @@ import TotalityUI
 @MainActor
 private final class NewsStoryImageCache {
     static let shared = NewsStoryImageCache()
-    private let cache = NSCache<NSURL, CGImage>()
+    private let cache = NSCache<NSString, CGImage>()
     private init() {
         cache.totalCostLimit = 16 * 1024 * 1024
         cache.countLimit = 128
+    }
+
+    private func cacheKey(for url: URL, maxPixel: Int) -> NSString {
+        "\(url.absoluteString)|\(maxPixel)" as NSString
     }
 
     private static let session: URLSession = {
@@ -22,12 +26,13 @@ private final class NewsStoryImageCache {
         return URLSession(configuration: config)
     }()
 
-    func cached(for url: URL) -> CGImage? {
-        cache.object(forKey: url as NSURL)
+    func cached(for url: URL, maxPixel: Int) -> CGImage? {
+        cache.object(forKey: cacheKey(for: url, maxPixel: maxPixel))
     }
 
     func load(url: URL, maxPixel: Int) async -> CGImage? {
-        if let existing = cache.object(forKey: url as NSURL) { return existing }
+        let key = cacheKey(for: url, maxPixel: maxPixel)
+        if let existing = cache.object(forKey: key) { return existing }
         guard NewsNetwork.allows(url) else { return nil }
         var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 12)
         req.setValue("TotalityNews/1.0", forHTTPHeaderField: "User-Agent")
@@ -55,7 +60,7 @@ private final class NewsStoryImageCache {
             return CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary)
         }.value
         if let decoded {
-            cache.setObject(decoded, forKey: url as NSURL, cost: decoded.bytesPerRow * decoded.height)
+            cache.setObject(decoded, forKey: key, cost: decoded.bytesPerRow * decoded.height)
         }
         return decoded
     }
@@ -108,14 +113,15 @@ struct NewsStoryArtwork: View {
                 loadedURL = nil
                 return
             }
-            if let cached = NewsStoryImageCache.shared.cached(for: url) {
+            let pixelCap = featured ? 1000 : 320
+            if let cached = NewsStoryImageCache.shared.cached(for: url, maxPixel: pixelCap) {
                 loadedURL = url
                 loadedImage = cached
                 return
             }
             loadedImage = nil
             loadedURL = url
-            let img = await NewsStoryImageCache.shared.load(url: url, maxPixel: featured ? 1000 : 320)
+            let img = await NewsStoryImageCache.shared.load(url: url, maxPixel: pixelCap)
             guard !Task.isCancelled, article.imageURL == url else { return }
             loadedImage = img
         }
@@ -124,6 +130,6 @@ struct NewsStoryArtwork: View {
     private var displayedImage: CGImage? {
         guard let url = article.imageURL else { return nil }
         if loadedURL == url, let loadedImage { return loadedImage }
-        return NewsStoryImageCache.shared.cached(for: url)
+        return NewsStoryImageCache.shared.cached(for: url, maxPixel: featured ? 1000 : 320)
     }
 }
