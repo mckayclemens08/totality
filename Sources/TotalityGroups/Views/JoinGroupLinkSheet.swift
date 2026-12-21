@@ -161,12 +161,6 @@ struct JoinGroupLinkSheet: View {
     }
 
     private func readClipboard() -> String? {
-        #if os(iOS)
-        return UIPasteboard.general.string
-        #elseif os(macOS)
-        return NSPasteboard.general.string(forType: .string)
-        #else
-        return nil
-        #endif
+        Clipboard.pasteText()
     }
 }

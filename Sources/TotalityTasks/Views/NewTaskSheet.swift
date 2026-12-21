@@ -49,10 +49,13 @@ public struct NewTaskSheet: View {
                             }
                         }
                         .pickerStyle(.menu)
-                        Toggle("Due", isOn: $hasDue.animation())
+                        Toggle("Due", isOn: Binding(
+                            get: { hasDue },
+                            set: { value in withMotion(Motion.snappy) { hasDue = value } }
+                        ))
                         if hasDue {
-                            DatePicker("Date", selection: $due, displayedComponents: [.date])
-                            DatePicker("Time", selection: $due, displayedComponents: [.hourAndMinute])
+                            DateTimeField("Date", selection: $due, displayedComponents: [.date])
+                            DateTimeField("Time", selection: $due, displayedComponents: [.hourAndMinute])
                         }
                     }
                     .font(Typeface.body)

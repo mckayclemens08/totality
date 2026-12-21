@@ -118,7 +118,7 @@ struct DBValueField: View {
         case .date:
             HStack {
                 if let date = DBDay.date(value) {
-                    DatePicker(property.name, selection: Binding {
+                    DateTimeField(property.name, selection: Binding {
                         date
                     } set: {
                         value = DBDay.text($0)
@@ -358,7 +358,7 @@ struct DatabaseViewSettings: View {
             .font(Typeface.callout)
             if filter.wrappedValue.op.needsValue {
                 if property?.kind == .date {
-                    DatePicker("Date", selection: Binding {
+                    DateTimeField("Date", selection: Binding {
                         DBDay.date(filter.wrappedValue.value) ?? Date()
                     } set: {
                         filter.wrappedValue.value = DBDay.text($0)

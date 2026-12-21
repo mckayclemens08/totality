@@ -23,3 +23,14 @@ test("light and dark colours match the app's tokens and meet AA", () => {
     assert.ok(ratio(v["accent-on"], v.accent) >= 4.5);
   }
 });
+
+test("button presses follow Motion and never shrink with reduced motion", () => {
+  const styles = readFileSync("src/styles.css", "utf8");
+  for (const key of ["Scale", "Opacity"]) {
+    const token = "--press-" + key.toLowerCase();
+    const value = swift.match(new RegExp("press" + key + ": \\w+ = ([0-9.]+)"))[1];
+    assert.ok(css.includes(token + ": " + value + ";"));
+    assert.ok(styles.includes("var(" + token + ")"));
+  }
+  assert.match(styles, /@media \(prefers-reduced-motion: reduce\) \{ button \{ transition: opacity [^}]+\} button:active \{ transform: none;/);
+});

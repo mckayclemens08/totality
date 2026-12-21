@@ -159,7 +159,7 @@ public struct NotificationsSettingsView: View {
         defaultAlerts("Default alerts \u{B7} timed events", list: $hub.preferences.calendarAlerts.timed, allDay: false)
         defaultAlerts("Default alerts \u{B7} all-day events", list: $hub.preferences.calendarAlerts.allDay, allDay: true)
         group("All-day alerts") {
-            DatePicker("All-day alerts ring at", selection: allDayTime, displayedComponents: .hourAndMinute)
+            DateTimeField("All-day alerts ring at", selection: allDayTime, displayedComponents: .hourAndMinute)
                 .font(Typeface.body)
                 .foregroundStyle(theme.textPrimary.color)
                 .padding(.horizontal, Space.s4)
@@ -336,7 +336,7 @@ public struct NotificationsSettingsView: View {
                 minutes.wrappedValue = (parts.hour ?? 0) * 60 + (parts.minute ?? 0)
             }
         )
-        return DatePicker(title, selection: date, displayedComponents: .hourAndMinute)
+        return DateTimeField(title, selection: date, displayedComponents: .hourAndMinute)
             .font(Typeface.callout)
             .foregroundStyle(Theme.current.textSecondary.color)
             .frame(maxWidth: .infinity, alignment: .leading)

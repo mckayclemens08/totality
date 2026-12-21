@@ -134,8 +134,7 @@ public struct PersonProfileView: View {
                     ProfileAction("Message", systemImage: "bubble.left.fill", action: onMessage)
                 }
                 ProfileAction(copied ? "Copied" : "Copy handle", systemImage: copied ? "checkmark" : "at") {
-                    Pasteboard.copyHandle("@\(username)")
-                    copied = true
+                    copied = Clipboard.copy("@\(username)")
                 }
             }
             .padding(.top, Space.s2)
@@ -168,17 +167,5 @@ private struct ProfileAction: View {
                 .neumorphic(.raised, in: Capsule())
         }
         .buttonStyle(.plain)
-    }
-}
-
-/// A handle is public, so copying it can go everywhere the clipboard does.
-enum Pasteboard {
-    static func copyHandle(_ text: String) {
-        #if canImport(UIKit)
-        UIPasteboard.general.string = text
-        #elseif canImport(AppKit)
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
-        #endif
     }
 }

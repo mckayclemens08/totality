@@ -1,3 +1,4 @@
+import TotalityUI
 import WebKit
 #if os(iOS)
 import UIKit
@@ -417,7 +418,7 @@ extension WebPage: WKUIDelegate {
                     self?.onOpenInTab?(url, true)
                 },
                 UIAction(title: "Copy link", image: UIImage(systemName: "doc.on.doc")) { _ in
-                    UIPasteboard.general.url = url
+                    Clipboard.copy(url)
                 },
                 UIAction(title: "Share", image: UIImage(systemName: "square.and.arrow.up")) { _ in
                     self?.share(url)

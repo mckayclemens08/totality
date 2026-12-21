@@ -95,12 +95,15 @@ struct ContactEditor: View {
                         TileButton("Add address", systemImage: "plus") { card.addresses.append(.init()) }
                     }
                     section("Birthday") {
-                        Toggle("Birthday", isOn: $hasBirthday.animation())
+                        Toggle("Birthday", isOn: Binding(
+                            get: { hasBirthday },
+                            set: { value in withMotion(Motion.snappy) { hasBirthday = value } }
+                        ))
                             .tint(theme.accent.color)
                         if hasBirthday {
                             Toggle("I know the year", isOn: $knowsYear)
                                 .tint(theme.accent.color)
-                            DatePicker("Day", selection: $birthdayDate, displayedComponents: .date)
+                            DateTimeField("Day", selection: $birthdayDate, displayedComponents: .date)
                         }
                     }
                     section("Labels") {

@@ -105,7 +105,7 @@ struct NewListSheet: View {
                         .font(Typeface.body)
                         .foregroundStyle(theme.textPrimary.color)
                     if hasDeadline {
-                        DatePicker("Deadline", selection: $deadline, displayedComponents: .date)
+                        DateTimeField("Deadline", selection: $deadline, displayedComponents: .date)
                             .datePickerStyle(.graphical)
                             .environment(\.calendar, model.calendar)
                             .environment(\.timeZone, model.calendar.timeZone)
@@ -151,7 +151,7 @@ struct DeadlineSheet: View {
                 onDone()
             }
         } content: {
-            DatePicker("Deadline", selection: $day, displayedComponents: .date)
+            DateTimeField("Deadline", selection: $day, displayedComponents: .date)
                 .datePickerStyle(.graphical)
                 .environment(\.calendar, model.calendar)
                 .environment(\.timeZone, model.calendar.timeZone)

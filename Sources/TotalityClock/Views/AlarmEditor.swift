@@ -177,11 +177,11 @@ struct AlarmEditor: View {
 
     @ViewBuilder private var picker: some View {
         if alarm.date != nil {
-            DatePicker("Rings once", selection: $time, in: Date()..., displayedComponents: [.date, .hourAndMinute])
+            DateTimeField("Rings once", selection: $time, in: Date()..., displayedComponents: [.date, .hourAndMinute])
                 .font(Typeface.body)
                 .itemCard()
         } else {
-            DatePicker("Time", selection: $time, displayedComponents: .hourAndMinute)
+            DateTimeField("Time", selection: $time, displayedComponents: .hourAndMinute)
                 .labelsHidden()
                 #if os(iOS)
                 .datePickerStyle(.wheel)
@@ -312,8 +312,8 @@ struct BedtimeSheet: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .selectionWash(true, in: RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))
                     VStack(spacing: Space.s3) {
-                        DatePicker("Bedtime", selection: $bed, displayedComponents: .hourAndMinute)
-                        DatePicker("Wake up", selection: $wake, displayedComponents: .hourAndMinute)
+                        DateTimeField("Bedtime", selection: $bed, displayedComponents: .hourAndMinute)
+                        DateTimeField("Wake up", selection: $wake, displayedComponents: .hourAndMinute)
                     }
                     .font(Typeface.body)
                     .foregroundStyle(theme.textPrimary.color)

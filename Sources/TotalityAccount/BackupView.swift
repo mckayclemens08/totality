@@ -9,6 +9,7 @@ struct BackupView: View {
     @State private var typed = ""
     @State private var verifying = false
     @State private var verified: Bool?
+    @State private var copyFailed = false
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
@@ -34,7 +35,7 @@ struct BackupView: View {
         .navigationBarBackButtonHidden(model.phase == .working)
         .interactiveDismissDisabled(isMidCeremony)
         .task { await model.load() }
-        .onChange(of: model.phase) { typed = ""; verifying = false; verified = nil }
+        .onChange(of: model.phase) { typed = ""; verifying = false; verified = nil; copyFailed = false }
         .onDisappear { model.leave() }
     }
 
@@ -81,8 +82,13 @@ struct BackupView: View {
                     .opacity(keyOpacity)
             }
             .itemCard()
-            Button("Copy for 2 minutes") { RecoveryKeyClipboard.copy(key) }
+            Button("Copy for 2 minutes") { copyFailed = !RecoveryKeyClipboard.copy(key) }
                 .font(Typeface.callout)
+            if copyFailed {
+                Text("Couldn't copy your recovery key securely.")
+                    .font(Typeface.caption)
+                    .foregroundStyle(Theme.current.danger.color)
+            }
             warning
             AccountButton(title: "I've saved it", isWorking: false) { model.continueToConfirm() }
             Button("Cancel") { model.cancel() }
@@ -186,39 +192,5 @@ struct BackupView: View {
             #endif
             .opacity(keyOpacity)
             .raisedField(.block)
-    }
-}
-
-/// Copying a recovery key has to be easy, because a password manager is the best place for it, but
-/// it mustn't linger or travel to other devices.
-private enum RecoveryKeyClipboard {
-    private static let lifetime = Duration.seconds(120)
-
-    @MainActor static func copy(_ key: String) {
-        #if os(iOS)
-        UIPasteboard.general.setItems(
-            [[UTType.plainText.identifier: key]],
-            options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(120)]
-        )
-        #else
-        let board = NSPasteboard.general
-        board.prepareForNewContents(with: .currentHostOnly)
-        board.setString(key, forType: .string)
-        // The marker asks clipboard managers to leave it alone. `.currentHostOnly` is what keeps it here.
-        board.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
-        let change = board.changeCount
-        let clear = { @MainActor in
-            if board.changeCount == change { board.clearContents() }
-        }
-        var observer: NSObjectProtocol?
-        observer = NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { _ in
-            MainActor.assumeIsolated { clear() }
-        }
-        Task { @MainActor in
-            try? await Task.sleep(for: lifetime)
-            clear()
-            if let observer { NotificationCenter.default.removeObserver(observer) }
-        }
-        #endif
     }
 }

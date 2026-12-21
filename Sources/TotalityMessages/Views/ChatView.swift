@@ -1625,7 +1625,7 @@ struct Bubble: View {
             Button("Reply", systemImage: "arrowshape.turn.up.left", action: onReply)
         }
         if let text = message.copyableText {
-            Button("Copy", systemImage: "doc.on.doc") { Pasteboard.copy(text) }
+            Button("Copy", systemImage: "doc.on.doc") { Clipboard.copy(text) }
         }
         if let photoCopySaver, model.canSavePhotoCopy(message) {
             let state = model.photoCopyStates[message.id]

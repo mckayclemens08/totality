@@ -148,7 +148,7 @@ export async function showReader(into: HTMLElement, ctx: Ctx, selected: string |
     return b;
   });
   list.replaceChildren(h("div", { class: "panel-title" }, "Library"),
-    ...(rows.length ? rows : [message("Nothing here yet. Start a doc with New doc, or add files on your iPhone.")]),
+    ...(rows.length ? rows : [message("Nothing here yet.")]),
     ...(lib.unreadable ? [h("p", { class: "sub" }, `${lib.unreadable} item${lib.unreadable === 1 ? "" : "s"} didn't open with your key and ${lib.unreadable === 1 ? "is" : "are"} hidden.`)] : []));
   const entry = lib.entries.find((e) => e.item.id === selected);
   if (entry) await showItem(ctx, entry, pane, mine);

@@ -515,10 +515,6 @@ struct EventEditorView: View {
         _draft = State(initialValue: draft)
     }
 
-    private var dateParts: DatePickerComponents {
-        draft.isAllDay ? [.date] : [.date, .hourAndMinute]
-    }
-
     var body: some View {
         let theme = Theme.current
         return VStack(spacing: Space.s2) {
@@ -600,9 +596,9 @@ struct EventEditorView: View {
                     VStack(alignment: .leading, spacing: Space.s2) {
                         GlassGroup {
                             VStack(alignment: .leading, spacing: Space.s3) {
-                                Toggle("All day", isOn: $draft.isAllDay)
-                                DatePicker("Starts", selection: $draft.start, displayedComponents: dateParts)
-                                DatePicker("Ends", selection: $draft.end, displayedComponents: dateParts)
+                                EventTimeFields(allDay: $draft.isAllDay, start: $draft.start, end: $draft.end) {
+                                    if appointment != nil { confirmedTime = true }
+                                }
                                 if appointment?.needsTimeConfirmation == true, !confirmedTime {
                                     Button("Use these times") { confirmedTime = true }
                                 }
@@ -634,7 +630,7 @@ struct EventEditorView: View {
                                 if draft.frequency != nil {
                                     Toggle("Ends", isOn: repeatEnds)
                                     if let until = draft.until {
-                                        DatePicker("Last day", selection: Binding(get: { until }, set: { draft.until = $0 }), displayedComponents: [.date])
+                                        DateTimeField("Last day", selection: Binding(get: { until }, set: { draft.until = $0 }), displayedComponents: [.date])
                                     }
                                 }
                             }
@@ -705,10 +701,6 @@ struct EventEditorView: View {
         .onChange(of: draft.isAllDay) { _, allDay in
             // A new event's alerts follow the kind of event, as long as they're still the starting ones.
             if occurrence == nil, google == nil { draft.alerts = model.alertsAfterSwitching(draft.alerts, toAllDay: allDay) }
-        }
-        .onChange(of: draft.start) { old, new in
-            draft.end = draft.end.addingTimeInterval(new.timeIntervalSince(old))
-            if appointment != nil { confirmedTime = true }
         }
         .interactiveDismissDisabled(savingAppointment)
         .sheet(isPresented: $choosingCallChat) {

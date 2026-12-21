@@ -29,7 +29,7 @@ struct ScheduleSheet: View {
                         .padding(Space.s2)
                         .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
                     }
-                    DatePicker(target.kind == .when ? "Day" : "Deadline", selection: $day, displayedComponents: .date)
+                    DateTimeField(target.kind == .when ? "Day" : "Deadline", selection: $day, displayedComponents: .date)
                         .datePickerStyle(.graphical)
                         .environment(\.calendar, calendar)
                         .environment(\.timeZone, calendar.timeZone)
@@ -44,7 +44,7 @@ struct ScheduleSheet: View {
                             .font(Typeface.body)
                             .tint(theme.accent.color)
                             if let chosen = deadlineTime {
-                                DatePicker("Time", selection: Binding(get: { chosen }, set: { deadlineTime = $0 }), displayedComponents: .hourAndMinute)
+                                DateTimeField("Time", selection: Binding(get: { chosen }, set: { deadlineTime = $0 }), displayedComponents: .hourAndMinute)
                                     .labelsHidden()
                                     .environment(\.calendar, calendar)
                                     .environment(\.timeZone, calendar.timeZone)

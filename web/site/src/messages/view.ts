@@ -1,5 +1,6 @@
 // Messages on the website (mockup: claude.ai/artifact/TQMroVuDCR6uJZ79GvZ6Bu). Everything is built with
 // textContent through h(); message text is never parsed as markup. The SDK loads only when this opens.
+import { copyText } from "../clipboard";
 import { h, svg } from "../dom";
 import type { Ctx } from "../reader/view";
 import type { Engine, ChatSummary, KeysState } from "./engine";
@@ -430,7 +431,12 @@ function chatView(pane: HTMLElement, e: Engine, roomId: string, back: () => void
         acts.append(h("button", { type: "button", class: "quiet small-btn", onclick: () => { selected = null; void act(async () => { try { await e.setPin(roomId, m.id, !isPinned); } catch { throw new Error(isPinned ? "Couldn't unpin this message." : "Couldn't pin this message."); } await loadPins(); }); } }, isPinned ? "Unpin" : "Pin message"));
       }
       if (channel && m.canEdit) acts.append(h("button", { type: "button", class: "quiet small-btn", onclick: () => { selected = null; draw(); editMessage(m); } }, "Edit"));
-      if (m.kind.type === "text" && m.decrypted) acts.append(h("button", { type: "button", class: "quiet small-btn", onclick: () => { void navigator.clipboard?.writeText(m.body); selected = null; draw(); } }, "Copy"));
+      if (m.kind.type === "text" && m.decrypted) acts.append(h("button", { type: "button", class: "quiet small-btn", onclick: async () => {
+        const copied = await copyText(m.body);
+        if (!notice.isConnected) return;
+        notice.textContent = copied ? "Copied" : "Couldn’t copy. Check clipboard access and try again.";
+        if (copied && selected === m.id) { selected = null; draw(); }
+      } }, "Copy"));
       if (m.isOwn && m.state === "sent") acts.append(h("button", { type: "button", class: "quiet small-btn danger-text", onclick: async () => {
         const ok = channel
           ? await confirmDialog("Delete message?", `Remove “${m.body.length > 80 ? m.body.slice(0, 79) + "…" : m.body}” from ${channel.title} for everyone?`, "Delete message")
