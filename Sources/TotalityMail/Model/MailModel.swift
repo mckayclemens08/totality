@@ -98,8 +98,17 @@ public final class MailModel {
     private var savingAttachments: Set<UUID> = []
     private var mailboxIsCurrent = true
 
+    // A sign-out attempt revokes pending presses even if the sign-out itself fails.
+    private(set) var sendGeneration = UUID()
+
+    public func cancelQueuedSends() {
+        sendGeneration = UUID()
+    }
+
     func retire() {
+        cancelQueuedSends()
         mailboxIsCurrent = false
+        store.retireSynchronously()
         people = nil
         receiver = nil
         readerAttachments = nil
@@ -712,12 +721,9 @@ public final class MailModel {
         await keep(mailbox.settings)
     }
 
-    /// Kept sealed on this device, and synced. A draft with nothing in it isn't kept.
+    /// Emptying an existing draft is an edit. Only Discard removes it.
     public func save(_ draft: MailDraft) async {
-        if draft.isEmpty {
-            await discard(draft)
-            return
-        }
+        guard mailboxIsCurrent, !draft.isEmpty || mailbox.drafts.contains(where: { $0.id == draft.id }) else { return }
         mailbox.drafts.removeAll { $0.id == draft.id }
         mailbox.drafts.insert(draft, at: 0)
         draftsChanged()
@@ -729,6 +735,7 @@ public final class MailModel {
     }
 
     public func discard(_ draft: MailDraft) async {
+        guard mailboxIsCurrent else { return }
         mailbox.drafts.removeAll { $0.id == draft.id }
         draftsChanged()
         do {
@@ -741,7 +748,9 @@ public final class MailModel {
     /// Sends now. The screens give their few seconds of Undo before calling this, and only from a
     /// press. Whoever didn't get it stays on the draft, which is still here, and the result says why.
     public func send(_ draft: MailDraft) async throws -> MailSendResult {
+        guard mailboxIsCurrent, !Task.isCancelled else { throw MailStoreError.noAccount }
         let result = try await store.send(draft)
+        guard mailboxIsCurrent else { return result }
         mailbox.drafts.removeAll { $0.id == draft.id }
         if let remaining = result.remaining { mailbox.drafts.insert(remaining, at: 0) }
         draftsChanged()

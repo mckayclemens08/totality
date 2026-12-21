@@ -548,12 +548,13 @@ final class MailWiring {
     func makeStore(account: String?) -> any MailStore {
         guard let account else { return UnavailableMailStore(.noAccount) }
         guard let vault, vault.account == account, let content else { return UnavailableMailStore(.noKey) }
-        guard let token = AccountSetup.searchToken, let username = AccountSetup.username else {
+        guard let tokenForAccount = AccountSetup.accessTokenForAccount, let username = AccountSetup.username else {
             return UnavailableMailStore(.noAccount)
         }
         do {
+            let scopedToken: @Sendable () async throws -> String = { try await tokenForAccount(account) }
             return try ServerMailStore(
-                account: account, rootKey: content.rootKey, vault: vault, server: MailServerClient(token: token),
+                account: account, rootKey: content.rootKey, vault: vault, server: MailServerClient(token: scopedToken),
                 canPublish: { [canPublish] in await canPublish(account) }, username: username,
                 google: GoogleOAuth(
                     clientID: Bundle.main.object(forInfoDictionaryKey: "TotalityGoogleClientID") as? String,

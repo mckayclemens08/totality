@@ -94,6 +94,8 @@ public protocol MailStore: Sendable {
     func cached() async -> Mailbox?
     /// Keeps instant Gmail sync's watches going, or stops them while it's off. Nothing without Gmail.
     func keepGmailWatching(_ plan: GmailPushPlan) async
+    /// Stops any in-flight transport synchronously when this store's account/session is retired.
+    nonisolated func retireSynchronously()
 }
 
 extension MailStore {
@@ -102,6 +104,7 @@ extension MailStore {
     public func downloadOutside(progress: @escaping @Sendable (OutsideDownload) -> Void) async -> OutsideDownloadResult? { nil }
     public func searchOutside(_ query: String) async -> OutsideDownloadResult? { nil }
     public func keepGmailWatching(_ plan: GmailPushPlan) async {}
+    public nonisolated func retireSynchronously() {}
 }
 
 /// A mailbox that can't be reached at all, for the reason it gives. Every call says the same thing.

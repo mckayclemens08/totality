@@ -65,3 +65,10 @@ test("bad QR text is refused", () => {
     assert.throws(() => P.parseQR(bad), { reason: "badQR" });
   }
 });
+
+test("a future phone envelope never falls back to version one", () => {
+  const keys = { priv: h(v.browserPriv), pub: h(v.browserPub), slotSecret: h(v.slotSecret) };
+  const sealed = P.unb64(v.swiftSealed.sealed);
+  sealed[0] = 2;
+  assert.throws(() => P.openSealed({ slotId, keys, phonePub: h(v.swiftSealed.phonePub), sealed }), { reason: "badSeal" });
+});

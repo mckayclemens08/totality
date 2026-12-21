@@ -2236,10 +2236,14 @@ struct RootView: View {
     /// lists are made again for whoever is next, and Messages stops the last account's connection. The
     /// content key and Messages' stores stay on the device, as the standing rules say.
     private func watchAccountChanges() {
-        #if os(iOS)
-        account?.willSignOut = { await PushSetup.shared.unregister() }
-        #endif
+        account?.willSignOut = {
+            mail.current.cancelQueuedSends()
+            #if os(iOS)
+            await PushSetup.shared.unregister()
+            #endif
+        }
         account?.onAccountLeft = { _ in
+            mail.use(account: nil, restart: true)
             GroupDocAttachmentCrypto.cleanupDecryptedLaunchDirectory()
             if let previous = followedAccount { clearGroupSearch(for: previous) }
             if case .signedOut = account?.phase, let previous = followedAccount, let id = UUID(uuidString: previous) {

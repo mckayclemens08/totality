@@ -93,6 +93,15 @@ public struct SupabaseAccountService: AccountService, ProfileBackgroundStore {
         try await client.auth.session.accessToken
     }
 
+    /// A current sign-in token only if the active Supabase session still belongs to `account`.
+    public func accessToken(forAccount account: String) async throws -> String {
+        let session = try await client.auth.session
+        guard session.user.id.uuidString.lowercased() == account.lowercased() else {
+            throw URLError(.userAuthenticationRequired)
+        }
+        return session.accessToken
+    }
+
     /// The signed-in Supabase user UUID from the active session.
     public func currentUserID() async throws -> UUID {
         try await client.auth.session.user.id

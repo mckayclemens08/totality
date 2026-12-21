@@ -59,6 +59,18 @@ import Testing
         }
     }
 
+    @Test func futureEnvelopeDoesNotFallBackToVersionOne() throws {
+        let request = try #require(BrowserPairingRequest(qr: v.qr))
+        let encoded = try #require(v.tsSealed.sealed)
+        var future = try #require(Data(base64Encoded: encoded))
+        future[0] = 2
+        let phone = try #require(Data(hex: v.tsSealed.phonePub, count: 32))
+        #expect(throws: PairingError.sealFailed) {
+            try BrowserPairing.open(future, slotID: slot, slotSecret: request.slotSecret,
+                                    browserPrivateKey: browserPriv, phonePublicKey: phone)
+        }
+    }
+
     @Test func refusesASwappedBrowserKey() throws {
         let request = try #require(BrowserPairingRequest(qr: v.qr))
         let other = Curve25519.KeyAgreement.PrivateKey().publicKey.rawRepresentation

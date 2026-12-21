@@ -8,6 +8,8 @@ import TotalityMessages
 enum AccountSetup {
     /// The app's sign-in token for web search, or nil when the build has no backend settings.
     private(set) static var searchToken: (@Sendable () async throws -> String)?
+    /// A sign-in token verified against the requesting module's bound account ID.
+    private(set) static var accessTokenForAccount: (@Sendable (String) async throws -> String)?
     /// The signed-in username, which is also the mail address's first half.
     private(set) static var username: (@Sendable () async -> String?)?
     /// The one-minute Matrix pass for Messages, and the account its stores belong to.
@@ -39,6 +41,7 @@ enum AccountSetup {
             deviceStore: KeychainKeyStore(service: "app.totality.device")
         )
         searchToken = { try await service.accessToken() }
+        accessTokenForAccount = { account in try await service.accessToken(forAccount: account) }
         username = { await service.currentUsername() }
         matrixPass = { try await service.matrixPass() }
         accountID = { await service.signedInAccountID() }

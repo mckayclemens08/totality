@@ -1,6 +1,19 @@
 import Foundation
 import TotalityCore
 
+private final class SendGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var retired = false
+
+    func retire() {
+        lock.withLock { retired = true }
+    }
+
+    var isRetired: Bool {
+        lock.withLock { retired }
+    }
+}
+
 /// One account's real mailbox: the server holds sealed files, and this device downloads each one once,
 /// opens it with `MailKey`, and keeps it in the vault re-sealed with the content key. Marks and settings
 /// live in the vault too, which syncs them. Nothing readable is held anywhere but in memory.
@@ -30,6 +43,7 @@ public actor ServerMailStore: MailStore {
     /// Instant Gmail sync, once the app has said how to reach the push service.
     private var gmailPush: GmailPushPlan?
     private var hasConflict = false
+    private let sendGate = SendGate()
     /// Which message each attachment came from, so its bytes are read back out of the vault when asked.
     private var attachmentSources: [UUID: UUID] = [:]
     /// Messages downloaded from outside accounts, which live apart from Totality mail.
@@ -693,6 +707,14 @@ public actor ServerMailStore: MailStore {
 
     // MARK: Sending
 
+    public nonisolated func retireSynchronously() {
+        sendGate.retire()
+    }
+
+    private func ensureActive() throws {
+        if sendGate.isRetired || Task.isCancelled { throw MailStoreError.noAccount }
+    }
+
     /// Sends once, now. Only ever called from a press, and the screens' few seconds of Undo happen
     /// before this, so nothing here waits.
     ///
@@ -702,15 +724,18 @@ public actor ServerMailStore: MailStore {
     /// and kept on the server and here. The draft goes once everyone has it; otherwise it stays, with
     /// only the people who didn't.
     public func send(_ draft: MailDraft) async throws -> MailSendResult {
+        try ensureActive()
         try draft.checkRecipients()
         if let from = draft.from { return try await send(draft, through: from) }
         if hasConflict { throw MailStoreError.keyConflict }
         guard await canPublish() else { throw MailStoreError.waitingForBackup }
+        try ensureActive()
         guard let me = await username()?.lowercased() else { throw MailSendError.noAddress }
         let messageID = UUID()
         let date = now()
         let raw = MailWriter.write(draft, from: me, message: messageID, date: date)
         guard raw.count <= MailDraft.maxBytes else { throw MailSendError.tooBig }
+        try ensureActive()
         do {
             // The Sent copy needs this account's own mailbox to exist.
             try await publishIfNeeded(try key.publicKey())
@@ -723,14 +748,31 @@ public actor ServerMailStore: MailStore {
             throw MailStoreError.unavailable
         }
 
+        try ensureActive()
         var outcomes: [MailSendResult.Recipient] = []
         let outside = draft.recipients.filter { $0.isWellFormed && $0.totalityName == nil }
-        let outsideOutcome = outside.isEmpty ? nil : await sendOutside(draft, message: messageID)
+        let outsideOutcome: MailSendResult.Outcome? = if outside.isEmpty {
+            nil
+        } else {
+            try await sendOutside(draft, message: messageID)
+        }
+        let outsideDelivered = outsideOutcome?.left == true
         for address in draft.recipients {
-            let outcome = if let outsideOutcome, address.isWellFormed, address.totalityName == nil {
-                outsideOutcome
-            } else {
-                await deliver(raw, to: address, from: me)
+            if let outsideOutcome, address.isWellFormed, address.totalityName == nil {
+                outcomes.append(MailSendResult.Recipient(address: address, outcome: outsideOutcome))
+                continue
+            }
+            let hasDelivered = outsideDelivered || outcomes.contains(where: \.outcome.left)
+            if sendGate.isRetired || Task.isCancelled {
+                if !hasDelivered { throw MailStoreError.noAccount }
+                outcomes.append(MailSendResult.Recipient(address: address, outcome: .offline))
+                continue
+            }
+            let outcome: MailSendResult.Outcome
+            do {
+                outcome = try await deliver(raw, to: address, from: me)
+            } catch MailStoreError.noAccount where hasDelivered {
+                outcome = .offline
             }
             outcomes.append(MailSendResult.Recipient(address: address, outcome: outcome))
         }
@@ -745,13 +787,14 @@ public actor ServerMailStore: MailStore {
             let opened = Data(facts.utf8) + Data([0x0A]) + copy
             let stored = MailStoredMessage(id: id, received: date, raw: opened, ownCopy: true)
             do {
+                try ensureActive()
                 try await server.keep(id: id, sealed: try sentKey.seal(opened, account: mailboxID, message: id))
                 try await vault.keep(stored)
                 parsedCache[stored.id] = nil
                 keptCopy = true
                 StorageActivity.didChange()
-            } catch is MailServerError {
-                // Kept here and marked, so the next open tries the server again instead of pruning it.
+            } catch let error where error is MailServerError || (error as? MailStoreError) == .noAccount {
+                // Always persist local Sent tracking once a message left so a retired retry cannot resend it.
                 try await vault.keepUnkept(stored)
                 keptCopy = false
             }
@@ -776,15 +819,22 @@ public actor ServerMailStore: MailStore {
     /// that provider. Nothing goes through Totality's server. The Sent copy is the provider's, and this
     /// device keeps its own sealed copy of it, labelled as sent through the provider.
     private func send(_ draft: MailDraft, through id: UUID) async throws -> MailSendResult {
+        try ensureActive()
         guard let account = try await vault.outsideAccounts().first(where: { $0.id == id }), account.canSend,
               let credential = try await vault.credential(for: id) else { throw MailSendError.cannotSendFrom }
         if case .google(let grant) = credential, !grant.canSend { throw MailSendError.cannotSendFrom }
+        try ensureActive()
         let messageID = UUID(), date = now()
         let withBcc = MailWriter.write(draft, fromAddress: account.address, message: messageID, date: date, keepingBcc: true)
         guard withBcc.count <= MailDraft.maxBytes else { throw MailSendError.tooBig }
         let recipients = draft.recipients.filter(\.isWellFormed)
-        let sender = OutsideSender(maker: outsideCheck.maker, google: google)
-        let result = await sender.send(account, credential: credential, raw: withBcc, sentCopy: withBcc, recipients: recipients.map(\.address))
+        try ensureActive()
+        let sender = OutsideSender(
+            maker: outsideCheck.maker,
+            google: google,
+            isActive: { [sendGate] in !sendGate.isRetired && !Task.isCancelled }
+        )
+        let result = try await sender.send(account, credential: credential, raw: withBcc, sentCopy: withBcc, recipients: recipients.map(\.address))
         var outcomes: [MailSendResult.Recipient] = []
         for address in draft.recipients {
             let outcome = address.isWellFormed ? result.outcomes[address.address.lowercased()] ?? .failed : .notAnAddress
@@ -819,7 +869,8 @@ public actor ServerMailStore: MailStore {
     /// draft. It goes readable, through the server, which sets From from the sign-in. It lists only
     /// the outside people, because Totality people get their own sealed copy and listing them would
     /// send them a second, unsealed one. One answer covers them all, since it's one message.
-    private func sendOutside(_ draft: MailDraft, message: UUID) async -> MailSendResult.Outcome {
+    private func sendOutside(_ draft: MailDraft, message: UUID) async throws -> MailSendResult.Outcome {
+        try ensureActive()
         let outside = { (list: [MailAddress]) in list.filter { $0.isWellFormed && $0.totalityName == nil }.map(\.address) }
         var inReplyTo: String?
         var references: [String]?
@@ -839,6 +890,7 @@ public actor ServerMailStore: MailStore {
             }
         )
         do {
+            try ensureActive()
             switch try await server.sendOutside(request) {
             case .sent: return .sentOutside
             case .off: return .outsideNotYet
@@ -851,6 +903,8 @@ public actor ServerMailStore: MailStore {
             case .unknown: return .mayHaveSent
             case .failed: return .failed
             }
+        } catch let error as MailStoreError {
+            throw error
         } catch let error as MailServerError where error == .offline || error == .signedOut {
             return .offline
         } catch {
@@ -862,10 +916,11 @@ public actor ServerMailStore: MailStore {
     /// it could be the server's own, put there to read the message. So is a name that's disputed. The
     /// pins are read again after the key arrives, and the pin goes through the vault's one serialised
     /// path, so a pin `open` made meanwhile is neither lost nor ignored.
-    private func deliver(_ raw: Data, to address: MailAddress, from me: String) async -> MailSendResult.Outcome {
+    private func deliver(_ raw: Data, to address: MailAddress, from me: String) async throws -> MailSendResult.Outcome {
         guard address.isWellFormed else { return .notAnAddress }
         guard let name = address.totalityName?.lowercased() else { return .failed }
         do {
+            try ensureActive()
             guard let recipientKey = try await server.recipientKey(name) else { return .noSuchAddress }
             let known = try await vault.pins()
             if let pinned = known.key(for: name), pinned != recipientKey { return .keyChanged }
@@ -873,12 +928,15 @@ public actor ServerMailStore: MailStore {
             guard pins.key(for: name) == recipientKey, !pins.isDisputed(name) else { return .keyChanged }
             let id = UUID()
             let sealed = try key.sealDirect(raw, to: recipientKey, from: me, recipient: name, message: id)
+            try ensureActive()
             switch try await server.deliver(to: name, id: id, sealed: sealed) {
             case .delivered: return .delivered
             case .noSuchAddress: return .noSuchAddress
             case .tooBig: return .tooBig
             case .recipientFull: return .recipientFull
             }
+        } catch let error as MailStoreError {
+            throw error
         } catch let error as MailServerError where error == .offline || error == .signedOut {
             return .offline
         } catch {

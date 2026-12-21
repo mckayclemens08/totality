@@ -56,6 +56,7 @@ public final class MailComposer: Identifiable {
     @ObservationIgnored private let hold: Duration
     @ObservationIgnored private let now: () -> Date
     @ObservationIgnored private var sending: Task<Void, Never>?
+    @ObservationIgnored private var isPreparingSend = false
     /// What the store has, so autosave only writes a change. A new message's signature alone isn't one.
     @ObservationIgnored private var lastSaved: MailDraft
     /// Whether the store has this draft at all. A new message hasn't until it changes or is sent.
@@ -386,7 +387,9 @@ public final class MailComposer: Identifiable {
     /// The press. Checks what it can here, saves the draft so a quit can't lose it, then waits out the
     /// Undo window before anything leaves.
     public func pressSend() async {
-        guard phase == .writing else { return }
+        guard !isPreparingSend, phase == .writing else { return }
+        isPreparingSend = true
+        defer { isPreparingSend = false }
         commitAll()
         problem = nil
         do {
@@ -400,7 +403,12 @@ public final class MailComposer: Identifiable {
             return
         }
         // Saved before the window, changed or not, so a quit or a failed send can't lose it.
+        let generation = model.sendGeneration
+        let approved = draft
+        let approvedTyped = typed
         if !isStored || draft != lastSaved { await saveNow() }
+        guard phase == .writing, !Task.isCancelled, model.sendGeneration == generation,
+              draft == approved, typed == approvedTyped else { return }
         phase = .holding(until: now().addingTimeInterval(TimeInterval(hold.components.seconds)))
         let hold = hold
         sending = Task { [weak self] in
@@ -409,7 +417,7 @@ public final class MailComposer: Identifiable {
             } catch {
                 return
             }
-            await self?.sendNow()
+            await self?.sendNow(approved, approvedTyped: approvedTyped, generation: generation)
         }
     }
 
@@ -421,11 +429,16 @@ public final class MailComposer: Identifiable {
         phase = .writing
     }
 
-    private func sendNow() async {
+    private func sendNow(_ approved: MailDraft, approvedTyped: [MailField: String], generation: UUID) async {
         guard case .holding = phase, !Task.isCancelled else { return }
+        guard generation == model.sendGeneration, approved == draft, approvedTyped == typed else {
+            phase = .writing
+            sending = nil
+            return
+        }
         phase = .sending
         do {
-            let result = try await model.send(draft)
+            let result = try await model.send(approved)
             if let remaining = result.remaining {
                 draft = remaining
                 lastSaved = remaining
