@@ -181,7 +181,20 @@ public struct ReaderHomeView: View {
             let item = try? await model.currentItem(id)
             guard !Task.isCancelled, model.requestedItem == id else { return }
             if let item {
-                path = [.item(item)]
+                if item.kind == .journal, let day = item.journal?.about ?? item.journal?.day {
+                    let journalOnTop: Bool = switch path.last {
+                    case .journal: true
+                    case .item(let current) where current.kind == .journal: true
+                    default: false
+                    }
+                    if journalOnTop {
+                        model.requestedJournalDay = day
+                    } else {
+                        path = [.item(item)]
+                    }
+                } else {
+                    path = [.item(item)]
+                }
             } else {
                 model.listenWhenOpened = false
                 model.notice = ReaderError.notFound.message

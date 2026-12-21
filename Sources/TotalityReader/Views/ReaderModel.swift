@@ -622,6 +622,7 @@ public final class ReaderModel {
     var showsListenPlayer = false
     var activeReadingID: UUID?
     private var activeReadingToken: UUID?
+    var requestedJournalDay: String?
     let playerTimer = ListenSleepTimer()
 
     func beginReading(_ id: UUID?, token: UUID) {
