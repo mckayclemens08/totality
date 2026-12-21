@@ -91,7 +91,9 @@ public struct MailKey: Sendable {
     /// `sender` set means auth mode: it opens only what that key's private half sealed.
     private func open(_ sealed: Data, info: Data, authenticating aad: Data, sender: Curve25519.KeyAgreement.PublicKey?) throws -> Data {
         guard let first = sealed.first else { throw CryptoError.malformedCiphertext }
-        guard first == Self.version else { throw CryptoError.unsupportedVersion(first) }
+        guard case .accept(.classicalV1) = HybridPQRollout.evaluate(envelopeVersion: first, rolloutStartedAt: nil, now: Date()) else {
+            throw CryptoError.unsupportedVersion(first)
+        }
         guard sealed.count > 1 + Self.encapsulatedCount else { throw CryptoError.malformedCiphertext }
         let encapsulated = sealed.dropFirst().prefix(Self.encapsulatedCount)
         let body = sealed.dropFirst(1 + Self.encapsulatedCount)
