@@ -25,10 +25,50 @@ public protocol ReminderScheduler: Sendable {
     func replace(with reminders: [PlannedReminder]) async
 }
 
+/// Decision B6: priority order when iOS's 64 pending-alert limit is full.
+public enum AlertPriority: Int, Comparable, Sendable, CaseIterable {
+    case clockAlarm = 0
+    case calendar = 1
+    case tasks = 2
+    case health = 3
+    case askReminder = 4
+    case other = 5
+
+    public static func < (lhs: Self, rhs: Self) -> Bool { lhs.rawValue < rhs.rawValue }
+
+    /// Infers priority from a scheduled notification identifier prefix.
+    public static func forIdentifier(_ identifier: String) -> Self {
+        if identifier.hasPrefix("clock.") || identifier.hasPrefix("alarm.") { return .clockAlarm }
+        if identifier.hasPrefix("calendar.") || identifier.hasPrefix("groupCalendar.") { return .calendar }
+        if identifier.hasPrefix("tasks.") || identifier.hasPrefix("task.") { return .tasks }
+        if identifier.hasPrefix("health.") { return .health }
+        if identifier.hasPrefix("ask.") || identifier.hasPrefix("ai.") { return .askReminder }
+        return .other
+    }
+}
+
 public enum PendingAlertBudget {
+    public static let systemLimit = 64
+
     public static func available(replacing prefix: String, pending: [String]) -> Int {
         guard !prefix.isEmpty else { return 0 }
-        return max(0, 64 - pending.filter { !$0.hasPrefix(prefix) }.count)
+        let mine = AlertPriority.forIdentifier(prefix)
+        // Decision B6: lower-priority alerts never crowd out higher-priority ones.
+        let blocking = pending.filter { id in
+            !id.hasPrefix(prefix) && AlertPriority.forIdentifier(id) <= mine
+        }.count
+        return max(0, systemLimit - blocking)
+    }
+
+    /// Keeps up to `limit` reminders ordered by B6 priority first, then earliest fireDate.
+    public static func prioritize(_ reminders: [PlannedReminder], limit: Int = systemLimit) -> [PlannedReminder] {
+        guard limit > 0 else { return [] }
+        return reminders.sorted { lhs, rhs in
+            let lp = AlertPriority.forIdentifier(lhs.id)
+            let rp = AlertPriority.forIdentifier(rhs.id)
+            if lp != rp { return lp < rp }
+            return lhs.fireDate < rhs.fireDate
+        }.prefix(limit).map { $0 }
     }
 }
 

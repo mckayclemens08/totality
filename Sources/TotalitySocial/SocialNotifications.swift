@@ -68,7 +68,41 @@ public final class SocialNotifications: NotificationSource {
         }
         guard let found = try? await activity.activity(since: since.addingTimeInterval(-Self.overlap)) else { return [] }
         publicCursor.date = max(since, found.map(\.date).max() ?? since, min(now, since.addingTimeInterval(Self.overlap)))
-        return found.map(Self.note)
+        return Self.groupLikes(found)
+    }
+
+    /// Decision B4: group Social likes by post ("3 new likes on your post"); keep comments, mentions, and other items instant.
+    static func groupLikes(_ items: [SocialActivity]) -> [AppNotification] {
+        var likesByPost: [String: [SocialActivity]] = [:]
+        var likeOrder: [String] = []
+        var instant: [AppNotification] = []
+        for item in items {
+            if item.kind == .like, let postID = item.post {
+                let key = postID.uuidString.lowercased()
+                if likesByPost[key] == nil { likeOrder.append(key) }
+                likesByPost[key, default: []].append(item)
+            } else {
+                instant.append(Self.note(item))
+            }
+        }
+        let grouped = likeOrder.compactMap { key -> AppNotification? in
+            guard let group = likesByPost[key], let latest = group.max(by: { $0.date < $1.date }) else { return nil }
+            if group.count == 1 { return Self.note(latest) }
+            let target = latest.post.map { NotificationTarget(module: .social, kind: "post", item: $0.uuidString) }
+                ?? NotificationTarget(module: .social, kind: "profile", item: latest.username)
+            let body = latest.postSnippet.map { "\u{201C}\($0)\u{201D}" } ?? ""
+            return AppNotification(
+                id: "social.likes.\(key).\(group.count)",
+                kind: like,
+                title: NotificationPolicy.groupedLikesTitle(count: group.count),
+                body: body,
+                thread: key,
+                target: target,
+                actions: [],
+                date: latest.date
+            )
+        }
+        return instant + grouped
     }
 
     /// New Friends and Close-friends posts by others, read again from the rooms.
