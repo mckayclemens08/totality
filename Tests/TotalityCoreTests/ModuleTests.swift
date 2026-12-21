@@ -80,7 +80,7 @@ struct ModuleTests {
         _ = await (first, second)
         #expect(count.now <= 4)
         #expect(count.now >= 2)
-        await refresh.refresh()
+        await refresh.refresh(force: true)
         #expect(count.now >= 4)
     }
 

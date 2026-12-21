@@ -233,7 +233,7 @@ public final class SocialModel {
 
     public func refreshForHome() async {
         guard !isLoading, publishingCount == 0,
-              lastFeedLoad.map({ $0.duration(to: feedNow()) >= AppRefresh.every }) != false else { return }
+              lastFeedLoad.map({ $0.duration(to: feedNow()) >= AppRefresh.interval(for: .social) }) != false else { return }
         await load(excludingShown: true)
     }
 

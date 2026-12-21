@@ -16,39 +16,60 @@ public final class AppRefresh {
     public static let shared = AppRefresh()
     /// What iOS knows the background refresh by. It's listed under BGTaskSchedulerPermittedIdentifiers.
     public static let backgroundIdentifier = "app.totality.client.refresh"
-    /// How often modules fetch while Totality is in front.
+    /// How often modules fetch while Totality is in front (default floor for high-frequency modules).
     public static let every = Duration.seconds(60)
+    /// Decision B2: per-module refresh intervals while the app is open.
+    public static func interval(for module: ModuleID) -> Duration {
+        switch module {
+        case .messages, .mail:
+            Duration.seconds(60)
+        case .calendar, .tasks, .social:
+            Duration.seconds(300)
+        default:
+            Duration.seconds(900)
+        }
+    }
     /// The soonest iOS is asked to run the next background refresh.
     public static let soonest: TimeInterval = 15 * 60
 
     /// The modules to refresh. Nil until content opens, and again while the key moves.
-    public var registry: ModuleRegistry?
+    /// Replacing or clearing the registry clears per-module timestamps so a new account fetches right away.
+    public var registry: ModuleRegistry? {
+        didSet { lastRefreshed.removeAll() }
+    }
     /// Things kept fresh on the same beat that aren't modules, like settings' storage bars. They run after
     /// the modules, which may have just stored or removed something.
     public var extras: [String: @MainActor () async -> Void] = [:]
     /// Modules the person removed from Home. They don't fetch in the background until they're added back.
     public var removed: Set<ModuleID> = []
     private var running: Task<Void, Never>?
+    private var lastRefreshed: [ModuleID: ContinuousClock.Instant] = [:]
     /// Runs when a background refresh ends, cut short or not, before iOS suspends the app again.
     public var afterBackground: (@MainActor () async -> Void)?
     private static let log = Logger(subsystem: "app.totality.client", category: "refresh")
 
     public init() {}
 
-    /// Every module fetches what's new, one after another. Asking while a refresh is under way waits for
-    /// that one instead of starting another.
-    public func refresh() async {
+    /// Every eligible module fetches what's new, one after another, honoring per-module refresh intervals (B2).
+    /// Pass `force: true` to ignore intervals (e.g. pull-to-refresh or launch).
+    public func refresh(force: Bool = false) async {
         if let running {
             await running.value
             return
         }
-        let refreshers = (registry?.refreshers ?? []).filter { !removed.contains($0.module) }
+        let refreshers = (registry?.refreshers ?? []).filter { refresher in
+            guard !removed.contains(refresher.module) else { return false }
+            if force { return true }
+            guard let previous = lastRefreshed[refresher.module] else { return true }
+            return previous.duration(to: .now) >= Self.interval(for: refresher.module)
+        }
         let extras = extras.sorted { $0.key < $1.key }.map(\.value)
         let task = Task { @MainActor in
             for refresher in refreshers {
                 guard !Task.isCancelled else { return }
                 let start = ContinuousClock.now
                 await refresher.refreshAhead()
+                lastRefreshed[refresher.module] = ContinuousClock.now
                 let took = (ContinuousClock.now - start).components
                 let milliseconds = Int(took.seconds * 1000 + took.attoseconds / 1_000_000_000_000_000)
                 let module = refresher.module.rawValue

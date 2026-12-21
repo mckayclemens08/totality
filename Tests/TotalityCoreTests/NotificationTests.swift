@@ -120,10 +120,13 @@ struct NotificationHubTests {
     }
 
     @Test func replacingOneKindPreservesOtherPendingAlerts() {
-        let others = (0..<63).map { "tasks.\($0)" }
-        #expect(PendingAlertBudget.available(replacing: "calendar.", pending: others + ["calendar.1"]) == 1)
-        #expect(PendingAlertBudget.available(replacing: "calendar.", pending: others + ["groupCalendar.1"]) == 0)
-        #expect(PendingAlertBudget.available(replacing: "ai.", pending: others + others) == 0)
+        let higherOrEqual = (0..<63).map { "clock.\($0)" }
+        let lowerPriority = (0..<63).map { "tasks.\($0)" }
+        #expect(PendingAlertBudget.available(replacing: "calendar.", pending: higherOrEqual + ["calendar.1"]) == 1)
+        #expect(PendingAlertBudget.available(replacing: "calendar.", pending: higherOrEqual + ["groupCalendar.1"]) == 0)
+        // Decision B6: lower-priority alerts never crowd out Calendar slots.
+        #expect(PendingAlertBudget.available(replacing: "calendar.", pending: lowerPriority) == 64)
+        #expect(PendingAlertBudget.available(replacing: "ai.", pending: lowerPriority + lowerPriority) == 0)
         #expect(PendingAlertBudget.available(replacing: "health.goal.", pending: []) == 64)
     }
 

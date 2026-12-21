@@ -123,7 +123,7 @@ import TotalityCore
         _ = try await maya.publish(title: "Trail reopened", body: "The pass is clear.", tags: [])
         await model.refreshForHome()
         #expect(world.feedRequests == 1)
-        now = now.advanced(by: AppRefresh.every)
+        now = now.advanced(by: AppRefresh.interval(for: .social))
         model.publishingCount = 1
         await model.refreshForHome()
         #expect(world.feedRequests == 1)
@@ -135,14 +135,14 @@ import TotalityCore
         #expect(model.forYou.map(\.headline) == ["Trail reopened"])
         #expect(world.seen.isEmpty)
 
-        now = now.advanced(by: AppRefresh.every)
+        now = now.advanced(by: AppRefresh.interval(for: .social))
         world.offline = true
         let glance = model.glance
         await model.refreshForHome()
         #expect(model.phase == .offline && model.glance == glance)
         world.offline = false
         server.signedIn.name = "riley"
-        now = now.advanced(by: AppRefresh.every)
+        now = now.advanced(by: AppRefresh.interval(for: .social))
         await model.refreshForHome()
         #expect(model.me == "riley" && model.forYou.contains { $0.id == first.id })
     }
