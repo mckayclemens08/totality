@@ -620,7 +620,14 @@ public final class ReaderModel {
     }
 
     var showsListenPlayer = false
+    var activeReadingID: UUID?
     let playerTimer = ListenSleepTimer()
+
+    func showsFloatingPlaybackBar(routeOpens: UUID?) -> Bool {
+        guard listen.isActive, listen.audioFocus?.summary?.source == nil else { return false }
+        if listen.isPreparing { return true }
+        return (routeOpens ?? activeReadingID) != listen.current?.id
+    }
 
     func openListenPlayer(for id: UUID) async {
         if listen.current?.id != id { await startListening(to: id) }

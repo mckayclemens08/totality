@@ -594,7 +594,7 @@ struct ReaderFolderView: View {
     }
 
     private var shelfFiles: [ShelfEntry] {
-        guard folder != nil else { return model.recentlyOpenedShelf.filter { $0.localItem != nil } }
+        guard folder != nil else { return model.localRecentlyOpenedShelf }
         return model.library.contents(of: folder, sortedBy: .opened).items
             .filter { model.library.openingDate(of: $0) != nil }.prefix(6).map(ShelfEntry.item)
     }

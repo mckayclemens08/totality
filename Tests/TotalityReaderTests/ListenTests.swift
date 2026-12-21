@@ -709,12 +709,42 @@ import TotalityCore
         let (model, engine) = try model()
         let note = try #require(await model.newNote())
         await model.saveNote(note.id, title: "Note", body: "One. Two.")
+        model.playerTimer.start(.minutes(15), listen: model.listen)
         await model.openListenPlayer(for: note.id)
         #expect(model.showsListenPlayer)
+        #expect(model.playerTimer.isActive)
+        #expect(!model.showsFloatingPlaybackBar(routeOpens: note.id))
+        model.activeReadingID = note.id
+        #expect(!model.showsFloatingPlaybackBar(routeOpens: nil))
+        #expect(model.showsFloatingPlaybackBar(routeOpens: UUID()))
         model.showsListenPlayer = false
         await model.openListenPlayer(for: note.id)
         #expect(model.showsListenPlayer)
+        #expect(model.playerTimer.isActive)
         #expect(engine.spoken == ["One."])
+    }
+
+    @Test func localShelfIsNotEvictedByDriveActivity() async throws {
+        let (model, _) = try model()
+        let first = try #require(await model.newNote())
+        await model.saveNote(first.id, title: "Local A", body: "Alpha")
+        await model.markOpened(first.id)
+        let second = try #require(await model.newNote())
+        await model.saveNote(second.id, title: "Local B", body: "Beta")
+        await model.markOpened(second.id)
+
+        let driveKey = try ContentRootKey.generate()
+        let future = Date().addingTimeInterval(3600)
+        let drive = GoogleDrive(accounts: nil, store: MemoryBlobStore(), rootKey: driveKey, now: { future })
+        for i in 1...6 {
+            try await drive.noteOpened(DriveEntry(id: "d\(i)", name: "Drive \(i).pdf", mime: "application/pdf"), account: "test@example.com")
+        }
+        let driveModel = DriveModel(drive: drive)
+        await driveModel.load()
+        model.drive = driveModel
+
+        #expect(model.recentlyOpenedShelf.allSatisfy { $0.localItem == nil })
+        #expect(Set(model.localRecentlyOpenedShelf.map(\.id)) == [first.id, second.id])
     }
 
     @Test func deletingAnItemStopsItPlaying() async throws {

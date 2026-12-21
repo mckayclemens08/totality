@@ -10,10 +10,14 @@
 1. **Double `.safeAreaInset(edge: .bottom)` on EPUB books (`ReaderItemView.swift:64` & `BookPages.swift:505`):** Wrapped `BookPagesReader`'s existing `pageBar` bottom inset in a second bottom inset for `HeaderButton("Listen")`. Fixed by embedding the `Listen` play button directly inside `BookPagesReader.pageBar` alongside page controls and limiting `ReaderItemView`'s bottom inset to PDFs, plain files, and read-along notes.
 2. **Explanatory empty-state captions (`ReaderFolderView.swift:401,438` & `SharedDocViews.swift:98`):** Kept `"Write a doc, or import a PDF, EPUB, or Word file."`, `"Search looks through names and the text of your docs and files."`, and `"Long press a doc and choose Share..."` subtitles in violation of `no-mockup-captions`. Replaced with clean empty titles/required encryption disclosures only (making `ReaderMessage.detail` optional).
 3. **Unavailable `.shared` filter layout (`ReaderFolderView.swift:362`):** Rendered a `List`-styled `filterEmpty(...)` text row outside a `List`. Switched to `ReaderMessage`.
-4. **Sheet header spacing (`ReaderHomeView.swift:899`):** `Listen` sheet `ModuleHeader` lacked horizontal/top padding matching Library and Add sheets. Added standard `Space.s4` horizontal / `Space.s2` top padding.
+4. **Sheet header spacing (`ReaderHomeView.swift` player `ModuleHeader`):** `Listen` sheet `ModuleHeader` lacked horizontal/top padding matching Library and Add sheets. Added standard `Space.s4` horizontal / `Space.s2` top padding.
+5. **Journal Listen playback, Drive duplicate pill, and local shelf eviction (`JournalView.swift`, `ReaderHomeView.swift`, `ReaderItemView.swift`, `ReaderShelf.swift`):**
+   - `JournalView.swift:199` still called `startListening(to:)` directly instead of `openListenPlayer(for:)`, starting speech without opening the player sheet.
+   - `ReaderHomeView.showsFloatingPlaybackBar(routeOpens:)` now checks `model.activeReadingID` (updated by `ReaderItemView` for both local and Drive files and by `JournalDayPage`) so Drive files and Journal entries do not display a duplicate floating control beside their Listen button.
+   - Added `ReaderModel.localRecentlyOpenedShelf` in `ReaderShelf.swift` so filtering Drive recents happens before the 6-item limit, preventing six Drive opens from erasing the local shelf.
 
 ## Owner decisions verified
 - `Drive` is a filter pill in `ReaderFilter.libraryPills` (`All / Books / Docs / Articles / Shared / Drive`), not duplicated inside `All`.
 - Folders have no list/grid switch and share the horizontal 1-row shelf + `.glassGroupRow` glass list layout.
-- While reading, Listen appears only as the play button in the bottom bar opening the shared player sheet (`model.showsListenPlayer`), preserving timer state (`model.playerTimer`).
+- While reading (local docs, EPUBs, PDFs, Drive files, Journal entries), Listen opens the shared player sheet (`model.showsListenPlayer`) and preserves timer state (`model.playerTimer`) without leaving a duplicate floating strip on that screen.
 - `ReaderHomeTile.swift` is untouched (`git diff main -- Sources/TotalityReader/Views/ReaderHomeTile.swift` empty).

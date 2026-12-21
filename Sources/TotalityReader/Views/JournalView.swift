@@ -193,10 +193,11 @@ struct JournalView: View {
 
     /// One earlier day on its own, read-only.
     private func dayPage(_ day: String) -> some View {
-        ScrollView {
+        let dayEntry = entry(on: day)
+        return ScrollView {
             JournalDayPage(
-                day: day, entry: entry(on: day), notes: model.journal.notes[day] ?? [], texts: texts,
-                onListen: { id in Task { await model.startListening(to: id) } },
+                day: day, entry: dayEntry, notes: model.journal.notes[day] ?? [], texts: texts,
+                onListen: { id in Task { await model.openListenPlayer(for: id) } },
                 onAddNote: { addNote(under: day) },
                 onEditNote: { note in noteFor = NoteDraft(item: note) },
                 onToday: { withMotion(Motion.smooth) { place.goToToday() } }
@@ -205,6 +206,8 @@ struct JournalView: View {
             .padding(.top, Space.s2)
         }
         .background(Backdrop())
+        .onAppear { if let id = dayEntry?.id { model.activeReadingID = id } }
+        .onDisappear { if let id = dayEntry?.id, model.activeReadingID == id { model.activeReadingID = nil } }
     }
 
     private var searchPage: some View {

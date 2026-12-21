@@ -64,6 +64,8 @@ struct ReaderItemView: View {
         .navigationBarBackButtonHidden()
         #endif
         .edgeSwipeBack { dismiss() }
+        .onAppear { model.activeReadingID = item.id }
+        .onDisappear { if model.activeReadingID == item.id { model.activeReadingID = nil } }
         .safeAreaInset(edge: .bottom) {
             if item.kind != .note && (!isBook || plainText) || (item.kind == .note && along) {
                 HeaderButton("Listen", systemImage: "play.fill") {

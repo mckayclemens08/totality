@@ -114,7 +114,7 @@ public struct ReaderHomeView: View {
                     }
             }
             .tint(Theme.current.accent.color)
-            if model.listen.isActive, showsPlaybackControls, path.last?.opens != model.listen.current?.id || model.listen.isPreparing, model.listen.audioFocus?.summary?.source == nil {
+            if showsPlaybackControls, model.showsFloatingPlaybackBar(routeOpens: path.last?.opens) {
                 playbackControls
                     .padding(.horizontal, Space.s4)
                     .padding(.vertical, Space.s2)
