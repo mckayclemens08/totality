@@ -507,7 +507,7 @@ struct RootView: View {
             if removed.contains(.calendar), !old.contains(.calendar) || old == removed {
                 let owner = NotificationHub.shared.owner
                 let revision = NotificationHub.shared.accountRevision
-                Task { await SystemReminders.clearPending(groups: false, departingOwner: owner, expectedRevision: revision) }
+                Task { await SystemReminders.clearPendingForHiddenModule(groups: false, expectedOwner: owner, expectedRevision: revision) }
             }
             // Tasks coming off Home clears its reminders; coming back plans them again.
             if removed.contains(.tasks) != old.contains(.tasks) || old == removed {

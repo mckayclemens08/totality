@@ -383,6 +383,7 @@ struct NotificationHubTests {
             private var _removedPending: [String] = []
             private var _added: [String] = []
             var onPendingRead: (@MainActor @Sendable () -> Void)?
+            var onBeforeRemove: (@MainActor @Sendable () -> Void)?
             var onAdd: (@MainActor @Sendable () -> Void)?
 
             var pendingIDs: [String] { Array(lock.withLock { _pending.keys }).sorted() }
@@ -409,6 +410,9 @@ struct NotificationHubTests {
                 }
             }
             func removeMatching(identifier: String, session: String) async {
+                if let hook = lock.withLock({ defer { onBeforeRemove = nil }; return onBeforeRemove }) {
+                    await MainActor.run { hook() }
+                }
                 lock.withLock {
                     if _pending[identifier]?.session == session {
                         _removedPending.append(identifier)
@@ -487,5 +491,28 @@ struct NotificationHubTests {
         await SystemReminders.clearPending(groups: false, departingOwner: "account-a", backend: backend4, hub: { hub })
         #expect(backend4.pendingIDs == ["calendar.fresh"])
         #expect(backend4.removedPending == ["calendar.stale"])
+
+        // 5. Removing Calendar from Home clears active session reminders, unless another account switched in first.
+        let backend5 = FakeBackend()
+        hub.activate(owner: "account-a")
+        let activeSession = hub.accountRevision
+        backend5.seed("calendar.active", owner: "account-a", session: activeSession.uuidString)
+        await SystemReminders.clearPendingForHiddenModule(
+            groups: false, expectedOwner: "account-a", expectedRevision: activeSession, backend: backend5, hub: { hub }
+        )
+        #expect(backend5.pendingIDs.isEmpty)
+        #expect(backend5.removedPending == ["calendar.active"])
+
+        // 6. Delayed sign-out cleanup removes only matching session even if B overwrites same ID after snapshot.
+        let backend6 = FakeBackend()
+        backend6.seed("calendar.collide", owner: "account-a", session: "s-a")
+        hub.resetAccount()
+        backend6.onBeforeRemove = {
+            hub.activate(owner: "account-b")
+            backend6.seed("calendar.collide", owner: "account-b", session: hub.accountRevision.uuidString)
+        }
+        await SystemReminders.clearPending(groups: false, departingOwner: "account-a", backend: backend6, hub: { hub })
+        #expect(backend6.owner(of: "calendar.collide") == "account-b")
+        #expect(backend6.removedPending.isEmpty)
     }
 }

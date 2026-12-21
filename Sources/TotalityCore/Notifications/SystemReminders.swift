@@ -146,40 +146,37 @@ public struct SystemReminders: ReminderScheduler {
         )
     }
 
-    /// Selects pending alert identifiers belonging to a departing or cleared session without touching a newly active account.
-    public static func clearableIdentifiers(
+    /// Selects pending alerts belonging to a departing account without touching a newly active account.
+    public static func clearableDeparting(
         in pending: [PendingNotificationInfo],
         prefix: String,
         departingOwner: String?,
         activeOwner: String?,
         activeRevision: UUID
-    ) -> [String] {
-        pending.compactMap { info in
-            guard info.identifier.hasPrefix(prefix) else { return nil }
+    ) -> [PendingNotificationInfo] {
+        pending.filter { info in
+            guard info.identifier.hasPrefix(prefix) else { return false }
             if let departingOwner {
-                guard info.owner == departingOwner || (activeOwner == nil && info.owner == nil) else { return nil }
-                if activeOwner == departingOwner, info.session == activeRevision.uuidString { return nil }
-                return info.identifier
+                guard info.owner == departingOwner || (activeOwner == nil && info.owner == nil) else { return false }
+                if activeOwner == departingOwner, info.session == activeRevision.uuidString { return false }
+                return true
             }
-            guard activeOwner == nil else { return nil }
-            return info.identifier
+            return activeOwner == nil
         }
     }
 
-    /// Clears pending calendar alerts owned by the departing account (or belonging to the still-matching active revision).
+    /// Clears pending calendar alerts belonging to a departing account (including across rapid re-sign-in).
     public static func clearPending(
         groups: Bool = false,
-        departingOwner: String? = nil,
-        expectedRevision: UUID? = nil,
+        departingOwner: String?,
         backend: any NotificationCenterBackend = DefaultNotificationCenterBackend.shared,
         hub hubProvider: @escaping @MainActor @Sendable () -> NotificationHub = { @MainActor in NotificationHub.shared }
     ) async {
         let targetPrefix = prefix(groups: groups)
         let pending = await backend.pendingRequests()
-        let idsToRemove = await MainActor.run { () -> [String] in
+        let targets = await MainActor.run { () -> [PendingNotificationInfo] in
             let hub = hubProvider()
-            if let expectedRevision, hub.accountRevision != expectedRevision { return [] }
-            return clearableIdentifiers(
+            return clearableDeparting(
                 in: pending,
                 prefix: targetPrefix,
                 departingOwner: departingOwner,
@@ -187,7 +184,55 @@ public struct SystemReminders: ReminderScheduler {
                 activeRevision: hub.accountRevision
             )
         }
-        backend.removePending(identifiers: idsToRemove)
+        await removeTargets(targets, backend: backend, hub: hubProvider)
+    }
+
+    /// Clears pending calendar alerts when Calendar is removed from Home for the active session.
+    public static func clearPendingForHiddenModule(
+        groups: Bool = false,
+        expectedOwner: String?,
+        expectedRevision: UUID,
+        backend: any NotificationCenterBackend = DefaultNotificationCenterBackend.shared,
+        hub hubProvider: @escaping @MainActor @Sendable () -> NotificationHub = { @MainActor in NotificationHub.shared }
+    ) async {
+        let targetPrefix = prefix(groups: groups)
+        let stillSameSessionBefore = await MainActor.run {
+            let hub = hubProvider()
+            return hub.owner == expectedOwner && hub.accountRevision == expectedRevision
+        }
+        guard stillSameSessionBefore else { return }
+        let pending = await backend.pendingRequests()
+        let targets = await MainActor.run { () -> [PendingNotificationInfo] in
+            let hub = hubProvider()
+            guard hub.owner == expectedOwner, hub.accountRevision == expectedRevision else { return [] }
+            return pending.filter { info in
+                info.identifier.hasPrefix(targetPrefix) && (info.owner == expectedOwner || info.owner == nil)
+            }
+        }
+        await removeTargets(targets, backend: backend, hub: hubProvider)
+    }
+
+    static func removeTargets(
+        _ targets: [PendingNotificationInfo],
+        backend: any NotificationCenterBackend,
+        hub hubProvider: @escaping @MainActor @Sendable () -> NotificationHub
+    ) async {
+        var sessionless: [PendingNotificationInfo] = []
+        for target in targets {
+            if let session = target.session {
+                await backend.removeMatching(identifier: target.identifier, session: session)
+            } else {
+                sessionless.append(target)
+            }
+        }
+        guard !sessionless.isEmpty else { return }
+        let legacyIDs = await MainActor.run { () -> [String] in
+            let currentOwner = hubProvider().owner
+            return sessionless.compactMap { info in
+                (currentOwner == nil || info.owner != currentOwner) ? info.identifier : nil
+            }
+        }
+        backend.removePending(identifiers: legacyIDs)
     }
 
     public func requestPermission() async -> Bool {

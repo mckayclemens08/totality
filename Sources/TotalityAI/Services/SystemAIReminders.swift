@@ -48,9 +48,9 @@ public struct SystemAIReminders: AIReminderScheduling {
         hub hubProvider: @escaping @MainActor @Sendable () -> NotificationHub = { @MainActor in NotificationHub.shared }
     ) async {
         let pending = await backend.pendingRequests()
-        let idsToRemove = await MainActor.run { () -> [String] in
+        let targets = await MainActor.run { () -> [PendingNotificationInfo] in
             let hub = hubProvider()
-            return SystemReminders.clearableIdentifiers(
+            return SystemReminders.clearableDeparting(
                 in: pending,
                 prefix: AIReminderPlanner.prefix,
                 departingOwner: departingOwner,
@@ -58,7 +58,17 @@ public struct SystemAIReminders: AIReminderScheduling {
                 activeRevision: hub.accountRevision
             )
         }
-        backend.removePending(identifiers: idsToRemove)
+        for target in targets {
+            if let session = target.session {
+                await backend.removeMatching(identifier: target.identifier, session: session)
+            } else {
+                let canRemoveLegacy = await MainActor.run {
+                    let currentOwner = hubProvider().owner
+                    return currentOwner == nil || target.owner != currentOwner
+                }
+                if canRemoveLegacy { backend.removePending(identifiers: [target.identifier]) }
+            }
+        }
     }
 
     public func replace(with reminders: [AIPlannedReminder]) async {
