@@ -505,7 +505,9 @@ struct RootView: View {
             AppRefresh.shared.removed = removed
             // Calendar coming off Home clears the reminders already waiting.
             if removed.contains(.calendar), !old.contains(.calendar) || old == removed {
-                Task { await SystemReminders().replace(with: []) }
+                let owner = NotificationHub.shared.owner
+                let revision = NotificationHub.shared.accountRevision
+                Task { await SystemReminders.clearPendingForHiddenModule(groups: false, expectedOwner: owner, expectedRevision: revision) }
             }
             // Tasks coming off Home clears its reminders; coming back plans them again.
             if removed.contains(.tasks) != old.contains(.tasks) || old == removed {
@@ -2246,6 +2248,7 @@ struct RootView: View {
                 GroupsModel.discardMutes(for: id, defaults: ContentSetup.defaults())
                 messages.discardGroupMutes(for: previous)
             }
+            let departingOwner = NotificationHub.shared.owner ?? followedAccount
             #if os(iOS)
             NotificationsSetup.disconnect()
             #endif
@@ -2272,8 +2275,9 @@ struct RootView: View {
                 await messages.checkAccount()
                 // The last account's reminders stop ringing here. They come back when it signs in again.
                 await SystemTaskReminders.shared.replace(with: [], places: [])
-                await SystemReminders().replace(with: [])
-                await SystemAIReminders().replace(with: [])
+                await SystemReminders.clearPending(groups: false, departingOwner: departingOwner)
+                await SystemReminders.clearPending(groups: true, departingOwner: departingOwner)
+                await SystemAIReminders.clearPending(departingOwner: departingOwner)
                 await followAccount()
                 await tellWhoIsHere()
             }

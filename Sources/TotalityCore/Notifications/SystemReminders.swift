@@ -25,15 +25,197 @@ public protocol ReminderScheduler: Sendable {
     func replace(with reminders: [PlannedReminder]) async
 }
 
+public enum PendingAlertBudget {
+    public static func available(replacing prefix: String, pending: [String]) -> Int {
+        guard !prefix.isEmpty else { return 0 }
+        return max(0, 64 - pending.filter { !$0.hasPrefix(prefix) }.count)
+    }
+}
+
+/// Summary of a pending OS notification request used to scope removal without touching another account's alerts.
+public struct PendingNotificationInfo: Sendable, Equatable {
+    public let identifier: String
+    public let owner: String?
+    public let session: String?
+
+    public init(identifier: String, owner: String?, session: String?) {
+        self.identifier = identifier
+        self.owner = owner
+        self.session = session
+    }
+}
+
+/// Minimal local-notification center surface used by device reminder schedulers so session races can be
+/// exercised deterministically without a host app bundle.
+public protocol NotificationCenterBackend: Sendable {
+    func pendingRequests() async -> [PendingNotificationInfo]
+    func removePending(identifiers: [String])
+    func removeMatching(identifier: String, expectedOwner: String?, expectedSession: String?) async
+    func isAuthorized() async -> Bool
+    func add(_ request: UNNotificationRequest) async throws
+}
+
+public struct DefaultNotificationCenterBackend: NotificationCenterBackend {
+    public static let shared = DefaultNotificationCenterBackend()
+    public static let sessionUserInfoKey = "totality.session"
+    private init() {}
+
+    public func pendingRequests() async -> [PendingNotificationInfo] {
+        await UNUserNotificationCenter.current().pendingNotificationRequests().map { request in
+            PendingNotificationInfo(
+                identifier: request.identifier,
+                owner: NotificationTarget(userInfo: request.content.userInfo)?.owner,
+                session: request.content.userInfo[Self.sessionUserInfoKey] as? String
+            )
+        }
+    }
+
+    public func removePending(identifiers: [String]) {
+        guard !identifiers.isEmpty else { return }
+        UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: identifiers)
+    }
+
+    public func removeMatching(identifier: String, expectedOwner: String?, expectedSession: String?) async {
+        func matches(id: String, userInfo: [AnyHashable: Any]) -> Bool {
+            guard id == identifier else { return false }
+            let actualSession = userInfo[Self.sessionUserInfoKey] as? String
+            guard actualSession == expectedSession else { return false }
+            return expectedSession != nil || NotificationTarget(userInfo: userInfo)?.owner == expectedOwner
+        }
+        let center = UNUserNotificationCenter.current()
+        let pending = await center.pendingNotificationRequests()
+        if pending.contains(where: { matches(id: $0.identifier, userInfo: $0.content.userInfo) }) {
+            center.removePendingNotificationRequests(withIdentifiers: [identifier])
+        }
+        let delivered = await center.deliveredNotifications()
+        if delivered.contains(where: { matches(id: $0.request.identifier, userInfo: $0.request.content.userInfo) }) {
+            center.removeDeliveredNotifications(withIdentifiers: [identifier])
+        }
+    }
+
+    public func isAuthorized() async -> Bool {
+        let status = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
+        return status == .authorized || status == .provisional
+    }
+
+    public func add(_ request: UNNotificationRequest) async throws {
+        try await UNUserNotificationCenter.current().add(request)
+    }
+}
+
 public struct SystemReminders: ReminderScheduler {
     private let groups: Bool
-    private var prefix: String { groups ? "groupCalendar." : "calendar." }
+    private var prefix: String { Self.prefix(groups: groups) }
+    private static func prefix(groups: Bool) -> String { groups ? "groupCalendar." : "calendar." }
 
     private let owner: String?
+    private let backend: any NotificationCenterBackend
+    private let hubProvider: @MainActor @Sendable () -> NotificationHub
+    private let now: @Sendable () -> Date
 
     public init(owner: String? = nil, groups: Bool = false) {
         self.owner = owner
         self.groups = groups
+        self.backend = DefaultNotificationCenterBackend.shared
+        self.hubProvider = { @MainActor in NotificationHub.shared }
+        self.now = Date.init
+    }
+
+    init(
+        owner: String? = nil,
+        groups: Bool = false,
+        backend: any NotificationCenterBackend,
+        hub: @escaping @MainActor @Sendable () -> NotificationHub = { @MainActor in NotificationHub.shared },
+        now: @escaping @Sendable () -> Date = Date.init
+    ) {
+        self.owner = owner
+        self.groups = groups
+        self.backend = backend
+        self.hubProvider = hub
+        self.now = now
+    }
+
+    /// Future calendar reminders matching this scheduler's prefix, soonest first within `room`.
+    public static func eligible(_ reminders: [PlannedReminder], prefix: String, room: Int, now: Date) -> [PlannedReminder] {
+        guard room > 0 else { return [] }
+        return Array(
+            reminders
+                .filter { $0.id.hasPrefix(prefix) && $0.fireDate > now }
+                .sorted { $0.fireDate < $1.fireDate }
+                .prefix(room)
+        )
+    }
+
+    /// Selects pending alerts belonging to a departing account without touching a newly active account.
+    public static func clearableDeparting(
+        in pending: [PendingNotificationInfo],
+        prefix: String,
+        departingOwner: String?,
+        activeOwner: String?,
+        activeRevision: UUID
+    ) -> [PendingNotificationInfo] {
+        pending.filter { info in
+            guard info.identifier.hasPrefix(prefix) else { return false }
+            if let departingOwner {
+                guard info.owner == departingOwner || (activeOwner == nil && info.owner == nil) else { return false }
+                if activeOwner == departingOwner, info.session == activeRevision.uuidString { return false }
+                return true
+            }
+            return activeOwner == nil
+        }
+    }
+
+    /// Clears pending calendar alerts belonging to a departing account (including across rapid re-sign-in).
+    public static func clearPending(
+        groups: Bool = false,
+        departingOwner: String?,
+        backend: any NotificationCenterBackend = DefaultNotificationCenterBackend.shared,
+        hub hubProvider: @escaping @MainActor @Sendable () -> NotificationHub = { @MainActor in NotificationHub.shared }
+    ) async {
+        let targetPrefix = prefix(groups: groups)
+        let pending = await backend.pendingRequests()
+        let targets = await MainActor.run { () -> [PendingNotificationInfo] in
+            let hub = hubProvider()
+            return clearableDeparting(
+                in: pending,
+                prefix: targetPrefix,
+                departingOwner: departingOwner,
+                activeOwner: hub.owner,
+                activeRevision: hub.accountRevision
+            )
+        }
+        await removeTargets(targets, backend: backend)
+    }
+
+    /// Clears pending calendar alerts when Calendar is removed from Home for the active session.
+    public static func clearPendingForHiddenModule(
+        groups: Bool = false,
+        expectedOwner: String?,
+        expectedRevision: UUID,
+        backend: any NotificationCenterBackend = DefaultNotificationCenterBackend.shared,
+        hub hubProvider: @escaping @MainActor @Sendable () -> NotificationHub = { @MainActor in NotificationHub.shared }
+    ) async {
+        let targetPrefix = prefix(groups: groups)
+        let stillSameSessionBefore = await MainActor.run {
+            let hub = hubProvider()
+            return hub.owner == expectedOwner && hub.accountRevision == expectedRevision
+        }
+        guard stillSameSessionBefore else { return }
+        let pending = await backend.pendingRequests()
+        let targets = await MainActor.run { () -> [PendingNotificationInfo] in
+            let hub = hubProvider()
+            guard hub.owner == expectedOwner, hub.accountRevision == expectedRevision else { return [] }
+            return pending.filter { info in
+                info.identifier.hasPrefix(targetPrefix) && (info.owner == expectedOwner || info.owner == nil)
+            }
+        }
+        await removeTargets(targets, backend: backend)
+    }
+
+    static func removeTargets(_ targets: [PendingNotificationInfo], backend: any NotificationCenterBackend) async {
+        for target in targets {
+            await backend.removeMatching(identifier: target.identifier, expectedOwner: target.owner, expectedSession: target.session)
+        }
     }
 
     public func requestPermission() async -> Bool {
@@ -42,26 +224,40 @@ public struct SystemReminders: ReminderScheduler {
 
     /// Alerts are replaced as a set, so an edited or deleted event can't fire an old one.
     public func replace(with reminders: [PlannedReminder]) async {
-        let center = UNUserNotificationCenter.current()
-        let pending = await center.pendingNotificationRequests()
-        center.removePendingNotificationRequests(
-            withIdentifiers: pending.map(\.identifier).filter { $0.hasPrefix(prefix) }
-        )
-        // The Notifications page's switch for event alerts (issue 232).
-        let (allowed, preferences) = await MainActor.run {
-            (NotificationHub.shared.allows(NotificationHub.reminderKinds[1]), NotificationHub.shared.preferences)
+        guard let owner else { return }
+        let initialSession: (revision: UUID, valid: Bool)? = await MainActor.run {
+            let hub = hubProvider()
+            guard hub.owner == owner else { return nil }
+            return (hub.accountRevision, true)
         }
-        guard allowed else { return }
-        // Keep the nearest group alerts within the slots left by other modules.
-        let available = max(0, 64 - pending.filter { !$0.identifier.hasPrefix(prefix) }.count)
-        for reminder in reminders.prefix(groups ? available : reminders.count) where reminder.id.hasPrefix(prefix) {
+        guard let session = initialSession else { return }
+        let pending = await backend.pendingRequests()
+        let (stillOwner, allowedNow, preferences) = await MainActor.run {
+            let hub = hubProvider()
+            guard hub.owner == owner, hub.accountRevision == session.revision else {
+                return (false, false, hub.preferences)
+            }
+            backend.removePending(identifiers: pending.map(\.identifier).filter { $0.hasPrefix(prefix) })
+            return (true, hub.allows(NotificationHub.reminderKinds[1]), hub.preferences)
+        }
+        guard stillOwner, allowedNow else { return }
+        let available = PendingAlertBudget.available(replacing: prefix, pending: pending.map(\.identifier))
+        let selected = Self.eligible(reminders, prefix: prefix, room: available, now: now())
+        for reminder in selected {
+            let preAddAllowed = await MainActor.run {
+                let hub = hubProvider()
+                return hub.owner == owner && hub.accountRevision == session.revision && hub.allows(NotificationHub.reminderKinds[1])
+            }
+            guard preAddAllowed else { return }
             let content = UNMutableNotificationContent()
             content.title = reminder.title
             content.subtitle = NotificationWording.subtitle(for: .calendar)
             content.body = reminder.body
             // The hub gives snoozes independent IDs. Group alerts must stay revocable by membership.
             content.categoryIdentifier = PlannedAlert.category(for: groups ? [.open] : [.snoozeTen, .open])
-            content.userInfo = NotificationTarget(module: .calendar, kind: reminder.openItem == nil ? "day" : "event", item: reminder.openItem ?? "", owner: owner).userInfo
+            var userInfo = NotificationTarget(module: .calendar, kind: reminder.openItem == nil ? "day" : "event", item: reminder.openItem ?? "", owner: owner).userInfo
+            userInfo[DefaultNotificationCenterBackend.sessionUserInfoKey] = session.revision.uuidString
+            content.userInfo = userInfo
             content.threadIdentifier = "calendar"
             // Quiet hours still apply: it arrives in Notification Centre with no sound.
             if preferences.isQuiet(at: reminder.fireDate) {
@@ -73,7 +269,21 @@ public struct SystemReminders: ReminderScheduler {
             }
             let parts = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute, .second], from: reminder.fireDate)
             let trigger = UNCalendarNotificationTrigger(dateMatching: parts, repeats: false)
-            try? await center.add(UNNotificationRequest(identifier: reminder.id, content: content, trigger: trigger))
+            let request = UNNotificationRequest(identifier: reminder.id, content: content, trigger: trigger)
+            do {
+                try await backend.add(request)
+            } catch {
+                continue
+            }
+            // Reconcile only this session's request in case a new account overwrote the same ID mid-await.
+            let postAddAllowed = await MainActor.run {
+                let hub = hubProvider()
+                return hub.owner == owner && hub.accountRevision == session.revision && hub.allows(NotificationHub.reminderKinds[1])
+            }
+            if !postAddAllowed {
+                await backend.removeMatching(identifier: reminder.id, expectedOwner: owner, expectedSession: session.revision.uuidString)
+                return
+            }
         }
     }
 }

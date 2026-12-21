@@ -392,6 +392,15 @@ describe('the Matrix push gateway', () => {
     assert.deepEqual(JSON.parse(sent[0].body), JSON.parse(WAKE))
     const health = JSON.parse((await call(gate, '/push/health', { method: 'GET', token: null })).body)
     assert.deepEqual(health.matrix, { received: 3, woken: 1, rejected: 2, stamped: 0, unstamped: 0, forged: 0, apnsSent: 1, apnsFailed: 0 })
+    assert.equal(health.persistentNameKey, false)
+    assert.equal(health.refuseUnstamped, false)
+
+    const root = await mkdtemp(join(tmpdir(), 'push-health-persistent-'))
+    const store = new PushStore(root, { nameKey: Buffer.alloc(32, 7) })
+    const keyedGate = new PushGate({ checkSignIn: async () => null, store, pushGate: 'g'.repeat(40), refuseUnstamped: true })
+    const keyedHealth = JSON.parse((await call(keyedGate, '/push/health', { method: 'GET', token: null })).body)
+    assert.equal(keyedHealth.persistentNameKey, true)
+    assert.equal(keyedHealth.refuseUnstamped, true)
   })
 
   test('with a gate secret, wakes only for notes carrying it, and says nothing about forged ones', async () => {

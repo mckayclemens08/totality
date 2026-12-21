@@ -2,6 +2,7 @@ import CryptoKit
 import Foundation
 import Testing
 import TotalityCore
+import UserNotifications
 @testable import TotalityAI
 
 final class AIMemoryStore: BlobStore, @unchecked Sendable {
@@ -1734,5 +1735,109 @@ struct AIScheduleTests {
             maxCount: 7
         )
         #expect(fitted == [1, 2, 3, 13, 14, 98, 99])
+    }
+
+    @Test func systemAIRemindersPickSoonestEligibleWithinBudget() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let prefix = AIReminderPlanner.prefix
+        let reminders = [
+            AIPlannedReminder(id: prefix + "later", title: "Later", body: "", fireDate: now.addingTimeInterval(600)),
+            AIPlannedReminder(id: prefix + "past", title: "Past", body: "", fireDate: now.addingTimeInterval(-60)),
+            AIPlannedReminder(id: "other.prefix", title: "Foreign", body: "", fireDate: now.addingTimeInterval(10)),
+            AIPlannedReminder(id: prefix + "soonest", title: "Soonest", body: "", fireDate: now.addingTimeInterval(120)),
+            AIPlannedReminder(id: prefix + "middle", title: "Middle", body: "", fireDate: now.addingTimeInterval(300)),
+        ]
+        #expect(SystemAIReminders.eligible(reminders, room: 2, now: now).map(\.id) == [prefix + "soonest", prefix + "middle"])
+        #expect(SystemAIReminders.eligible(reminders, room: 0, now: now).isEmpty)
+    }
+
+    @Test func systemAIRemindersIsolatesRemovalAndReconcilesInFlightAdd() async throws {
+        final class FakeBackend: NotificationCenterBackend, @unchecked Sendable {
+            private let lock = NSLock()
+            private var _pending: [String: PendingNotificationInfo] = [:]
+            private var _removedPending: [String] = []
+            var onPendingRead: (@MainActor @Sendable () -> Void)?
+            var onAdd: (@MainActor @Sendable () -> Void)?
+
+            var pendingIDs: [String] { Array(lock.withLock { _pending.keys }).sorted() }
+            var removedPending: [String] { lock.withLock { _removedPending } }
+            func seed(_ id: String, owner: String?, session: String?) {
+                lock.withLock { _pending[id] = PendingNotificationInfo(identifier: id, owner: owner, session: session) }
+            }
+            func owner(of id: String) -> String? { lock.withLock { _pending[id]?.owner } }
+
+            func pendingRequests() async -> [PendingNotificationInfo] {
+                if let hook = lock.withLock({ defer { onPendingRead = nil }; return onPendingRead }) {
+                    await MainActor.run { hook() }
+                }
+                return lock.withLock { Array(_pending.values) }
+            }
+            func removePending(identifiers: [String]) {
+                lock.withLock {
+                    for id in identifiers {
+                        _removedPending.append(id)
+                        _pending.removeValue(forKey: id)
+                    }
+                }
+            }
+            func removeMatching(identifier: String, expectedOwner: String?, expectedSession: String?) async {
+                lock.withLock {
+                    guard let current = _pending[identifier],
+                          current.session == expectedSession,
+                          expectedSession != nil || current.owner == expectedOwner else { return }
+                    _removedPending.append(identifier)
+                    _pending.removeValue(forKey: identifier)
+                }
+            }
+            func isAuthorized() async -> Bool { true }
+            func add(_ request: UNNotificationRequest) async throws {
+                let info = PendingNotificationInfo(
+                    identifier: request.identifier,
+                    owner: NotificationTarget(userInfo: request.content.userInfo)?.owner,
+                    session: request.content.userInfo[DefaultNotificationCenterBackend.sessionUserInfoKey] as? String
+                )
+                lock.withLock { _pending[info.identifier] = info }
+                if let hook = lock.withLock({ defer { onAdd = nil }; return onAdd }) {
+                    await MainActor.run { hook() }
+                }
+            }
+        }
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let prefix = AIReminderPlanner.prefix
+        let defaults = UserDefaults(suiteName: "ai.rem.race." + UUID().uuidString)!
+        let hub = NotificationHub(store: NotificationSettingsStore(defaults: defaults), seen: SeenAlerts(defaults: defaults), poster: nil, clearDelivered: {})
+        hub.activity = ActivityLog(directory: FileManager.default.temporaryDirectory.appendingPathComponent("activity-" + UUID().uuidString))
+
+        let b1 = FakeBackend()
+        b1.seed(prefix + "b", owner: "account-b", session: "s-b")
+        hub.activate(owner: "account-a")
+        b1.onPendingRead = { hub.activate(owner: "account-b") }
+        let staleA = SystemAIReminders(owner: "account-a", backend: b1, hub: { hub }, now: { now })
+        await staleA.replace(with: [AIPlannedReminder(id: prefix + "a", title: "A", body: "", fireDate: now.addingTimeInterval(60))])
+        #expect(b1.pendingIDs == [prefix + "b"])
+
+        let b2 = FakeBackend()
+        hub.activate(owner: "account-a")
+        b2.onAdd = { hub.resetAccount() }
+        let activeA = SystemAIReminders(owner: "account-a", backend: b2, hub: { hub }, now: { now })
+        await activeA.replace(with: [AIPlannedReminder(id: prefix + "inflight", title: "AI", body: "", fireDate: now.addingTimeInterval(60))])
+        #expect(b2.pendingIDs.isEmpty)
+        #expect(b2.removedPending == [prefix + "inflight"])
+
+        // Same-ID overwrite by B during add preserves B's replacement; delayed cleanup removes A's leftover (including legacy) only.
+        let b3 = FakeBackend()
+        hub.activate(owner: "account-a")
+        b3.onAdd = {
+            hub.activate(owner: "account-b")
+            b3.seed(prefix + "shared", owner: "account-b", session: hub.accountRevision.uuidString)
+            b3.seed(prefix + "leftover", owner: "account-a", session: "old")
+            b3.seed(prefix + "legacy", owner: "account-a", session: nil)
+        }
+        let overwritingA = SystemAIReminders(owner: "account-a", backend: b3, hub: { hub }, now: { now })
+        await overwritingA.replace(with: [AIPlannedReminder(id: prefix + "shared", title: "Shared", body: "", fireDate: now.addingTimeInterval(60))])
+        #expect(b3.owner(of: prefix + "shared") == "account-b")
+        await SystemAIReminders.clearPending(departingOwner: "account-a", backend: b3, hub: { hub })
+        #expect(b3.pendingIDs == [prefix + "shared"])
+        #expect(Set(b3.removedPending) == [prefix + "leftover", prefix + "legacy"])
     }
 }

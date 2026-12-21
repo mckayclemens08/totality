@@ -108,6 +108,7 @@ enum NotificationsSetup {
     static func disconnect(clearDeliveredAlerts: Bool = true) {
         let hub = NotificationHub.shared
         hub.resetAccount(clearDeliveredAlerts: clearDeliveredAlerts)
+        if clearDeliveredAlerts { HealthReminders.cancelPending() }
         SystemTaskReminders.shared.onAction = nil
         Outbox.shared.reset()
         RemindMe.shared.close()

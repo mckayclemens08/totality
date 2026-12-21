@@ -99,11 +99,14 @@ public final class HealthModel {
     static let chosenKey = "health.read"
     static let writesKey = "health.writes"
 
+    let reminderOwner: String?
+
     public init(
-        vault: HealthVault? = nil, book: HealthBook?, source: (any HealthReading)?, foods: (any FoodLookup)? = nil,
+        reminderOwner: String? = nil, vault: HealthVault? = nil, book: HealthBook?, source: (any HealthReading)?, foods: (any FoodLookup)? = nil,
         activities: @escaping @Sendable (Date, Date) async -> [ActivityItem] = { _, _ in [] },
         defaults: UserDefaults = .standard, now: @escaping @Sendable () -> Date = { Date() }
     ) {
+        self.reminderOwner = reminderOwner
         self.vault = vault
         self.book = book
         self.source = source

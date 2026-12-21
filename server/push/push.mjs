@@ -457,7 +457,7 @@ export class PushGate {
   }
 
   async respond({ method, path, headers = {}, body }) {
-    if (path === '/push/health') return method === 'GET' ? json(200, { ok: true, sending: Boolean(this.apns), gmail: Boolean(this.gmail), matrix: { ...this.matrixStats } }) : empty(405)
+    if (path === '/push/health') return method === 'GET' ? json(200, { ok: true, sending: Boolean(this.apns), gmail: Boolean(this.gmail), persistentNameKey: Boolean(this.store?.lastingNames), refuseUnstamped: Boolean(this.refuseUnstamped), matrix: { ...this.matrixStats } }) : empty(405)
     if (path === MATRIX_NOTIFY) return method === 'POST' ? this.matrix(body) : empty(405)
     if (!ROUTES.includes(path)) return empty(404)
     if (method !== 'POST') return empty(405)
