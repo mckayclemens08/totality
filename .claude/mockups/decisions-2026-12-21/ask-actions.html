@@ -41,59 +41,73 @@
 *{box-sizing:border-box;min-width:0}
 body{margin:0;background:var(--page-bg);color:var(--page-ink);font:15px/1.45 Geist,system-ui,-apple-system,sans-serif;-webkit-font-smoothing:antialiased}
 .page{max-width:1440px;margin:0 auto;padding:32px 24px 64px}
-.page-head{display:flex;justify-content:space-between;align-items:baseline;gap:16px;flex-wrap:wrap;margin-bottom:28px}
+.page-head{display:flex;justify-content:space-between;align-items:baseline;gap:16px;flex-wrap:wrap;margin-bottom:32px}
 .page-head h1{font:400 38px/1.08 "Geist Serif",Newsreader,Georgia,serif;letter-spacing:-.02em;margin:0}
 .page-head .count{color:var(--page-ink2);font-size:13px}
-.screen-block{margin-bottom:52px}
+.screen-block{margin-bottom:48px}
 .screen-head{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:16px}
 .screen-head h2{font:600 16px/1.3 Geist,system-ui;margin:0;display:flex;align-items:baseline;gap:8px}
 .screen-head h2 .id{color:var(--page-ink2);font-weight:500;font-size:13px}
-.states{display:flex;gap:6px;flex-wrap:wrap}
-.states button{font:500 12.5px Geist,system-ui;border:1px solid var(--page-edge);background:var(--page-glass);color:var(--page-ink2);padding:6px 12px;border-radius:99px;cursor:pointer;box-shadow:var(--page-shadow)}
+.states{display:flex;gap:8px;flex-wrap:wrap}
+.states button{font:500 12.5px Geist,system-ui;border:1px solid var(--page-edge);background:var(--page-glass);color:var(--page-ink2);padding:8px 12px;border-radius:28px;cursor:pointer;box-shadow:var(--page-shadow)}
 .states button.on{background:var(--page-ink);color:var(--page-bg);border-color:transparent;box-shadow:none}
-.pair{display:grid;grid-template-columns:repeat(auto-fit,minmax(310px,360px));gap:28px}
-.variant{display:flex;flex-direction:column;gap:8px}
-.variant-tag{font:500 11px/1 Geist,system-ui;letter-spacing:.06em;text-transform:uppercase;color:var(--page-ink2);padding-left:6px}
-.phone{width:100%;max-width:356px;aspect-ratio:402/874;border-radius:46px;background:var(--bg);color:var(--ink);position:relative;overflow:hidden;box-shadow:0 0 0 8px var(--bezel),var(--shadow);font-size:14px}
+.pair{display:grid;gap:32px;grid-template-columns:repeat(auto-fit,minmax(min(100%,356px),356px))}
+.variant{display:flex;flex-direction:column;gap:16px}
+.variant-tag{font:500 11px/1 Geist,system-ui;letter-spacing:.06em;text-transform:uppercase;color:var(--page-ink2);padding-left:0}
+.phone{width:100%;max-width:356px;aspect-ratio:402/874;border-radius:28px;background:var(--bg);color:var(--ink);position:relative;overflow:hidden;box-shadow:0 0 0 8px var(--bezel),var(--shadow);font-size:14px}
 .phone::before{content:"";position:absolute;inset:-25%;pointer-events:none;z-index:0;background:linear-gradient(-24deg,transparent 14%,var(--band1) 22%,transparent 30%),linear-gradient(-24deg,transparent 61%,var(--band2) 68%,transparent 75%);filter:blur(28px)}
-.sb{position:absolute;top:14px;left:28px;right:26px;display:flex;justify-content:space-between;font:600 13px/1 Geist,system-ui;z-index:6}
-.scroll{position:absolute;inset:0;padding:48px 16px 28px;display:flex;flex-direction:column;gap:12px;overflow-y:auto;scrollbar-width:none;z-index:1}
-.top{display:flex;align-items:center;gap:10px;min-height:42px}
+.sb{position:absolute;top:12px;left:24px;right:24px;display:flex;justify-content:space-between;font:600 13px/20px Geist,system-ui;z-index:6}
+.scroll{position:absolute;display:flex;flex-direction:column;overflow-y:auto;scrollbar-width:none;z-index:1;inset:32px 0 0;padding:16px 16px 32px}
+.top{display:flex;align-items:center;gap:12px;min-height:44px}
 .ptitle{font:400 26px/1.06 "Geist Serif",Newsreader,Georgia,serif;letter-spacing:-.02em}
 .cb{width:38px;height:38px;border-radius:50%;background:var(--surface);background-image:linear-gradient(135deg,var(--sheen),transparent 55%);border:1px solid var(--edge);box-shadow:var(--shadow-sm);display:grid;place-items:center;flex:none;color:var(--ink)}
 svg.i{width:17px;height:17px;stroke:currentColor;fill:none;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round;flex:none}
 svg.i.sm{width:14px;height:14px}
-.card{background:var(--surface);background-image:linear-gradient(135deg,var(--sheen),transparent 55%);border:1px solid var(--edge);border-radius:22px;padding:14px 15px;box-shadow:var(--shadow);display:flex;flex-direction:column;gap:10px;flex:none}
-.list{background:var(--surface);background-image:linear-gradient(135deg,var(--sheen),transparent 55%);border:1px solid var(--edge);border-radius:22px;padding:2px 14px;box-shadow:var(--shadow);display:flex;flex-direction:column;flex:none}
-.row{display:flex;align-items:center;gap:10px;padding:10px 0}.row+.row{border-top:1px solid var(--line)}
-.fc{flex:1;display:flex;flex-direction:column;gap:2px}
+.card{background:var(--surface);background-image:linear-gradient(135deg,var(--sheen),transparent 55%);border:1px solid var(--edge);border-radius:18px;box-shadow:var(--shadow);display:flex;flex-direction:column;flex:none;padding:16px;gap:12px}
+.list{background:var(--surface);background-image:linear-gradient(135deg,var(--sheen),transparent 55%);border:1px solid var(--edge);border-radius:18px;box-shadow:var(--shadow);display:flex;flex-direction:column;flex:none;padding:16px;gap:12px}
+.row{display:flex;align-items:center;gap:12px;min-height:44px}.row+.row{border-top:1px solid var(--line)}
+.fc{flex:1;display:flex;flex-direction:column;gap:4px}
 .fc b{font-weight:500;font-size:14px;line-height:1.25}
 .meta{color:var(--ink2);font-size:12.5px;line-height:1.3}
-.lab{font:500 11px/1 Geist,system-ui;letter-spacing:.06em;text-transform:uppercase;color:var(--ink2);margin:4px 2px -4px}
-.badge{display:inline-flex;align-items:center;gap:4px;font:500 11.5px/1 Geist,system-ui;padding:5px 9px;border-radius:99px;background:var(--chip);color:var(--ink2);white-space:nowrap}
+.lab{font:500 11px/1 Geist,system-ui;letter-spacing:.06em;text-transform:uppercase;color:var(--ink2);margin:0}
+.badge{display:inline-flex;align-items:center;gap:4px;font:500 11.5px/1 Geist,system-ui;padding:4px 8px;border-radius:28px;background:var(--chip);color:var(--ink2);flex:none;max-width:100%;white-space:normal}
 .badge.ok{color:var(--success)}.badge.warn{color:var(--danger)}.badge.solid{background:var(--accent);color:var(--accent-on)}
-.bubble-me{align-self:flex-end;background:var(--accent);color:var(--accent-on);padding:9px 13px;border-radius:18px;font-size:13.5px;max-width:86%}
-.btn{text-align:center;padding:11px 14px;border-radius:99px;background:var(--accent);color:var(--accent-on);font:500 13.5px/1 Geist,system-ui;width:100%}
+.bubble-me{align-self:flex-end;background:var(--accent);color:var(--accent-on);padding:8px 12px;border-radius:18px;font-size:13.5px;max-width:86%}
+.btn{text-align:center;padding:12px;border-radius:28px;background:var(--accent);color:var(--accent-on);font:500 13.5px/1 Geist,system-ui;width:100%;min-height:44px;display:flex;align-items:center;justify-content:center;gap:8px}
 .btn.ghost{background:var(--raised);color:var(--ink);border:1px solid var(--edge);box-shadow:var(--shadow-sm)}
 .btn.danger{background:var(--raised);color:var(--danger);border:1px solid var(--edge);box-shadow:var(--shadow-sm)}
-.btns{display:flex;gap:8px}.btns>*{flex:1}
+.btns{display:flex;gap:8px;flex-wrap:wrap}.btns>.btn{flex:1 1 max-content;width:auto}
 .priv{display:flex;gap:8px;align-items:flex-start;font-size:12px;line-height:1.38;color:var(--ink2)}
-.quote{border-left:2px solid var(--ink3);padding-left:10px;display:flex;flex-direction:column;gap:3px}
-.thumbs{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}
-.thumb{aspect-ratio:1;border-radius:12px;background:linear-gradient(145deg,var(--highlight),var(--chip));position:relative;display:grid;place-items:end;padding:5px}
+.quote{border-left:2px solid var(--ink3);padding-left:8px;display:flex;flex-direction:column;gap:4px}
+.thumbs{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.thumb{aspect-ratio:1;border-radius:10px;background:linear-gradient(145deg,var(--highlight),var(--chip));position:relative;display:grid;place-items:end;padding:4px}
 .checkdot{width:18px;height:18px;border-radius:50%;background:var(--accent);color:var(--accent-on);display:grid;place-items:center;font-size:11px}
-.tg{width:40px;height:24px;border-radius:99px;background:var(--chip);position:relative;flex:none}
+.tg{width:40px;height:24px;border-radius:28px;background:var(--chip);position:relative;flex:none}
 .tg::after{content:"";position:absolute;top:2px;left:2px;width:20px;height:20px;border-radius:50%;background:var(--raised);box-shadow:0 1px 3px rgba(0,0,0,.2)}
 .tg.on{background:var(--accent)}.tg.on::after{left:18px;background:var(--accent-on)}
-.num{font:300 24px/1.05 Geist,system-ui;font-variant-numeric:tabular-nums}
-.empty{align-items:center;text-align:center;padding:28px 18px;gap:12px;margin:auto 0}
+.num{font:300 24px/32px Geist,system-ui;font-variant-numeric:tabular-nums}
+.empty{align-items:center;text-align:center}
 .empty .et{font:400 22px/1.1 "Geist Serif",Newsreader,Georgia,serif}
-.skel i{display:block;height:12px;border-radius:99px;background:var(--chip);animation:pulse .9s ease-in-out infinite alternate}
-.skel i.s{width:52%}.skel i.m{width:76%}.skel i.lg{height:48px;border-radius:16px}
+.skel i{display:block;height:12px;border-radius:28px;background:var(--chip);animation:pulse .9s ease-in-out infinite alternate}
+.skel i.s{width:52%}.skel i.m{width:76%}.skel i.lg{height:48px;border-radius:18px}
 @keyframes pulse{from{opacity:.55}to{opacity:1}}
 .av{width:34px;height:34px;border-radius:50%;flex:none;display:grid;place-items:center;font:600 12.5px/1 Geist,system-ui;background:var(--highlight);color:var(--ink)}
-.slash{display:flex;gap:6px;flex-wrap:wrap}
-.chip{font:500 12px/1 Geist,system-ui;padding:6px 10px;border-radius:99px;background:var(--raised);border:1px solid var(--edge);box-shadow:var(--shadow-sm)}
+.slash{display:flex;gap:8px;flex-wrap:wrap}
+.chip{font:500 12px/1 Geist,system-ui;padding:8px;border-radius:28px;background:var(--raised);border:1px solid var(--edge);box-shadow:var(--shadow-sm)}
+
+.page{overflow-wrap:anywhere}
+.screen-head .id{flex:none}
+@media(max-width:760px){
+  .page{padding:24px 16px 48px}
+}
+
+.scroll>*,.sheet>*{flex-shrink:0}
+.scroll>:not(:first-child,.dim,.sheet){margin-top:16px}
+.scroll>.top+*,.scroll>*+.lab{margin-top:24px}
+.scroll>.lab+*{margin-top:8px}
+.row>.meta:first-child{flex:none}
+.row>.meta+*{margin-left:auto;text-align:right}
+.details{display:flex;flex-direction:column;gap:12px}
 </style>
 </head>
 <body>
@@ -129,12 +143,12 @@ const screens=[
       <div class="top"><span class="cb">${I.back}</span><span class="ptitle">Ask</span><span class="badge" style="margin-left:auto">On-device</span></div>
       <div class="bubble-me">Move my completed camp tasks to Archive and add buy stove fuel to Winter Trip</div>
       <div class="card">
-        <div class="row" style="padding:0"><div class="fc"><b>Add 1 task</b><span class="meta">List: Winter Trip</span></div><span class="badge">Approval</span></div>
-        <div class="list" style="box-shadow:none;padding:0;background:none;border:0">
+        <div class="row"><div class="fc"><b>Add 1 task</b><span class="meta">List: Winter Trip</span></div><span class="badge">Approval</span></div>
+        <div class="details">
           <div class="row"><div class="fc"><b>Buy stove fuel</b><span class="meta">Due Thu, Dec 24</span></div></div>
         </div>
-        <div class="row" style="padding:4px 0 0"><div class="fc"><b>Move 2 completed tasks</b><span class="meta">Inbox → Archive</span></div></div>
-        <div class="list" style="box-shadow:none;padding:0;background:none;border:0">
+        <div class="row"><div class="fc"><b>Move 2 completed tasks</b><span class="meta">Inbox → Archive</span></div></div>
+        <div class="details">
           <div class="row"><span class="meta">Charge headlamps · Done Dec 18</span></div>
           <div class="row"><span class="meta">Patch sleeping pad · Done Dec 19</span></div>
         </div>
@@ -147,8 +161,8 @@ const screens=[
       <div class="top"><span class="cb">${I.back}</span><span class="ptitle">Ask</span></div>
       <div class="bubble-me">Share Winter Gear List with @claire as editor</div>
       <div class="card">
-        <div class="row" style="padding:0"><div class="fc"><b>Share document</b><span class="meta">Winter Gear List.md</span></div><span class="badge">Approval</span></div>
-        <div class="list" style="box-shadow:none;padding:0;background:none;border:0">
+        <div class="row"><div class="fc"><b>Share document</b><span class="meta">Winter Gear List.md</span></div><span class="badge">Approval</span></div>
+        <div class="details">
           <div class="row"><span class="meta">To</span><b style="margin-left:auto">@claire (Claire Okafor)</b></div>
           <div class="row"><span class="meta">Access</span><b style="margin-left:auto">Edit</b></div>
           <div class="row"><span class="meta">Channel</span><span class="badge" style="margin-left:auto">${I.lock} Encrypted DM</span></div>
@@ -163,13 +177,13 @@ const screens=[
       <div class="top"><span class="cb">${I.back}</span><span class="ptitle">Ask</span></div>
       <div class="bubble-me">Send the 3 sunrise ridge photos from Nov 14 to Hannah</div>
       <div class="card">
-        <div class="row" style="padding:0"><div class="fc"><b>Share 3 photos</b><span class="meta">Nov 14 · Millcreek Ridge</span></div><span class="badge">Approval</span></div>
+        <div class="row"><div class="fc"><b>Share 3 photos</b><span class="meta">Nov 14 · Millcreek Ridge</span></div><span class="badge">Approval</span></div>
         <div class="thumbs">
           <div class="thumb"><span class="checkdot">✓</span></div>
           <div class="thumb"><span class="checkdot">✓</span></div>
           <div class="thumb"><span class="checkdot">✓</span></div>
         </div>
-        <div class="row" style="padding:0"><span class="meta">To</span><b style="margin-left:auto">@hannah · 1-to-1 encrypted DM</b></div>
+        <div class="row"><span class="meta">To</span><b style="margin-left:auto">@hannah · 1-to-1 encrypted DM</b></div>
         <div class="priv">${I.lock}<span>Files are encrypted on this phone before upload.</span></div>
         <div class="btns"><span class="btn ghost">Edit picks</span><span class="btn">Send 3 photos</span></div>
       </div>`;}
@@ -180,12 +194,12 @@ const screens=[
       <div class="top"><span class="cb">${I.back}</span><span class="ptitle">Ask</span></div>
       <div class="bubble-me">Reply to Nora that the road opened at 7 AM</div>
       <div class="card">
-        <div class="row" style="padding:0"><div class="fc"><b>Reply to @nora</b><span class="meta">Not a new post</span></div><span class="badge">Public</span></div>
+        <div class="row"><div class="fc"><b>Reply to @nora</b><span class="meta">Not a new post</span></div><span class="badge">Public</span></div>
         <div class="quote">
           <span class="meta">@nora · 14m ago</span>
           <span>Anyone know if Guardsman gate is open yet?</span>
         </div>
-        <div class="card" style="box-shadow:none"><span>It opened at 7 AM. Chains not needed on the lower switchbacks.</span></div>
+        <div class="row"><span>It opened at 7 AM. Chains not needed on the lower switchbacks.</span></div>
         <div class="priv">${I.alert}<span>Public replies are not encrypted and anyone on Totality can read them.</span></div>
         <div class="btns"><span class="btn ghost">Edit</span><span class="btn">Post reply</span></div>
       </div>`;}
@@ -196,8 +210,8 @@ const screens=[
       <div class="top"><span class="cb">${I.back}</span><span class="ptitle">Ask</span></div>
       <div class="bubble-me">Play my Trail Drive playlist</div>
       <div class="card">
-        <div class="row" style="padding:0"><div class="fc"><b>Trail Drive</b><span class="meta">Playlist · 18 tracks · 1h 04m</span></div><span class="badge">${I.play}</span></div>
-        <div class="row" style="padding:0"><span class="meta">Now playing</span><span class="meta" style="margin-left:auto">Alpine Morning (paused)</span></div>
+        <div class="row"><div class="fc"><b>Trail Drive</b><span class="meta">Playlist · 18 tracks · 1h 04m</span></div><span class="badge">${I.play}</span></div>
+        <div class="row"><span class="meta">Now playing</span><span class="meta" style="margin-left:auto">Alpine Morning (paused)</span></div>
         <div class="btns"><span class="btn ghost">Add to Play Next</span><span class="btn">Play now</span></div>
       </div>`;}
   },
@@ -207,9 +221,9 @@ const screens=[
       <div class="top"><span class="cb">${I.back}</span><span class="ptitle">Ask</span></div>
       <div class="bubble-me">Turn off my 5:30 AM hike alarm and start a 25-min focus timer</div>
       <div class="card">
-        <div class="row" style="padding:0"><div class="fc"><b>Toggle alarm</b><span class="meta">5:30 AM · Trailhead · On → Off</span></div><span class="badge">Clock</span></div>
+        <div class="row"><div class="fc"><b>Toggle alarm</b><span class="meta">5:30 AM · Trailhead · On → Off</span></div><span class="badge">Clock</span></div>
         <div class="divider" style="height:1px;background:var(--line)"></div>
-        <div class="row" style="padding:0"><div class="fc"><b>Start preset timer</b><span class="meta">Deep focus · 25:00</span></div><span class="badge">Clock</span></div>
+        <div class="row"><div class="fc"><b>Start preset timer</b><span class="meta">Deep focus · 25:00</span></div><span class="badge">Clock</span></div>
         <div class="btns"><span class="btn ghost">Cancel</span><span class="btn">Apply both</span></div>
       </div>`;}
   },
@@ -222,7 +236,7 @@ const screens=[
         <div class="row"><span class="av">DM</span><div class="fc"><b>David Morales</b><span class="meta">Birthday Dec 23 · Last call 19d ago</span></div></div>
       </div>
       <div class="card">
-        <div class="row" style="padding:0">${I.phone}<div class="fc"><b>Call David Morales</b><span class="meta">+1 (801) 555-0148 · Phone call</span></div></div>
+        <div class="row">${I.phone}<div class="fc"><b>Call David Morales</b><span class="meta">+1 (801) 555-0148 · Phone call</span></div></div>
         <div class="priv">${I.alert}<span>Standard phone calls are not end-to-end encrypted.</span></div>
         <div class="btns"><span class="btn ghost">Cancel</span><span class="btn">Call</span></div>
       </div>`;}
@@ -233,10 +247,10 @@ const screens=[
       <div class="top"><span class="cb">${I.back}</span><span class="ptitle">Ask</span></div>
       <div class="bubble-me">Log lunch oatmeal 420 kcal and raise protein goal to 150 g</div>
       <div class="card">
-        <div class="row" style="padding:0"><div class="fc"><b>Log food</b><span class="meta">Totality Health log · Today</span></div><span class="num">420</span></div>
+        <div class="row"><div class="fc"><b>Log food</b><span class="meta">Totality Health log · Today</span></div><span class="num">420</span></div>
         <div class="meta">Oatmeal with walnuts &amp; berries · 420 kcal · 14 g protein</div>
         <div style="height:1px;background:var(--line)"></div>
-        <div class="row" style="padding:0"><div class="fc"><b>Update daily goal</b><span class="meta">Protein · 135 g → 150 g</span></div><span class="badge">${I.undo} Undo</span></div>
+        <div class="row"><div class="fc"><b>Update daily goal</b><span class="meta">Protein · 135 g → 150 g</span></div><span class="badge">${I.undo} Undo</span></div>
         <div class="btns"><span class="btn ghost">Cancel</span><span class="btn">Save to Health</span></div>
       </div>`;}
   },
@@ -248,7 +262,7 @@ const screens=[
       return `
         <div class="top"><span class="cb">${I.back}</span><span class="ptitle">Ask Access</span></div>
         <div class="card">
-          <div class="row" style="padding:0"><div class="fc"><b>Model</b><span class="meta">On-device only for view-only docs</span></div><span class="badge">Local</span></div>
+          <div class="row"><div class="fc"><b>Model</b><span class="meta">On-device only for view-only docs</span></div><span class="badge">Local</span></div>
           <div class="slash"><span class="chip">/event</span><span class="chip">/task</span><span class="chip">/doc</span><span class="chip">/ask</span></div>
         </div>
         <span class="lab">Modules</span>
@@ -280,7 +294,7 @@ screens.forEach((s,idx)=>{
       <div class="variant"><span class="variant-tag">Dark</span><div class="phone" data-mode="dark">${sb()}<div class="scroll"></div></div></div>
     </div>`;
   const paint=(st)=>{
-    sec.querySelectorAll('.scroll').forEach(el=>el.innerHTML=s.render(st));
+    sec.querySelectorAll('.scroll').forEach(el=>{el.innerHTML=s.render(st);el.scrollTop=0});
     sec.querySelectorAll('.states button').forEach(b=>b.classList.toggle('on',b.dataset.st===st));
   };
   sec.querySelectorAll('.states button').forEach(b=>b.addEventListener('click',()=>paint(b.dataset.st)));

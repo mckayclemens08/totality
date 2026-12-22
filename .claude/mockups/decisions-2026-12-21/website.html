@@ -41,34 +41,32 @@
 *{box-sizing:border-box;min-width:0}
 body{margin:0;background:var(--page-bg);color:var(--page-ink);font:15px/1.45 Geist,system-ui,-apple-system,sans-serif;-webkit-font-smoothing:antialiased}
 .page{max-width:1200px;margin:0 auto;padding:32px 24px 64px}
-.page-head{display:flex;justify-content:space-between;align-items:baseline;gap:16px;flex-wrap:wrap;margin-bottom:28px}
+.page-head{display:flex;justify-content:space-between;align-items:baseline;gap:16px;flex-wrap:wrap;margin-bottom:32px}
 .page-head h1{font:400 38px/1.08 "Geist Serif",Newsreader,Georgia,serif;letter-spacing:-.02em;margin:0}
 .page-head .count{color:var(--page-ink2);font-size:13px}
-.screen-block{margin-bottom:52px}
+.screen-block{margin-bottom:48px}
 .screen-head{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:16px}
 .screen-head h2{font:600 16px/1.3 Geist,system-ui;margin:0;display:flex;align-items:baseline;gap:8px}
 .screen-head h2 .id{color:var(--page-ink2);font-weight:500;font-size:13px}
-.states{display:flex;gap:6px;flex-wrap:wrap}
-.states button{font:500 12.5px Geist,system-ui;border:1px solid var(--page-edge);background:var(--page-glass);color:var(--page-ink2);padding:6px 12px;border-radius:99px;cursor:pointer;box-shadow:var(--page-shadow)}
+.states{display:flex;gap:8px;flex-wrap:wrap}
+.states button{font:500 12.5px Geist,system-ui;border:1px solid var(--page-edge);background:var(--page-glass);color:var(--page-ink2);padding:8px 12px;border-radius:28px;cursor:pointer;box-shadow:var(--page-shadow)}
 .states button.on{background:var(--page-ink);color:var(--page-bg);border-color:transparent;box-shadow:none}
-.stack{display:grid;grid-template-columns:1fr;gap:28px}
-.variant{display:flex;flex-direction:column;gap:8px}
-.variant-tag{font:500 11px/1 Geist,system-ui;letter-spacing:.06em;text-transform:uppercase;color:var(--page-ink2);padding-left:6px}
+.stack{display:grid;grid-template-columns:1fr;gap:32px}
+.variant{display:flex;flex-direction:column;gap:16px}
+.variant-tag{font:500 11px/1 Geist,system-ui;letter-spacing:.06em;text-transform:uppercase;color:var(--page-ink2);padding-left:0}
 .web{
-  width:100%;border-radius:22px;background:var(--bg);color:var(--ink);
-  position:relative;overflow:hidden;box-shadow:0 0 0 1px var(--line),var(--shadow);
-  padding:28px 36px 36px;
-}
+  width:100%;border-radius:18px;background:var(--bg);color:var(--ink);
+  position:relative;overflow:hidden;box-shadow:0 0 0 1px var(--line),var(--shadow);padding:24px 16px 32px}
 .web::before{
   content:"";position:absolute;inset:-25%;pointer-events:none;z-index:0;
   background:linear-gradient(-24deg,transparent 14%,var(--band1) 22%,transparent 30%),linear-gradient(-24deg,transparent 61%,var(--band2) 68%,transparent 75%);
   filter:blur(32px);
 }
-.inner{position:relative;z-index:1;max-width:740px;margin:0 auto;display:flex;flex-direction:column;gap:18px}
+.inner{position:relative;z-index:1;max-width:740px;margin:0 auto;display:flex;flex-direction:column;gap:16px}
 .inner.wide{max-width:980px}
 .wbrand{font:400 18px/1 "Geist Serif",Newsreader,Georgia,serif;color:var(--ink);text-decoration:none}
 .cover{
-  width:100%;aspect-ratio:21/9;border-radius:24px;overflow:hidden;position:relative;
+  width:100%;aspect-ratio:21/9;border-radius:28px;overflow:hidden;position:relative;
   background:linear-gradient(155deg,#66707a 0%,#3a4046 52%,#1f2327 100%);
   border:1px solid var(--edge);box-shadow:var(--shadow);
 }
@@ -76,27 +74,33 @@ body{margin:0;background:var(--page-bg);color:var(--page-ink);font:15px/1.45 Gei
 .ah1{font:400 clamp(28px,4vw,42px)/1.08 "Geist Serif",Newsreader,Georgia,serif;letter-spacing:-.02em;margin:0}
 .sub{color:var(--ink2);font-size:17px;line-height:1.45;margin:0}
 .byline{color:var(--ink3);font-size:13px}
-.abody{font:400 17.5px/1.62 "Geist Serif",Newsreader,Georgia,serif;display:flex;flex-direction:column;gap:14px}
+.abody{font:400 17.5px/1.62 "Geist Serif",Newsreader,Georgia,serif;display:flex;flex-direction:column;gap:12px}
 .abody p{margin:0}
 .chips{display:flex;gap:8px;flex-wrap:wrap}
-.chip{font:500 12px/1 Geist,system-ui;padding:6px 11px;border-radius:99px;background:var(--chip);color:var(--ink2)}
+.chip{font:500 12px/1 Geist,system-ui;padding:8px 12px;border-radius:28px;background:var(--chip);color:var(--ink2)}
 .priv{display:flex;gap:8px;align-items:center;font-size:12.5px;color:var(--ink2)}
-.compare{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:24px}
+.compare{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:16px}
 .card{
   background:var(--surface);background-image:linear-gradient(135deg,var(--sheen),transparent 55%);
-  border:1px solid var(--edge);border-radius:24px;padding:20px;box-shadow:var(--shadow);
-  display:flex;flex-direction:column;gap:10px;
-}
+  border:1px solid var(--edge);border-radius:28px;box-shadow:var(--shadow);
+  display:flex;flex-direction:column;padding:16px;gap:12px}
 .card.old{box-shadow:var(--old-shadow);border:1px solid rgba(255,255,255,.16)}
 .card b{font-weight:500;font-size:15px}
 .meta{color:var(--ink2);font-size:13px}
-.pill{display:inline-flex;align-items:center;gap:6px;padding:8px 14px;border-radius:99px;background:var(--raised);border:1px solid var(--edge);box-shadow:var(--shadow-sm);font:500 13px/1 Geist,system-ui;width:fit-content}
+.pill{display:inline-flex;align-items:center;gap:8px;padding:8px 12px;border-radius:28px;background:var(--raised);border:1px solid var(--edge);box-shadow:var(--shadow-sm);font:500 13px/1 Geist,system-ui;width:fit-content}
 .pill.ink{background:var(--accent);color:var(--accent-on);border-color:transparent;box-shadow:none}
-.skel i{display:block;height:14px;border-radius:99px;background:var(--chip);animation:pulse .9s ease-in-out infinite alternate}
-.skel i.s{width:46%}.skel i.m{width:76%}.skel i.lg{height:220px;border-radius:24px}
+.skel i{display:block;height:14px;border-radius:28px;background:var(--chip);animation:pulse .9s ease-in-out infinite alternate}
+.skel i.s{width:46%}.skel i.m{width:76%}.skel i.lg{height:220px;border-radius:28px}
 @keyframes pulse{from{opacity:.55}to{opacity:1}}
-.empty{text-align:center;padding:40px 20px;align-items:center}
+.empty{text-align:center;align-items:center}
 .empty .et{font:400 26px/1.1 "Geist Serif",Newsreader,Georgia,serif}
+
+.page{overflow-wrap:anywhere}
+.screen-head .id{flex:none}
+@media(max-width:760px){
+  .page{padding:24px 16px 48px}
+}
+.wbrand+*{margin-top:8px}
 </style>
 </head>
 <body>
@@ -125,14 +129,14 @@ const screens=[
     title:'Public article cover',
     states:['Loaded','Loading','Unavailable','Error'],
     render(st){
-      if(st==='Loading') return `<div class="inner"><span class="wbrand">Totality</span><div class="skel" style="display:flex;flex-direction:column;gap:14px"><i class="lg"></i><i class="m" style="height:28px"></i><i class="s"></i><i></i><i class="m"></i></div></div>`;
+      if(st==='Loading') return `<div class="inner"><span class="wbrand">Totality</span><div class="skel" style="display:flex;flex-direction:column;gap:12px"><i class="lg"></i><i class="m" style="height:28px"></i><i class="s"></i><i></i><i class="m"></i></div></div>`;
       if(st==='Unavailable') return `<div class="inner"><span class="wbrand">Totality</span><div class="card empty"><div class="et">This article is unavailable.</div><a class="pill" href="#top">Back to Totality</a></div></div>`;
       if(st==='Error') return `<div class="inner"><span class="wbrand">Totality</span><div class="card empty"><div class="et">Couldn’t load article</div><span class="pill ink">Retry</span></div></div>`;
       return `
         <div class="inner">
           <span class="wbrand">Totality</span>
           <div class="cover">${coverSVG}</div>
-          <header style="display:flex;flex-direction:column;gap:10px">
+          <header style="display:flex;flex-direction:column;gap:12px">
             <h1 class="ah1">First light above Big Cottonwood</h1>
             <p class="sub">Packing notes from an early winter loop on the ridge.</p>
             <div class="byline">Hannah Sato · 4 min read · Dec 20, 2026</div>
@@ -189,7 +193,7 @@ screens.forEach((s,idx)=>{
       <div class="variant"><span class="variant-tag">Dark</span><div class="web" data-mode="dark"></div></div>
     </div>`;
   const paint=(st)=>{
-    sec.querySelectorAll('.web').forEach(el=>el.innerHTML=s.render(st));
+    sec.querySelectorAll('.web').forEach(el=>{el.innerHTML=s.render(st);el.scrollTop=0});
     sec.querySelectorAll('.states button').forEach(b=>b.classList.toggle('on',b.dataset.st===st));
   };
   sec.querySelectorAll('.states button').forEach(b=>b.addEventListener('click',()=>paint(b.dataset.st)));
