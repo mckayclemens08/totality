@@ -108,6 +108,18 @@ svg.i.sm{width:14px;height:14px}
 .row>.meta:first-child{flex:none}
 .row>.meta+*{margin-left:auto;text-align:right}
 .details{display:flex;flex-direction:column;gap:12px}
+
+/* Owner review 2026-12-22: even space around row dividers, light and dark side by side. */
+.pair{gap:24px;max-width:736px;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr))}
+.row{padding:12px 0}
+.card>.row+.row,.list>.row+.row{margin-top:-12px}
+.card>.row:first-child,.list>.row:first-child{padding-top:0}
+.card>.row:last-child,.list>.row:last-child{padding-bottom:0}
+.details{gap:0}
+.details>.row{border-top:1px solid var(--line)}
+.card>.row+.details,.card>.details+.row,.card>.details+.details{margin-top:-12px}
+.card>.details+.row{border-top:1px solid var(--line)}
+.card>.details:last-child>.row:last-child{padding-bottom:0}
 </style>
 </head>
 <body>

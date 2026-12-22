@@ -126,7 +126,7 @@ svg.i.sm{width:14px;height:14px}
 .ptable table{font-size:12.5px;width:100%;display:grid;grid-template-columns:auto auto auto auto;row-gap:12px}
 .ptable th,.ptable td{text-align:left;border-bottom:1px solid var(--line);padding:0 4px;height:44px}
 .ptable th{font:500 11px/1 Geist,system-ui;text-transform:uppercase;letter-spacing:.05em;color:var(--ink2)}
-.ptable td:first-child,.ptable th:first-child{background:var(--raised);font-weight:500;padding-left:0}
+.ptable td:first-child,.ptable th:first-child{background:none;font-weight:500;padding-left:0}
 .board{display:flex;padding-bottom:4px;scrollbar-width:none;gap:16px;flex-wrap:wrap}
 .bcol{display:flex;flex-direction:column;background:var(--chip);border-radius:18px;padding:16px;gap:16px;flex:1 1 218px}
 .bcol-head{min-height:44px;display:flex;justify-content:space-between;align-items:center;font:600 12.5px Geist,system-ui}
@@ -162,6 +162,21 @@ svg.i.sm{width:14px;height:14px}
   .tl-head>:first-child,.tl-row>*{grid-column:1/-1}
   .tl-bar{padding:0 4px}
 }
+
+/* Owner review 2026-12-22: even space around row dividers, light and dark side by side. */
+.pair{gap:24px;max-width:736px;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr))}
+.row{padding:12px 0}
+.card>.row+.row,.list>.row+.row{margin-top:-12px}
+.card>.row:first-child,.list>.row:first-child{padding-top:0}
+.card>.row:last-child,.list>.row:last-child{padding-bottom:0}
+.card>.field,.list>.field{border-radius:0;min-height:0;padding-top:12px;border-top:1px solid var(--line)}
+.card>.field:first-child,.list>.field:first-child{padding-top:0;border-top:0}
+.web-body>.top{justify-content:space-between}
+.details{gap:0}
+.details>.row{border-top:1px solid var(--line)}
+.card>.row+.details,.card>.details+.row,.card>.details+.details{margin-top:-12px}
+.card>.details+.row{border-top:1px solid var(--line)}
+.card>.details:last-child>.row:last-child{padding-bottom:0}
 </style>
 </head>
 <body>
@@ -243,7 +258,7 @@ const screens=[
         <div class="top">
           <span class="ptitle">Winter Gear Tracker</span>
           <span class="badge">${I.lock} Editors-only views</span>
-          <div style="margin-left:auto" class="toolbar">
+          <div class="toolbar">
             <span class="pill">Filter</span>
             <span class="pill">Sort</span>
             <span class="pill">Group</span>
