@@ -177,6 +177,12 @@ svg.i.sm{width:14px;height:14px}
 .card>.row+.details,.card>.details+.row,.card>.details+.details{margin-top:-12px}
 .card>.details+.row{border-top:1px solid var(--line)}
 .card>.details:last-child>.row:last-child{padding-bottom:0}
+/* Buttons: one height, text centred on one line. */
+.btn{display:flex;align-items:center;justify-content:center;gap:8px;min-height:44px;padding:0 16px;border-radius:28px;background:var(--accent);color:var(--accent-on);font:500 13.5px/1.2 Geist,system-ui;text-align:center;white-space:nowrap;box-sizing:border-box}
+.btn.sm{min-height:32px;padding:0 12px;font-size:12.5px}
+.btns{flex-wrap:nowrap}
+.btns>.btn{flex:1 1 0;min-width:0}
+.btn.ghost{background:var(--raised);color:var(--ink);border:1px solid var(--edge);box-shadow:var(--shadow-sm)}
 </style>
 </head>
 <body>
