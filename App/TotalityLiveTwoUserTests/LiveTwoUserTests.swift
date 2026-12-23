@@ -3,17 +3,19 @@ import XCTest
 /// Live two-user XCUITest driver for `docs/two-user-test-plan.md` Layer C.
 ///
 /// This target is intentionally excluded from normal CI and skips immediately unless
-/// `TOTALITY_LIVE_TWO_USER=1` is passed via `TEST_RUNNER_TOTALITY_LIVE_TWO_USER=1`.
+/// `TOTALITY_LIVE_TWO_USER=1` is passed via `TEST_RUNNER_TOTALITY_LIVE_TWO_USER=1`. It also has to be told which
+/// simulator it is meant for, in `TEST_RUNNER_TOTALITY_LIVE_UDID`, and stops on any other.
 ///
 /// Hard safeguards:
 /// - Attaches via `XCUIApplication(bundleIdentifier: "app.totality.ios")` so it never resets,
 ///   uninstalls, or clears app data on signed-in simulators.
-/// - Never types into `secureTextFields` (passwords are forbidden).
-/// - Refuses to tap destructive session actions (`Sign out`, `Delete account`, `Erase`, etc.).
+/// - Never focuses, types into or pastes into a password field.
+/// - Refuses every press, by name or by place, on `Sign out`, `Delete account`, `Erase` and the like.
 final class LiveTwoUserTests: XCTestCase {
     private static let appBundleID = "app.totality.ios"
 
-    private static let forbiddenTapLabels: Set<String> = [
+    /// Any button that starts with one of these is off limits, so "Sign out all other devices" is too.
+    private static let forbiddenTapLabels = [
         "sign out",
         "log out",
         "logout",
@@ -51,6 +53,52 @@ final class LiveTwoUserTests: XCTestCase {
         guard ProcessInfo.processInfo.environment["TOTALITY_LIVE_TWO_USER"] == "1" else {
             throw XCTSkip("Live two-user UI tests are gated behind TOTALITY_LIVE_TWO_USER=1.")
         }
+        #if targetEnvironment(simulator)
+        let env = ProcessInfo.processInfo.environment
+        guard let meant = env["TOTALITY_LIVE_UDID"], !meant.isEmpty, meant == env["SIMULATOR_UDID"] else {
+            throw refusal(13, "This isn't the simulator the run was meant for. Pass its ID in TOTALITY_LIVE_UDID.")
+        }
+        #else
+        throw refusal(13, "Live two-user tests only run on a simulator.")
+        #endif
+    }
+
+    private func refusal(_ code: Int, _ why: String) -> NSError {
+        NSError(domain: "LiveTwoUser", code: code, userInfo: [NSLocalizedDescriptionKey: why])
+    }
+
+    private func isForbidden(_ label: String) -> Bool {
+        let label = label.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return Self.forbiddenTapLabels.contains { label.hasPrefix($0) }
+    }
+
+    /// Signing in and making an account both show a password field beside their own button.
+    @MainActor
+    private func isSignedOut(_ app: XCUIApplication) -> Bool {
+        app.secureTextFields.firstMatch.exists
+            && app.buttons.matching(NSPredicate(format: "label IN {'Sign in', 'Create account', 'Create an account'}")).firstMatch.exists
+    }
+
+    /// The press itself, once what's under it has been checked.
+    @MainActor
+    private func check(_ el: XCUIElement, query: String?) throws {
+        if isForbidden(el.label) || isForbidden(query ?? "") { throw refusal(2, "Refusing forbidden press: \(el.label)") }
+        if el.elementType == .secureTextField { throw refusal(8, "Refusing to focus a password field.") }
+    }
+
+    /// A press by place could land on anything, so the same things are off limits by where they are.
+    @MainActor
+    private func check(x: Double, y: Double, in app: XCUIApplication) throws {
+        let screen = app.frame
+        let point = CGPoint(x: screen.minX + screen.width * x, y: screen.minY + screen.height * y)
+        let format = Self.forbiddenTapLabels.map { _ in "label BEGINSWITH[c] %@" }.joined(separator: " OR ")
+        let buttons = app.buttons.matching(NSPredicate(format: format, argumentArray: Self.forbiddenTapLabels))
+        for button in buttons.allElementsBoundByIndex where button.frame.contains(point) {
+            throw refusal(2, "Refusing forbidden press: \(button.label)")
+        }
+        for field in app.secureTextFields.allElementsBoundByIndex where field.frame.contains(point) {
+            throw refusal(8, "Refusing to focus a password field.")
+        }
     }
 
     @MainActor
@@ -69,10 +117,7 @@ final class LiveTwoUserTests: XCTestCase {
         try requireLiveFlag()
         let app = liveApp()
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: 15), "Totality should stay running in foreground.")
-        XCTAssertFalse(
-            app.secureTextFields.firstMatch.exists && app.buttons["Sign in"].exists,
-            "Simulator appears signed out! Stop immediately and notify the owner."
-        )
+        XCTAssertFalse(isSignedOut(app), "Simulator appears signed out! Stop immediately and notify the owner.")
     }
 
     /// Executes a JSON batch of UI commands from `TEST_RUNNER_TOTALITY_LIVE_CMD_FILE`
@@ -126,18 +171,23 @@ final class LiveTwoUserTests: XCTestCase {
         }
         let dir = URL(fileURLWithPath: folder)
         let request = dir.appendingPathComponent("request.json"), reply = dir.appendingPathComponent("reply.txt")
+        // A folder that can't be written to would otherwise wait half an hour and pass.
+        try "starting".write(to: dir.appendingPathComponent("alive"), atomically: true, encoding: .utf8)
+        let claimed = dir.appendingPathComponent("claimed-\(ProcessInfo.processInfo.processIdentifier).json")
         let app = liveApp()
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        var failures = 0
         serving = true
         continueAfterFailure = true
         var lastWork = Date()
         while Date().timeIntervalSince(lastWork) < 1800 {
             try? "\(Date().timeIntervalSince1970)".write(to: dir.appendingPathComponent("alive"), atomically: true, encoding: .utf8)
-            guard let data = try? Data(contentsOf: request) else {
+            // Moved before it's read, so of two runners on one folder only one ever gets it.
+            guard (try? FileManager.default.moveItem(at: request, to: claimed)) != nil, let data = try? Data(contentsOf: claimed) else {
                 Thread.sleep(forTimeInterval: 0.2)
                 continue
             }
-            try? FileManager.default.removeItem(at: request)
+            try? FileManager.default.removeItem(at: claimed)
             lastWork = Date()
             if data == Data("stop".utf8) { break }
             var answer = "ok"
@@ -155,9 +205,14 @@ final class LiveTwoUserTests: XCTestCase {
                     }
                 }
             } catch { answer = "Couldn't read the batch: \(error)" }
-            try? answer.write(to: reply, atomically: true, encoding: .utf8)
+            if answer != "ok" { failures += 1 }
+            do { try answer.write(to: reply, atomically: true, encoding: .utf8) } catch {
+                serving = false
+                throw error
+            }
         }
         serving = false
+        XCTAssertEqual(failures, 0, "Some batches failed. Each one's reply says which step.")
     }
 
     /// Verifies that the app launches signed-in and can navigate to Account without signing out.
@@ -166,9 +221,7 @@ final class LiveTwoUserTests: XCTestCase {
         try requireLiveFlag()
         let app = liveApp()
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: 15))
-        let signInButton = app.buttons["Sign in"]
-        let passwordField = app.secureTextFields.firstMatch
-        if signInButton.exists && passwordField.exists {
+        if isSignedOut(app) {
             XCTFail("Simulator appears signed out! Stopping per hard rule.")
         }
     }
@@ -199,11 +252,7 @@ final class LiveTwoUserTests: XCTestCase {
 
         case "tap":
             let el = try findElement(cmd, in: app, timeout: timeout)
-            let labelLower = el.label.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            let queryLower = (cmd.query ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            if Self.forbiddenTapLabels.contains(labelLower) || Self.forbiddenTapLabels.contains(queryLower) {
-                throw NSError(domain: "LiveTwoUser", code: 2, userInfo: [NSLocalizedDescriptionKey: "Refusing forbidden destructive tap: \(el.label)"])
-            }
+            try check(el, query: cmd.query)
             if el.isHittable {
                 el.tap()
             } else {
@@ -220,22 +269,26 @@ final class LiveTwoUserTests: XCTestCase {
             guard btn.waitForExistence(timeout: timeout) else {
                 throw NSError(domain: "LiveTwoUser", code: 4, userInfo: [NSLocalizedDescriptionKey: "Alert button '\(query)' not found"])
             }
+            try check(btn, query: query)
             btn.tap()
 
         case "tapCoord":
             guard let x = cmd.x, let y = cmd.y else {
                 throw NSError(domain: "LiveTwoUser", code: 5, userInfo: [NSLocalizedDescriptionKey: "tapCoord requires x and y (normalized 0..1)"])
             }
+            try check(x: x, y: y, in: app)
             app.coordinate(withNormalizedOffset: CGVector(dx: x, dy: y)).tap()
 
         case "longPressCoord":
             guard let x = cmd.x, let y = cmd.y else {
                 throw NSError(domain: "LiveTwoUser", code: 5, userInfo: [NSLocalizedDescriptionKey: "longPressCoord requires x and y"])
             }
+            try check(x: x, y: y, in: app)
             app.coordinate(withNormalizedOffset: CGVector(dx: x, dy: y)).press(forDuration: cmd.seconds ?? 0.8)
 
         case "longPress":
             let el = try findElement(cmd, in: app, timeout: timeout)
+            try check(el, query: cmd.query)
             el.press(forDuration: cmd.seconds ?? 0.8)
 
         case "drag":
@@ -290,9 +343,8 @@ final class LiveTwoUserTests: XCTestCase {
             el.tap()
             el.doubleTap()
             let pasteBtn = app.menuItems["Paste"]
-            if pasteBtn.waitForExistence(timeout: 3) {
-                pasteBtn.tap()
-            }
+            guard pasteBtn.waitForExistence(timeout: 3) else { throw refusal(14, "Paste wasn't offered.") }
+            pasteBtn.tap()
 
         case "assertExists":
             _ = try findElement(cmd, in: app, timeout: timeout)
@@ -304,7 +356,7 @@ final class LiveTwoUserTests: XCTestCase {
             }
 
         case "assertNotSignedOut":
-            if app.buttons["Sign in"].exists && app.secureTextFields.firstMatch.exists {
+            if isSignedOut(app) {
                 throw NSError(domain: "LiveTwoUser", code: 10, userInfo: [NSLocalizedDescriptionKey: "Simulator appears signed out!"])
             }
 
