@@ -36,6 +36,77 @@ struct DocBlocksTests {
         #expect(ordered == ["Z", "A", "B", "C", "D"])
     }
 
+    /// The website's `mergeWords` has the same cases: both must give the same words.
+    @Test(arguments: [
+        ("Bring the stove and two gas cans", "Bring the stove and two gas cans and matches", " for shade Bring the stove and two gas cans", " for shade Bring the stove and two gas cans and matches"),
+        ("a b c", "a b c d", "a b c e", "a b c d e"),
+        ("a b c", "a X c", "a b c d", "a X c d"),
+        ("one", "one two", "ONE", "ONE two"),
+        ("one", "uno", "ein", "ein"),
+        ("a b c", "a c", "a b c d", "a c d"),
+        ("", "mine", "theirs", "mine theirs"),
+        ("café at ten", "café at nine", "the café at ten", "the café at nine"),
+        ("red car", "blue car", "red", "blue"),
+        ("red car", "red", "blue car", "blue"),
+        ("a", "a b c", "a b", "a b c"),
+        ("one two", "ONE two", "two", "ONE two"),
+        ("a b c", "a b X c", "a c", "a X c"),
+        ("a", "a \u{e9}", "a e\u{301}", "a \u{e9} e\u{301}"),
+        // The same words added by both, one of them while rewriting the word beside them.
+        ("red blue", "red green blue", "red green black", "red green black"),
+        ("red blue", "red green black", "red green blue", "red green black"),
+        ("red blue", "red blue green", "red black green", "red black green"),
+        ("red blue", "red light green blue", "red green black", "red light green black"),
+        // Different words taken away by each: both are gone.
+        ("a b c d", "a c d", "a b d", "a d"),
+        ("a b c", "a c", "a b", "a "),
+        ("a b c d", "a d", "a b d", "a d"),
+        ("red blue", "red green blue", "red green", "red green"),
+        ("red", "red green", "green", "green"),
+        ("red blue", "red big green blue", "red green", "red big green"),
+    ])
+    func twoChangesToOneParagraphBothStay(base: String, mine: String, theirs: String, together: String) {
+        #expect(Array(WordMerge.merge(base: base, mine: mine, theirs: theirs).utf8) == Array(together.utf8))
+    }
+
+    @Test func aLongParagraphKeepsChangesAtBothEnds() {
+        let long = (0..<1500).map { "w\($0)" }.joined(separator: " ")
+        #expect(WordMerge.merge(base: long, mine: "First \(long)", theirs: "\(long) last") == "First \(long) last")
+        // Changed at both ends by one, and in the middle by the other.
+        let ends = "First " + (1..<1499).map { "w\($0)" }.joined(separator: " ") + " last"
+        let middle = long.replacingOccurrences(of: " w700 ", with: " middle ")
+        let both = ends.replacingOccurrences(of: " w700 ", with: " middle ")
+        #expect(WordMerge.merge(base: long, mine: ends, theirs: middle) == both)
+        #expect(WordMerge.merge(base: long, mine: middle, theirs: ends) == both)
+    }
+
+    @Test func aLongParagraphOfOneRepeatedWordKeepsBothChanges() {
+        var ends = Array(repeating: "x", count: 501), middle = ends, both = ends
+        ends[0] = "A"; ends[500] = "B"
+        middle[250] = "C"
+        both[0] = "A"; both[250] = "C"; both[500] = "B"
+        let base = Array(repeating: "x", count: 501).joined(separator: " ")
+        #expect(WordMerge.merge(base: base, mine: ends.joined(separator: " "), theirs: middle.joined(separator: " ")) == both.joined(separator: " "))
+    }
+
+    @Test func editsMadeAtTheSameTimeAreKeptInARoom() {
+        let id = UUID(), doc = UUID()
+        var state = SharedDocState(room: "!r")
+        state.apply(.roles(["a": 100, "b": 50]))
+        state.apply(SharedDocPost(kind: .doc, docID: doc, title: "T", titleRev: 1, blocks: [SharedBlock(id: id, order: 1, text: "Bring rope")]), sender: "a", date: .now)
+        let base = state.visibleBlocks
+        let hers = DocBlocks.changes(from: base, to: "Bring rope and tape", current: state.blocks)
+        let his = DocBlocks.changes(from: base, to: "Please Bring rope", current: state.blocks)
+        #expect(hers[0].was == "Bring rope")
+        state.apply(SharedDocPost(kind: .blocks, docID: doc, blocks: hers), sender: "a", date: .now)
+        state.apply(SharedDocPost(kind: .blocks, docID: doc, blocks: his), sender: "b", date: .now)
+        #expect(state.text == "Please Bring rope and tape")
+        #expect(state.visibleBlocks[0].was == nil)
+        // A copy of the same change arriving twice adds nothing.
+        state.apply(SharedDocPost(kind: .blocks, docID: doc, blocks: hers), sender: "a", date: .now)
+        #expect(state.text == "Please Bring rope and tape")
+    }
+
     @Test func deletingLeavesATombstone() {
         let base = blocks(["A", "B", "C"])
         let current = Dictionary(uniqueKeysWithValues: base.map { ($0.id, $0) })
@@ -99,6 +170,18 @@ struct SharedDocTwoUserTests {
         #expect(friend.canEdit(room))
     }
 
+    @Test func theAppsBeatReadsSharedDocsOnlyOnTheReadersInterval() async throws {
+        let (owner, friend, room) = await pair()
+        await owner.reload(room)
+        let start = ContinuousClock.now
+        await friend.refreshIfDue(now: start)
+        _ = await owner.save(room, base: owner.doc(room)!.visibleBlocks, text: "Leave Friday at 3.\n\nArches Saturday.")
+        await friend.refreshIfDue(now: start + .seconds(60))
+        #expect(friend.doc(room)?.text.contains("at 3") == false)
+        await friend.refreshIfDue(now: start + .seconds(900))
+        #expect(friend.doc(room)?.text.contains("at 3") == true)
+    }
+
     @Test func editsToDifferentParagraphsBothStand() async throws {
         let (owner, friend, room) = await pair()
         await owner.reload(room)
@@ -109,6 +192,20 @@ struct SharedDocTwoUserTests {
         _ = await friend.save(room, base: friendBase, text: "Leave Friday.\n\nArches Saturday, then Fiery Furnace.")
         await owner.reload(room)
         #expect(owner.doc(room)?.text == "Leave Friday at 3.\n\nArches Saturday, then Fiery Furnace.")
+    }
+
+    @Test func savingDoesNotTakeBackAChangeNotShownYet() async throws {
+        let (owner, friend, room) = await pair()
+        await owner.reload(room)
+        let ownerBase = owner.doc(room)!.visibleBlocks
+        let friendBase = friend.doc(room)!.visibleBlocks
+        _ = await owner.save(room, base: ownerBase, text: "Leave Friday at 3.\n\nArches Saturday.")
+        // The friend's page still says "Leave Friday.", though their phone reads the owner's change as it saves.
+        let after = try #require(await friend.save(room, base: friendBase, text: "Leave Friday.\n\nArches Saturday.\n\nRope."))
+        #expect(after.map(\.text) == ["Leave Friday.", "Arches Saturday.", "Rope."])
+        _ = await friend.save(room, base: after, text: "Leave Friday.\n\nArches Saturday.\n\nRope and stove.")
+        await owner.reload(room)
+        #expect(owner.doc(room)?.text == "Leave Friday at 3.\n\nArches Saturday.\n\nRope and stove.")
     }
 
     @Test func theSameParagraphGoesToTheLaterWriter() async throws {
@@ -138,6 +235,31 @@ struct SharedDocTwoUserTests {
         await owner.reload(room)
         #expect(owner.doc(room)?.text == "One")
         #expect(owner.doc(room)?.refused == 1)
+    }
+
+    /// Home search finds a doc on the owner's phone and on the phone it's shared with, by title or text.
+    @Test func searchFindsASharedDocForBothPeople() async throws {
+        let owner = SharedDocsModel(rooms: server.device(for: "mckay"))
+        let friend = SharedDocsModel(rooms: server.device(for: "jonah"))
+        await owner.refresh()
+        let room = await owner.share(title: "Moab trip plan", text: "Leave Friday.\n\nGas in Green River.", with: ["jonah": .viewer])!
+        await friend.refresh()
+        #expect(try await SharedDocSearcher(model: friend).search("moab").isEmpty)
+        await friend.accept(friend.invites[0])
+        for model in [owner, friend] {
+            let searcher = SharedDocSearcher(model: model)
+            let hits = try await searcher.search("moab river")
+            #expect(hits.map(\.title) == ["Moab trip plan"])
+            #expect(hits.first.flatMap { SharedDocSearcher.room(from: $0.itemID) } == room)
+            #expect(try await searcher.search("moab lake").isEmpty)
+            #expect(try await searcher.search("  ").isEmpty)
+        }
+        #expect(SharedDocSearcher.room(from: UUID().uuidString) == nil)
+        // Removed, and gone from search at once, before the list is read again.
+        server.rooms[room]!.joined.removeAll { $0 == "jonah" }
+        #expect(friend.doc(room) != nil)
+        #expect(try await SharedDocSearcher(model: friend).search("moab").isEmpty)
+        #expect(try await SharedDocSearcher(model: owner).search("moab").count == 1)
     }
 
     @Test func aLateJoinerAsksAndGetsACopy() async throws {
@@ -179,6 +301,14 @@ struct SharedDocTwoUserTests {
         await owner.remove("jonah", from: room)
         await friend.refresh()
         #expect(friend.doc(room) == nil)
+        // What's written afterwards never reaches them either.
+        let base = owner.doc(room)?.visibleBlocks ?? []
+        _ = await owner.save(room, base: base, text: "Leave Friday.\n\nThe gate code is 4417.")
+        #expect(owner.doc(room)?.text.contains("4417") == true)
+        await friend.reload(room)
+        await friend.refresh()
+        #expect(friend.doc(room) == nil)
+        await #expect(throws: SharedRoomError.self) { try await server.device(for: "jonah").history(of: room) }
     }
 
     @Test func stoppingSharingClosesItForEveryoneAndHandsBackTheText() async {
@@ -203,6 +333,16 @@ struct SharedDocTwoUserTests {
     @Test func renamesTravel() async {
         let (owner, friend, room) = await pair()
         await friend.rename(room, to: "Moab, March")
+        await owner.reload(room)
+        #expect(owner.doc(room)?.title == "Moab, March")
+    }
+
+    @Test func aTitleThatDidntReachTheRoomSaysSo() async {
+        let (owner, friend, room) = await pair()
+        #expect(await friend.rename(room, to: "Moab, March"))
+        await owner.reload(room)
+        await owner.remove("jonah", from: room)
+        #expect(await friend.rename(room, to: "Moab, April") == false)
         await owner.reload(room)
         #expect(owner.doc(room)?.title == "Moab, March")
     }

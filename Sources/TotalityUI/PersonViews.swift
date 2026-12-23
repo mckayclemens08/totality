@@ -32,6 +32,10 @@ public struct PersonFace: View {
                 Text(PublicProfile.initials(of: name))
                     .font(diameter > Space.s7 ? Typeface.title : Typeface.callout.weight(.semibold))
                     .foregroundStyle(theme.textSecondary.color)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.5)
+                    .padding(Space.s1 / 2)
+                    .fixedIcon()
             }
         }
         .frame(width: diameter, height: diameter)
@@ -42,7 +46,8 @@ public struct PersonFace: View {
                     .overlay { Circle().strokeBorder(ProfileBackgroundStyle.ink.color, lineWidth: Space.s1 / 2) }
             } else if image == nil {
                 // Initials need a visible disc: a raised clear circle vanishes on dark glass (owner, 2026-12-06).
-                Circle().fill(theme.highlight.color)
+                // The rim keeps it visible on a chosen row, whose wash is the same colour.
+                Circle().fill(theme.highlight.color).overlay { Circle().strokeBorder(theme.highlightStrong.color, lineWidth: Space.hairline) }
             } else {
                 Color.clear.neumorphic(.raised, in: Circle())
             }
@@ -123,17 +128,14 @@ public struct PersonProfileView: View {
                     .font(Typeface.body)
                     .foregroundStyle(theme.textSecondary.color)
                 if let onRetry {
-                    Button("Try again", action: onRetry)
-                        .font(Typeface.callout)
-                        .foregroundStyle(theme.accent.color)
-                        .buttonStyle(.plain)
+                    HeaderPill("Try again", action: onRetry)
                 }
             }
-            HStack(spacing: Space.s3) {
+            HStack(spacing: Space.s2) {
                 if let onMessage {
-                    ProfileAction("Message", systemImage: "bubble.left.fill", action: onMessage)
+                    HeaderPill("Message", systemImage: "bubble.left.fill", expands: true, action: onMessage)
                 }
-                ProfileAction(copied ? "Copied" : "Copy handle", systemImage: copied ? "checkmark" : "at") {
+                HeaderPill(copied ? "Copied" : "Copy username", systemImage: copied ? "checkmark" : "at", expands: true) {
                     copied = Clipboard.copy("@\(username)")
                 }
             }
@@ -141,31 +143,44 @@ public struct PersonProfileView: View {
         }
         .multilineTextAlignment(.center)
         .frame(maxWidth: .infinity)
-        .padding(Space.s5)
+        .padding(Space.s4)
     }
 }
 
-private struct ProfileAction: View {
-    let title: String
-    let systemImage: String
-    let action: () -> Void
+/// Someone's role in something shared, and what its owner may do about it.
+public struct RoleMenu: View {
+    let role: SharedRole
+    let onMakeOwner: (() -> Void)?
+    let onChange: (SharedRole) -> Void
+    let onRemove: () -> Void
 
-    init(_ title: String, systemImage: String, action: @escaping () -> Void) {
-        self.title = title
-        self.systemImage = systemImage
-        self.action = action
+    /// `onMakeOwner` is given only when they can be made the owner.
+    public init(role: SharedRole, onMakeOwner: (() -> Void)? = nil, onChange: @escaping (SharedRole) -> Void, onRemove: @escaping () -> Void) {
+        self.role = role
+        self.onMakeOwner = onMakeOwner
+        self.onChange = onChange
+        self.onRemove = onRemove
     }
 
-    var body: some View {
-        let theme = Theme.current
-        Button(action: action) {
-            Label(title, systemImage: systemImage)
-                .font(Typeface.callout)
-                .foregroundStyle(theme.textSecondary.color)
-                .padding(.horizontal, Space.s4)
-                .frame(minHeight: Space.s7)
-                .neumorphic(.raised, in: Capsule())
+    public var body: some View {
+        Menu {
+            Picker("Role", selection: Binding(get: { role }, set: onChange)) {
+                Text(SharedRole.editor.name).tag(SharedRole.editor)
+                Text(SharedRole.viewer.name).tag(SharedRole.viewer)
+            }
+            .pickerStyle(.inline)
+            .labelsHidden()
+            if let onMakeOwner { Button("Make owner", action: onMakeOwner) }
+            Button("Remove", role: .destructive, action: onRemove)
+        } label: {
+            HStack(spacing: Space.s1) {
+                Text(role.name)
+                Image(systemName: "chevron.down").imageScale(.small).accessibilityHidden(true)
+            }
+            .font(Typeface.callout)
+            .foregroundStyle(Theme.current.accent.color)
+            .frame(minHeight: Metric.headerButton)
+            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
     }
 }

@@ -11,7 +11,8 @@ struct SharedDocScreen: View {
     @Environment(\.dismiss) private var dismiss
 
     private static let savePause = Duration.milliseconds(900)
-    private static let pollPause = Duration.seconds(6)
+    private static let settlePause = Duration.milliseconds(400)
+    private static let pollPause = Duration.seconds(30)
 
     @State private var editor = WritingEditorController()
     /// The blocks the editor's text was last matched to. A save posts what changed since.
@@ -34,18 +35,14 @@ struct SharedDocScreen: View {
         content
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Backdrop())
-            .navigationTitle(doc?.displayTitle ?? "Shared doc")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .primaryAction) {
-                    Menu {
+            .pageHeader(onBack: { dismiss() }) {
+                PageBar(onBack: { dismiss() }) { EmptyView() } trailing: {
+                    HeaderMenu("People", systemImage: "person.2") {
                         Button("People", systemImage: "person.2") { showsPeople = true }
                         if chatSharePresenter != nil, let doc, doc.isComplete, doc.isEncrypted, !doc.isClosed,
                            let me = shared.own, doc.member(me)?.isInvited == false,
                            let item = doc.docID, let link = SharedRoomLink(kind: .doc, room: room, item: item) {
-                            Button("Share to Messages…", systemImage: "bubble.left") {
+                            Button("Send in a chat", systemImage: "bubble.left") {
                                 chatShare = ShareRequest(roomLink: link, title: doc.displayTitle)
                             }
                         }
@@ -53,14 +50,15 @@ struct SharedDocScreen: View {
                             Button("Save to my Reader", systemImage: "doc.badge.plus") {
                                 Task {
                                     await flushAndSave()
-                                    if await model.keepPrivateCopy(title: doc.title, text: doc.text) != nil {
+                                    // What's on the page, not the doc as it was when the menu opened.
+                                    let latest = shared.doc(room) ?? doc
+                                    let mine = canEdit && base != nil
+                                    if await model.keepPrivateCopy(title: mine ? title : latest.title, text: mine ? editor.text : latest.text) != nil {
                                         shared.notice = "Saved to the top of your Reader."
                                     }
                                 }
                             }
                         }
-                    } label: {
-                        Label("People", systemImage: "person.2")
                     }
                 }
             }
@@ -92,18 +90,26 @@ struct SharedDocScreen: View {
                 guard base != nil, editor.revision != savedRevision else { return }
                 try? await Task.sleep(for: Self.savePause)
                 guard !Task.isCancelled else { return }
-                await save()
+                // On its own, so typing on doesn't stop a save that's under way.
+                await Task { await save() }.value
             }
             .task {
-                // Others' changes arrive while it's open, a few seconds apart.
+                // Others' changes arrive as they're posted. This is for one the phone wasn't told about.
                 while !Task.isCancelled {
                     try? await Task.sleep(for: Self.pollPause)
                     guard !Task.isCancelled else { return }
                     await catchUp()
                 }
             }
+            .task(id: shared.arrivals[room]) {
+                guard shared.arrivals[room] != nil else { return }
+                // A long save comes as several posts, so they're read together.
+                try? await Task.sleep(for: Self.settlePause)
+                guard !Task.isCancelled else { return }
+                await catchUp()
+            }
             .onDisappear {
-                Task { await flushAndSave() }
+                Task { await leave() }
             }
     }
 
@@ -136,7 +142,7 @@ struct SharedDocScreen: View {
                             shared.notice = "\(copy.item.displayTitle) is back in your Reader."
                         }
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(TextPress())
                     .font(Typeface.callout)
                     .foregroundStyle(theme.accent.color)
                 }
@@ -148,14 +154,14 @@ struct SharedDocScreen: View {
                             }
                         }
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(TextPress())
                     .font(Typeface.callout)
                     .padding(.bottom, Space.s6)
                 }
             }
         } else if canEdit {
             VStack(alignment: .leading, spacing: Space.s2) {
-                TextField("Title", text: $title)
+                TextField("Title", text: $title, prompt: .prompt("Title"))
                     .font(Typeface.title)
                     .textFieldStyle(.plain)
                     .foregroundStyle(theme.textPrimary.color)
@@ -169,13 +175,11 @@ struct SharedDocScreen: View {
                         if base == nil || editor.phase == .starting {
                             ProgressView()
                                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                                .background(Backdrop())
                         }
                     }
             }
             .safeAreaInset(edge: .bottom) {
-                WritingFormatBar(controller: editor, onCite: {}, onCrossRef: {}, onDocLink: {})
-                    .background(Backdrop())
+                WritingBar(controller: editor)
             }
         } else if let doc {
             ScrollView {
@@ -197,9 +201,9 @@ struct SharedDocScreen: View {
 
     private var statusLine: some View {
         let others = (doc?.members.count ?? 1) - 1
-        let people = others == 1 ? "Shared with 1" : "Shared with \(others)"
+        let people = others == 0 ? "Only you" : "Shared with \(others)"
         let role = canEdit ? (isSaving ? "saving" : (editor.revision == savedRevision ? "saved" : "editing")) : "you can view"
-        return SharedEncryptedLine(text: "\(people) · \(role)")
+        return EncryptedLabel(detail: "\(people) · \(role)")
     }
 
     /// Puts the doc in the editor once the room has it.
@@ -214,11 +218,36 @@ struct SharedDocScreen: View {
         savedRevision = editor.revision
     }
 
-    private func flushAndSave() async {
-        guard canEdit, base != nil else { return }
+    /// The page is going away. Words that couldn't be sent are kept, encrypted, as a doc in the Reader.
+    private func leave() async {
+        guard base != nil else { return }
+        let last = doc
+        let titled = await flushAndSave()
+        guard editor.revision != savedRevision else {
+            if !titled { model.notice = "The new title “\(title)” wasn’t sent, so the doc keeps its old one." }
+            return
+        }
+        let name = "\(last?.displayTitle ?? "Shared doc") (not sent)"
+        if await model.keepPrivateCopy(title: name, text: editor.text) != nil {
+            savedRevision = editor.revision
+            model.notice = "Your latest changes weren't sent. They're kept as “\(name)” at the top of your Reader."
+        }
+    }
+
+    /// False when a new title didn't reach the room.
+    @discardableResult
+    private func flushAndSave() async -> Bool {
+        guard canEdit, base != nil else { return true }
         await editor.flush()
+        // A save already under way takes in what was just flushed. Judging before it's done would call
+        // words that are about to be sent "not sent".
+        while isSaving {
+            // A cancelled sleep returns at once, so it has to give the save a turn or this would never end.
+            do { try await Task.sleep(for: .milliseconds(50)) } catch { await Task.yield() }
+        }
         await save()
-        if let doc, title != doc.title { await shared.rename(room, to: title) }
+        guard let doc, title != doc.title else { return true }
+        return await shared.rename(room, to: title)
     }
 
     /// One at a time; anything typed while a save runs lands on the next loop.
@@ -253,10 +282,12 @@ struct SharedDocScreen: View {
         await editor.flush()
         guard editor.revision == savedRevision, doc.visibleBlocks != base else { return }
         if doc.text != editor.text {
-            editor.load(doc.text, docs: model.docTitles)
+            guard let taken = await editor.takeTheirs(doc.text) else { return }
+            savedRevision = taken
+        } else {
+            savedRevision = editor.revision
         }
         self.base = doc.visibleBlocks
-        savedRevision = editor.revision
     }
 }
 
@@ -290,6 +321,6 @@ struct SharedBlockText: View {
                 styled[run.range].link = nil
             }
         }
-        return styled
+        return styled.underliningLinks()
     }
 }

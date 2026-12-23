@@ -164,7 +164,7 @@ private struct PhotoCaption: View {
             .foregroundStyle(theme.accentOn.color)
             .lineLimit(1)
             .padding(.horizontal, Space.s2)
-            .padding(.vertical, Space.s1 / 2 + 1)
+            .padding(.vertical, Space.s1 / 2 + Space.hairline)
             .background(theme.textPrimary.color.opacity(Self.wash), in: RoundedRectangle(cornerRadius: Radius.sm / 1.25, style: .continuous))
             .padding(Space.s2)
             .accessibilityHidden(true)

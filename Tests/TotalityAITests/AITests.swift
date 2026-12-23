@@ -66,6 +66,8 @@ private final class FakeAIBridge: AISourceBridge {
         return sensitiveSourceByItem[item.id].map { access.allows($0) } ?? true
     }
 
+    var failedUndo: UUID?
+    var beforeSearch: (@MainActor () async -> Void)?
     var failingKind: AIProposedActionKind?
     private(set) var undoneActions: [AIProposedAction] = []
 
@@ -79,6 +81,7 @@ private final class FakeAIBridge: AISourceBridge {
 
     func undo(_ action: AIProposedAction, info: [String: String]) async throws {
         #expect(info["id"] == action.id.uuidString)
+        if failedUndo == action.id { throw AISourceBridgeError.notSupported }
         undoneActions.append(action)
     }
 
@@ -96,6 +99,7 @@ private final class FakeAIBridge: AISourceBridge {
 
     func webSearch(_ query: String) async throws -> [AIContextItem] {
         searchedQueries.append(query)
+        await beforeSearch?()
         return searchResults
     }
 
@@ -140,6 +144,74 @@ struct AITests {
         let vault = AIVault(store: store, rootKey: rootKey)
         let model = AIModel(vault: vault, engine: engine, modelStore: LocalOpenModelStore(directory: nil), bridge: bridge, clock: clock)
         return (model, store, rootKey, bridge)
+    }
+
+    @Test(arguments: ["stop", "clear", "revoke"])
+    func interruptedSearchDropsLateResults(_ operation: String) async throws {
+        let engine = RecordingAIEngine()
+        let (model, _, _, bridge) = try makeModel(engine: engine)
+        await model.load()
+        await model.setAccessMode(.web, to: .read)
+        await model.ask("Look up trail closures", conversationID: UUID())
+        let card = try #require(model.messages.last)
+        bridge.searchResults = [AIContextItem(id: "park", module: .web, title: "Trail closed")]
+        bridge.beforeSearch = {
+            if operation == "clear" { await model.clearConversation() }
+            else if operation == "revoke" { await model.setAccessMode(.web, to: .off) }
+            else { model.stopThinking() }
+        }
+        await model.runWebSearch(messageID: card.id, query: "trail closures")
+        bridge.beforeSearch = nil
+        #expect(bridge.searchedQueries == ["trail closures"])
+        #expect(await engine.answerCount == 0)
+        #expect(model.messages.last?.id == (operation == "clear" ? nil : card.id))
+    }
+
+    @Test func webCardAndEditedQueryScreenSecrets() async throws {
+        let (model, _, _, bridge) = try makeModel()
+        await model.load()
+        await model.setAccessMode(.web, to: .read)
+        await model.ask("Look up verification code 123456")
+        let card = try #require(model.messages.last)
+        let search = try #require(card.webSearch)
+        #expect(!search.query.contains("123456") && !search.question.contains("123456"))
+        await model.runWebSearch(messageID: card.id, query: "verification code 654321")
+        #expect(bridge.searchedQueries.isEmpty)
+    }
+
+    @Test func derivedTaskRequiresItsOriginalMailbox() async throws {
+        let mailbox = UUID()
+        let engine = RecordingAIEngine(reply: AIEngineReply(answer: "Review", proposal: AIPlanTests.task))
+        let (model, _, _, bridge) = try makeModel(engine: engine)
+        bridge.outsideMailboxes = [AIOutsideMailbox(id: mailbox, label: "Work")]
+        let item = AIContextItem(id: "mail", module: .mail, title: "Meeting", body: "Send the slides",
+                                 metadata: ["accountID": mailbox.uuidString])
+        bridge.itemsByModule[.mail] = [item]
+        await model.load()
+        await model.setAccessMode(.mail, to: .read)
+        await model.setAccessMode(.tasks, to: .act)
+        await model.setSensitiveSource(.outsideMailbox(mailbox), enabled: true)
+        await model.ask("Add a task from this email", about: AIAskContext(id: item.id, module: .mail))
+        let message = try #require(model.messages.last)
+        #expect(message.proposal?.kind == .createTask)
+        await model.setSensitiveSource(.outsideMailbox(mailbox), enabled: false)
+        await model.approve(messageID: message.id)
+        #expect(bridge.executedActions.isEmpty)
+    }
+
+    @Test func bridgeRanksBeforeLimitingAndThrowsForUnavailableSources() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let source = try String(contentsOf: root.appendingPathComponent("App/Totality/AppAIToolBridge.swift"), encoding: .utf8)
+        let listing = try #require(source.components(separatedBy: "func fetchItems(").dropFirst().first)
+        #expect(listing.contains("access.ranked(music.catalog.tracks, limit: limit)"))
+        #expect(listing.contains("access.ranked(eligible, limit: limit)"))
+        #expect(source.contains("access.ranked(Array(messages.reversed())"))
+        #expect(listing.contains("guard clock.phase == .ready else { throw AISourceBridgeError.unreadable }"))
+        #expect(listing.contains("guard contacts.phase == .ready else { throw AISourceBridgeError.unreadable }"))
+        #expect(source.contains("tasks.addTask(title: body, list: list?.id, scheduled: scheduled)"))
+        let move = try #require(listing.components(separatedBy: "case .moveCalendarEvent:").dropFirst().first?
+            .components(separatedBy: "case .deleteCalendarEvent:").first)
+        #expect(move.contains("event.updatedAt") && move.contains("event.end") && move.contains("event.title == body"))
     }
 
     @Test func startsWithAccessToNothingAndNeverReadsUngrantedModules() async throws {
@@ -246,6 +318,24 @@ struct AITests {
         #expect((try await model.activityPage().entries).contains { $0.id == secondProp.id && $0.outcome == .declined })
     }
 
+    /// A task drafted from an email stops with the reading it came from, not only with outside mailboxes.
+    @Test func turningOffReadStopsACardDraftedFromIt() async throws {
+        let engine = RecordingAIEngine(reply: AIEngineReply(answer: "Review", proposal: AIPlanTests.task))
+        let (model, _, _, bridge) = try makeModel(engine: engine)
+        let item = AIContextItem(id: "m1", module: .mail, title: "Gear check", detail: "Marco Ruiz", body: "Please bring the stove.")
+        bridge.itemsByModule[.mail] = [item]
+        await model.load()
+        await model.setAccessMode(.mail, to: .read)
+        await model.setAccessMode(.tasks, to: .act)
+        await model.ask("Add a task from this email", about: AIAskContext(id: item.id, module: .mail))
+        let message = try #require(model.messages.last)
+        #expect(message.proposal?.kind == .createTask)
+        await model.setAccessMode(.mail, to: .off)
+        await model.approve(messageID: message.id)
+        #expect(bridge.executedActions.isEmpty)
+        #expect(model.notice?.hasPrefix("Ask can’t read something") == true)
+    }
+
     @Test func sealedVaultPersistsGrantsActivityAndTurnEverythingOffAcrossReload() async throws {
         let store = AIMemoryStore()
         let key = try ContentRootKey.generate()
@@ -320,6 +410,19 @@ struct AITests {
         #expect(bridge.fetchedModules == [.mail])
         #expect(model.messages.last?.conversationID == conversationID)
         #expect(model.messages.last?.text.contains("train leaves at noon") == true)
+    }
+
+    /// Asked to send something with Messages on Read, Ask says what to change instead of listing the chats.
+    @Test func anActionWithOnlyReadAccessSaysWhatToTurnOn() async throws {
+        let bridge = FakeAIBridge()
+        bridge.itemsByModule[.messages] = [AIContextItem(id: "c1", module: .messages, title: "test_account2", detail: "", body: "Hi")]
+        let (model, _, _, _) = try makeModel(bridge: bridge)
+        await model.load()
+        await model.setGrant(.messages, scope: .read, to: true)
+        await model.ask("Message test_account2 that the stove is packed")
+        #expect(model.messages.last?.text == "Set Messages to Act in Access to do that.")
+        #expect(model.messages.last?.proposal == nil)
+        #expect(bridge.fetchedModules.isEmpty)
     }
 
     @Test func selectedSummaryDoesNotUseOtherGrantedMail() async throws {
@@ -1077,6 +1180,9 @@ struct ModelDownloadHashTests {
         #expect(!store.needsPreferredDownload)
         let retainedWeights = try Data(contentsOf: legacy)
         #expect(retainedWeights == oldWeights)
+        // Answers move to the 3B; steps are still planned by the 1.5B its adapter was trained on.
+        #expect(await store.verifiedModel()?.url == store.modelFileURL)
+        #expect(await store.verifiedPlanner()?.url == legacy)
         _ = try store.removeDownloadedModel()
         #expect(store.readyModelURL == legacy)
     }
@@ -1195,6 +1301,22 @@ struct AIPlanTests {
             await model.setAccessMode(module, to: .read)
         }
         return (model, bridge)
+    }
+
+    @Test(arguments: [true, false])
+    func failedReversalNamesOnlyTheRemainingChange(_ rollback: Bool) async throws {
+        let (model, bridge) = try await makeModel([Self.move, Self.task])
+        bridge.failedUndo = Self.move.id
+        if rollback { bridge.failingKind = .createTask }
+        await model.ask("Move my 3pm to tomorrow and add a task to send the slides")
+        let card = try #require(model.messages.last)
+        await model.approvePlan(messageID: card.id)
+        if !rollback { await model.undoPlan(messageID: card.id) }
+        let receipt = try #require(model.messages.last?.plan?.receipt)
+        #expect(receipt.contains(Self.move.body) && !receipt.contains(Self.task.body))
+        let entries = try await model.activityPage().entries
+        #expect(entries.first { $0.id == Self.move.id }?.result == "Couldn’t undo")
+        #expect(entries.first { $0.id == Self.task.id }?.result == (rollback ? "Not applied" : "Undone"))
     }
 
     @Test func reversibleStepsBecomeOnePlanAndSendsWait() async throws {
@@ -1474,16 +1596,27 @@ struct AIWebAndTimeTests {
         #expect(first.start == cal.startOfDay(for: now).addingTimeInterval(10.5 * 3600))
     }
 
+    @Test func availabilityQuestionOnlyAnswers() throws {
+        let question = "When am I free with Jules?"
+        let now = Date(timeIntervalSince1970: 1_796_724_000)
+        let request = try #require(AIFindTime.request(in: question, now: now, calendar: Self.utc))
+        let chat = AIContextItem(id: "jules", module: .messages, title: "Jules")
+        let reply = LocalOpenModelEngine.findTime(request, question: question, context: [.messages: [chat]],
+                                                  canMessage: true, usages: [], now: now, calendar: Self.utc)
+        #expect(reply.choices.isEmpty && reply.proposal == nil)
+        #expect(AIReadScope(question: question, focusedModule: nil, granted: [.calendar, .messages]).modules == [.calendar])
+    }
+
     @Test func availabilityRequestIsAChoiceNotASend() {
         let chat = AIContextItem(id: "!mara:usetotality.com", module: .messages, title: "Mara Chen")
         let request = AIFindTime.Request(minutes: 30, day: Date(timeIntervalSince1970: 1_796_860_800), person: "Mara")
-        let reply = LocalOpenModelEngine.findTime(request, question: "Find 30 minutes with Mara Chen on Thursday",
+        let reply = LocalOpenModelEngine.findTime(request, question: "Find 30 minutes with Mara Chen on Thursday and message Mara",
                                                   context: [.messages: [chat]], canMessage: true, usages: [],
                                                   now: Date(timeIntervalSince1970: 1_796_724_000), calendar: Self.utc)
         #expect(reply.proposal == nil)
         #expect(reply.choices.first?.kind == .sendMessage)
         #expect(reply.choices.first?.metadata["chat"] == chat.id)
-        let without = LocalOpenModelEngine.findTime(request, question: "Find 30 minutes with Mara Chen on Thursday",
+        let without = LocalOpenModelEngine.findTime(request, question: "Find 30 minutes with Mara Chen on Thursday and message Mara",
                                                     context: [.messages: [chat]], canMessage: false, usages: [],
                                                     now: Date(timeIntervalSince1970: 1_796_724_000), calendar: Self.utc)
         #expect(without.choices.isEmpty)
@@ -1522,6 +1655,28 @@ struct AIScheduleTests {
         return (model, bridge, recorder)
     }
 
+    @Test func failedReviewSaveLeavesOccurrenceDueForRetry() async throws {
+        let clock = TestClock()
+        let store = AIMemoryStore()
+        let bridge = FakeAIBridge()
+        let engine = RecordingAIEngine(reply: AIEngineReply(answer: "Draft", proposal: Self.schedule))
+        let model = AIModel(vault: AIVault(store: store, rootKey: try .generate()), engine: engine,
+                            modelStore: LocalOpenModelStore(directory: nil), bridge: bridge, clock: { clock.now })
+        await model.load()
+        await model.setAccessMode(.messages, to: .act)
+        await model.ask("Every Tuesday at 9am, ask me to send Jules the check-in")
+        let id = try #require(model.messages.last?.id)
+        await model.approve(messageID: id)
+        clock.advance(90_000)
+        store.failWrites(endingIn: [AIVault.memorySuffix])
+        await model.checkSchedules()
+        #expect(model.schedules.reviews.first?.dueOccurrence(at: clock.now) != nil)
+        #expect(model.messages.last?.proposal == nil)
+        store.failWrites(endingIn: [])
+        await model.checkSchedules()
+        #expect(model.messages.filter { $0.proposal?.kind == .sendMessage }.count == 1)
+    }
+
     @Test func missedWeeksStayInOrderAcrossDaylightSaving() throws {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = try #require(TimeZone(identifier: "America/Denver"))
@@ -1541,7 +1696,7 @@ struct AIScheduleTests {
     @Test func weeklyReviewComesBackAsACardEachWeekAndNeverSends() async throws {
         let clock = TestClock() // 1_795_000_000
         let (model, bridge, recorder) = try await makeModel(Self.schedule, clock: clock)
-        await model.ask("Every Tuesday at 9, ask me to send Jules the trail check-in")
+        await model.ask("Every Tuesday at 9am, ask me to send Jules the trail check-in")
         let id = try #require(model.messages.last?.id)
         await model.approve(messageID: id)
         #expect(model.schedules.reviews.count == 1)
@@ -1576,7 +1731,7 @@ struct AIScheduleTests {
     @Test func undoCancelsTheSchedule() async throws {
         let clock = TestClock()
         let (model, _, recorder) = try await makeModel(Self.schedule, clock: clock)
-        await model.ask("Every Tuesday at 9, ask me to send Jules the check-in")
+        await model.ask("Every Tuesday at 9am, ask me to send Jules the check-in")
         let id = try #require(model.messages.last?.id)
         await model.approve(messageID: id)
         let scheduled = try #require(model.schedules.reviews.first)
@@ -1589,7 +1744,7 @@ struct AIScheduleTests {
         let clock = TestClock()
         let (model, bridge, _) = try await makeModel(Self.watch, clock: clock)
         bridge.repliedAnswer = false
-        await model.ask("Tell me if Mara hasn't replied by Friday at 5")
+        await model.ask("Tell me if Mara hasn't replied by Friday at 5pm")
         let id = try #require(model.messages.last?.id)
         await model.approve(messageID: id)
         #expect(model.schedules.followUps.first?.status == .watching)
@@ -1605,7 +1760,7 @@ struct AIScheduleTests {
     @Test func unavailableThreadIsNotAConfirmedMissingReply() async throws {
         let clock = TestClock()
         let (model, bridge, _) = try await makeModel(Self.watch, clock: clock)
-        await model.ask("Tell me if Mara hasn't replied by Friday at 5")
+        await model.ask("Tell me if Mara hasn't replied by Friday at 5pm")
         let id = try #require(model.messages.last?.id)
         await model.approve(messageID: id)
         clock.advance(100_000)
@@ -1618,7 +1773,7 @@ struct AIScheduleTests {
         let clock = TestClock()
         let (model, bridge, _) = try await makeModel(Self.watch, clock: clock)
         bridge.repliedAnswer = true
-        await model.ask("Tell me if Mara hasn't replied by Friday at 5")
+        await model.ask("Tell me if Mara hasn't replied by Friday at 5pm")
         let id = try #require(model.messages.last?.id)
         await model.approve(messageID: id)
         let count = model.messages.count
@@ -1630,7 +1785,7 @@ struct AIScheduleTests {
     @Test func noMailReadMeansNoCheck() async throws {
         let clock = TestClock()
         let (model, bridge, _) = try await makeModel(Self.watch, clock: clock)
-        await model.ask("Tell me if Mara hasn't replied by Friday at 5")
+        await model.ask("Tell me if Mara hasn't replied by Friday at 5pm")
         let id = try #require(model.messages.last?.id)
         await model.approve(messageID: id)
         await model.setAccessMode(.mail, to: .off)

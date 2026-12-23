@@ -12,7 +12,7 @@ struct SharedFace: View {
     var diameter: CGFloat = Space.s5 + Space.s1
 
     var body: some View {
-        PersonFace(photo: shared.photo(of: username), name: username == shared.own ? "Me" : shared.name(of: username), diameter: diameter)
+        PersonFace(photo: shared.photo(of: username), name: username == shared.own ? username : shared.name(of: username), diameter: diameter)
     }
 }
 
@@ -48,22 +48,6 @@ struct FaceStack: View {
     }
 }
 
-/// The lock and "End-to-end encrypted". Only shown for a room this device checked is encrypted.
-struct EncryptedLabel: View {
-    var detail: String?
-
-    var body: some View {
-        let theme = Theme.current
-        Label {
-            Text(detail ?? "End-to-end encrypted")
-        } icon: {
-            Image(systemName: "lock")
-        }
-        .font(Typeface.caption)
-        .foregroundStyle(theme.textSecondary.color)
-    }
-}
-
 /// One task in a shared list, or in Assigned to me.
 struct SharedTaskRow: View {
     let shared: SharedListsModel
@@ -78,16 +62,18 @@ struct SharedTaskRow: View {
         let item = task.task
         let assignee = list.assignee(of: task)
         let canTick = shared.canEdit(list.room)
-        HStack(spacing: Space.s3) {
+        HStack(alignment: .firstTextBaseline, spacing: Space.s2) {
             if canTick {
                 TickBox(isDone: item.isCompleted, title: item.displayTitle) {
                     Task { await shared.toggle(item.id, in: list.room) }
                 }
+                .onFirstLine()
             } else {
                 TickMark(isDone: item.isCompleted).frame(width: Space.s6, height: Space.s6)
+                    .onFirstLine()
             }
             Button(action: onOpen) {
-                HStack(spacing: Space.s3) {
+                HStack(alignment: .firstTextBaseline, spacing: Space.s3) {
                     VStack(alignment: .leading, spacing: Space.s2) {
                         Text(item.displayTitle)
                             .font(Typeface.body)
@@ -97,15 +83,16 @@ struct SharedTaskRow: View {
                         chips(assignee: assignee)
                     }
                     Spacer(minLength: 0)
-                    if let assignee { SharedFace(shared: shared, username: assignee) }
+                    if let assignee { SharedFace(shared: shared, username: assignee).onFirstLine() }
                 }
                 .contentShape(Rectangle())
             }
             .buttonStyle(SoftPress())
             .accessibilityLabel(label(assignee: assignee))
         }
-        .padding(.horizontal, Space.s3)
-        .padding(.vertical, Space.s3)
+        .padding(.leading, Space.s3)
+        .padding(.trailing, Space.s4)
+        .padding(.vertical, Space.s4)
         .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
     }
 
@@ -180,7 +167,7 @@ struct InviteCard: View {
                         .font(Typeface.body)
                         .foregroundStyle(theme.textPrimary.color)
                     if let by = invite.inviter {
-                        Text("@\(by)" + (invite.date.map { " · " + $0.formatted(.relative(presentation: .named)) } ?? ""))
+                        Text("@\(by)" + (invite.date.map { " · " + $0.ago() } ?? ""))
                             .font(Typeface.caption)
                             .foregroundStyle(theme.textSecondary.color)
                     }
@@ -222,17 +209,14 @@ struct SharedListsSection: View {
     let onOpen: (String) -> Void
 
     var body: some View {
-        let theme = Theme.current
         if !shared.invites.isEmpty || !shared.lists.isEmpty {
             VStack(alignment: .leading, spacing: Space.s3) {
-                Text(shared.invites.count == 1 ? "Invitation" : shared.invites.isEmpty ? "Shared" : "Invitations")
-                    .font(Typeface.callout)
-                    .foregroundStyle(theme.textSecondary.color)
-                    .padding(.horizontal, Space.s1)
-                    .padding(.top, Space.s4)
-                    .accessibilityAddTraits(.isHeader)
-                ForEach(shared.invites) { InviteCard(shared: shared, invite: $0) }
+                if !shared.invites.isEmpty {
+                    heading(shared.invites.count == 1 ? "Invitation" : "Invitations")
+                    ForEach(shared.invites) { InviteCard(shared: shared, invite: $0) }
+                }
                 if !shared.lists.isEmpty {
+                    heading("Shared")
                     VStack(spacing: 0) {
                         ForEach(shared.lists) { row($0) }
                     }
@@ -244,6 +228,14 @@ struct SharedListsSection: View {
         }
     }
 
+    private func heading(_ text: String) -> some View {
+        Text(text)
+            .font(Typeface.callout)
+            .foregroundStyle(Theme.current.textSecondary.color)
+            .padding(.top, Space.s4)
+            .accessibilityAddTraits(.isHeader)
+    }
+
     private func row(_ list: SharedListState) -> some View {
         let theme = Theme.current
         let others = list.members.filter { $0.username != shared.own && !$0.isInvited }.map(\.username)
@@ -252,13 +244,14 @@ struct SharedListsSection: View {
                 Image(systemName: "person.2")
                     .font(Typeface.callout)
                     .foregroundStyle(theme.accent.color)
+                    .frame(minWidth: Space.s5)
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: Space.s1) {
                     Text(list.displayName)
                         .font(Typeface.body)
                         .foregroundStyle(theme.textPrimary.color)
                         .lineLimit(1)
-                    Text("\(list.openCount) open · shared")
+                    Text(list.isComplete ? "\(list.openCount) open · shared" : "Waiting for a copy")
                         .font(Typeface.caption)
                         .foregroundStyle(theme.textSecondary.color)
                 }
@@ -269,6 +262,6 @@ struct SharedListsSection: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(SoftPress())
-        .accessibilityLabel("\(list.displayName), shared, \(list.openCount) open")
+        .accessibilityLabel(list.isComplete ? "\(list.displayName), shared, \(list.openCount) open" : "\(list.displayName), waiting for a copy")
     }
 }

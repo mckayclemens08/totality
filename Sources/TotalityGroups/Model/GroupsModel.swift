@@ -11,18 +11,22 @@ public final class GroupsModel {
     public private(set) var phase: Phase = .loading
     public private(set) var groups: [Group] = []
     public private(set) var invites: [SharedRoomInvite] = []
-    private(set) var inviteRoles: [SharedRoomInvite: GroupRole] = [:]
+    /// Invitations to a real Totality group, from someone the server names. Only these can be accepted.
+    public private(set) var confirmedInvites: Set<SharedRoomInvite> = []
+    /// The role an invitation gives, when the server says. It leaves the role out of invitations, so this is
+    /// usually empty until you've joined.
+    public private(set) var inviteRoles: [SharedRoomInvite: GroupRole] = [:]
     public internal(set) var verifiedLinkInvites: [SharedRoomInvite: PersistedJoinRequest] = [:]
     public var incomingInviteURL: URL?
     public internal(set) var activeInviteLinks: [String: [StoredCreatedInviteLink]] = [:]
     public internal(set) var pendingJoinRequests: [PersistedJoinRequest] = []
     public internal(set) var processingInviteLinks = false
-    private(set) var joining: SharedRoomInvite?
+    public private(set) var joining: SharedRoomInvite?
     private(set) var failedDecline: SharedRoomInvite?
-    private(set) var failedJoins: Set<SharedRoomInvite> = []
+    public private(set) var failedJoins: Set<SharedRoomInvite> = []
     // A successful Matrix join can precede the keys for the group or its channels.
     // Retrying that step only refreshes history. Never join or decline the room twice.
-    private var partialJoins: [String: (invite: SharedRoomInvite, role: GroupRole)] = [:]
+    private var partialJoins: [String: (invite: SharedRoomInvite, role: GroupRole?)] = [:]
     var pendingChannels: Set<SharedRoomInvite> { Set(partialJoins.values.map { $0.invite }) }
     private var pendingOpen: (group: String, channel: String)?
     private(set) var refreshing = false
@@ -34,7 +38,7 @@ public final class GroupsModel {
             $0.kind == .text && !verified.contains(Self.pair(group.room, $0))
         }
         if phase == .loading { return .loading }
-        if stale.contains(group.room) || missing || group.hasUnreadable { return refreshing ? .loading : .failed }
+        if stale.contains(group.room) || missing || group.listingIncomplete { return refreshing ? .loading : .failed }
         return .ready
     }
 
@@ -67,8 +71,16 @@ public final class GroupsModel {
     /// People whose role change didn't reach every channel, by group, with those channels.
     public internal(set) var unfinishedRoles: [String: [String: [String]]] = [:]
     public var notice: String?
+    /// Whether the invitations waiting for an answer are on screen, so a chat can open them too.
+    public var answeringInvites = false
+    /// What the last change to a doc's access came to, person by person.
+    public var accessReport: GroupDocAccessReport?
     /// Busy making, inviting or removing; buttons wait.
     public var isWorking = false
+
+    public var privateMessageRevision = UUID()
+    public var eventDraft: (room: String, title: String)?
+    public var documentDraft: (room: String, title: String)?
 
     /// Opens a channel's chat, with its name. The app sets it, so Groups never imports Messages.
     @ObservationIgnored public var openChannel: ((String, String) -> Void)?
@@ -114,13 +126,23 @@ public final class GroupsModel {
     public internal(set) var agentActivity: [AgentActivity] = []
     /// Groups where this person turned on Ask.
     public internal(set) var askOn: Set<String> = []
+    /// Groups this person shares their availability with, and what it reads. Only on this phone.
+    public internal(set) var availabilitySharing: [String: AvailabilitySharing] = [:]
+    /// Groups whose last status couldn't be sent.
+    public internal(set) var availabilityFailed: Set<String> = []
+    /// A sharing choice that didn't reach the group, kept so "Try again" sends that choice.
+    var availabilityWanted: [String: AvailabilitySharing?] = [:]
+    @ObservationIgnored var availabilityPosts: [String: Task<Void, any Error>] = [:]
+    /// When the running Clock focus session ends, or nil when there isn't one.
+    @ObservationIgnored public var focusingUntil: (@MainActor () -> Date?)?
     /// People the asker chose to go on without, by job; on this phone only.
     public internal(set) var skippedAgentPeople: [UUID: Set<String>] = [:]
     /// Restricted doc rooms this account requested access to via encrypted private message in this session.
     var localPendingDocRequests: Set<String> = []
+    var failedAgentRequests: [String: [UUID: [String: AgentPost]]] = [:]
     /// X1 replies and X2 invites sent privately, merged back whenever `agentBoards` reloads from group history.
     var localPrivateReplies: [UUID: String] = [:]
-    var localPrivateInvites: [UUID: Date] = [:]
+    var localPrivateInvites: [UUID: SentInvite] = [:]
     /// Decision A3: timestamps for pending invites per group room, holding seats for 7 days.
     var inviteTimestamps: [String: [String: Date]] = [:]
     var answeringAgentJobs = Set<UUID>()
@@ -188,8 +210,60 @@ public final class GroupsModel {
         try? FileManager.default.removeItem(at: namesURL(for: account, in: root))
     }
 
+    /// Counts what others posted in each doc's room, so an open doc and the Docs list read it again.
+    public private(set) var docChanges: [String: Int] = [:]
+    /// Docs this phone already asked for a copy of since the app opened, so it asks once.
+    @ObservationIgnored var askedForDocCopy = Set<String>()
+    /// Docs whose copy for someone else didn't all go out.
+    @ObservationIgnored var unfinishedDocCopies = Set<String>()
+
     private var loadNumber = 0
     private(set) var forumRevision = 0
+    /// Whether a group is on screen. Nothing reloads for a group nobody is looking at.
+    @ObservationIgnored private var shownGroups = 0
+    @ObservationIgnored private var missedPosts = false
+    @ObservationIgnored private var catchingUp: Task<Void, Never>?
+    /// Several posts at once, as when a wiki page and its move arrive together, make one reload.
+    @ObservationIgnored var catchUpDelay = Duration.milliseconds(600)
+
+    /// Someone else posted in one of the groups' own rooms: a forum, calendar, wiki or the group itself.
+    /// Text channels keep themselves up to date.
+    public func posted(in room: String) {
+        if !closed, groups.contains(where: { $0.docs.contains { $0.room == room && !$0.pool } }) {
+            docChanges[room, default: 0] += 1
+            return
+        }
+        guard !closed, groups.contains(where: { group in
+            group.room == room || group.channels.contains { $0.room == room && $0.kind != .text && $0.kind != .voice }
+        }) else { return }
+        missedPosts = true
+        catchUp()
+    }
+
+    /// Pulled down on a group: its rooms, and its docs when they've been opened.
+    public func refreshOpenGroup(_ room: String) async {
+        await load()
+        if docsLoadState[room] != nil, let group = group(room) { await loadDocs(in: group) }
+    }
+
+    func appeared() {
+        shownGroups += 1
+        catchUp()
+    }
+
+    func disappeared() { shownGroups = max(0, shownGroups - 1) }
+
+    private func catchUp() {
+        guard missedPosts, shownGroups > 0, catchingUp == nil else { return }
+        catchingUp = Task { [weak self, catchUpDelay] in
+            try? await Task.sleep(for: catchUpDelay)
+            guard let self else { return }
+            catchingUp = nil
+            guard !closed, missedPosts, shownGroups > 0 else { return }
+            missedPosts = false
+            await load()
+        }
+    }
 
     public init(rooms: any GroupRooms, defaults: UserDefaults? = nil, scheduler: (any ReminderScheduler)? = nil,
                 accountID: UUID? = nil, cacheRoot: URL = .cachesDirectory, muting: (any RoomMuting)? = nil,
@@ -225,6 +299,7 @@ public final class GroupsModel {
         agentGrants = agentStore.grants()
         agentActivity = agentStore.activity()
         askOn = agentStore.askOn()
+        availabilitySharing = agentStore.availability()
         visibleLayers = Set(defaults?.stringArray(forKey: "groups.visible") ?? [])
         mutedLayers = Set(defaults?.stringArray(forKey: "groups.muted") ?? [])
         self.rooms = rooms
@@ -402,13 +477,15 @@ public final class GroupsModel {
             let waiting = try await rooms.invites()
             var roles: [SharedRoomInvite: GroupRole] = [:]
             var linkInvites: [SharedRoomInvite: PersistedJoinRequest] = [:]
+            var confirmed: Set<SharedRoomInvite> = []
             for invite in waiting where invite.inviter?.isEmpty == false {
-                if let role = await rooms.invitedRole(for: invite), role != .owner {
-                    roles[invite] = role
-                } else if await rooms.isValidZeroPowerGroupInvite(for: invite),
-                          let matched = await matchTrackedLinkInvite(for: invite) {
-                    linkInvites[invite] = matched
-                }
+                guard await rooms.isGroupInvite(for: invite) else { continue }
+                let role = await rooms.invitedRole(for: invite)
+                // Nobody is ever asked in as the owner.
+                guard role != .owner else { continue }
+                confirmed.insert(invite)
+                if let role { roles[invite] = role }
+                if role == nil || role == .member, let matched = await matchTrackedLinkInvite(for: invite) { linkInvites[invite] = matched }
             }
             // A channel shows only when its group lists it, it's a channel room, and its own history names
             // that group. Channel invites that came with a group are taken up here, so a channel added while
@@ -518,9 +595,8 @@ public final class GroupsModel {
             // Sync may confirm a join only after the failed response and an earlier
             // refresh both showed the invitation. Preserve its last verified details.
             for invite in failedJoins where partialJoins[invite.room] == nil {
-                if let role = inviteRoles[invite] ?? (verifiedLinkInvites[invite] != nil ? .member : nil),
-                   rooms.membership(in: invite.room) == .joined {
-                    partialJoins[invite.room] = (invite, role)
+                if confirmedInvites.contains(invite), rooms.membership(in: invite.room) == .joined {
+                    partialJoins[invite.room] = (invite, inviteRoles[invite] ?? (verifiedLinkInvites[invite] != nil ? .member : nil))
                 }
             }
             partialJoins = partialJoins.filter { room, _ in
@@ -533,7 +609,7 @@ public final class GroupsModel {
                     return false
                 case .joined: break
                 }
-                guard let group = group(room), !behind.contains(room), !group.hasUnreadable,
+                guard let group = group(room), !behind.contains(room), !group.listingIncomplete,
                       let role = ownRole(in: group) else { return true }
                 return group.channels.contains { channel in
                     if channel.kind == .adminWiki && !role.manages { return false }
@@ -550,6 +626,7 @@ public final class GroupsModel {
                 roles[partial.invite] = partial.role
             }
             inviteRoles = roles
+            confirmedInvites = confirmed.union(partialJoins.values.map(\.invite))
             verifiedLinkInvites = linkInvites
             invites = outstanding + pendingChannels.sorted { $0.room < $1.room }
             lastIncrease = lastIncrease.filter { joined.contains($0.key) }
@@ -606,6 +683,7 @@ public final class GroupsModel {
             agentBoards = agentBoards.filter { fresh[$0.key] != nil }
             await updateReminders()
             if !closed, number == loadNumber { await answerStandingAgentRequests() }
+            if !closed, number == loadNumber { await refreshAvailability() }
             if !closed, number == loadNumber { await applyGroupMutes() }
             if target == nil, !closed, number == loadNumber {
                 await processClaimedInviteRequests()
@@ -986,7 +1064,7 @@ public final class GroupsModel {
         isWorking = true
         defer { isWorking = false }
         guard let group = await current(shown), !closed else { return false }
-        guard !stale.contains(group.room), !group.hasUnreadable, ownRole(in: group)?.manages == true,
+        guard !stale.contains(group.room), !group.listingIncomplete, ownRole(in: group)?.manages == true,
               channel.kind == .text, channels(of: group).contains(channel) else {
             notice = "Can’t edit this channel. Reopen its settings and try again."
             return false
@@ -1000,7 +1078,7 @@ public final class GroupsModel {
             try await rooms.post(listing.encoded(), to: group.room)
             await load()
             guard !closed, !stale.contains(group.room), let latest = self.group(group.room),
-                  !latest.hasUnreadable, latest.renameIDs[channel.room] == edit,
+                  !latest.listingIncomplete, latest.renameIDs[channel.room] == edit,
                   latest.channels.contains(where: { $0.room == channel.room && $0.name == name }) else {
                 notice = "Couldn’t confirm this rename. Check the channel names and try again."
                 return false
@@ -1027,20 +1105,20 @@ public final class GroupsModel {
     }
 
     public func setUpForum(in shown: Group) async {
-        guard !isWorking, let group = await current(shown), !group.hasUnreadable,
+        guard !isWorking, let group = await current(shown), !group.listingIncomplete,
               !group.channels.contains(where: { $0.kind == .forum }) else { return }
         _ = await addChannel("forum", kind: .forum, to: group)
     }
 
     public func setUpCalendar(in shown: Group) async {
-        guard !isWorking, let group = await current(shown), !group.hasUnreadable,
+        guard !isWorking, let group = await current(shown), !group.listingIncomplete,
               !group.channels.contains(where: { $0.kind == .calendar }) else { return }
         _ = await addChannel("calendar", kind: .calendar, to: group)
     }
 
     public func setUpWiki(in shown: Group) async {
         for kind in [ChannelKind.wiki, .adminWiki] {
-            guard !isWorking, let group = await current(shown), !group.hasUnreadable,
+            guard !isWorking, let group = await current(shown), !group.listingIncomplete,
                   ownRole(in: group) == .owner else { return }
             if group.channels.contains(where: { $0.kind == kind }) { continue }
             guard await addChannel(kind == .wiki ? "wiki" : "admin-wiki", kind: kind, to: group) else { return }
@@ -1055,7 +1133,7 @@ public final class GroupsModel {
         if kind == .text {
             // Check the latest listing without consuming the post-create refresh that opens the chat.
             guard let history = try? await rooms.history(of: shown.room), !closed,
-                  let latest = readGroup(history, room: shown.room), !latest.hasUnreadable else {
+                  let latest = readGroup(history, room: shown.room), !latest.listingIncomplete else {
                 notice = "Couldn’t check channel names. Try again."
                 return false
             }
@@ -1299,7 +1377,7 @@ public final class GroupsModel {
     /// The whole group in one snapshot, posted again for anyone who joined after what came before.
     func repostDetails(of cached: Group, includeAdmins: Bool) async throws {
         // Read fresh so a late joiner also sees a rename made on another phone.
-        guard let group = readGroup(try await rooms.history(of: cached.room), room: cached.room), !group.hasUnreadable else {
+        guard let group = readGroup(try await rooms.history(of: cached.room), room: cached.room), !group.listingIncomplete else {
             throw SharedRoomError.failed("This phone can't read all of the group yet, so it can't bring them up to date.")
         }
         try await rooms.post(GroupPost.snapshot(of: group).encoded(), to: group.room)
@@ -1665,19 +1743,17 @@ public final class GroupsModel {
             await load()
             return
         }
-        let resolvedRole: GroupRole?
-        if let normalRole = inviteRoles[invite], await rooms.invitedRole(for: invite) == normalRole {
-            resolvedRole = normalRole
-        } else if verifiedLinkInvites[invite] != nil,
-                  await rooms.isValidZeroPowerGroupInvite(for: invite),
-                  await rooms.isRoomEncrypted(invite.room) {
-            resolvedRole = .member
-        } else {
-            resolvedRole = nil
+        // Checked again now: still the same person's invitation to a group, with the role it was shown with.
+        let role = inviteRoles[invite] ?? (verifiedLinkInvites[invite] != nil ? .member : nil)
+        var stillTrue = await rooms.isGroupInvite(for: invite) && confirmedInvites.contains(invite)
+        if let shown = inviteRoles[invite] {
+            stillTrue = await rooms.invitedRole(for: invite) == shown && stillTrue
+        } else if verifiedLinkInvites[invite] != nil {
+            stillTrue = await rooms.isRoomEncrypted(invite.room) && stillTrue
         }
-        guard let role = resolvedRole else {
+        guard stillTrue else {
             await load()
-            if inviteRoles[invite] == nil && verifiedLinkInvites[invite] == nil, invites.contains(invite) {
+            if !confirmedInvites.contains(invite), invites.contains(invite) {
                 failedJoins.insert(invite)
             }
             return

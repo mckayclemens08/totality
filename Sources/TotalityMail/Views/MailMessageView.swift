@@ -78,7 +78,7 @@ struct MailMessageView: View {
                             .font(Typeface.tileDetail)
                             .foregroundStyle(theme.textSecondary.color)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(TextPress())
                     .accessibilityHint("Shows the full addresses")
                 } else {
                     Text(message.preview)
@@ -245,19 +245,16 @@ struct MailBodyView: View {
             Text(MailWording.imagesOff)
                 .font(Typeface.caption)
                 .foregroundStyle(theme.textSecondary.color)
-            HStack(spacing: Space.s4) {
-                Button("Load images") { loadedImages = true }
+            HStack(spacing: Space.s2) {
+                HeaderPill("Load images") { loadedImages = true }
                 if model.mailbox.allowsAlwaysLoad(for: message) {
-                    Button("Always load") {
+                    HeaderPill("Always load") {
                         Task { await model.alwaysLoadImages(from: message.from) }
                     }
                 }
             }
-            .font(Typeface.callout)
-            .foregroundStyle(theme.accent.color)
-            .buttonStyle(.plain)
         }
-        .padding(Space.s3)
+        .padding(Space.s4)
         .frame(maxWidth: .infinity, alignment: .leading)
         .neumorphic(.subtle, in: RoundedRectangle(cornerRadius: Radius.sm))
     }
@@ -266,15 +263,6 @@ struct MailBodyView: View {
 /// Plain mail, with its web links made tappable.
 enum MailText {
     static func linked(_ text: String) -> AttributedString {
-        var linked = AttributedString(text)
-        guard let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) else { return linked }
-        for match in detector.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
-            guard let url = match.url, url.scheme == "https" || url.scheme == "http",
-                  let found = Range(match.range, in: text),
-                  let range = Range(found, in: linked)
-            else { continue }
-            linked[range].link = url
-        }
-        return linked
+        AttributedString(text).linkingAddresses(webOnly: true)
     }
 }

@@ -199,7 +199,7 @@ func makeScannedPDF(pages: [String], side: Int = 900) throws -> Data {
         #expect(try await other.list().items.isEmpty)
     }
 
-    @Test("Recently Deleted keeps the pieces, and deleting for good removes them")
+    @Test("Recently deleted keeps the pieces, and deleting for good removes them")
     func trashAndRestore() async throws {
         let data = varied(5 * 1024 * 1024)
         let item = try await vault.importFile(at: try plainFile(data, named: "Letters.bin"), filename: "Letters.bin")
@@ -384,7 +384,7 @@ private final class TestKeys: KeyStore, @unchecked Sendable {
 }
 
 @Suite struct ReaderPiecesKeyMoveTests {
-    @Test("A change of key moves every piece file, in the library and in Recently Deleted")
+    @Test("A change of key moves every piece file, in the library and in Recently deleted")
     func keyMove() async throws {
         let files = try fileStore()
         let ring = ContentKeyRing(keys: TestKeys(), areas: [

@@ -32,7 +32,7 @@ public struct WeatherHomeTile: View {
     }
 
     private var quiet: some View {
-        TileQuiet("Weather", line: model.isEmpty ? "Add a place to see its weather" : "Getting the forecast")
+        TileQuiet("Weather", line: model.isEmpty ? "Add a place to see its weather" : model.problemLine ?? "Getting the forecast")
     }
 
     private func open(_ shown: WeatherModel.Shown) {
@@ -151,7 +151,7 @@ public struct WeatherHomeTile: View {
                                 .font(Typeface.micro)
                                 .foregroundStyle(place.key == shown.key ? theme.accent.color : theme.textSecondary.color)
                                 .padding(.horizontal, Space.s3)
-                                .padding(.vertical, Space.s1 + 2)
+                                .padding(.vertical, Space.s1 + Space.s1 / 2)
                                 .toggleSurface(place.key == shown.key, in: Capsule())
                                 .tileLink("Show \(place.name)") {
                                     withMotion(Motion.snappy) { model.selected = place.key }

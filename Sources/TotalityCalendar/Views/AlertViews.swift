@@ -31,16 +31,15 @@ struct AlertsSection: View {
     var body: some View {
         let theme = Theme.current
         VStack(alignment: .leading, spacing: Space.s2) {
-            Text("Alerts")
-                .font(Typeface.tileLabel)
-                .foregroundStyle(Theme.current.textSecondary.color)
-                .accessibilityAddTraits(.isHeader)
+            SectionLabel("Alerts")
             GlassGroup {
                 VStack(alignment: .leading, spacing: Space.s3) {
                     ForEach(AlertOffset.sorted(alerts), id: \.self) { minutes in
                         HStack(spacing: Space.s3) {
                             Image(systemName: "bell")
                                 .foregroundStyle(theme.accent.color)
+                                .font(Typeface.body).fixedIcon()
+                                .frame(width: Space.s5)
                             VStack(alignment: .leading, spacing: Space.hairline * 2) {
                                 Text(AlertOffset.name(minutes, allDay: isAllDay))
                                     .font(Typeface.body)
@@ -66,6 +65,7 @@ struct AlertsSection: View {
                     if alerts.count < AlertOffset.maxPerEvent {
                         Button { adding = true } label: {
                             Label("Add alert", systemImage: "plus")
+                                .labelStyle(RowLabel())
                         }
                         .foregroundStyle(theme.accent.color)
                     }
@@ -83,7 +83,7 @@ struct AlertsSection: View {
             } onCancel: {
                 adding = false
             }
-            .presentationDetents([.medium, .large])
+            .halfSheet()
         }
     }
 }
@@ -109,7 +109,7 @@ struct AddAlertSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.s4) {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 120), spacing: Space.s2)], alignment: .leading, spacing: Space.s2) {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: Metric.choiceCell), spacing: Space.s2)], alignment: .leading, spacing: Space.s2) {
                         ForEach(AlertOffset.presets(allDay: isAllDay), id: \.self) { minutes in
                             let used = existing.contains(minutes)
                             FilterPill(Self.short(minutes, allDay: isAllDay), isSelected: false) { onAdd(minutes) }
@@ -148,15 +148,10 @@ struct AddAlertSheet: View {
                 .padding(Space.s4)
             }
             .background(Backdrop())
-            .navigationTitle("Add alert")
-            .navigationBarTitleDisplayModeInline()
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Back", action: onCancel) }
+            .sheetHeader("Add alert", close: "Back", onClose: onCancel) {
                 if custom {
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button("Add") { if let minutes = customMinutes, !existing.contains(minutes) { onAdd(minutes) } }
-                            .disabled(customMinutes == nil || existing.contains(customMinutes ?? -1))
-                    }
+                    HeaderPill("Add", isProminent: true) { if let minutes = customMinutes, !existing.contains(minutes) { onAdd(minutes) } }
+                        .disabled(customMinutes == nil || existing.contains(customMinutes ?? -1))
                 }
             }
         }

@@ -1,0 +1,93 @@
+import Foundation
+import Testing
+import TotalityCore
+@testable import TotalityGroups
+
+/// Sharing busy, free or focusing with a group (X12): what leaves the phone, and what others read back.
+@MainActor
+struct AvailabilityTests {
+    private let now = Date(timeIntervalSince1970: 1_800_000_000)
+
+    private func span(_ from: Double, _ to: Double) -> DateInterval {
+        DateInterval(start: now.addingTimeInterval(from * 60), end: now.addingTimeInterval(to * 60))
+    }
+
+    @Test func oneWordAndWhenItEndsAndNothingElse() {
+        #expect(GroupAvailability.now(now, focusingUntil: nil, busy: [span(-30, 45), span(40, 60)]) == .busy(until: now.addingTimeInterval(3600)))
+        #expect(GroupAvailability.now(now, focusingUntil: nil, busy: [span(90, 120)]) == .free(until: now.addingTimeInterval(5400)))
+        #expect(GroupAvailability.now(now, focusingUntil: now.addingTimeInterval(1500), busy: [span(-5, 60)]) == .focusing(until: now.addingTimeInterval(1500)))
+        // Only the timer is shared and it isn't running: that says nothing about being free.
+        #expect(GroupAvailability.now(now, focusingUntil: nil, busy: nil) == .hidden)
+    }
+
+    @Test func aStatusPastItsEndIsHiddenRatherThanGuessed() {
+        let free = GroupAvailability.free(until: now)
+        #expect(free.current(at: now.addingTimeInterval(-1)) == free)
+        #expect(free.current(at: now) == .hidden)
+        #expect(GroupAvailability.focusing(until: now.addingTimeInterval(1500)).label(at: now) == "Focusing · 25m left")
+    }
+
+    @Test func lookingAgainDoesNotPostAgain() {
+        let free = GroupAvailability.free(until: now.addingTimeInterval(4 * 3600))
+        let later = now.addingTimeInterval(30)
+        #expect(!GroupAvailability.free(until: later.addingTimeInterval(4 * 3600)).isNews(after: free, at: later))
+        #expect(GroupAvailability.free(until: later.addingTimeInterval(1800)).isNews(after: free, at: later), "something was added to the calendar")
+        #expect(GroupAvailability.busy(until: later.addingTimeInterval(1800)).isNews(after: free, at: later))
+        #expect(!GroupAvailability.hidden.isNews(after: nil, at: now))
+        let afternoon = now.addingTimeInterval(3 * 3600)
+        #expect(GroupAvailability.free(until: afternoon.addingTimeInterval(4 * 3600)).isNews(after: free, at: afternoon))
+    }
+
+    @Test func postsAreCheckedAndNeverAlertAnyone() throws {
+        let body = try AgentPost(kind: .availability, end: now, text: "busy").encoded()
+        #expect(AgentPost.decode(body)?.text == "busy")
+        #expect(SharedRoomMarker.isBackground(type: SharedRoomMarker.group.messageType, body: body))
+        #expect(!SharedRoomMarker.isBackground(type: SharedRoomMarker.group.messageType, body: #"{"kind":"fbRequest"}"#))
+        #expect(!SharedRoomMarker.isBackground(type: "m.text", body: body))
+        #expect(!AgentPost(kind: .availability, end: now, text: "at the dentist").isValid)
+        #expect(!AgentPost(kind: .availability, text: "busy").isValid)
+        #expect(!AgentPost(kind: .availability, title: "Dentist", end: now, text: "busy").isValid)
+        #expect(!AgentPost(kind: .availability, end: now, text: "hidden").isValid)
+    }
+
+    @Test func startsOffAndOthersReadOnlyTheStatus() async throws {
+        let rooms = FakeRooms()
+        let owner = GroupsModel(rooms: rooms)
+        let room = try #require(await owner.create(name: "Wasatch Trail Crew", template: .club, showStatus: false))
+        let group = try #require(owner.group(room))
+        var calendarReads = 0
+        let busyUntil = Date().addingTimeInterval(1800)
+        owner.busyTimes = { start, _ in
+            calendarReads += 1
+            return [DateInterval(start: start.addingTimeInterval(-60), end: busyUntil)]
+        }
+        #expect(owner.sharing(in: group) == nil)
+        await owner.load()
+        #expect(calendarReads == 0, "nothing is read until it's turned on")
+        #expect(owner.availability(in: group).allSatisfy { $0.status == .hidden })
+
+        #expect(await owner.setSharing(AvailabilitySharing(), in: group))
+        #expect(owner.availability(in: group).first?.status == .busy(until: busyUntil))
+        let calendar = try #require(owner.channels(of: group).first { $0.kind == .calendar })
+        func posts() -> [AgentPost] {
+            (rooms.rooms[calendar.room]?.timeline ?? []).compactMap { event in
+                if case .post(_, _, _, let body) = event { return AgentPost.decode(body) }
+                return nil
+            }.filter { $0.kind == .availability }
+        }
+        #expect(posts().count == 1)
+        await owner.load()
+        #expect(posts().count == 1, "nothing changed, so nothing is sent")
+
+        // A calendar that can't be read never turns into "free".
+        owner.busyTimes = { _, _ in nil }
+        await owner.load()
+        #expect(owner.availabilityFailed == [room])
+        #expect(posts().count == 1)
+
+        #expect(await owner.setSharing(nil, in: group))
+        #expect(owner.availability(in: group).first?.status == .hidden)
+        #expect(posts().last?.text == "hidden")
+        #expect(owner.availabilityFailed.isEmpty)
+    }
+}

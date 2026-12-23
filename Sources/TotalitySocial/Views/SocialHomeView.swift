@@ -10,6 +10,7 @@ public struct SocialHomeView: View {
     let onClose: () -> Void
     let sharedRevision: @MainActor () -> [UUID]?
     @State private var path = NavigationPath()
+    @State private var typing = false
     @State private var composing = false
     @State private var publishedPost: UUID?
     /// Friends is Following narrowed to the posts only friends can see (Friends and Close friends).
@@ -17,6 +18,7 @@ public struct SocialHomeView: View {
     @State private var tab = SocialTab.feed
     @State private var newStory = false
     @State private var showingActivity = false
+    @State private var showingRequests = false
     @State private var activityTarget: NotificationTarget?
     /// The stories open in the viewer, taken when it opened, and whose to start with.
     @State private var watching: StoryWatch?
@@ -45,10 +47,14 @@ public struct SocialHomeView: View {
             .background(Backdrop().ignoresSafeArea())
             // Inside the tab bar's inset, so the note sits just above the bar rather than over it.
             .noticeBanner($model.notice)
+            .tracksKeyboard($typing)
             // Swiping in from the left edge goes back to the app's home, as in every other module.
             .edgeSwipeBack(onClose)
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                SocialTabBar(selected: tab, feedTitle: model.feed.name, me: model.me, onSelect: select)
+                // Typing needs the room more than the tabs do, and a bar riding on the keys gets hit by mistake.
+                if !typing {
+                    SocialTabBar(selected: tab, feedTitle: model.feed.name, me: model.me, onSelect: select)
+                }
             }
             .navigationDestination(for: Route.self) { route in
                 switch route {
@@ -138,8 +144,10 @@ public struct SocialHomeView: View {
             switch request {
             case .compose: composing = true
             case .search: tab = .search
+            case .followRequests: showingRequests = true
             }
         }
+        .sheet(isPresented: $showingRequests) { FollowRequestsView(model: model) { showingRequests = false } }
         .onChange(of: model.requestedPost, initial: true) { _, id in
             guard let id else { return }
             model.requestedPost = nil
@@ -226,13 +234,15 @@ public struct SocialHomeView: View {
 
     /// The feeds as plain words, the chosen one in full ink (approved redesign, 2026-12-05).
     private var header: some View {
-        HStack(spacing: Space.s3) {
+        HStack(spacing: Space.s2) {
             HeaderButton("Back to home", systemImage: "chevron.left", action: onClose)
+            // All three words show on every iPhone at the usual text size; only larger text scrolls.
             ViewThatFits(in: .horizontal) {
-                feedWords(spacing: Space.s4)
-                feedWords(spacing: Space.s3)
-                feedWords(spacing: Space.s2)
-                ScrollView(.horizontal, showsIndicators: false) { feedWords(spacing: Space.s3) }
+                feedWords(spacing: Space.s4, font: Typeface.headline)
+                feedWords(spacing: Space.s3, font: Typeface.callout)
+                feedWords(spacing: Space.s2, font: Typeface.callout)
+                feedWords(spacing: Space.s2, font: Typeface.tileRow.weight(.medium))
+                ScrollView(.horizontal, showsIndicators: false) { feedWords(spacing: Space.s3, font: Typeface.callout) }
             }
             Spacer(minLength: 0)
             ActivityButton(module: .social) { showingActivity = true }
@@ -243,11 +253,11 @@ public struct SocialHomeView: View {
         .padding(.bottom, Space.s1)
     }
 
-    private func feedWords(spacing: CGFloat) -> some View {
+    private func feedWords(spacing: CGFloat, font: Font) -> some View {
         HStack(spacing: spacing) {
-            FeedTab(title: "For you", isSelected: model.feed == .forYou) { model.feed = .forYou; friendsOnly = false }
-            FeedTab(title: "Following", isSelected: model.feed == .following && !friendsOnly) { model.feed = .following; friendsOnly = false }
-            FeedTab(title: "Friends", isSelected: model.feed == .following && friendsOnly) { model.feed = .following; friendsOnly = true }
+            FeedTab(title: "For you", font: font, isSelected: model.feed == .forYou) { model.feed = .forYou; friendsOnly = false }
+            FeedTab(title: "Following", font: font, isSelected: model.feed == .following && !friendsOnly) { model.feed = .following; friendsOnly = false }
+            FeedTab(title: "Friends", font: font, isSelected: model.feed == .following && friendsOnly) { model.feed = .following; friendsOnly = true }
         }
     }
 
@@ -292,7 +302,6 @@ public struct SocialHomeView: View {
                     .font(Typeface.caption)
                     .foregroundStyle(Theme.current.textSecondary.color)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, Space.s1)
             }
             if model.feed == .forYou, !model.tags.isEmpty || model.tag != nil { tagChips }
             feedPosts
@@ -309,18 +318,17 @@ public struct SocialHomeView: View {
         } else if posts.isEmpty && friendsOnly {
             EmptyFeed(
                 systemImage: "lock", title: "No friends' posts yet",
-                detail: "Posts your friends share with Friends or Close friends show up here. They're end-to-end encrypted."
+                detail: "Friends and Close friends posts are end-to-end encrypted."
             )
         } else if posts.isEmpty {
             if following {
-                EmptyCard("No posts yet", systemImage: "person.badge.plus", detail: "Follow people to see their posts here.") {
+                EmptyCard("No posts yet", systemImage: "person.badge.plus") {
                     HeaderPill("Find people", isProminent: true) { select(.search) }
                 }
             } else {
                 EmptyFeed(
                     systemImage: "sparkles", title: "No new posts yet",
                     detail: model.tag.map { "No new posts tagged #\($0)." }
-                        ?? "New public posts will show up here. You can also start a post of your own."
                 )
             }
         } else {
@@ -357,7 +365,6 @@ public struct SocialHomeView: View {
                 }
             }
             .padding(.vertical, Space.s2)
-            .padding(.horizontal, Space.s1)
         }
     }
 }
@@ -365,6 +372,7 @@ public struct SocialHomeView: View {
 /// A feed's name as a plain word: full ink when it's the one showing, quiet otherwise.
 private struct FeedTab: View {
     let title: String
+    let font: Font
     let isSelected: Bool
     let action: () -> Void
 
@@ -372,7 +380,7 @@ private struct FeedTab: View {
         let theme = Theme.current
         Button(action: action) {
             Text(title)
-                .font(Typeface.headline)
+                .font(font)
                 .foregroundStyle(isSelected ? theme.textPrimary.color : theme.textTertiary.color)
                 .fixedSize()
                 .frame(minHeight: Metric.headerButton)
@@ -461,7 +469,7 @@ struct GridCard: View {
                     .foregroundStyle(theme.textPrimary.color).lineLimit(post.media.isEmpty ? 8 : 3)
             }
             TagLine(model: model, tags: post.tags)
-            HStack {
+            HStack(spacing: Space.s2) {
                 Text(Handle.display(post.author)).lineLimit(1)
                 Spacer(minLength: Space.s1)
                 Label(LikeText.count(post, hideEverywhere: hideEverywhere), systemImage: post.liked ? "heart.fill" : "heart")
@@ -584,7 +592,7 @@ struct LoadingGrid: View {
 struct EmptyFeed: View {
     let systemImage: String
     let title: String
-    let detail: String
+    var detail: String? = nil
 
     var body: some View {
         EmptyCard(title, systemImage: systemImage, detail: detail)

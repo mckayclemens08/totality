@@ -17,7 +17,7 @@ struct SyncSheet: View {
     var body: some View {
         let theme = Theme.current
         let record = model.syncRecord ?? SyncRecord()
-        PhotoSheetLayout("Sync", onClose: { dismiss() }, onDone: { dismiss() }) {
+        PhotoSheetLayout("Sync", onClose: { dismiss() }) {
             GlassGroup {
                 Toggle("Sync this iPhone", isOn: Binding(get: { record.isOn }, set: { on in Task { await turn(on) } }))
                     .disabled(access == .refused && !record.isOn)
@@ -62,9 +62,7 @@ struct SyncSheet: View {
                 Text("Videos are most of a library's size, so they're off at first. Without mobile data, sync waits for Wi-Fi, and photos kept only in iCloud always wait for Wi-Fi.")
                     .font(Typeface.caption)
                     .foregroundStyle(theme.textSecondary.color)
-                Text("Earlier photos")
-                    .font(Typeface.headline)
-                    .accessibilityAddTraits(.isHeader)
+                SectionLabel("Earlier photos")
                 if !months.isEmpty {
                     GlassGroup {
                         LazyVStack(spacing: Space.s2) {

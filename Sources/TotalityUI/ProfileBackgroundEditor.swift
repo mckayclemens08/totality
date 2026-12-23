@@ -29,13 +29,8 @@ public struct ProfileBackgroundEditor: View {
         let theme = Theme.current
         ScrollView {
             VStack(alignment: .leading, spacing: Space.s4) {
-                HStack {
-                    Text(draft == nil ? "Background" : "Position").font(Typeface.title)
-                    Spacer()
-                    HeaderButton("Close", systemImage: "xmark") { dismiss() }.disabled(working)
-                }
+                ModuleHeader(draft == nil ? "Background" : "Position", backTitle: "Close", isBackDisabled: working) { dismiss() }
                 if let draft {
-                    Text("Drag the picture, then zoom.").font(Typeface.callout)
                     GeometryReader { geometry in
                         preview(crop(draft, at: draggedPosition(in: geometry.size)), positioning: true)
                             .gesture(DragGesture()
@@ -45,7 +40,7 @@ public struct ProfileBackgroundEditor: View {
                     .aspectRatio(ProfileBackgroundPhoto.aspectRatio, contentMode: .fit)
                     Slider(value: $position.y, in: 0...1) { Text("Up and down") }
                     Slider(value: $zoom, in: 1...ProfileBackgroundPhoto.maximumZoom) { Text("Zoom") }
-                    HStack {
+                    HStack(spacing: Space.s2) {
                         HeaderPill("Cancel") { self.draft = nil }
                         HeaderPill("Save background", isProminent: true) {
                             Task {
@@ -78,7 +73,7 @@ public struct ProfileBackgroundEditor: View {
                 if let issue { Text(issue).font(Typeface.caption).foregroundStyle(theme.danger.color) }
             }
             .disabled(working || checkingKey)
-            .padding(Space.s4)
+            .headerPageInsets()
         }
         .background(Backdrop().ignoresSafeArea())
         .foregroundStyle(theme.textPrimary.color)

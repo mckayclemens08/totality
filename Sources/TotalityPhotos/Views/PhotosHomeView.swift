@@ -61,7 +61,7 @@ public struct PhotosHomeView: View {
                 header
                 content
             }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 .background(Backdrop())
                 .edgeSwipeBack(onClose)
                 .overlay(alignment: .bottomTrailing) {
@@ -141,7 +141,7 @@ public struct PhotosHomeView: View {
     /// The shared Photos header above the library filters.
     private var header: some View {
         let ready = model.phase == .ready
-        return VStack(alignment: .leading, spacing: Space.s3) {
+        return VStack(alignment: .leading, spacing: Space.s2) {
             ModuleHeader("Photos", onBack: onClose) {
                 AskTotalityButton(context: AIAskContext(module: .photos))
                 if ready {
@@ -160,7 +160,6 @@ public struct PhotosHomeView: View {
             if ready {
                 // Scrolls sideways rather than squashing the pills.
                 FilterPills(Tab.allCases, selection: $tab) { $0.title }
-                    .padding(.horizontal, -Space.s2)
             }
         }
         .padding(.horizontal, Space.s4)
@@ -198,9 +197,10 @@ public struct PhotosHomeView: View {
         case .loading:
             LoadingCard("Photos", status: "Opening your photos")
                 .padding(.horizontal, Space.s4)
+                .padding(.top, Space.s4)
         case .unavailable(let title, let detail):
             let image = model.fix == .tryAgain ? "exclamationmark.triangle" : "lock.slash"
-            Group {
+            ScrollView {
                 if let fix = fixButton {
                     ProblemCard(title, systemImage: image, detail: detail) {
                         HeaderPill(fix.label, action: fix.action)
@@ -209,7 +209,8 @@ public struct PhotosHomeView: View {
                     ProblemCard(title, systemImage: image, detail: detail)
                 }
             }
-            .padding(.horizontal, Space.s4)
+            .contentMargins(Space.s4, for: .scrollContent)
+            .topScrollFade()
         case .ready where tab == .albums:
             AlbumsScreen(model: model) { path.append($0) }
         case .ready where tab == .videos || tab == .favourites:
@@ -217,8 +218,7 @@ public struct PhotosHomeView: View {
             if model.items(in: scope).isEmpty {
                 PhotosMessage(
                     systemImage: tab == .videos ? "video" : "heart",
-                    title: tab == .videos ? "No videos yet" : "No favourites yet",
-                    detail: tab == .videos ? "Videos you add show up here." : "Tap the heart on a photo to keep it here."
+                    title: tab == .videos ? "No videos yet" : "No favourites yet"
                 )
             } else {
                 PhotoGrid(model: model, scope: scope) { open($0, in: scope) } footer: { EmptyView() }
@@ -226,7 +226,7 @@ public struct PhotosHomeView: View {
         case .ready where model.items(in: .library).isEmpty:
             EmptyCard(
                 "No photos yet", systemImage: "photo.on.rectangle",
-                detail: "Add photos and videos from this device. They're sealed here before they upload, so only your devices can see them."
+                detail: "Photos and videos are sealed here before they upload, so only your devices can see them."
             ) {
                 if model.isAdding {
                     ProgressView().accessibilityLabel("Adding photos")
@@ -330,7 +330,7 @@ struct LibraryFooter: View {
         .font(Typeface.caption)
         .multilineTextAlignment(.center)
         .frame(maxWidth: .infinity)
-        .padding(.horizontal, Space.s5)
+        .padding(.horizontal, Space.s4)
         .padding(.vertical, Space.s5)
     }
 }
@@ -453,7 +453,7 @@ struct PhotoCell: View {
 struct PhotosMessage: View {
     let systemImage: String
     let title: String
-    let detail: String?
+    var detail: String? = nil
 
     var body: some View {
         EmptyCard(title, systemImage: systemImage, detail: detail)

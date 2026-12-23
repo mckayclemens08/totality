@@ -10,6 +10,28 @@ import TotalityCore
         return (TasksModel(vault: vault, calendar: denver, now: { agreed }), vault)
     }
 
+    @Test func askSavesLiteralTitleAndDayTogether() async throws {
+        let (model, vault) = try model()
+        await model.load()
+        let day = TaskDay(agreed, in: denver)
+        let title = "Discuss tomorrow #thesis"
+        let task = try #require(await model.addTask(title: title, scheduled: day))
+        let saved = try await vault.task(task.id)
+        #expect(saved.title == title && saved.tags.isEmpty && saved.when == day && saved.deadline == nil)
+    }
+
+    @Test func askReportsFailedWrites() async throws {
+        let (model, vault) = try model()
+        await model.load()
+        let task = try #require(await model.addTask(title: "Print map"))
+        await vault.close()
+        let day = TaskDay(agreed, in: denver)
+        #expect(await model.addTask(title: "Buy boots", scheduled: day) == nil)
+        #expect(await model.completeForAsk(task.id) == false)
+        #expect(await model.scheduleForAsk(task.id, .day(day, evening: false)) == false)
+        #expect(model.tasks == [task])
+    }
+
     @Test("Quick add reads the line and puts the task where it belongs")
     func add() async throws {
         let (model, _) = try model()

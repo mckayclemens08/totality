@@ -117,12 +117,12 @@ enum WeatherClock {
         return formatter.string(from: date)
     }
 
-    /// A day in full, such as "Saturday, November 29".
-    static func longDay(_ date: Date, in zone: TimeZone) -> String {
+    /// A day as a sheet's title, such as "Saturday, Nov 29".
+    static func sheetDay(_ date: Date, in zone: TimeZone) -> String {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.timeZone = zone
-        formatter.dateFormat = "EEEE, MMMM d"
+        formatter.dateFormat = "EEEE, MMM d"
         return formatter.string(from: date)
     }
 }

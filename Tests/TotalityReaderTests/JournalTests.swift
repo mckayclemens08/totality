@@ -247,6 +247,60 @@ private func utc(_ text: String) -> Date {
         return saved
     }
 
+    @Test("An entry that can't be read is never written over")
+    func unreadableEntryIsKept() async throws {
+        let store = MemoryBlobStore()
+        let key = try ContentRootKey.generate()
+        let now = at("2026-11-20 09:00", in: denver)
+        let first = ReaderVault(store: store, rootKey: key)
+        let draft = try await first.journalToday(now: now, zone: denver)
+        _ = try await first.saveJournal(draft, body: "Told Dad about the job.", basedOn: draft.updatedAt, now: now)
+        for name in try store.names() { try store.write(Data("damaged".utf8), as: name) }
+        let before = try Dictionary(uniqueKeysWithValues: store.names().map { ($0, try store.read($0)) })
+
+        let again = ReaderVault(store: store, rootKey: key)
+        await #expect(throws: (any Error).self) {
+            try await again.saveJournal(draft, body: "A new page", basedOn: draft.updatedAt, now: now.addingTimeInterval(60))
+        }
+        let after = try Dictionary(uniqueKeysWithValues: store.names().map { ($0, try store.read($0)) })
+        #expect(before == after)
+    }
+
+    @Test("Words taken out here stay out when another device wrote at the same time")
+    func mergeKnowsWhatWasThere() async throws {
+        let vault = try newVault()
+        let now = at("2026-11-20 09:00", in: denver)
+        let draft = try await vault.journalToday(now: now, zone: denver)
+        guard case .saved(let base) = try await vault.saveJournal(draft, body: "Coffee\nCalled Sam\nRain", basedOn: draft.updatedAt, now: now) else {
+            Issue.record("not saved"); return
+        }
+        _ = try await vault.saveJournal(base, body: "Coffee\nCalled Sam\nRain\nSnow by night", basedOn: base.updatedAt, now: now.addingTimeInterval(60))
+        let result = try await vault.saveJournal(
+            base, body: "Coffee\nRain", basedOn: base.updatedAt, baseBody: "Coffee\nCalled Sam\nRain", now: now.addingTimeInterval(120)
+        )
+        guard case .merged(_, let text) = result else { Issue.record("not merged"); return }
+        #expect(!text.contains("Called Sam"))
+        #expect(text.contains("Snow by night"))
+    }
+
+    @MainActor @Test("Export keeps today's unsaved words, days with only a note, and names what won't open")
+    func exportLeavesNothingOut() async throws {
+        let store = MemoryBlobStore()
+        let vault = ReaderVault(store: store, rootKey: try ContentRootKey.generate())
+        let today = try await vault.journalToday()
+        let day = try #require(today.journal?.day)
+        let past = try #require(JournalClock.day(day, adding: -3))
+        let note = try await vault.journalNote(under: past)
+        _ = try await vault.saveJournal(note, body: "Found the photo from that hike.", basedOn: note.updatedAt)
+        let model = ReaderModel(vault: vault, listen: ListenController(engine: FakeSpeechEngine()))
+        await model.loadJournal()
+
+        let text = await model.journalManuscript(open: (id: today.id, day: day, text: "Not saved yet."))
+        #expect(text.contains("Not saved yet."))
+        #expect(text.contains("Found the photo from that hike."))
+        #expect(text.contains(JournalClock.heading(past)))
+    }
+
     @Test("A closed entry's words can't be overwritten by an older copy from sync")
     func closedRejectsOlderCopies() async throws {
         let phone = device()

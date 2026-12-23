@@ -9,6 +9,19 @@ extension View {
     public func topScrollFade(after threshold: CGFloat = Space.s2) -> some View {
         modifier(TopScrollFade(threshold: threshold))
     }
+
+    /// For a conversation above its composer: scrolled words fade out there instead of being cut in a line.
+    /// It's as tall as the space left under the last message, so nothing fades at the end of the page.
+    public func bottomScrollFade() -> some View {
+        mask {
+            VStack(spacing: 0) {
+                Color.black
+                LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom)
+                    .frame(height: Space.s3)
+            }
+            .ignoresSafeArea(edges: [.top, .horizontal])
+        }
+    }
 }
 
 private struct TopScrollFade: ViewModifier {

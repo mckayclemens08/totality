@@ -14,17 +14,14 @@ struct QuickSwitcherView: View {
         let theme = Theme.current
         let matches = library.quickMatches(query)
         VStack(alignment: .leading, spacing: Space.s3) {
-            HStack {
-                Text("Quick Switcher").font(Typeface.title)
-                Spacer()
-                HeaderPill("Close") { dismiss() }
-                    .keyboardShortcut(.cancelAction)
-            }
+            ModuleHeader("Quick switcher", backTitle: "Close", onBack: { dismiss() })
+                .keyboardShortcut(.cancelAction)
+            .padding(.bottom, Space.s1)
             HStack(spacing: Space.s2) {
                 Image(systemName: "magnifyingglass")
                     .foregroundStyle(theme.textSecondary.color)
                     .accessibilityHidden(true)
-                TextField("Find a title or folder", text: $query)
+                TextField("Find a title or folder", text: $query, prompt: .prompt("Find a title or folder"))
                     .textFieldStyle(.plain)
                     .autocorrectionDisabled()
                     .focused($focused)
@@ -35,6 +32,7 @@ struct QuickSwitcherView: View {
                     Button { query = "" } label: {
                         Image(systemName: "xmark.circle.fill")
                             .foregroundStyle(theme.textSecondary.color)
+                            .touchTarget()
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Clear search")
@@ -42,7 +40,7 @@ struct QuickSwitcherView: View {
             }
             .font(Typeface.body)
             .raisedField()
-            ScrollView {
+            PageScroll {
                 LazyVStack(alignment: .leading, spacing: Space.s2) {
                     if matches.isEmpty {
                         Text(query.isEmpty ? "Your library is empty." : "No matching titles.")
@@ -57,14 +55,15 @@ struct QuickSwitcherView: View {
                         .buttonStyle(SoftPress())
                     }
                 }
-                .padding(Space.s2)
+                .padding(.vertical, Space.s2)
             }
+            .topScrollFade()
             HeaderPill("Search inside text", systemImage: "text.magnifyingglass") {
                 onSearch(query.trimmingCharacters(in: .whitespacesAndNewlines))
             }
         }
         .foregroundStyle(theme.textPrimary.color)
-        .padding(Space.s4)
+        .headerPageInsets()
         .frame(minWidth: Space.s8 * 4, idealWidth: Space.s8 * 7, idealHeight: Space.s8 * 8)
         .background(Backdrop())
         .task { focused = true }

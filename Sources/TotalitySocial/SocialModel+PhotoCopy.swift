@@ -53,6 +53,11 @@ extension SocialModel {
 
     /// The viewer can open any photo the account can still see.
     func photoForViewer(_ item: PostMedia, from post: SocialPost) async throws -> ViewedPostPhoto {
+        // A Bluesky post is public and isn't on Totality's server, so there's nothing there to check it against.
+        if post.bluesky != nil, item.store == .bluesky {
+            guard photoCopySourceIsCurrent(post), post.photos.contains(item) else { throw PhotoCopyError.unavailable }
+            return ViewedPostPhoto(data: try await mediaData(item), allowsCopy: false)
+        }
         let revision = sharedAudienceRevision
         let fresh = try await resolveSharedPost(Self.ref(for: post), author: post.author)
         guard let fresh, !deletedPostIDs.contains(post.id), fresh.video == nil,

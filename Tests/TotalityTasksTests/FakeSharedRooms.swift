@@ -15,12 +15,17 @@ final class FakeServer {
         var events: [SharedRoomEvent] = []
         var isEncrypted = true
         var everJoined: Set<String> = []
+        /// For each post, who could open it: those in the room or invited when it was sent. Matrix shares a
+        /// room's key with them, from that post on, and never with anyone later.
+        var readers: [String: Set<String>] = [:]
     }
 
     var rooms: [String: Room] = [:]
     var people: Set<String> = []
     /// Makes the next read of the room list fail, as a connection that's still starting can.
     var failNextRooms = false
+    /// As in the rooms Totality's server makes: whoever made one keeps the owner's level whatever happens.
+    var creatorsStayOwners = false
     var chats: [String: [String]] = [:]
     var sentMessages: [(from: String, to: String, text: String)] = []
     private var count = 0
@@ -101,9 +106,10 @@ final class FakeRooms: SharedRooms {
 
     func setRole(_ role: SharedRole, for username: String, in id: String) async throws {
         try requireOwner(id)
+        guard role != .owner || server.rooms[id]?.joined.contains(username) == true else { throw SharedRoomError.failed("They’ve left.") }
         changeLevels(id) { levels in
             levels[username] = role.rawValue
-            if role == .owner { levels[self.me] = SharedRole.editor.rawValue }
+            if role == .owner, !self.server.creatorsStayOwners { levels[self.me] = SharedRole.editor.rawValue }
         }
     }
 
@@ -138,12 +144,18 @@ final class FakeRooms: SharedRooms {
         guard room.isEncrypted else { throw SharedRoomError.notEncrypted }
         let members = room.joined.map { SharedRoomMember(username: $0, role: SharedRole(powerLevel: room.levels[$0] ?? 0)) }
             + room.invited.keys.sorted().map { SharedRoomMember(username: $0, role: SharedRole(powerLevel: room.levels[$0] ?? 0), isInvited: true) }
-        return SharedRoomHistory(events: room.events, members: members, isEncrypted: true)
+        let events: [SharedRoomEvent] = room.events.map { event in
+            guard case .post(let eventID, let sender, let date, _) = event, room.readers[eventID]?.contains(me) == false else { return event }
+            return .unreadable(id: eventID, sender: sender, date: date)
+        }
+        return SharedRoomHistory(events: events, members: members, isEncrypted: true)
     }
 
     func post(_ body: String, to id: String) async throws {
         guard try room(id).joined.contains(me) else { throw SharedRoomError.notAllowed }
-        server.rooms[id]!.events.append(.post(id: server.nextID("$e"), sender: me, date: server.tick(), body: body))
+        let eventID = server.nextID("$e")
+        server.rooms[id]!.readers[eventID] = Set(server.rooms[id]!.joined).union(server.rooms[id]!.invited.keys)
+        server.rooms[id]!.events.append(.post(id: eventID, sender: me, date: server.tick(), body: body))
     }
 
     func chatPartners() async -> [String] { server.chats[me] ?? [] }

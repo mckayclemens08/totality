@@ -19,6 +19,7 @@ struct AddMark: View {
         Image(systemName: "plus")
             .font(Typeface.title.weight(.semibold))
             .foregroundStyle(theme.accentOn.color)
+            .fixedIcon()
             .frame(width: Metric.addButton, height: Metric.addButton)
             .background(Circle().fill(theme.accent.color))
             .neumorphic(.raised, in: Circle())
@@ -32,7 +33,6 @@ struct SelectionHeader: View {
     let visible: [UUID]
 
     var body: some View {
-        let theme = Theme.current
         let allPicked = !visible.isEmpty && Set(visible).isSubset(of: selection.ids)
         VStack(alignment: .leading, spacing: Space.s3) {
             HStack(spacing: Space.s3) {
@@ -113,7 +113,7 @@ struct DragTray: View {
     var body: some View {
         let theme = Theme.current
         VStack(alignment: .leading, spacing: Space.s2) {
-            HStack {
+            HStack(spacing: Space.s2) {
                 Text("Drop on a list to move it")
                     .font(Typeface.caption.weight(.semibold))
                     .foregroundStyle(theme.textSecondary.color)
@@ -124,8 +124,9 @@ struct DragTray: View {
                     Image(systemName: "xmark")
                         .font(Typeface.caption.weight(.semibold))
                         .foregroundStyle(theme.textSecondary.color)
+                        .fixedIcon()
                         .frame(width: Space.s6, height: Space.s6)
-                        .contentShape(Rectangle())
+                        .touchTarget()
                 }
                 .buttonStyle(SoftPress())
                 .accessibilityLabel("Close the tray")
@@ -181,37 +182,5 @@ private struct TrayTarget: View {
                 if on { selection.tick() }
             }
             .accessibilityLabel("Move to \(choice.name)")
-    }
-}
-
-/// "3 tasks deleted · Gone for good in 3 seconds · Undo", counting down.
-struct DeleteUndoBar: View {
-    let pending: PendingDelete
-    let onUndo: () -> Void
-
-    var body: some View {
-        let theme = Theme.current
-        HStack(spacing: Space.s3) {
-            VStack(alignment: .leading, spacing: 0) {
-                Text(pending.title)
-                    .font(Typeface.callout)
-                    .foregroundStyle(theme.textPrimary.color)
-                    .lineLimit(1)
-                TimelineView(.periodic(from: .now, by: 1)) { context in
-                    let left = max(1, Int(pending.until.timeIntervalSince(context.date).rounded(.up)))
-                    Text(left == 1 ? "Gone for good in 1 second" : "Gone for good in \(left) seconds")
-                        .font(Typeface.caption)
-                        .monospacedDigit()
-                        .foregroundStyle(theme.textSecondary.color)
-                }
-            }
-            Spacer()
-            Button("Undo", action: onUndo)
-                .font(Typeface.callout)
-                .foregroundStyle(theme.accent.color)
-        }
-        .padding(.horizontal, Space.s4)
-        .padding(.vertical, Space.s3)
-        .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
     }
 }

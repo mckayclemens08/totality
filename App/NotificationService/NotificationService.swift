@@ -21,7 +21,9 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
         let room = info["room_id"] as? String
         let event = info["event_id"] as? String
         // The push itself is silent; the words and the sound are decided here, with the person's choices.
-        let original = ContentBox(Self.fallback(from: request.content))
+        let original = ContentBox(Self.fallback(from: request.content, room: room))
+        // Something shows for this message whatever happens next, so the app leaves it alone.
+        if let room { PushShownAlerts.shared.record(room: room, date: Date()) }
         lock.withLock {
             self.original = original.content
             deliver = handler
@@ -48,8 +50,15 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
 
     /// The push's own "New message", with a sound only if Messages alerts are on and it isn't quiet
     /// hours. Made once, before anything else runs, and never changed after.
-    private static func fallback(from content: UNNotificationContent) -> UNNotificationContent {
+    private static func fallback(from content: UNNotificationContent, room: String?) -> UNNotificationContent {
         let copy = (content.mutableCopy() as? UNMutableNotificationContent) ?? UNMutableNotificationContent()
+        // A tap opens the chat, and only for the account the push came to.
+        if let room, let account = SharedContainer.account {
+            let target = NotificationTarget(module: .messages, kind: "chat", item: room, owner: account)
+            copy.userInfo.merge(target.userInfo) { _, new in new }
+            copy.categoryIdentifier = PlannedAlert.category(for: [])
+            copy.threadIdentifier = room
+        }
         let preferences = NotificationSettingsStore.shared.current
         if preferences.isOn(MessagesNotifications.message), !preferences.isQuiet(at: Date(), in: .autoupdatingCurrent) {
             copy.sound = .default
@@ -74,6 +83,7 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
             quiet.interruptionLevel = .passive
             return quiet
         }
+        PushShownAlerts.shared.record(room: room, date: item.date)
         let preferences = NotificationSettingsStore.shared.current
         // A mention is a kind of message: with New messages off, it doesn't alert either.
         let note = MessagesPushWords.note(
@@ -87,7 +97,15 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
             isDirect: item.isDirect, ownUserID: item.ownUserID, date: item.date, asMention: false
         )
         guard let alert = PlannedAlert.plan(note, preferences: preferences, now: Date(), owner: account)
-            ?? PlannedAlert.plan(asMessage, preferences: preferences, now: Date(), owner: account) else { return nil }
+            ?? PlannedAlert.plan(asMessage, preferences: preferences, now: Date(), owner: account) else {
+            // iOS always shows something for a push. With this kind off, that's a plain line with no sound.
+            let quiet = UNMutableNotificationContent()
+            quiet.title = "Totality"
+            quiet.body = "New message"
+            quiet.interruptionLevel = .passive
+            quiet.threadIdentifier = room
+            return quiet
+        }
         let content = UNMutableNotificationContent()
         content.title = alert.title
         content.subtitle = alert.subtitle
@@ -156,7 +174,8 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
                 guard (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
                 let date = Date(timeIntervalSince1970: TimeInterval(timeline.timestamp()) / 1000)
                 let content = try? timeline.content()
-                if case .messageLike(.roomMessage(.other(let type, _), _)) = content, ChannelPins.isControl(type) {
+                if case .messageLike(.roomMessage(.other(let type, let body), _)) = content,
+                   ChannelPins.isControl(type) || SharedRoomMarker.isBackground(type: type, body: body) {
                     return Found(message: .unknown, sender: "", senderName: nil, roomName: "", isDirect: false,
                                  ownUserID: nil, date: date, replacement: true)
                 }
@@ -174,9 +193,13 @@ final class NotificationService: UNNotificationServiceExtension, @unchecked Send
         switch like {
         case .roomMessage(let type, _):
             switch type {
-            case .text(let text): return .text(text.body)
+            case .text(let text): return .text(PrivatePost.words(text.body))
             case .emote(let emote): return .text(emote.body)
-            case .notice(let notice): return .text(notice.body)
+            case .notice(let notice):
+                if let formatted = notice.formatted, case .unknown(OnceEvent.messageType) = formatted.format {
+                    return .onceStatus(formatted.body)
+                }
+                return .text(notice.body)
             case .image(let image): return .image(filename: image.filename, caption: image.caption)
             case .video(let video): return .video(filename: video.filename, caption: video.caption)
             case .audio: return .audio

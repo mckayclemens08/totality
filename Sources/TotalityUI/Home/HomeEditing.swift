@@ -18,8 +18,10 @@ struct RemoveTileButton: View {
             Image(systemName: "minus")
                 .font(Typeface.caption.weight(.bold))
                 .foregroundStyle(Theme.current.textSecondary.color)
+                .fixedIcon()
                 .frame(width: Metric.removeButton, height: Metric.removeButton)
                 .neumorphic(.subtle, in: Circle())
+                .fixedIcon()
                 .frame(width: Space.s7, height: Space.s7)
                 .contentShape(Rectangle())
         }
@@ -34,7 +36,7 @@ struct EmptyHome: View {
     let action: () -> Void
 
     var body: some View {
-        EmptyCard("Home has no tiles", systemImage: "square.grid.2x2", detail: "Add a module to see it on Home.") {
+        EmptyCard("Home has no tiles", systemImage: "square.grid.2x2") {
             HeaderPill("Add a tile", systemImage: "plus", isProminent: true, action: action)
         }
         .frame(width: width)
@@ -65,6 +67,7 @@ struct AddModulesView: View {
                                 Image(systemName: module.systemImage)
                                     .font(Typeface.headline)
                                     .foregroundStyle(theme.textSecondary.color)
+                                    .fixedIcon()
                                     .frame(width: Space.s7, height: Space.s7)
                                     .neumorphic(.raised, in: Circle())
                                     .accessibilityHidden(true)
@@ -96,15 +99,7 @@ struct AddModulesView: View {
                 .padding(Space.s4)
             }
             .background(Backdrop())
-            .navigationTitle("Add to Home")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done", action: onDone)
-                }
-            }
+            .sheetHeader("Add to Home", close: "Done", onClose: onDone)
         }
         .tint(theme.accent.color)
     }

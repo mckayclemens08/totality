@@ -13,12 +13,10 @@ public struct StorageSection: View {
     public var body: some View {
         let theme = Theme.current
         VStack(alignment: .leading, spacing: Space.s4) {
-            Text("Cloud storage")
-                .font(Typeface.headline)
-                .foregroundStyle(theme.textPrimary.color)
-            StorageBar(title: "Photos and files quota", meter: model.sealed)
+            SectionLabel("Cloud storage")
+            StorageBar(title: "Photos and files", meter: model.sealed)
             if let mailbox = model.mailbox {
-                StorageBar(title: "Mailbox quota", meter: mailbox)
+                StorageBar(title: "Mailbox", meter: mailbox)
             }
             if !model.parts.isEmpty {
                 StorageBreakdown(parts: model.parts)
@@ -37,11 +35,11 @@ struct StorageBar: View {
     var body: some View {
         let theme = Theme.current
         VStack(alignment: .leading, spacing: Space.s2) {
-            HStack(alignment: .firstTextBaseline) {
+            SideBySide(alignment: .firstTextBaseline, spacing: Space.s2) {
                 Text(title)
                     .font(Typeface.callout)
                     .foregroundStyle(theme.textPrimary.color)
-                Spacer(minLength: Space.s2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 if let quota = meter.quota {
                     Text(quota.line)
                         .font(Typeface.caption)
@@ -59,7 +57,7 @@ struct StorageBar: View {
         }
         .accessibilityElement(children: .combine)
         .accessibilityLabel(accessibility)
-        .padding(Space.s3)
+        .padding(Space.s4)
         .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
     }
 
@@ -136,11 +134,9 @@ struct StorageBreakdown: View {
     var body: some View {
         let theme = Theme.current
         VStack(alignment: .leading, spacing: Space.s2) {
-            Text("On this device")
-                .font(Typeface.headline)
-                .foregroundStyle(theme.textPrimary.color)
+            SectionLabel("On this device")
             ForEach(parts) { part in
-                HStack {
+                HStack(spacing: Space.s2) {
                     Text(part.name)
                         .font(Typeface.body)
                         .foregroundStyle(theme.textPrimary.color)
@@ -156,7 +152,7 @@ struct StorageBreakdown: View {
                 .foregroundStyle(theme.textSecondary.color)
                 .fixedSize(horizontal: false, vertical: true)
         }
-        .padding(Space.s3)
+        .padding(Space.s4)
         .neumorphic(.subtle, in: RoundedRectangle(cornerRadius: Radius.md))
     }
 }

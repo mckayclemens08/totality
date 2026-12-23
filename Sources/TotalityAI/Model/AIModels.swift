@@ -107,8 +107,8 @@ public struct AIAccessGrant: Codable, Sendable, Equatable, Identifiable {
         (.weather, "Weather", false),
         (.clock, "Clock", true),
         (.contacts, "People", true),
-        (.hiking, "Hiking", true),
-        (.news, "News", true),
+        (.hiking, "Hiking", false),
+        (.news, "News", false),
         (.web, "Web", true),
         (.groups, "Groups", true),
         (.calls, "Calls", false),
@@ -196,20 +196,25 @@ public enum AIProposedActionKind: String, Codable, Sendable, CaseIterable {
     /// A Social post, public or to Friends or Close friends. Always its own approval.
     case draftPost
     case findGroupTime, requestGroupUpdate, askGroupSources, saveBookmark
+    // Recognised from the person's own words alone (`AIDirectActions`); the model never plans these.
+    case moveTasks, shareDoc, sendPhotos, replyPost, playNow, toggleAlarm, callPerson, logFood, setHealthGoal
 
     public var module: ModuleID {
         switch self {
         case .replyEmail, .newEmail: .mail
         case .sendMessage, .scheduleReview: .messages
         case .watchReply: .mail
-        case .setAlarm, .startTimer: .clock
-        case .queueTrack: .player
-        case .draftPost: .social
+        case .setAlarm, .startTimer, .toggleAlarm: .clock
+        case .queueTrack, .playNow: .player
+        case .draftPost, .replyPost: .social
+        case .sendPhotos: .photos
+        case .callPerson: .contacts
+        case .logFood, .setHealthGoal: .health
         case .findGroupTime, .requestGroupUpdate, .askGroupSources: .groups
         case .saveBookmark: .web
-        case .createTask, .completeTask, .rescheduleTask: .tasks
+        case .createTask, .completeTask, .rescheduleTask, .moveTasks: .tasks
         case .createCalendarEvent, .moveCalendarEvent, .deleteCalendarEvent: .calendar
-        case .saveReaderNote: .reader
+        case .saveReaderNote, .shareDoc: .reader
         }
     }
 
@@ -217,9 +222,10 @@ public enum AIProposedActionKind: String, Codable, Sendable, CaseIterable {
     /// card with the exact recipient and full text, is never grouped and never has Undo.
     public var isOutward: Bool {
         switch self {
-        case .replyEmail, .newEmail, .sendMessage, .deleteCalendarEvent, .draftPost: true
+        case .replyEmail, .newEmail, .sendMessage, .deleteCalendarEvent, .draftPost, .shareDoc, .sendPhotos, .replyPost, .callPerson: true
         case .createTask, .completeTask, .rescheduleTask, .createCalendarEvent, .moveCalendarEvent, .saveReaderNote,
-             .scheduleReview, .watchReply, .setAlarm, .startTimer, .queueTrack, .saveBookmark, .findGroupTime, .requestGroupUpdate, .askGroupSources: false
+             .scheduleReview, .watchReply, .setAlarm, .startTimer, .queueTrack, .saveBookmark, .findGroupTime, .requestGroupUpdate, .askGroupSources,
+             .moveTasks, .playNow, .toggleAlarm, .logFood, .setHealthGoal: false
         }
     }
 
@@ -236,8 +242,18 @@ public enum AIProposedActionKind: String, Codable, Sendable, CaseIterable {
     /// Actions that change an existing item need that item's ID.
     public var needsItemID: Bool {
         switch self {
-        case .completeTask, .rescheduleTask, .moveCalendarEvent, .deleteCalendarEvent, .watchReply, .queueTrack: true
+        case .completeTask, .rescheduleTask, .moveCalendarEvent, .deleteCalendarEvent, .watchReply, .queueTrack,
+             .shareDoc, .replyPost, .playNow, .toggleAlarm, .callPerson: true
         default: false
+        }
+    }
+
+    /// Whether the words on the card can be changed before approving.
+    public var isEditable: Bool {
+        switch self {
+        case .replyPost: true
+        case .moveTasks, .sendPhotos, .setHealthGoal: false
+        default: !needsItemID
         }
     }
 
@@ -261,6 +277,14 @@ public enum AIProposedActionKind: String, Codable, Sendable, CaseIterable {
         case .draftPost: "Approve and post"
         case .findGroupTime, .requestGroupUpdate, .askGroupSources: "Review in Groups"
         case .saveBookmark: "Save bookmark"
+        case .moveTasks: "Move tasks"
+        case .shareDoc: "Share doc"
+        case .sendPhotos: "Send photos"
+        case .replyPost: "Post reply"
+        case .playNow: "Play now"
+        case .toggleAlarm: "Change alarm"
+        case .callPerson: "Call"
+        case .logFood, .setHealthGoal: "Save to Health"
         }
     }
 }
@@ -307,7 +331,23 @@ public struct AIProposedAction: Codable, Sendable, Equatable, Identifiable {
             return true
         case .sendMessage:
             return !(metadata["chat"] ?? "").isEmpty
-        case .completeTask, .deleteCalendarEvent:
+        case .shareDoc:
+            return !(metadata["itemID"] ?? "").isEmpty && !(metadata["handle"] ?? "").isEmpty && ["edit", "view"].contains(metadata["role"] ?? "")
+        case .sendPhotos:
+            return !itemIDs.isEmpty && itemIDs.count <= 10 && !(metadata["handle"] ?? "").isEmpty
+        case .moveTasks:
+            return !itemIDs.isEmpty && !(metadata["listID"] ?? "").isEmpty
+        case .replyPost:
+            return !(metadata["itemID"] ?? "").isEmpty && body.count <= 2000
+        case .toggleAlarm:
+            return !(metadata["itemID"] ?? "").isEmpty && ["0", "1"].contains(metadata["on"] ?? "")
+        case .callPerson:
+            return !(metadata["itemID"] ?? "").isEmpty && body.filter(\.isNumber).count >= 3
+        case .logFood:
+            return metadata["kcal"].flatMap(Double.init).map { (0...10_000).contains($0) } ?? false
+        case .setHealthGoal:
+            return ["protein", "carbs", "fat", "kcal", "steps"].contains(metadata["goal"] ?? "") && metadata["value"].flatMap(Double.init).map { $0 > 0 } ?? false
+        case .playNow, .completeTask, .deleteCalendarEvent:
             return !(metadata["itemID"] ?? "").isEmpty
         case .setAlarm:
             guard let when = metadata["when"].flatMap(TimeInterval.init) else { return false }
@@ -343,6 +383,21 @@ public struct AIProposedAction: Codable, Sendable, Equatable, Identifiable {
         case .rescheduleTask, .moveCalendarEvent:
             guard !(metadata["itemID"] ?? "").isEmpty, let when = metadata["when"].flatMap(TimeInterval.init) else { return false }
             return (Date.distantPast.timeIntervalSince1970...Date.distantFuture.timeIntervalSince1970).contains(when)
+        }
+    }
+
+    /// The items a step covers, when there's more than one.
+    public var itemIDs: [String] { (metadata["itemIDs"] ?? "").split(separator: ",").map(String.init) }
+
+    /// What approving means for other people, said before anything leaves the iPhone.
+    public var consequence: String? {
+        switch kind {
+        case .deleteCalendarEvent: "Deletes when you approve. This can't be undone here."
+        case .shareDoc: "Your private copy moves to Recently deleted in Reader. Lowering access later does not erase copies \(recipientOrTarget ?? "they") already received."
+        case .sendPhotos: "Photos are encrypted on this iPhone before upload. A sent photo can't be unsent here."
+        case .replyPost: metadata["public"] == "1" ? "Public replies are not encrypted, and anyone can read them." : "Sends when you approve. It can't be unsent."
+        case .callPerson: "Standard phone calls are not end-to-end encrypted."
+        default: kind.isOutward ? "Sends when you approve. It can't be unsent." : nil
         }
     }
 
@@ -429,7 +484,7 @@ public struct AIWebSearch: Codable, Sendable, Equatable {
     public var query: String
     public var status: Status
     /// The question it answers, kept so the results can be summarized for it.
-    public let question: String
+    public var question: String
 
     public init(query: String, question: String) {
         self.query = query
@@ -445,7 +500,7 @@ public struct AIWebSearch: Codable, Sendable, Equatable {
               let range = lower.range(of: marker) else { return nil }
         let query = question[range.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: ".?!")))
         guard !query.isEmpty else { return nil }
-        return AIWebSearch(query: String(query.prefix(300)), question: question)
+        return AIWebSearch(query: String(AISecretRedactor.redact(query).prefix(300)), question: AISecretRedactor.redact(question))
     }
 }
 
@@ -611,6 +666,11 @@ extension AIMessage {
     func redactingSecrets() -> AIMessage {
         var copy = self
         copy.text = AISecretRedactor.redact(text)
+        if var search = webSearch {
+            search.query = AISecretRedactor.redact(search.query)
+            search.question = AISecretRedactor.redact(search.question)
+            copy.webSearch = search
+        }
         copy.proposal = proposal?.redactingSecrets()
         copy.pendingSteps = pendingSteps?.map { $0.map { $0.redactingSecrets() } }
         copy.choices = choices?.map { $0.redactingSecrets() }

@@ -152,7 +152,7 @@ public final class ContactsModel {
         var lines: [String] = []
         if let next = upcoming.first { lines.append(Birthdays.headline(next, in: calendar)) }
         lines += favourites.prefix(3).map(\.shownName)
-        if lines.isEmpty { lines.append("\(live.count) contacts") }
+        if lines.isEmpty { lines.append(live.count == 1 ? "1 contact" : "\(live.count) contacts") }
         return ModuleGlance(lines: lines)
     }
 

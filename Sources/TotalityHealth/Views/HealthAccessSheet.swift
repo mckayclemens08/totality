@@ -29,9 +29,10 @@ struct HealthAccessSheet: View {
                                     Image(systemName: kind.systemImage)
                                         .font(Typeface.callout)
                                         .foregroundStyle(theme.textPrimary.color)
+                                        .fixedIcon()
                                         .frame(width: Space.s5)
                                         .accessibilityHidden(true)
-                                    VStack(alignment: .leading, spacing: 2) {
+                                    VStack(alignment: .leading, spacing: Space.s1 / 2) {
                                         Text(kind.name)
                                             .font(Typeface.callout)
                                             .foregroundStyle(theme.textPrimary.color)
@@ -54,9 +55,10 @@ struct HealthAccessSheet: View {
                                 Image(systemName: "square.and.arrow.down")
                                     .font(Typeface.callout)
                                     .foregroundStyle(theme.textPrimary.color)
+                                    .fixedIcon()
                                     .frame(width: Space.s5)
                                     .accessibilityHidden(true)
-                                VStack(alignment: .leading, spacing: 2) {
+                                VStack(alignment: .leading, spacing: Space.s1 / 2) {
                                     Text("Save workouts and food")
                                         .font(Typeface.callout)
                                         .foregroundStyle(theme.textPrimary.color)
@@ -89,10 +91,7 @@ struct HealthAccessSheet: View {
                 .padding(Space.s4)
             }
             .background(Backdrop())
-            .navigationTitle("Read from Apple Health")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
+            .sheetHeader("Read from Apple Health", close: "Close", isCloseDisabled: connecting, onClose: onDone)
         }
         .onAppear {
             chosen = model.chosen

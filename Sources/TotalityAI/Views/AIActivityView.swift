@@ -50,14 +50,10 @@ public struct AIActivityView: View {
         VStack(spacing: Metric.tileGap) {
             ModuleHeader("Activity", backTitle: "Back to Ask Totality", onBack: onDone)
                 .padding(.horizontal, Space.s4)
-                .padding(.top, Space.s3)
+                .padding(.top, Space.s2)
 
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: Metric.tileGap) {
-                    Text("What Ask read and changed.")
-                        .font(Typeface.body)
-                        .foregroundStyle(theme.textSecondary.color)
-
                     FilterPills(Filter.allCases, selection: $filter) { $0.rawValue }
                         .accessibilityLabel("Activity filters")
 
@@ -98,14 +94,16 @@ public struct AIActivityView: View {
                         .font(Typeface.caption)
                         .foregroundStyle(theme.textSecondary.color)
 
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: Space.s2) { activityControls }
-                        VStack(alignment: .leading, spacing: Space.s2) { activityControls }
+                    if hasActivity {
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: Space.s2) { activityControls }
+                            VStack(alignment: .leading, spacing: Space.s2) { activityControls }
+                        }
                     }
                     if confirmingClear { clearConfirmation(theme: theme) }
                 }
                 .padding(.horizontal, Space.s4)
-                .padding(.top, Space.s1)
+                .padding(.top, Space.s1 / 2)
                 .padding(.bottom, Space.s4)
             }
             .topScrollFade()
@@ -131,11 +129,10 @@ public struct AIActivityView: View {
 
     @ViewBuilder private var activityControls: some View {
         HeaderPill("Clear older than 30 days") { confirmingClear = true }
-            .disabled(!hasActivity)
         HeaderPill("Export activity") {
             preparingExport = true
         }
-        .disabled(!hasActivity || preparingExport || exporting)
+        .disabled(preparingExport || exporting)
     }
 
     private func loadPage(refresh: Bool = false) async {
@@ -215,6 +212,7 @@ public struct AIActivityView: View {
                 if let source = entry.source, model.canOpen(source), let onOpenSource {
                     Button("Open \(AISecretRedactor.redact(source.title))") { onOpenSource(source) }
                         .font(Typeface.caption)
+                        .buttonStyle(TextPress())
                 }
             }
             Spacer(minLength: 0)

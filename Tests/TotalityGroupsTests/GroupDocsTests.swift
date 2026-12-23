@@ -125,6 +125,42 @@ struct GroupDocsTests {
         #expect(anaModel.notice == "New docs are ready again once the owner's phone is online.")
     }
 
+    /// X80: one person who can't be changed doesn't stop the others, and trying again finishes the job.
+    @Test func aPartlySavedAccessChangeNamesWhoFailedAndRetriesOnlyThem() async throws {
+        let rooms = FakeRooms()
+        let owner = GroupsModel(rooms: rooms)
+        let room = try #require(await owner.create(name: "Studio North", template: .empty, showStatus: false))
+        for name in ["priya", "sam"] { #expect(await owner.invite(name, as: .member, to: try current(owner, room))) }
+        #expect(await owner.topUpDocPool(in: try current(owner, room)))
+        let group = try current(owner, room)
+        let made = await owner.createDoc(
+            kind: .reader, restricted: false,
+            initialPayloads: { [self] id in [try makeDocPayload(id: id, title: "Winter gear")] }, in: group
+        )
+        let docRoom = try #require(made)
+        let doc = try #require(try current(owner, room).docs.first { $0.room == docRoom })
+        let before = try await owner.docAccessSnapshot(doc, in: try current(owner, room))
+        let grants = GroupDocGrants(roleGrants: before.grants.roleGrants, userGrants: ["priya": .comment, "sam": .noAccess])
+
+        rooms.ignoreKick = ["sam"]
+        #expect(await owner.saveDocAccess(grants, for: before, in: try current(owner, room)) == false)
+        let report = try #require(owner.accessReport)
+        #expect(report.changes.map(\.username) == ["priya", "sam"])
+        #expect(report.failed.map(\.username) == ["sam"])
+        #expect(report.summary == "1 of 2 changes saved")
+        #expect(rooms.rooms[docRoom]?.levels["priya"] == 25)
+        #expect(try current(owner, room).docs.first { $0.room == docRoom }?.restricted == false,
+                "a doc someone excluded can still open isn't listed as restricted")
+
+        rooms.ignoreKick = []
+        #expect(await owner.retryAccess(report, for: before, in: try current(owner, room)))
+        let after = try #require(owner.accessReport)
+        #expect(after.failed.isEmpty && after.changes.map(\.username) == ["priya", "sam"])
+        #expect(after.summary == "All 2 changes saved")
+        #expect(rooms.rooms[docRoom]?.invited.contains("sam") == false)
+        #expect(try current(owner, room).docs.first { $0.room == docRoom }?.restricted == true)
+    }
+
     @Test func restrictedDocIsolatedFromInviteSetRoleAndDocDefault() async throws {
         let rooms = FakeRooms()
         let owner = GroupsModel(rooms: rooms)

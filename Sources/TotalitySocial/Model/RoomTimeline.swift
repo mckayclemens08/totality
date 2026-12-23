@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import TotalityCore
 
@@ -136,6 +137,8 @@ public struct RoomTimeline: Equatable, Sendable {
     public let unreadable: Int
     /// The owner's stories still inside their 24 hours, oldest first.
     public var stories: [SocialStory] = []
+    /// What others did that's about you: likes and comments on your posts, and replies to your comments.
+    public var activity: [SocialActivity] = []
 
     /// Replays the room's history. Only the owner (power 100 at that point in the history) can set the
     /// audience, post or delete a post; anyone in the room can like and comment. A comment can be removed by
@@ -150,6 +153,7 @@ public struct RoomTimeline: Equatable, Sendable {
         var order: [UUID] = []
         var deleted: Set<UUID> = []
         var likes: [UUID: [String: Bool]] = [:]
+        var likedAt: [UUID: [String: Date]] = [:]
         var comments: [UUID: SocialComment] = [:]
         var commentPost: [UUID: UUID] = [:]
         var commentOrder: [UUID] = []
@@ -205,6 +209,7 @@ public struct RoomTimeline: Equatable, Sendable {
                 case .like(let post, let on):
                     guard posts[post] != nil else { continue }
                     likes[post, default: [:]][sender] = on
+                    likedAt[post, default: [:]][sender] = date
                 case .comment(let id, let post, let parent, let body):
                     guard posts[post] != nil, comments[id] == nil else { continue }
                     if let parent { guard commentPost[parent] == post, comments[parent]?.parent == nil else { continue } }
@@ -235,7 +240,31 @@ public struct RoomTimeline: Equatable, Sendable {
         }.sorted { $0.date > $1.date }
         var timeline = RoomTimeline(room: room, owner: owner, audience: audience, posts: built, comments: byPost, unreadable: unreadable)
         timeline.stories = storyOrder.compactMap { stories[$0] }.filter { $0.isLive(at: now) }.sorted { $0.date < $1.date }
+        for post in built {
+            let snippet = String((post.title.flatMap { $0.isEmpty ? nil : $0 } ?? post.body).prefix(140))
+            if post.author == me {
+                for (who, on) in likes[post.id] ?? [:] where on && who != me {
+                    guard let when = likedAt[post.id]?[who] else { continue }
+                    timeline.activity.append(SocialActivity(kind: .like, id: likeID(post.id, who), username: who, post: post.id, postSnippet: snippet, date: when))
+                }
+            }
+            for comment in byPost[post.id] ?? [] where comment.author != me {
+                let answersYou = comment.parent.flatMap { comments[$0] }?.author == me
+                guard answersYou || post.author == me else { continue }
+                timeline.activity.append(SocialActivity(
+                    kind: answersYou ? .reply : .comment, id: comment.id, username: comment.author, post: post.id, postSnippet: snippet,
+                    comment: comment.id, snippet: String(comment.body.prefix(140)), date: comment.date
+                ))
+            }
+        }
+        timeline.activity.sort { $0.date > $1.date }
         return timeline
+    }
+
+    /// The same like always gets the same ID, so it's only ever told once.
+    static func likeID(_ post: UUID, _ who: String) -> UUID {
+        let bytes = Array(SHA256.hash(data: Data("like|\(post.uuidString.lowercased())|\(who.lowercased())".utf8)).prefix(16))
+        return bytes.withUnsafeBytes { UUID(uuid: $0.loadUnaligned(as: uuid_t.self)) }
     }
 
     private static func authenticatedAudience(in history: SharedRoomHistory) -> Audience? {

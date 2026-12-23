@@ -46,17 +46,30 @@ public final class BrowsersModel {
         self.service = service
     }
 
-    public func load() async {
+    @discardableResult
+    public func load() async -> [WebBrowser]? {
         do {
-            phase = .loaded(try await service.browsers())
+            let list = try await service.browsers()
+            phase = .loaded(list)
+            return list
         } catch {
-            if case .loaded = phase { return } // keep what's showing
+            if case .loaded = phase { return nil } // keep what's showing
             phase = .failed("Couldn't load your browsers. Check your connection and pull to try again.")
+            return nil
         }
     }
 
-    public func remove(_ browser: WebBrowser) async {
-        guard removing == nil else { return }
+    func removeAll(_ list: [WebBrowser]) async -> Bool {
+        var complete = true
+        for browser in list {
+            if await remove(browser, refresh: false) == false { complete = false }
+        }
+        return complete
+    }
+
+    @discardableResult
+    public func remove(_ browser: WebBrowser, refresh: Bool = true) async -> Bool {
+        guard removing == nil else { return false }
         removing = browser.id
         message = nil
         defer { removing = nil }
@@ -65,16 +78,18 @@ public final class BrowsersModel {
             device = try await service.removeBrowser(browser.id)
         } catch {
             message = "Couldn't remove \(browser.label). Nothing changed. Try again."
-            return
+            return false
         }
         if case .loaded(let list) = phase { phase = .loaded(list.filter { $0.id != browser.id }) }
         if let device {
             do { try await service.deleteWebMatrixDevice(device) } catch {
                 // Signed out of the website already; the browser logs its own Matrix device out when it clears itself.
-                message = "\(browser.label) is signed out. Its Messages will end when it next opens."
+                message = "\(browser.label) is signed out. Its Messages sign-out couldn’t be confirmed."
+                return false
             }
         }
-        await load()
+        if refresh { await load() }
+        return true
     }
 
     /// "Active now" within five minutes (the website checks in that often), otherwise how long ago.

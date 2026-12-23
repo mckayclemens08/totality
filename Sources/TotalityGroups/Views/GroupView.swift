@@ -18,7 +18,7 @@ public struct GroupView: View {
     @State private var linkOpens: String?
 
     enum Sheet: String, Identifiable {
-        case members, settings, ownerLeave, search, export, deleting
+        case members, availability, settings, ownerLeave, search, export, deleting
         var id: String { rawValue }
     }
 
@@ -43,26 +43,18 @@ public struct GroupView: View {
                         .font(Typeface.display)
                         .foregroundStyle(theme.textPrimary.color)
                         .accessibilityAddTraits(.isHeader)
-                    HStack(spacing: Space.s2) {
-                        Text(summary)
-                            .font(Typeface.caption)
-                            .foregroundStyle(theme.textSecondary.color)
-                        if group.isPublic {
-                            Text("Public")
-                                .font(Typeface.micro)
-                                .foregroundStyle(theme.textPrimary.color)
-                                .padding(.horizontal, Space.s2)
-                                .padding(.vertical, Space.s1)
-                                .background(Capsule().fill(theme.highlight.color))
-                                .accessibilityLabel("Public group")
-                        }
-                    }
+                    Text(summary)
+                        .font(Typeface.caption)
+                        .foregroundStyle(theme.textSecondary.color)
                 }
                 Spacer(minLength: Space.s2)
                 HeaderButton("Search group", systemImage: "magnifyingglass") { sheet = .search }
                 HeaderMenu("More for \(group.name)", systemImage: "ellipsis") {
                     if model.muting != nil { GroupMuteButton(model: model, group: group) }
                     Button("Members", systemImage: "person.2") { sheet = .members }
+                    if model.agentsAvailable(in: group) {
+                        Button("Availability", systemImage: "clock") { sheet = .availability }
+                    }
                     if model.agentsAvailable(in: group) {
                         Toggle(isOn: Binding(get: { model.askOn.contains(group.room) }, set: { on in
                             Task { await model.setAskOn(on, in: group) }
@@ -84,25 +76,8 @@ public struct GroupView: View {
                     }
                 }
             }
-            .padding(.horizontal, Space.s1)
 
-            HStack(spacing: Space.s5) {
-                ForEach(tabs, id: \.self) { tab in
-                    let selected = tab == (model.showingForum == group.room ? "Forum" : calendarRoom == group.room ? "Calendar" : wikiRoom == group.room ? "Wiki" : agentsRoom == group.room ? "Agents" : docsRoom == group.room ? "Docs" : "Chat")
-                    Button(tab) {
-                        model.showingForum = tab == "Forum" ? group.room : nil
-                        wikiRoom = tab == "Wiki" ? group.room : nil
-                        calendarRoom = tab == "Calendar" ? group.room : nil
-                        agentsRoom = tab == "Agents" ? group.room : nil
-                        docsRoom = tab == "Docs" ? group.room : nil
-                    }
-                        .buttonStyle(SoftPress())
-                        .font(Typeface.callout)
-                        .foregroundStyle(selected ? theme.textPrimary.color : theme.textTertiary.color)
-                        .accessibilityAddTraits(selected ? .isSelected : [])
-                }
-            }
-            .padding(.horizontal, Space.s1)
+            WordTabs(tabs, selection: openTab) { $0 }
 
             if let notice = model.notice {
                 StateBanner(notice, systemImage: "exclamationmark.circle")
@@ -142,26 +117,17 @@ public struct GroupView: View {
                             .font(Typeface.screenTitle)
                             .foregroundStyle(theme.textPrimary.color)
                             .accessibilityAddTraits(.isHeader)
-                        Text("Choose a new owner first. You can leave \(group.name) only after they accept ownership. Leaving never deletes the group.")
+                        Text("An owner can’t leave, and ownership can’t be given to someone else yet. To close the group for everyone, delete it.")
                             .font(Typeface.callout)
                             .foregroundStyle(theme.textSecondary.color)
-                        Button {} label: {
-                            VStack(alignment: .leading, spacing: Space.s1) {
-                                Text("Choose a new owner").font(Typeface.callout)
-                                Text("Not available yet").font(Typeface.caption)
-                            }
-                            .foregroundStyle(theme.textTertiary.color)
-                            .itemCard()
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(true)
                         HeaderPill("Close", expands: true) { self.sheet = nil }
                     }
                     .padding(Space.s4)
                 }
                 .background(Backdrop().ignoresSafeArea())
-                .presentationDetents([.medium, .large])
+                .halfSheet()
             case .members: GroupMembersView(model: model, group: group) { self.sheet = nil }
+            case .availability: GroupAvailabilityView(model: model, group: group) { self.sheet = nil }
             case .settings: GroupSettingsView(model: model, group: group) { self.sheet = nil }
             case .export: GroupExportView(model: model, group: group) { self.sheet = nil }
             case .deleting: GroupDeletingView(model: model, group: group) { self.sheet = nil }
@@ -204,6 +170,19 @@ public struct GroupView: View {
                 GroupAskView(model: model, group: group, question: question) { model.askReview = nil }
             }
         }
+        .onAppear { model.appeared() }
+        .onDisappear { model.disappeared() }
+        .onChange(of: model.documentDraft?.room, initial: true) {
+            guard model.documentDraft?.room == group.room else { return }
+            model.showingForum = nil
+            wikiRoom = nil
+            calendarRoom = nil
+            agentsRoom = nil
+            docsRoom = group.room
+        }
+        .sheet(isPresented: Binding(get: { model.eventDraft?.room == group.room }, set: { if !$0 { model.eventDraft = nil } })) {
+            GroupEventEditor(model: model, group: group, title: model.eventDraft?.title ?? "")
+        }
         .sheet(isPresented: $addingChannel) {
             ChannelEditor(model: model, group: group)
         }
@@ -232,24 +211,38 @@ public struct GroupView: View {
         return [label, ownRole?.name].compactMap { $0 }.joined(separator: " · ")
     }
 
+    /// Which tab is open. Each is kept by room, so another group starts at its chat.
+    private var openTab: Binding<String> {
+        let room = group.room
+        return Binding {
+            if model.showingForum == room { return "Forum" }
+            if calendarRoom == room { return "Calendar" }
+            if wikiRoom == room { return "Wiki" }
+            if agentsRoom == room { return "Agents" }
+            return docsRoom == room ? "Docs" : "Chat"
+        } set: { tab in
+            model.showingForum = tab == "Forum" ? room : nil
+            wikiRoom = tab == "Wiki" ? room : nil
+            calendarRoom = tab == "Calendar" ? room : nil
+            agentsRoom = tab == "Agents" ? room : nil
+            docsRoom = tab == "Docs" ? room : nil
+        }
+    }
+
     @ViewBuilder
     private var channelList: some View {
         let theme = Theme.current
         let channels = model.channels(of: group).filter { $0.kind == .text }
         VStack(alignment: .leading, spacing: Space.s2) {
-            Text("TEXT")
-                .font(Typeface.tileLabel)
-                .tracking(Typeface.tileLabelTracking)
-                .foregroundStyle(theme.textSecondary.color)
-                .padding(.horizontal, Space.s1)
+            SectionLabel("Text")
             ForEach(model.pendingDeletions(in: group)) { channel in
-                HStack {
+                HStack(spacing: Space.s2) {
                     let remaining = model.unfinishedDeletions[channel.room] ?? []
                     Text(remaining.isEmpty ? "Finish deleting #\(channel.name)" :
                         "Still in #\(channel.name): " + remaining.map { "@\($0)" }.joined(separator: ", "))
                         .font(Typeface.callout)
                     Spacer()
-                    Button("Retry") {
+                    HeaderPill("Try again") {
                         Task { _ = await model.deleteChannel(channel, in: group) }
                     }
                     .disabled(model.isWorking)
@@ -276,6 +269,7 @@ public struct GroupView: View {
                     Button { model.openChannel?(channel.room, "#\(channel.name)") } label: {
                         HStack(spacing: Space.s3) {
                             Image(systemName: "number")
+                                .font(Typeface.body).fixedIcon()
                                 .foregroundStyle(theme.textSecondary.color)
                                 .accessibilityHidden(true)
                             Text(channel.name)
@@ -285,6 +279,7 @@ public struct GroupView: View {
                             if let count = model.unread[channel.room], count > 0 {
                                 Text(count > 99 ? "99+" : "\(count)")
                                     .font(Typeface.micro)
+                                    .fixedIcon()
                                     .foregroundStyle(theme.accentOn.color)
                                     .padding(.horizontal, Space.s2)
                                     .padding(.vertical, Space.s1)
@@ -298,9 +293,10 @@ public struct GroupView: View {
                     if ownRole?.manages == true || model.muting != nil {
                         Button { editingChannel = channel } label: {
                             Image(systemName: model.groupMuted(group) || model.channelMuted(channel) ? "bell.slash" : "ellipsis")
+                                .font(Typeface.body).fixedIcon()
                                 .padding(Space.s2)
                         }
-                        .buttonStyle(SoftPress())
+                        .buttonStyle(TextPress())
                         .foregroundStyle(theme.textSecondary.color)
                         .accessibilityLabel("Settings for #\(channel.name)")
                     }

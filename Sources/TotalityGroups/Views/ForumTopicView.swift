@@ -44,7 +44,7 @@ struct ForumTopicView: View {
                 }
             }
         }
-        .padding(Space.s4)
+        .headerPageInsets()
         .foregroundStyle(theme.textPrimary.color)
         .background(Backdrop().ignoresSafeArea())
         .sheet(item: $editing) { item in
@@ -89,10 +89,10 @@ struct ForumTopicView: View {
 
     private func discussion(_ topic: Forum.Item, replies: [Forum.Item]) -> some View {
         ScrollViewReader { scroller in
-            ScrollView {
+            PageScroll {
                 LazyVStack(alignment: .leading, spacing: Space.s3) {
                     VStack(alignment: .leading, spacing: Space.s2) {
-                        if !topic.body.isEmpty { Text(MentionText.attributed(topic.body)).font(Typeface.body) }
+                        if !topic.body.isEmpty { Text(MentionText.attributed(topic.body).linkingAddresses(webOnly: true)).font(Typeface.body) }
                         HStack(spacing: Space.s1) {
                             Text(byline(topic))
                             if !topic.tags.isEmpty {
@@ -104,8 +104,7 @@ struct ForumTopicView: View {
                     }
                     .itemCard()
                     HStack(spacing: Space.s2) {
-                        Text(replies.count == 1 ? "1 REPLY" : "\(replies.count) REPLIES").font(Typeface.tileLabel)
-                        Spacer()
+                        SectionLabel(replies.count == 1 ? "1 reply" : "\(replies.count) replies")
                         Text("Oldest first").font(Typeface.caption)
                     }
                     .foregroundStyle(theme.textSecondary.color)
@@ -115,7 +114,6 @@ struct ForumTopicView: View {
                             .id(reply.id)
                     }
                 }
-                .padding(.vertical, Space.s2)
             }
             .onAppear {
                 if let reply = model.linkedReply { scroller.scrollTo(reply, anchor: .center) }
@@ -124,48 +122,47 @@ struct ForumTopicView: View {
     }
 
     private func byline(_ item: Forum.Item) -> String {
-        let age = item.date.formatted(.relative(presentation: .numeric, unitsStyle: .abbreviated))
+        let age = item.date.ago(.numeric, unitsStyle: .abbreviated)
         return "\(item.author) · \(age)" + (item.edited ? " · Edited" : "")
     }
 
     private func row(_ reply: Forum.Item, topic: Forum.Item) -> some View {
-        HStack(alignment: .top, spacing: Space.s2) {
-            Text(String(reply.author.prefix(1)).uppercased()).font(Typeface.callout)
-                .frame(width: Space.s6, height: Space.s6)
-                .background(theme.highlight.color, in: Circle())
-            VStack(alignment: .leading, spacing: Space.s2) {
-                HStack(spacing: Space.s2) {
-                    Text(byline(reply)).font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
-                    Spacer()
-                    HeaderMenu("More for this reply", systemImage: "ellipsis") {
-                        if topic.lockedBy == nil && reply.author == model.ownUsername {
-                            Button("Edit") { editing = reply }
-                        }
-                        if topic.lockedBy == nil && manages(topic) {
-                            let marked = topic.answer == reply.id
-                            Button(marked ? "Clear answer" : "Mark as answer") {
-                                send(ForumPost(kind: .answer, topic: id, reply: marked ? nil : reply.id))
-                            }
-                        }
-                        Button("Quote in chat") { quote = reply }.disabled(channels.isEmpty)
-                        Button("Copy link") { copy(reply) }
-                        if manages(reply) {
-                            Button("Delete", role: .destructive) { send(ForumPost(kind: .remove, id: reply.id)) }
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: Space.s2) {
+                PersonFace(photo: nil, name: reply.author, diameter: Space.s6)
+                Text(byline(reply)).font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
+                Spacer()
+                HeaderMenu("More for this reply", systemImage: "ellipsis") {
+                    if topic.lockedBy == nil && reply.author == model.ownUsername {
+                        Button("Edit") { editing = reply }
+                    }
+                    if topic.lockedBy == nil && manages(topic) {
+                        let marked = topic.answer == reply.id
+                        Button(marked ? "Clear answer" : "Mark as answer") {
+                            send(ForumPost(kind: .answer, topic: id, reply: marked ? nil : reply.id))
                         }
                     }
-                    .disabled(sending)
+                    Button("Quote in chat") { quote = reply }.disabled(channels.isEmpty)
+                    Button("Copy link") { copy(reply) }
+                    if manages(reply) {
+                        Button("Delete", role: .destructive) { send(ForumPost(kind: .remove, id: reply.id)) }
+                    }
                 }
+                .disabled(sending)
+            }
+            VStack(alignment: .leading, spacing: Space.s2) {
                 if topic.answer == reply.id {
                     Label("Marked answer by \(topic.markedBy ?? topic.author)", systemImage: "checkmark")
                         .font(Typeface.callout)
                 }
-                Text(MentionText.attributed(reply.body)).font(Typeface.body)
+                Text(MentionText.attributed(reply.body).linkingAddresses(webOnly: true)).font(Typeface.body)
                 if topic.lockedBy == nil {
                     Button("Reply") { draft.parent = reply; writing = true }
                         .disabled(sending)
-                        .buttonStyle(SoftPress()).font(Typeface.caption)
+                        .buttonStyle(TextPress()).font(Typeface.caption)
                 }
             }
+            .padding(.leading, Space.s6 + Space.s2)
         }
         .itemCard()
     }
@@ -181,7 +178,10 @@ struct ForumTopicView: View {
                 HStack(spacing: Space.s2) {
                     Text("Replying to \(parent.author)").font(Typeface.caption)
                     Spacer()
-                    Button("Cancel") { draft.parent = nil }.disabled(sending)
+                    Button("Cancel") { draft.parent = nil }
+                        .buttonStyle(TextPress())
+                        .font(Typeface.caption)
+                        .disabled(sending)
                 }
             }
             HStack(spacing: Space.s2) {
@@ -214,11 +214,13 @@ struct ForumTopicView: View {
                 send(ForumPost(kind: .remove, id: id))
             }
             .font(Typeface.callout).foregroundStyle(theme.danger.color)
-            Button("Cancel", role: .cancel) { deleting = false }.font(Typeface.callout)
+            .buttonStyle(TextPress())
+            HeaderPill("Cancel", expands: true) { deleting = false }
         }
         .foregroundStyle(theme.textPrimary.color)
-        .padding(Space.s5)
-        .presentationDetents([.medium, .large])
+        .padding(Space.s4)
+        .fitsItsSheet()
+        .halfSheet()
         .presentationBackground { Backdrop() }
     }
 

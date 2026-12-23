@@ -10,10 +10,12 @@ public struct WeatherHomeView: View {
     private let onClose: (() -> Void)?
     @State private var showsPlaces = false
     @State private var showsSettings = false
+    @State private var bottomInset: CGFloat = 0
     @State private var showsMap = false
     @State private var openDay: DayChoice?
     @State private var openAlert: WeatherAlert?
     @Environment(\.openURL) private var openURL
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     public init(model: WeatherModel, onClose: (() -> Void)? = nil) {
         self.model = model
@@ -104,6 +106,7 @@ public struct WeatherHomeView: View {
                 LoadingCard("Weather", status: "Opening your saved places")
                     .padding(Space.s4)
             }
+            .topScrollFade()
         case .failed:
             ScrollView {
                 ProblemCard(
@@ -131,20 +134,23 @@ public struct WeatherHomeView: View {
                     page(shown)
                         .padding(.horizontal, Space.s4)
                         .padding(.top, Space.s4)
-                        .padding(.bottom, Space.s6)
+                        .padding(.bottom, bottomInset + (model.shown.count > 1 ? Space.s7 : Space.s5))
                 }
+                .topScrollFade()
                 .refreshable { await model.pull() }
                 .tag(shown.key)
             }
         }
         #if os(iOS)
         // The system's dots sit in their own tinted strip and nearly vanish on the page, so they're drawn
-        // here: the page background runs to the bottom edge, and the dots reserve their own row, so the
-        // last row never sits under them.
+        // here, on glass, with room under the last row. A paged view stops at the home indicator, cutting
+        // the page off in a line, so it runs to the bottom edge and leaves that room itself.
         .tabViewStyle(.page(indexDisplayMode: .never))
-        .safeAreaInset(edge: .bottom, spacing: 0) {
+        .ignoresSafeArea(.container, edges: .bottom)
+        .overlay(alignment: .bottom) {
             if model.shown.count > 1 { pageDots }
         }
+        .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.bottom } action: { bottomInset = $0 }
         #endif
     }
 
@@ -158,7 +164,10 @@ public struct WeatherHomeView: View {
                     .frame(width: Space.s2, height: Space.s2)
             }
         }
-        .frame(maxWidth: .infinity, minHeight: Space.s5 + Space.s2)
+        .padding(.horizontal, Space.s3)
+        .frame(minHeight: Space.s5)
+        .neumorphic(.subtle, in: Capsule())
+        .padding(.bottom, Space.s1)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Place \((model.shown.firstIndex { $0.key == current } ?? 0) + 1) of \(model.shown.count)")
     }
@@ -168,7 +177,7 @@ public struct WeatherHomeView: View {
         let theme = Theme.current
         let date = Date()
         let forecast = model.forecast(for: shown)
-        let problem = model.problemLine
+        let problem = shown.isHere || model.problemLine != WeatherModel.noLocationLine ? model.problemLine : nil
         let locationIsOff = shown.isHere && model.locationAccess == .denied
         VStack(alignment: .leading, spacing: Space.s4) {
             if let problem {
@@ -183,7 +192,7 @@ public struct WeatherHomeView: View {
                 forecastBody(forecast, place: shown.name, isHere: shown.isHere, date: date)
             } else {
                 VStack(alignment: .leading, spacing: 0) {
-                    if shown.isHere {
+                    if shown.isHere, shown.name != "Current location" {
                         Label("Current location", systemImage: "location.fill")
                             .font(Typeface.tileLabel)
                             .foregroundStyle(theme.textSecondary.color)
@@ -217,7 +226,8 @@ public struct WeatherHomeView: View {
             .foregroundStyle(theme.textPrimary.color)
             .lineLimit(1)
             .padding(.horizontal, Space.s3)
-            .frame(height: Space.s5 + Space.s1)
+            .padding(.vertical, Space.s1)
+            .frame(minHeight: Space.s5 + Space.s1)
             .background(theme.textPrimary.color.opacity(Glass.chip), in: Capsule())
             .accessibilityAddTraits(.isHeader)
             Text(units.temp(forecast.now.temperature))
@@ -234,6 +244,7 @@ public struct WeatherHomeView: View {
                 Text("H \(units.temp(today.high))  L \(units.temp(today.low)) · Feels like \(units.temp(forecast.now.feelsLike))")
                     .font(Typeface.caption)
                     .monospacedDigit()
+                    .multilineTextAlignment(.center)
                     .foregroundStyle(theme.textSecondary.color)
             }
         }
@@ -278,7 +289,7 @@ public struct WeatherHomeView: View {
     private func details(_ forecast: Forecast, today: Forecast.Day?) -> some View {
         let units = model.units
         let now = forecast.now
-        let columns = Array(repeating: GridItem(.flexible(), spacing: Space.s3), count: 3)
+        let columns = Array(repeating: GridItem(.flexible(), spacing: Space.s3), count: typeSize.isAccessibilitySize ? 1 : 3)
         return LazyVGrid(columns: columns, spacing: Space.s3) {
             DetailCard("Wind", units.wind(now.windSpeed, from: now.windDirection))
             DetailCard("Humidity", "\(Int(now.humidity.rounded()))%")
@@ -323,7 +334,7 @@ public struct WeatherHomeView: View {
                     openURL(url)
                 }
                     .underline()
-                    .buttonStyle(.plain)
+                    .buttonStyle(TextPress())
                 if forecast.air != nil || !forecast.alerts.isEmpty {
                     Text("·")
                     Text(forecast.alerts.isEmpty ? "Air quality: Open-Meteo" : "Alerts: National Weather Service")
@@ -331,7 +342,7 @@ public struct WeatherHomeView: View {
             }
             .font(Typeface.micro)
             .foregroundStyle(theme.textSecondary.color)
-            Text("Updated \(forecast.fetchedAt.formatted(.relative(presentation: .named)))")
+            Text("Updated \(forecast.fetchedAt.ago())")
                 .font(Typeface.micro)
                 .foregroundStyle(theme.textSecondary.color)
         }
@@ -355,7 +366,7 @@ public struct WeatherHomeView: View {
                     }
                 }
                 HeaderPill("Search for a city", isProminent: denied, expands: true) { showsPlaces = true }
-                if denied { settingsButton }
+                if denied { settingsButton(isEmptyCard: true) }
             }
         }
     }
@@ -367,14 +378,14 @@ public struct WeatherHomeView: View {
                 .font(Typeface.caption)
                 .foregroundStyle(theme.textSecondary.color)
             Spacer(minLength: 0)
-            settingsButton
+            settingsButton()
         }
     }
 
     @ViewBuilder
-    private var settingsButton: some View {
+    private func settingsButton(isEmptyCard: Bool = false) -> some View {
         #if os(iOS)
-        TileButton("Open Settings", systemImage: "gear") {
+        HeaderPill("Open Settings", systemImage: "gear", expands: isEmptyCard) {
             if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
         }
         #endif

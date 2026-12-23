@@ -152,10 +152,10 @@ public struct SocialHomeTile: View {
                 HStack(spacing: Space.s3) {
                     TileAvatar(photo: model.photos[post.author], name: post.displayName, diameter: 36)
                     VStack(alignment: .leading, spacing: 0) {
-                        HStack {
+                        HStack(spacing: Space.s2) {
                             Text(post.displayName).font(Typeface.tileRow.weight(.semibold))
                                 .foregroundStyle(theme.textPrimary.color)
-                            Text(post.date.formatted(.relative(presentation: .numeric)))
+                            Text(post.date.ago(.numeric))
                                 .font(Typeface.micro)
                                 .foregroundStyle(theme.textSecondary.color)
                         }

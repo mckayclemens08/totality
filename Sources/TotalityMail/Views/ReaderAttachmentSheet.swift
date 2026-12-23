@@ -25,18 +25,10 @@ struct ReaderAttachmentSheet: View {
                 .padding(Space.s4)
             }
             .background(Backdrop())
-            .navigationTitle("Attach from Reader")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") {
-                        selection = nil
-                        dismiss()
-                    }
-                }
-            }
+            .sheetHeader("Attach from Reader", close: "Cancel", onClose: {
+                selection = nil
+                dismiss()
+            })
         }
         .tint(Theme.current.accent.color)
         .interactiveDismissDisabled(selection != nil)

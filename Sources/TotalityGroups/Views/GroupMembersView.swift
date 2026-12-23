@@ -12,6 +12,9 @@ struct GroupMembersView: View {
     @State private var role: GroupRole = .member
     @State private var removing: GroupMember?
     @State private var guest: GroupMember?
+    /// Whose role or removal is going through. It goes room by room, so it can take a few seconds.
+    @State private var changing: String?
+    @State private var inviting = false
 
     private var current: Group { model.group(group.room) ?? group }
     private var ownRole: GroupRole? { model.ownRole(in: current) }
@@ -29,19 +32,18 @@ struct GroupMembersView: View {
                     VStack(spacing: Space.s2) {
                         ForEach(current.members) { member in row(member) }
                     }
-                    Text("Removing someone keeps what they wrote. They can't read anything sent after.")
-                        .font(Typeface.caption)
-                        .foregroundStyle(theme.textSecondary.color)
-                        .padding(.horizontal, Space.s1)
+                    if model.ownRole(in: current)?.manages == true {
+                        Text("Removing someone keeps what they wrote. They can't read anything sent after.")
+                            .font(Typeface.caption)
+                            .foregroundStyle(theme.textSecondary.color)
+                    }
                 }
                 .padding(Space.s4)
             }
             .background(Backdrop().ignoresSafeArea())
-            .navigationTitle("Members")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done", action: onDone) } }
+            .sheetHeader("Members", close: "Done", onClose: onDone)
+            // What was said here is about this page, so it doesn't follow to the next one.
+            .onDisappear { model.notice = nil }
             .confirmationDialog(
                 removing.map { "Remove @\($0.username)?" } ?? "",
                 isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
@@ -49,7 +51,7 @@ struct GroupMembersView: View {
             ) {
                 if let member = removing {
                     Button("Remove from \(current.name)", role: .destructive) {
-                        Task { await model.remove(member, from: current) }
+                        change(member) { await model.remove(member, from: current) }
                     }
                 }
             } message: {
@@ -64,9 +66,7 @@ struct GroupMembersView: View {
     private func inviteCard(_ own: GroupRole) -> some View {
         let theme = Theme.current
         return VStack(alignment: .leading, spacing: Space.s3) {
-            Text("Invite by username")
-                .font(Typeface.headline)
-                .foregroundStyle(theme.textPrimary.color)
+            SectionLabel("Invite by username")
             HStack(spacing: Space.s2) {
                 TextField("", text: $handle, prompt: placeholder("@username"))
                     #if os(iOS)
@@ -79,14 +79,22 @@ struct GroupMembersView: View {
                         ForEach(own.grantable) { Text($0.name).tag($0) }
                     }
                 } label: {
-                    Text(role.name)
-                        .font(Typeface.callout)
-                        .foregroundStyle(theme.textPrimary.color)
+                    HStack(spacing: Space.s1) {
+                        Text(role.name).font(Typeface.callout).foregroundStyle(theme.textPrimary.color)
+                        Image(systemName: "chevron.up.chevron.down").font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
+                    }
+                    .fixedSize()
+                    .touchTarget()
                 }
+                .accessibilityLabel("Role, \(role.name)")
             }
-            HeaderPill("Invite", isProminent: true) {
+            HeaderPill(inviting ? "Inviting…" : "Invite", isProminent: true) {
                 let typed = handle
-                Task { if await model.invite(typed, as: role, to: current) { handle = "" } }
+                inviting = true
+                Task {
+                    if await model.invite(typed, as: role, to: current) { handle = "" }
+                    inviting = false
+                }
             }
             .disabled(model.isWorking || GroupsModel.handle(handle).isEmpty)
         }
@@ -107,11 +115,13 @@ struct GroupMembersView: View {
                     .foregroundStyle(theme.textSecondary.color)
             }
             Spacer(minLength: Space.s2)
-            if let own = ownRole, own.canChange(member.role, to: .guest) || (own.manages && member.isInvited && member.role < own) {
+            if changing == member.id {
+                ProgressView().frame(width: Metric.headerButton, height: Metric.headerButton)
+            } else if let own = ownRole, own.canChange(member.role, to: .guest) || (own.manages && member.isInvited && member.role < own) {
                 Menu {
                     if !member.isInvited {
                         Picker("Role", selection: Binding(get: { member.role }, set: { new in
-                            Task { await model.setRole(new, for: member, in: current) }
+                            change(member) { await model.setRole(new, for: member, in: current) }
                         })) {
                             ForEach(own.grantable) { Text($0.name).tag($0) }
                         }
@@ -124,6 +134,7 @@ struct GroupMembersView: View {
                     }
                 } label: {
                     Image(systemName: "ellipsis")
+                        .font(Typeface.body).fixedIcon()
                         .frame(width: Metric.headerButton, height: Metric.headerButton)
                         .foregroundStyle(theme.textSecondary.color)
                 }
@@ -132,6 +143,12 @@ struct GroupMembersView: View {
             }
         }
         .itemCard()
+    }
+
+    private func change(_ member: GroupMember, _ work: @escaping () async -> Bool) {
+        guard changing == nil else { return }
+        changing = member.id
+        Task { _ = await work(); changing = nil }
     }
 
     private func detail(_ member: GroupMember, stillIn: [String]?) -> String {

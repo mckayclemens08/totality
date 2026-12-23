@@ -50,6 +50,7 @@ struct EventCallCard: View {
         HStack(spacing: Space.s3) {
             Image(systemName: icon)
                 .font(Typeface.callout)
+                .fixedIcon()
                 .frame(width: Space.s6, height: Space.s6)
                 .neumorphic(.subtle, in: Circle())
                 .accessibilityHidden(true)
@@ -110,11 +111,7 @@ struct CalendarCallPicker: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .background(Backdrop())
-            .navigationTitle("Link a 1:1 chat")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
+            .sheetHeader("Link a 1:1 chat", close: "Cancel", onClose: { dismiss() })
         }
         .tint(Theme.current.accent.color)
         .task(id: calls?.revision) { await load() }

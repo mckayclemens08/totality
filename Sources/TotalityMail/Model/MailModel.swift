@@ -97,6 +97,8 @@ public final class MailModel {
     private var readerReceipts: [UUID: ContentRef] = [:]
     private var savingAttachments: Set<UUID> = []
     private var mailboxIsCurrent = true
+    /// Messages still reading a file, by draft, even after their sheet closed.
+    @ObservationIgnored var attachingComposers: [MailDraft.ID: MailComposer] = [:]
 
     // A sign-out attempt revokes pending presses even if the sign-out itself fails.
     private(set) var sendGeneration = UUID()

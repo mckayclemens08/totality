@@ -269,6 +269,7 @@ actor FakeAccountService: AccountService {
 
     @Test func mapsTheServerErrorsPeopleCanAct() {
         #expect(SupabaseAccountService.accountError(from: api(.invalidCredentials)) == .wrongPassword)
+        #expect(SupabaseAccountService.accountError(from: api(.captchaFailed)) == .notChecked)
         #expect(SupabaseAccountService.accountError(from: api(.userAlreadyExists)) == .usernameTaken)
         #expect(SupabaseAccountService.accountError(from: api(.emailExists)) == .usernameTaken)
         #expect(SupabaseAccountService.accountError(from: AuthError.weakPassword(message: "raw", reasons: [])) == .weakPassword)
@@ -510,6 +511,20 @@ actor FakeAccountService: AccountService {
         await model.signOut()
         #expect(model.phase == .signedOut)
         #expect(model.notice?.contains("server") == true)
+    }
+
+    @Test func failedSignOutRestoresTransportOnlyAfterAttempt() async {
+        let service = FakeAccountService(username: "owner")
+        let model = AccountModel(service: service)
+        await model.load()
+        var events: [String] = []
+        model.willSignOut = { events.append("closed") }
+        model.signOutFailed = { events.append("reopened") }
+        await service.fail(signOut: .offline)
+        await model.signOut()
+        await service.fail()
+        await model.signOut()
+        #expect(events == ["closed", "reopened", "closed"])
     }
 
     @Test("Offline, nothing is signed out and the app says so")
@@ -821,4 +836,14 @@ enum Picture {
         store.destination = .totality
         #expect(LinkPreferences(defaults: defaults).destination == .totality)
     }
+}
+
+@Test func theBotCheckPageIsBelievedOnlyWhenItMakesSense() {
+    #expect(BotCheckAnswer(["state": "off"]) == .off)
+    #expect(BotCheckAnswer(["state": "asking"]) == .asking)
+    #expect(BotCheckAnswer(["state": "failed"]) == .failed)
+    #expect(BotCheckAnswer(["state": "passed", "token": "abc"]) == .passed("abc"))
+    #expect(BotCheckAnswer(["state": "passed"]) == nil)
+    #expect(BotCheckAnswer(["state": "passed", "token": String(repeating: "a", count: 3_000)]) == nil)
+    #expect(BotCheckAnswer("passed") == nil)
 }

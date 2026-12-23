@@ -12,6 +12,7 @@ public struct ShareToChatSheet: View {
     let canDeliver: @MainActor () -> Bool
     let onDone: () -> Void
     let onDraft: (@MainActor (String) -> Void)?
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var query = ""
     @State private var selected: [String] = []
     @State private var note = ""
@@ -39,21 +40,43 @@ public struct ShareToChatSheet: View {
 
     private var contents: some View {
         let theme = Theme.current
+        return NavigationStack {
+            choices
+                .sheetHeader(onDraft == nil ? "Send to" : "Choose a chat", close: "Cancel", onClose: onDone) {
+                    if !selected.isEmpty {
+                        Text("\(selected.count) selected").font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
+                    }
+                }
+        }
+        .task {
+            guard canDeliver() else { return }
+            await model.connect()
+            guard !Task.isCancelled, canDeliver() else { return }
+            postable = await model.postableChannels()
+        }
+        .onChange(of: model.shareTargets.map(\.id)) { _, offered in
+            // A chat that is no longer offered can't stay chosen out of sight.
+            guard !sending else { return }
+            selected.removeAll { !offered.contains($0) }
+            failures = failures.filter { offered.contains($0.key) }
+        }
+        .onChange(of: selected) { _, ids in
+            delivery.people = model.people(in: ids).merging(delivery.people.filter { ids.contains($0.key) || delivery.progress[$0.key] != nil }) { _, picked in picked }
+        }
+        .onDisappear { sendTask?.cancel() }
+    }
+
+    private var choices: some View {
+        let theme = Theme.current
         return ScrollView {
             VStack(alignment: .leading, spacing: Space.s3) {
-                HStack {
-                    Text(onDraft == nil ? "Send to" : "Choose a chat").font(Typeface.title).foregroundStyle(theme.textPrimary.color)
-                    Spacer()
-                    Text(selected.isEmpty ? "" : "\(selected.count) selected")
-                        .font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
-                }
                 SearchBox("Search chats and people", text: $query)
                 if targets.isEmpty {
                     Text(query.isEmpty ? "You have no chats yet. Start one in Messages first." : "No chats match.")
                         .font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
                         .frame(maxWidth: .infinity).padding(.vertical, Space.s4)
                 } else {
-                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: Space.s2, alignment: .top), count: 4), spacing: Space.s3) {
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: Space.s2, alignment: .top), count: typeSize.isAccessibilitySize ? 2 : 4), spacing: Space.s3) {
                         ForEach(targets) { chat in cell(chat) }
                     }
                 }
@@ -63,7 +86,7 @@ public struct ShareToChatSheet: View {
                     preview
                 }
                 if onDraft == nil {
-                    TextField("Add a note (optional)", text: $note, axis: .vertical)
+                    TextField("Add a note (optional)", text: $note, prompt: .prompt("Add a note (optional)"), axis: .vertical)
                         .lineLimit(1...3)
                         .raisedField()
                         .disabled(sending)
@@ -76,31 +99,15 @@ public struct ShareToChatSheet: View {
                     Text("\(name(of: id)) · \(reason)")
                         .font(Typeface.caption).foregroundStyle(theme.danger.color)
                 }
-                Button(action: send) {
-                    HStack(spacing: Space.s2) {
-                        if sending { ProgressView() } else { Image(systemName: onDraft == nil ? "paperplane" : "square.and.pencil") }
-                        Text(sendLabel)
-                    }
-                    .font(Typeface.headline)
-                    .foregroundStyle(canSend ? theme.accentOn.color : theme.textTertiary.color)
-                    .frame(maxWidth: .infinity, minHeight: Space.s7)
-                    .background(RoundedRectangle(cornerRadius: Radius.md, style: .continuous).fill(canSend ? theme.accent.color : theme.surface.color))
-                    .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
-                }
-                .buttonStyle(SoftPress())
-                .disabled(!canSend)
+                HeaderPill(sendLabel, systemImage: onDraft == nil ? "paperplane" : "square.and.pencil", isProminent: true, expands: true, action: send)
+                    .opacity(sending ? 0 : 1)
+                    .overlay { if sending { ProgressView() } }
+                    .disabled(!canSend)
                 if onDraft == nil { links }
             }
             .padding(Space.s4)
         }
         .background(Backdrop().ignoresSafeArea())
-        .task {
-            guard canDeliver() else { return }
-            await model.connect()
-            guard !Task.isCancelled, canDeliver() else { return }
-            postable = await model.postableChannels()
-        }
-        .onDisappear { sendTask?.cancel() }
     }
 
     // MARK: Parts
@@ -117,8 +124,7 @@ public struct ShareToChatSheet: View {
             return !title.isEmpty && text.hasPrefix(title + "\n") ? String(text.dropFirst(title.count + 1)) : text
         }
         return VStack(alignment: .leading, spacing: Space.s1) {
-            Text(label).font(Typeface.tileLabel).tracking(Typeface.tileLabelTracking).textCase(.uppercase)
-                .foregroundStyle(theme.textSecondary.color)
+            SectionLabel(label)
             if !title.isEmpty {
                 Text(title).font(Typeface.headline)
                     .foregroundStyle(theme.textPrimary.color)
@@ -136,7 +142,7 @@ public struct ShareToChatSheet: View {
             }
             Text(disclosure).font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
         }
-        .padding(Space.s3)
+        .padding(Space.s4)
         .frame(maxWidth: .infinity, alignment: .leading)
         .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.card))
     }
@@ -144,41 +150,29 @@ public struct ShareToChatSheet: View {
     private var preview: some View {
         let theme = Theme.current
         return HStack(spacing: Space.s3) {
-            PersonFace(photo: nil, name: request.authorName, diameter: Space.s6 + Space.s2)
+            // A face only when a person wrote it; a workout's name isn't someone's.
+            if !request.author.isEmpty {
+                PersonFace(photo: nil, name: request.authorName, diameter: Space.s6 + Space.s2)
+            }
             VStack(alignment: .leading, spacing: 0) {
-                Text(request.authorName).font(Typeface.caption.weight(.semibold)).foregroundStyle(theme.textPrimary.color).lineLimit(1)
-                Text(request.snippet.isEmpty ? "Post" : request.snippet).font(Typeface.micro).foregroundStyle(theme.textSecondary.color).lineLimit(1)
+                Text(request.authorName).font(Typeface.caption.weight(.semibold)).foregroundStyle(theme.textPrimary.color).lineLimit(typeSize.isAccessibilitySize ? 3 : 1)
+                Text(request.snippet.isEmpty ? "Post" : request.snippet).font(Typeface.micro).foregroundStyle(theme.textSecondary.color).lineLimit(typeSize.isAccessibilitySize ? 3 : 1)
             }
             Spacer(minLength: 0)
         }
-        .padding(Space.s2)
-        .neumorphic(.subtle, in: RoundedRectangle(cornerRadius: Radius.sm, style: .continuous))
+        .padding(Space.s4)
+        .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.card, style: .continuous))
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("Sending a post by \(request.authorName)")
+        .accessibilityLabel(request.author.isEmpty ? "Sending \(request.authorName)" : "Sending a post by \(request.authorName)")
     }
 
     @ViewBuilder private var links: some View {
         let theme = Theme.current
         VStack(spacing: Space.s2) {
-            HStack(spacing: Space.s3) {
-                Button { copyLink() } label: {
-                    Label(copied ? "Copied" : "Copy link", systemImage: "link")
-                        .font(Typeface.callout)
-                        .foregroundStyle(request.link == nil ? theme.textTertiary.color : theme.textPrimary.color)
-                        .frame(maxWidth: .infinity, minHeight: Space.s7)
-                        .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
-                }
-                .buttonStyle(SoftPress())
-                .disabled(request.link == nil)
-                if let link = request.link {
-                    ShareLink(item: link) {
-                        Label("More…", systemImage: "square.and.arrow.up")
-                            .font(Typeface.callout)
-                            .foregroundStyle(theme.textPrimary.color)
-                            .frame(maxWidth: .infinity, minHeight: Space.s7)
-                            .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
-                    }
-                    .buttonStyle(SoftPress())
+            if let link = request.link {
+                HStack(spacing: Space.s2) {
+                    HeaderPill(copied ? "Copied" : "Copy link", systemImage: "link", expands: true) { copyLink() }
+                    SharePill("More", item: link, expands: true)
                 }
             }
             if let reason = request.linkReason {
@@ -200,6 +194,7 @@ public struct ShareToChatSheet: View {
                         Image(systemName: "checkmark")
                             .font(Typeface.micro.weight(.bold))
                             .foregroundStyle(theme.accentOn.color)
+                            .fixedIcon()
                             .frame(width: Space.s5 - Space.s1, height: Space.s5 - Space.s1)
                             .background(Circle().fill(theme.accent.color))
                             .offset(x: Space.s1, y: -Space.s1)
@@ -208,7 +203,8 @@ public struct ShareToChatSheet: View {
                 Text(title)
                     .font(isOn ? Typeface.micro.weight(.bold) : Typeface.micro)
                     .foregroundStyle(isOn ? theme.accent.color : theme.textSecondary.color)
-                    .lineLimit(1)
+                    .multilineTextAlignment(.center)
+                    .lineLimit(2)
             }
             .frame(maxWidth: .infinity)
             .contentShape(Rectangle())
@@ -226,6 +222,7 @@ public struct ShareToChatSheet: View {
         } else if chat.isChannel {
             Image(systemName: "megaphone.fill")
                 .foregroundStyle(theme.accent.color)
+                .font(Typeface.body).fixedIcon()
                 .frame(width: Space.s7, height: Space.s7)
                 .neumorphic(.raised, in: Circle())
         } else {
@@ -246,7 +243,7 @@ public struct ShareToChatSheet: View {
     }
 
     private func name(of id: String) -> String {
-        model.shareTargets.first { $0.id == id }.map(name(of:)) ?? "A chat"
+        model.chats.first { $0.id == id }.map(name(of:)) ?? "A chat"
     }
 
     private var canSend: Bool {
@@ -290,7 +287,8 @@ public struct ShareToChatSheet: View {
                     blockedRetries.insert(id)
                 }
             }
-            selected.removeAll { blockedRetries.contains($0) }
+            let offered = model.shareTargets.map(\.id)
+            selected.removeAll { blockedRetries.contains($0) || !offered.contains($0) }
             if failures.isEmpty { onDone() }
         }
     }

@@ -28,7 +28,7 @@ struct GroupInviteLinksView: View {
 
         ScrollView {
             VStack(alignment: .leading, spacing: Space.s4) {
-                HStack {
+                HStack(spacing: Space.s2) {
                     HeaderPill("New link", systemImage: "plus", isProminent: true) {
                         errorMessage = nil
                         creating = true
@@ -51,10 +51,7 @@ struct GroupInviteLinksView: View {
             .padding(Space.s4)
         }
         .background(Backdrop().ignoresSafeArea())
-        .navigationTitle("Invite links")
-        #if os(iOS)
-        .navigationBarTitleDisplayMode(.inline)
-        #endif
+        .pushedHeader("Invite links")
         .onAppear {
             model.loadInviteLinks(for: group)
         }
@@ -66,7 +63,7 @@ struct GroupInviteLinksView: View {
             ) {
                 creating = false
             }
-            .presentationDetents([.medium, .large])
+            .halfSheet()
         }
         .alert(
             "Revoke link?",
@@ -88,7 +85,7 @@ struct GroupInviteLinksView: View {
         let originalURL = originalString.flatMap(URL.init(string:))
 
         VStack(alignment: .leading, spacing: Space.s3) {
-            HStack(alignment: .firstTextBaseline) {
+            HStack(alignment: .firstTextBaseline, spacing: Space.s2) {
                 Text("Member")
                     .font(Typeface.headline)
                     .foregroundStyle(theme.textPrimary.color)
@@ -104,16 +101,7 @@ struct GroupInviteLinksView: View {
 
             HStack(spacing: Space.s2) {
                 if let originalURL, let originalString {
-                    ShareLink(item: originalURL) {
-                        Label("Share", systemImage: "square.and.arrow.up")
-                            .font(Typeface.callout)
-                            .foregroundStyle(theme.accentOn.color)
-                            .padding(.horizontal, Space.s4)
-                            .padding(.vertical, Space.s2)
-                            .background(Capsule().fill(theme.accent.color))
-                    }
-                    .buttonStyle(SoftPress())
-
+                    SharePill(item: originalURL, isProminent: true)
                     HeaderPill(copiedLinkId == link.id ? "Copied" : "Copy") {
                         copiedLinkId = Clipboard.copy(originalString) ? link.id : nil
                     }
@@ -144,7 +132,7 @@ struct GroupInviteLinksView: View {
         do {
             try await model.revokeInviteLink(link, in: group)
         } catch {
-            errorMessage = (error as? LocalizedError)?.errorDescription ?? GroupInviteServiceError.unusableCodeMessage
+            errorMessage = GroupInviteServiceError.managing(error, otherwise: "Couldn't revoke this link. Try again.")
         }
     }
 }
@@ -167,22 +155,18 @@ struct NewInviteLinkSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.s4) {
                     VStack(alignment: .leading, spacing: Space.s2) {
-                        Text("Expires")
-                            .font(Typeface.headline)
-                            .foregroundStyle(theme.textPrimary.color)
+                        SectionLabel("Expires")
                         FilterPills(GroupInviteTTL.allCases, selection: $ttl, title: \.label)
                     }
                     .itemCard()
 
                     VStack(alignment: .leading, spacing: Space.s2) {
-                        Text("Uses")
-                            .font(Typeface.headline)
-                            .foregroundStyle(theme.textPrimary.color)
+                        SectionLabel("Uses")
                         FilterPills(GroupInviteMaxUses.allCases, selection: $maxUses, title: \.label)
                     }
                     .itemCard()
 
-                    HStack {
+                    HStack(spacing: Space.s2) {
                         Text("Role")
                             .font(Typeface.headline)
                             .foregroundStyle(theme.textPrimary.color)
@@ -200,24 +184,14 @@ struct NewInviteLinkSheet: View {
                     if let errorMessage {
                         StateBanner(errorMessage, systemImage: "exclamationmark.circle")
                     }
-
-                    HeaderPill(busy ? "Creating…" : "Create link", isProminent: true) {
-                        Task { await create() }
-                    }
-                    .disabled(busy)
                 }
                 .padding(Space.s4)
             }
             .background(Backdrop().ignoresSafeArea())
-            .navigationTitle("New invite link")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel", action: onDone)
-                        .disabled(busy)
-                }
+            // Up here, so it isn't below the fold at half height.
+            .sheetHeader("New invite link", close: "Cancel", isCloseDisabled: busy, onClose: onDone) {
+                HeaderPill(busy ? "Creating…" : "Create", isProminent: true) { Task { await create() } }
+                    .disabled(busy)
             }
         }
     }
@@ -230,7 +204,7 @@ struct NewInviteLinkSheet: View {
             _ = try await model.createInviteLink(for: group, ttl: ttl, maxUses: maxUses)
             onDone()
         } catch {
-            errorMessage = (error as? LocalizedError)?.errorDescription ?? "Couldn't create this invite link. Try again."
+            errorMessage = GroupInviteServiceError.managing(error, otherwise: "Couldn't create this invite link. Try again.")
         }
     }
 }

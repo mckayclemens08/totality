@@ -40,6 +40,12 @@ public struct DatabasePost: Codable, Equatable, Sendable {
     public var values: [String: String]?
     /// Which form made each response row and who sent it, in a snapshot, so late joiners see it too.
     public var responders: [String: DBResponseMark]?
+    /// Set on the rows that follow a snapshot. They're part of the same copy, not a change anyone made.
+    public var copied: Bool?
+    /// Which part of the copy this is, when it takes more than one post.
+    public var copy: CopyPart?
+    /// Set when the rows are changes to ones that exist, so one deleted meanwhile stays deleted.
+    public var editsOnly: Bool?
 
     public init(kind: Kind, docID: UUID, schema: DBSchema? = nil, rows: [DBRow]? = nil, row: DBRow? = nil,
                 rowID: UUID? = nil, view: DBView? = nil, viewID: UUID? = nil, form: DBForm? = nil,
@@ -141,57 +147,73 @@ public struct DatabaseState: Equatable, Sendable {
         state.members = history.members.filter { !$0.isInvited }
         var rows: [UUID: DBRow] = [:]
         var order: [UUID] = []
-        for event in history.events {
-            guard case .post(_, let sender, _, let body) = event,
-                  body.contains("\"docID\"") else { continue }
-            guard let post = DatabasePost.decode(body) else {
-                if body.contains("\"kind\":\"db") || body.contains("\"schema\"") { state.refused += 1 }
-                continue
+        // A copy is for someone with a gap. For anyone who has read everything it holds nothing new, and one that
+        // stopped halfway, or was read a moment ago, would take away rows they have.
+        var hasGap = !history.reachedStart
+        var refusedBefore = 0
+        var copies = CopyTracker()
+        // Copies still arriving, put together to one side: until every part is here, what's shown doesn't change.
+        // Each keeps what people posted since it was started, which goes on top of it.
+        struct Arriving {
+            let first: DatabasePost
+            var rows: [DBRow]
+            var since: [(post: DatabasePost, sender: String)] = []
+        }
+        var arriving: [UUID: Arriving] = [:]
+        // A copy from before copies had IDs has no way to say it's whole. What it doesn't cover: rows since changed.
+        var untracked: Set<UUID>?
+
+        func add(_ row: DBRow) {
+            if rows[row.id] == nil {
+                guard order.count < DBLimits.rows else { state.refused += 1; return }
+                order.append(row.id)
             }
-            if let docID = state.docID, post.docID != docID { state.refused += 1; continue }
+            rows[row.id] = row
+        }
+
+        func start(from copy: DatabasePost, rows copied: [DBRow]) {
+            state.docID = copy.docID
+            state.schema = copy.schema
+            state.forms = copy.forms ?? []
+            // Two spellings of one ID mustn't crash the replay: the first one counts.
+            state.responders = Dictionary((copy.responders ?? [:]).compactMap { key, value in
+                UUID(uuidString: key).map { ($0, value) }
+            }, uniquingKeysWith: { first, _ in first })
+            rows = [:]
+            order = []
+            copied.forEach(add)
+        }
+
+        func apply(_ post: DatabasePost, sender: String) {
             switch post.kind {
-            case .doc, .snapshot:
+            case .snapshot: return
+            case .doc:
                 state.docID = post.docID
                 state.schema = post.schema
-                if post.kind == .snapshot {
-                    rows = [:]
-                    order = []
-                    state.forms = post.forms ?? []
-                    // Two spellings of one ID mustn't crash the replay: the first one counts.
-                    state.responders = Dictionary((post.responders ?? [:]).compactMap { key, value in
-                        UUID(uuidString: key).map { ($0, value) }
-                    }, uniquingKeysWith: { first, _ in first })
-                    for row in post.rows ?? [] {
-                        if rows[row.id] == nil { order.append(row.id) }
-                        rows[row.id] = row
-                    }
-                }
             case .dbSchema:
-                guard var schema = state.schema, let next = post.schema else { continue }
+                guard var schema = state.schema, let next = post.schema else { return }
                 schema.title = next.title
                 schema.properties = next.properties
                 state.schema = schema
             case .dbRow, .dbRows:
-                guard state.schema != nil else { continue }
-                for row in post.row.map { [$0] } ?? post.rows ?? [] {
+                guard state.schema != nil else { return }
+                for row in post.row.map({ [$0] }) ?? post.rows ?? [] {
                     // Public imports use an editor-only row post. A retry must never overwrite later edits.
                     if post.kind == .dbRow, let formID = post.formID {
                         guard rows[row.id] == nil, order.count < DBLimits.rows,
                               state.forms.contains(where: { $0.id == formID }) else { continue }
                         state.responders[row.id] = DBResponseMark(form: formID, by: sender)
                     }
-                    if rows[row.id] == nil {
-                        guard order.count < DBLimits.rows else { state.refused += 1; continue }
-                        order.append(row.id)
-                    }
-                    rows[row.id] = row
+                    // Changed after someone deleted it.
+                    if post.editsOnly == true, rows[row.id] == nil { continue }
+                    add(row)
                 }
             case .dbRemoveRow:
-                guard let id = post.rowID else { continue }
+                guard let id = post.rowID else { return }
                 rows[id] = nil
                 order.removeAll { $0 == id }
             case .dbView:
-                guard var schema = state.schema, let view = post.view else { continue }
+                guard var schema = state.schema, let view = post.view else { return }
                 if let index = schema.views.firstIndex(where: { $0.id == view.id }) {
                     schema.views[index] = view
                 } else if schema.views.count < DBLimits.views {
@@ -199,11 +221,11 @@ public struct DatabaseState: Equatable, Sendable {
                 }
                 state.schema = schema
             case .dbRemoveView:
-                guard var schema = state.schema, let id = post.viewID else { continue }
+                guard var schema = state.schema, let id = post.viewID else { return }
                 schema.views.removeAll { $0.id == id }
                 state.schema = schema
             case .dbForm:
-                guard let schema = state.schema, let form = post.form, form.isValid(in: schema) else { state.refused += 1; continue }
+                guard let schema = state.schema, let form = post.form, form.isValid(in: schema) else { state.refused += 1; return }
                 if let index = state.forms.firstIndex(where: { $0.id == form.id }) {
                     state.forms[index] = form
                 } else if state.forms.count < DBForm.maxForms {
@@ -216,7 +238,7 @@ public struct DatabaseState: Equatable, Sendable {
                       order.count < DBLimits.rows,
                       let row = form.row(from: post.values ?? [:], id: id, order: Double(order.count + 1), schema: schema) else {
                     state.refused += 1
-                    continue
+                    return
                 }
                 var placed = row
                 placed.order = (rows.values.map(\.order).max() ?? 0) + 1
@@ -224,6 +246,60 @@ public struct DatabaseState: Equatable, Sendable {
                 rows[id] = placed
                 // A post this device applies locally has no sender yet; the room's copy fills it in.
                 if !sender.isEmpty { state.responders[id] = DBResponseMark(form: form.id, by: sender) }
+            }
+        }
+        for event in history.events {
+            if case .unreadable = event {
+                hasGap = true
+                copies.sawUnreadable()
+            }
+            guard case .post(_, let sender, _, let body) = event,
+                  body.contains("\"docID\"") else { continue }
+            guard let post = DatabasePost.decode(body) else {
+                if body.contains("\"kind\":\"db") || body.contains("\"schema\"") { state.refused += 1 }
+                continue
+            }
+            if let docID = state.docID, post.docID != docID { state.refused += 1; continue }
+            if post.kind == .snapshot {
+                untracked = nil
+                if state.schema != nil, !hasGap, state.refused == refusedBefore { continue }
+                guard let part = post.copy else {
+                    start(from: post, rows: post.rows ?? [])
+                    untracked = []
+                    hasGap = false
+                    refusedBefore = state.refused
+                    continue
+                }
+                // The first part again says nothing new.
+                guard copies.accepts(part) else { continue }
+                if arriving[part.id] == nil { arriving[part.id] = Arriving(first: post, rows: post.rows ?? []) }
+            } else if post.copied == true {
+                guard let part = post.copy else {
+                    for row in post.rows ?? [] where untracked?.contains(row.id) == false { add(row) }
+                    continue
+                }
+                guard arriving[part.id] != nil, copies.accepts(part) else { continue }
+                arriving[part.id]?.rows += post.rows ?? []
+            } else {
+                for id in arriving.keys { arriving[id]?.since.append((post, sender)) }
+                if untracked != nil { untracked?.formUnion([post.row?.id, post.rowID].compactMap { $0 } + (post.rows ?? []).map(\.id)) }
+                apply(post, sender: sender)
+                continue
+            }
+            guard let part = post.copy else { continue }
+            let progress = copies.take(part)
+            guard progress != .partial, let copy = arriving.removeValue(forKey: part.id) else { continue }
+            let refused = state.refused
+            start(from: copy.first, rows: copy.rows)
+            let unfit = state.refused - refused
+            for later in copy.since { apply(later.post, sender: later.sender) }
+            // What was posted since has been counted once already.
+            state.refused = refused + unfit
+            if progress == .whole {
+                hasGap = false
+                refusedBefore = state.refused
+                // One that was started for the same gap has nothing to add.
+                arriving = [:]
             }
         }
         state.rows = order.compactMap { rows[$0] }
@@ -269,7 +345,7 @@ public struct DatabaseState: Equatable, Sendable {
                 ? DatabasePost(kind: .snapshot, docID: docID, schema: schema, rows: chunk,
                                forms: forms.isEmpty ? nil : forms,
                                responders: chunkResponders(chunk))
-                : DatabasePost(kind: .dbRows, docID: docID, rows: chunk))
+                : Self.copied(DatabasePost(kind: .dbRows, docID: docID, rows: chunk)))
             chunk = []
             used = 200
         }
@@ -280,7 +356,17 @@ public struct DatabaseState: Equatable, Sendable {
             used += size + 1
         }
         if !chunk.isEmpty || posts.isEmpty { flush() }
+        if posts.count > 1 {
+            let id = UUID()
+            for index in posts.indices { posts[index].copy = CopyPart(id: id, part: index + 1, of: posts.count) }
+        }
         return posts
+    }
+
+    private static func copied(_ post: DatabasePost) -> DatabasePost {
+        var post = post
+        post.copied = true
+        return post
     }
 
     /// Responders for the rows in a snapshot's first post. Later `dbRows` posts carry none, so late joiners

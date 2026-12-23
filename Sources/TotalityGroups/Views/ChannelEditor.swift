@@ -31,7 +31,7 @@ struct ChannelEditor: View {
 
     static func deleteTitle(owner: Bool, retired: Bool) -> String {
         guard owner else { return "Only the owner can delete this channel." }
-        return retired ? "Retry" : "Delete channel"
+        return retired ? "Try again" : "Delete channel"
     }
 
     static func confirmation(_ name: String) -> String {
@@ -47,7 +47,6 @@ struct ChannelEditor: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.s4) {
-                    Text(channel.map { "#\($0.name)" } ?? group.name).font(Typeface.headline)
                     if let channel, !retired, model.muting != nil {
                         Toggle("Mute channel", isOn: Binding(
                             get: { model.groupMuted(group) || model.channelMuted(channel) },
@@ -58,10 +57,10 @@ struct ChannelEditor: View {
                         .itemCard()
                     }
                     if canEdit && !retired {
-                        Text("Channel name").font(Typeface.callout)
+                        SectionLabel("Channel name")
                         HStack(spacing: Space.s2) {
                             Image(systemName: "number").accessibilityHidden(true)
-                            TextField("Channel name", text: $name)
+                            TextField("Channel name", text: $name, prompt: .prompt("Channel name"))
                                 .autocorrectionDisabled()
                                 #if os(iOS)
                                 .textInputAutocapitalization(.never)
@@ -70,7 +69,7 @@ struct ChannelEditor: View {
                         }
                         .raisedField()
                         if !guests.isEmpty && (channel == nil || channel?.kind == .text) {
-                            Text("Guests").font(Typeface.callout)
+                            SectionLabel("Guests")
                             if !loaded && failure == nil { ProgressView() }
                             ForEach(loaded ? guests : []) { guest in
                                 let handle = guest.username.lowercased()
@@ -92,10 +91,18 @@ struct ChannelEditor: View {
                             .disabled(model.isWorking)
                     } else if let channel, canEdit, channel.kind == .text {
                         let owner = model.ownRole(in: model.group(group.room) ?? group) == .owner
-                        Button(Self.deleteTitle(owner: owner, retired: retired), role: .destructive) {
-                            if retired { delete(channel) } else { confirmingDelete = true }
+                        SwiftUI.Group {
+                            if owner {
+                                HeaderPill(Self.deleteTitle(owner: true, retired: retired), systemImage: retired ? "arrow.clockwise" : "trash", expands: true, isDestructive: true) {
+                                    if retired { delete(channel) } else { confirmingDelete = true }
+                                }
+                                .disabled(model.isWorking)
+                            } else {
+                                Text(Self.deleteTitle(owner: false, retired: retired))
+                                    .font(Typeface.caption)
+                                    .foregroundStyle(Theme.current.textSecondary.color)
+                            }
                         }
-                        .disabled(!owner || model.isWorking)
                         .confirmationDialog(Self.confirmation(channel.name), isPresented: $confirmingDelete, titleVisibility: .visible) {
                             Button("Delete channel", role: .destructive) { delete(channel) }
                             Button("Cancel", role: .cancel) {}
@@ -108,19 +115,10 @@ struct ChannelEditor: View {
                 .disabled(saving || deleting)
             }
             .background(Backdrop().ignoresSafeArea())
-            .navigationTitle(channel == nil ? "New channel" : "Channel settings")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button(canEdit ? "Cancel" : "Done") { dismiss() }.disabled(saving || deleting)
-                }
+            .sheetHeader(channel.map { "#\($0.name)" } ?? "New channel", close: canEdit ? "Cancel" : "Done", isCloseDisabled: saving || deleting, onClose: { dismiss() }) {
                 if let channel, canEdit, !retired {
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button("Save", action: save)
-                            .disabled(saving || deleting || model.isWorking || (GroupNames.channel(name) == channel.name && original == selected))
-                    }
+                    HeaderPill("Save", isProminent: true, action: save)
+                        .disabled(saving || deleting || model.isWorking || (GroupNames.channel(name) == channel.name && original == selected))
                 }
             }
         }

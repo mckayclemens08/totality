@@ -45,9 +45,7 @@ struct GPXImportView: View {
                             systemImage: "exclamationmark.triangle", title: error?.title ?? "That file couldn't be read",
                             detail: error?.detail ?? "Totality couldn't open this file. Try another."
                         )
-                        Button("Choose another file", action: onClose)
-                            .font(Typeface.callout)
-                            .foregroundStyle(theme.accent.color)
+                        HeaderPill("Choose another file", action: onClose)
                     }
                     .padding(Space.s4)
                 case .ready(let result):
@@ -55,21 +53,14 @@ struct GPXImportView: View {
                 }
             }
             .background(Backdrop())
-            .navigationTitle("New trail from GPX")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel", action: onClose) }
-                ToolbarItem(placement: .confirmationAction) {
-                    if case .ready(let result) = phase {
-                        Button("Save") {
-                            Task {
-                                if await model.saveImported(result, name: name, groupID: groupID) { onClose() }
-                            }
+            .sheetHeader("New trail from GPX", close: "Cancel", onClose: onClose) {
+                if case .ready(let result) = phase {
+                    HeaderPill("Save", isProminent: true) {
+                        Task {
+                            if await model.saveImported(result, name: name, groupID: groupID) { onClose() }
                         }
-                        .disabled(GPXImport.cleanName(name) == nil)
                     }
+                    .disabled(GPXImport.cleanName(name) == nil)
                 }
             }
         }
@@ -96,7 +87,7 @@ struct GPXImportView: View {
         VStack(alignment: .leading, spacing: Space.s4) {
             RouteMap(lines: trail.lines)
                 .frame(height: Space.s8 * 3)
-            TextField("Name", text: $name)
+            TextField("Name", text: $name, prompt: .prompt("Name"))
                 .raisedField()
                 .accessibilityLabel("Name")
             HStack(spacing: Space.s3) {
@@ -148,55 +139,32 @@ struct GPXExportView: View {
                     }
                     HikingCard {
                         Toggle(isOn: $options.includeTimeAndElevation) {
-                            VStack(alignment: .leading, spacing: 2) {
+                            VStack(alignment: .leading, spacing: Space.s1 / 2) {
                                 Text("Include time and elevation").font(Typeface.body).foregroundStyle(theme.textPrimary.color)
                                 Text("Lets other apps work out pace and climb").font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
                             }
                         }
                         .tint(theme.accent.color)
                         Toggle(isOn: $options.trimEnds) {
-                            VStack(alignment: .leading, spacing: 2) {
+                            VStack(alignment: .leading, spacing: Space.s1 / 2) {
                                 Text("Leave off the first and last \(model.units.distance(HikingModel.privacyTrim))").font(Typeface.body).foregroundStyle(theme.textPrimary.color)
                                 Text("Hides where you start, such as home").font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
                             }
                         }
                         .tint(theme.accent.color)
                     }
-                    Label {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("A GPX file isn't encrypted").font(Typeface.callout).foregroundStyle(theme.textPrimary.color)
-                            Text("Anyone you send it to, and any app you share it with, can see where you walked. Totality doesn't protect it once it leaves.")
-                                .font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
-                        }
-                    } icon: {
-                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(theme.danger.color)
-                    }
-                    .itemCard()
+                    ExportWarning("GPX file", extra: "Anyone who gets it can see where you walked.")
                     if let error {
                         Text(error.detail).font(Typeface.caption).foregroundStyle(theme.danger.color)
                     }
                     if let file {
-                        ShareLink(item: file) {
-                            Label("Share GPX file", systemImage: "square.and.arrow.up")
-                                .font(Typeface.headline)
-                                .foregroundStyle(theme.accentOn.color)
-                                .frame(maxWidth: .infinity)
-                                .padding(Space.s4)
-                                .background(Capsule().fill(theme.accent.color))
-                        }
-                        .buttonStyle(SoftPress())
+                        SharePill("Share GPX file", item: file, isProminent: true, expands: true)
                     }
-                    Text("Opens the iOS share sheet: Files, Mail, AirDrop and more.")
-                        .font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
                 }
                 .padding(Space.s4)
             }
             .background(Backdrop())
-            .navigationTitle("Export GPX")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel", action: onClose) } }
+            .sheetHeader("Export GPX", close: "Cancel", onClose: onClose)
         }
         .task(id: options) { make() }
         .onDisappear { remove() }
@@ -252,18 +220,11 @@ struct MoveToGroupView: View {
                 .padding(Space.s4)
             }
             .background(Backdrop())
-            .navigationTitle("Move to group")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel", action: onClose) }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Move") {
-                        Task {
-                            await model.move(trail, to: choice)
-                            onClose()
-                        }
+            .sheetHeader("Move to group", close: "Cancel", onClose: onClose) {
+                HeaderPill("Move", isProminent: true) {
+                    Task {
+                        await model.move(trail, to: choice)
+                        onClose()
                     }
                 }
             }
@@ -288,7 +249,7 @@ struct MoveToGroupView: View {
         return Button {
             choice = id
         } label: {
-            HStack {
+            HStack(spacing: Space.s2) {
                 Text(title).font(Typeface.body).foregroundStyle(theme.textPrimary.color)
                 Spacer()
                 if choice == id { Image(systemName: "checkmark.circle.fill").foregroundStyle(theme.accent.color) }
@@ -325,8 +286,7 @@ struct StatisticsView: View {
                         HikingMessage(systemImage: "lock.slash", title: "Statistics can't open", detail: "Your hikes couldn't be read on this iPhone.")
                     } else if stats.totals.hikes == 0 {
                         HikingMessage(
-                            systemImage: "chart.bar", title: "No hikes \(period == .allTime ? "yet" : stats.periodName)",
-                            detail: "Record a hike and your distance, climb and time show up here. Imported GPX trails don't count until you hike them."
+                            systemImage: "chart.bar", title: "No hikes \(period == .allTime ? "yet" : stats.periodName)"
                         )
                     } else {
                         let t = stats.totals
@@ -348,11 +308,7 @@ struct StatisticsView: View {
                 .padding(Space.s4)
             }
             .background(Backdrop())
-            .navigationTitle("Statistics")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Back", action: onClose) } }
+            .sheetHeader("Statistics", close: "Back", onClose: onClose)
         }
     }
 
@@ -374,7 +330,7 @@ struct StatisticsView: View {
                     .accessibilityLabel("\(bar.label): \(bar.hikes) hike\(bar.hikes == 1 ? "" : "s")")
                 }
             }
-            .frame(height: 130, alignment: .bottom)
+            .frame(height: Metric.chartSmall, alignment: .bottom)
         }
     }
 
@@ -407,9 +363,9 @@ struct StatisticsView: View {
 
     private func line(_ title: String, _ detail: String, _ value: String) -> some View {
         let theme = Theme.current
-        return HStack {
+        return HStack(spacing: Space.s2) {
             Image(systemName: "trophy.fill").foregroundStyle(theme.accent.color)
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: Space.s1 / 2) {
                 Text(title).font(Typeface.body).foregroundStyle(theme.textPrimary.color)
                 Text(detail).font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
             }

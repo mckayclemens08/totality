@@ -14,9 +14,8 @@ struct HealthProgressView: View {
         let volume = model.weeklyVolume()
         VStack(alignment: .leading, spacing: Space.s4) {
             VStack(alignment: .leading, spacing: Space.s3) {
-                HStack {
-                    HealthSectionLabel("Body weight")
-                    Spacer()
+                SideBySide(alignment: .center, spacing: Space.s2) {
+                    SectionLabel("Body weight")
                     FilterPills(HealthModel.Span.allCases, selection: $span) { $0.rawValue }
                         .fixedSize()
                 }
@@ -58,21 +57,22 @@ struct HealthProgressView: View {
                             AxisValueLabel().foregroundStyle(theme.textSecondary.color)
                         }
                     }
-                    .frame(height: 160)
+                    .frame(height: Metric.chart)
+                    .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                     HealthNote("From Apple Health · \(weights.count) weigh-in\(weights.count == 1 ? "" : "s")")
                 } else {
                     HealthNote(model.connected && model.chosen.contains(.bodyWeight)
-                        ? "No weigh-ins in Apple Health in this period."
-                        : "Let Health read body weight from Apple Health to see the trend here.")
+                        ? "No weigh-ins in Apple Health in this period"
+                        : "Apple Health isn’t sharing your weight")
                 }
             }
             .itemCard()
 
             VStack(alignment: .leading, spacing: Space.s3) {
-                HealthSectionLabel("Volume by week")
+                SectionLabel("Volume by week")
                 if volume.allSatisfy({ $0.kilograms == 0 }) {
                     // Bare week numbers in an empty box read as broken (sim walkthrough 2026-12-14).
-                    Text("No finished sets in the last few weeks. Finish a workout to see your volume here.")
+                    Text("No finished sets in the last few weeks")
                         .font(Typeface.callout)
                         .foregroundStyle(theme.textSecondary.color)
                 } else {
@@ -93,21 +93,22 @@ struct HealthProgressView: View {
                         AxisValueLabel().foregroundStyle(theme.textSecondary.color)
                     }
                 }
-                .frame(height: 140)
+                .frame(height: Metric.chartSmall)
+                .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                HealthNote("\(units.mass.symbol) lifted")
                 }
-                HealthNote("\(units.mass.symbol) lifted in finished sets, by the week they started.")
             }
             .itemCard()
 
-            HealthSectionLabel("Personal records")
+            SectionLabel("Personal records")
             if model.bestLifts.isEmpty {
-                EmptyCard("No records yet", systemImage: "trophy", detail: "Finish a workout and each lift's best estimated one-rep max shows here.")
+                EmptyCard("No records yet", systemImage: "trophy")
             } else {
                 GlassGroup {
                     ForEach(Array(model.bestLifts.prefix(8).enumerated()), id: \.element.exerciseID) { index, lift in
                         if index > 0 { Divider().overlay(theme.highlight.color) }
-                        HStack {
-                            VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: Space.s2) {
+                            VStack(alignment: .leading, spacing: Space.s1 / 2) {
                                 Text(model.exerciseName(lift.exerciseID)).font(Typeface.body).foregroundStyle(theme.textPrimary.color)
                                 Text("Est. 1RM · \(lift.date.formatted(.dateTime.month(.abbreviated).day()))")
                                     .font(Typeface.caption).foregroundStyle(theme.textSecondary.color)

@@ -4,7 +4,7 @@ import { EditorState, EditorSelection } from "@codemirror/state";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { ensureSyntaxTree } from "@codemirror/language";
 import { Strikethrough, TaskList } from "@lezer/markdown";
-import { toggleWrap, setHeading, toggleList, toggleQuote, setLink, formatState, linkDestination } from "../src/commands.js";
+import { toggleWrap, setHeading, toggleList, toggleQuote, setLink, formatState, linkDestination, tapped } from "../src/commands.js";
 
 function state(text, anchor = 0, head = anchor) {
   const s = EditorState.create({
@@ -98,4 +98,13 @@ test("the format state follows the cursor", () => {
   assert.equal(formatState(state(text(s), 3)).heading, 1);
   assert.equal(formatState(state(text(s), 30)).italic, true);
   assert.equal(formatState(state(text(s), 42)).strike, true);
+});
+
+test("a tap lands at the nearer edge of the word it was on", () => {
+  const s = state("plus a lighter, then rope");
+  assert.equal(tapped(s, 8), 7);
+  assert.equal(tapped(s, 12), 14);
+  assert.equal(tapped(s, 15), 15); // after the comma, off any word
+  assert.equal(tapped(s, 0), 0);
+  assert.equal(tapped(s, null), null);
 });

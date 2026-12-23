@@ -24,9 +24,9 @@ public final class NotificationHub: NSObject {
 
     /// Alerts for kinds no source registers, because their module schedules them itself on the device:
     /// Tasks' and Calendar's reminders. They still get a switch.
-    public static let reminderKinds = [
-        NotificationKind(module: .tasks, key: "reminder", name: "Reminders", detail: "Done or snooze from the lock screen"),
-        NotificationKind(module: .calendar, key: "reminder", name: "Event alerts", detail: "Before each event, as you set it"),
+    public nonisolated static let reminderKinds = [
+        NotificationKind(module: .tasks, key: "reminder", name: "Reminders", detail: ""),
+        NotificationKind(module: .calendar, key: "reminder", name: "Event alerts", detail: ""),
         NotificationKind(module: .clock, key: "alarm", name: "Alarms", detail: "Ring through quiet hours. Off means alarms you set won't ring"),
         NotificationKind(module: .clock, key: "timer", name: "Timers", detail: "Ring through quiet hours"),
         NotificationKind(module: .weather, key: "warning", name: "Severe weather warnings", detail: "Ring through quiet hours"),
@@ -67,7 +67,9 @@ public final class NotificationHub: NSObject {
     /// Alerts the notification extension already showed when their push arrived (Messages, once this
     /// phone asked the push service for visible alerts). The hub only marks them seen.
     @ObservationIgnored public var shownByPush: @MainActor (AppNotification) -> Bool = {
-        $0.kind.module == .messages && SharedContainer.showsVisibleAlerts && SharedContainer.matrixPusherActive
+        guard $0.kind.module == .messages else { return false }
+        return $0.kind.key == "request" ? PushShownAlerts.shared.covers(room: $0.thread)
+            : PushShownAlerts.shared.covers(room: $0.thread, date: $0.date)
     }
     /// The longest a round waits for the slowest module. iOS gives a push about 30 seconds.
     @ObservationIgnored public var roundLimit: Duration = .seconds(25)
@@ -135,6 +137,7 @@ public final class NotificationHub: NSObject {
         // The notification extension stops opening the old account's messages at once, and the share
         // sheet stops listing its channels.
         SharedContainer.account = nil
+        PushShownAlerts.shared.clear()
         ShareHandoff.shared?.clearDirectory()
         requestedTarget = nil
         pendingActions.removeAll()
@@ -229,13 +232,22 @@ public final class NotificationHub: NSObject {
                     return
                 }
                 let notes = await source.newNotifications()
-                finish.yield((module, sourceID, self.sources[module] === source ? notes : []))
+                guard self.sources[module] === source else {
+                    finish.yield((module, sourceID, []))
+                    return
+                }
+                // The module has moved past what it found, so an answer after the round closed is posted
+                // here or never.
+                if case .terminated = finish.yield((module, sourceID, notes)), !notes.isEmpty, revision == self.accountRevision {
+                    _ = await self.post(notes, module: module, sourceID: sourceID, revision: revision, owner: owner, poster: poster)
+                    await self.updateBadge(poster)
+                }
             }
         }
         var heard = 0
         if modules.isEmpty { finish.finish() }
         // A module that never answers (a Matrix sync that stalls) mustn't hold the round, or every later
-        // round, which waits on this one. What it finds after this goes out with the next round.
+        // round, which waits on this one. What it finds after this goes out when it answers.
         let limit = roundLimit
         let timer = Task { @MainActor in
             try? await Task.sleep(for: limit)
@@ -270,7 +282,7 @@ public final class NotificationHub: NSObject {
         }
         var posted = 0
         if sourceMatches() {
-            activity.record(notes.filter { preferences.isOn($0.kind) }, owner: owner)
+            activity.record(notes.filter { preferences.isOn($0.kind) }, owner: owner, keepsPrivateText: preferences.showsPrivateText)
         }
         do {
             // Fetched even in front, so what's seen there isn't alerted later.
@@ -420,7 +432,8 @@ extension NotificationHub: UNUserNotificationCenterDelegate {
         withCompletionHandler completionHandler: @escaping @Sendable () -> Void
     ) {
         let content = response.notification.request.content
-        guard content.categoryIdentifier.hasPrefix("totality."), let target = NotificationTarget(userInfo: content.userInfo) else {
+        // Ask's reminders carry a target and no category, so they're the hub's too. Tasks' have their own.
+        guard Self.handles(content.categoryIdentifier), let target = NotificationTarget(userInfo: content.userInfo) else {
             let forwarded = NotificationResponseBox(center: center, response: response)
             Task { @MainActor in
                 let selector = #selector(UNUserNotificationCenterDelegate.userNotificationCenter(_:didReceive:withCompletionHandler:))
@@ -464,12 +477,19 @@ extension NotificationHub: UNUserNotificationCenterDelegate {
 }
 
 extension NotificationHub {
+    nonisolated static let snoozePrefix = "totality.snooze."
+
+    /// Whether a tap on an alert with this category is the hub's to answer.
+    nonisolated static func handles(_ category: String) -> Bool {
+        category.isEmpty || category.hasPrefix("totality.")
+    }
+
     /// The same alert again after `minutes`. Its identifier is its own, so a Calendar refresh that replaces
     /// the planned alerts can't remove it.
     nonisolated static func snoozed(_ request: UNNotificationRequest, minutes: Int) -> UNNotificationRequest {
         let content = (request.content.mutableCopy() as? UNMutableNotificationContent) ?? UNMutableNotificationContent()
         return UNNotificationRequest(
-            identifier: "totality.snooze." + UUID().uuidString.lowercased(), content: content,
+            identifier: snoozePrefix + UUID().uuidString.lowercased(), content: content,
             trigger: UNTimeIntervalNotificationTrigger(timeInterval: Double(max(1, minutes)) * 60, repeats: false)
         )
     }

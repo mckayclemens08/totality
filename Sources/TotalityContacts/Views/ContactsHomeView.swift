@@ -24,7 +24,6 @@ public struct ContactsHomeView: View {
     }
 
     public var body: some View {
-        let theme = Theme.current
         VStack(spacing: 0) {
             header
             RefreshStatusLine(model.refresher)
@@ -116,6 +115,7 @@ public struct ContactsHomeView: View {
                 LoadingCard("People", status: "Loading contacts")
                     .padding(Space.s4)
             }
+            .topScrollFade()
         case .failed:
             ContactsMessage(
                 systemImage: "lock.slash", title: "Contacts can't open",
@@ -126,7 +126,7 @@ public struct ContactsHomeView: View {
                 ScrollView {
                     emptyState
                         .padding(.horizontal, Space.s4)
-                        .padding(.top, Space.s3)
+                        .padding(.top, Space.s4)
                         .padding(.bottom, Space.s6)
                 }
                 .pullsToRefresh(with: model.refresher)
@@ -143,7 +143,7 @@ public struct ContactsHomeView: View {
         let sections = model.sections
         return List {
             VStack(alignment: .leading, spacing: Space.s4) { listOverview }
-                .listRowInsets(EdgeInsets(top: Space.s3, leading: Space.s4, bottom: Space.s4, trailing: Space.s4))
+                .listRowInsets(EdgeInsets(top: Space.s4, leading: Space.s4, bottom: Space.s4, trailing: Space.s4))
                 .listRowBackground(Color.clear)
                 .listRowSeparator(.hidden)
 
@@ -215,6 +215,7 @@ public struct ContactsHomeView: View {
         }
         if model.unreadable > 0 {
             Label("\(model.unreadable) \(model.unreadable == 1 ? "card" : "cards") couldn't be opened on this device. \(model.unreadable == 1 ? "It's" : "They're") kept.", systemImage: "exclamationmark.triangle")
+                .labelStyle(.snug)
                 .font(Typeface.caption)
                 .foregroundStyle(theme.danger.color)
         }
@@ -257,20 +258,16 @@ public struct ContactsHomeView: View {
 
     private var emptyState: some View {
         let theme = Theme.current
-        return VStack(spacing: Space.s4) {
-            ScreenTitle("People")
+        return VStack(spacing: Metric.tileGap) {
             EmptyCard(
-                "No contacts yet", systemImage: "person.crop.circle.badge.plus",
-                detail: "Bring in people from your iPhone, or add someone yourself."
+                "No contacts yet", systemImage: "person.crop.circle.badge.plus"
             ) {
-                VStack(spacing: Space.s2) {
-                    if model.device != nil, model.deviceAccess != .denied {
-                        HeaderPill("Import contacts", isProminent: true, expands: true) {
-                            Task { await chooseFromPhone() }
-                        }
+                if model.device != nil, model.deviceAccess != .denied {
+                    HeaderPill("Import contacts", isProminent: true) {
+                        Task { await chooseFromPhone() }
                     }
-                    HeaderPill("Add a contact", systemImage: "plus") { editing = ContactEditing(card: nil) }
                 }
+                HeaderPill("Add contact") { editing = ContactEditing(card: nil) }
             }
             RecentCallsCard(model: model)
             if let notice = model.notice {
@@ -295,7 +292,6 @@ public struct ContactsHomeView: View {
                     .foregroundStyle(theme.textSecondary.color)
             }
             .itemCard()
-            .padding(.top, Space.s5)
         }
         .frame(maxWidth: .infinity)
     }

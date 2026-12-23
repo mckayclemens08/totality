@@ -24,7 +24,7 @@ public struct AddToTasksSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.s4) {
-                    TextField("What to do", text: $title, axis: .vertical)
+                    TextField("What to do", text: $title, prompt: .prompt("What to do"), axis: .vertical)
                         .font(Typeface.body)
                         .foregroundStyle(theme.textPrimary.color)
                         .focused($isFocused)
@@ -33,12 +33,10 @@ public struct AddToTasksSheet: View {
                     if draft.source.module == .calendar {
                         GlassGroup {
                             VStack(alignment: .leading, spacing: Space.s1) {
-                                Text("LINKED EVENT OCCURRENCE").font(Typeface.tileLabel)
+                                Text("LINKED EVENT").font(Typeface.tileLabel)
                                     .foregroundStyle(theme.textSecondary.color)
                                 Text(draft.source.title).font(Typeface.headline)
                                 if let detail = draft.source.detail { Text(detail).font(Typeface.caption) }
-                                Text("If deleted or locked later, Tasks shows ‘This event isn’t available.’")
-                                    .font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
                             }
                             .padding(.vertical, Space.s2)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -67,23 +65,13 @@ public struct AddToTasksSheet: View {
                 .padding(Space.s4)
             }
             .background(Backdrop())
-            .navigationTitle("Add to Tasks")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { onDone(nil) }
-                        .disabled(draft.source.module == .calendar && isSaving)
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Add") { Task { await add() } }
-                        .disabled(isSaving || maker == nil || title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
+            .sheetHeader("Add to Tasks", close: "Cancel", isCloseDisabled: draft.source.module == .calendar && isSaving, onClose: { onDone(nil) }) {
+                HeaderPill("Add", isProminent: true) { Task { await add() } }
+                    .disabled(isSaving || maker == nil || title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
         .tint(theme.accent.color)
-        .presentationDetents([.medium, .large])
+        .halfSheet()
         .interactiveDismissDisabled(draft.source.module == .calendar && isSaving)
         .onAppear { isFocused = true }
     }

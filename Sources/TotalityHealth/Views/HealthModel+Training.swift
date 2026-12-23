@@ -178,8 +178,9 @@ extension HealthModel {
     // MARK: Sharing (issue 304, answer 5)
 
     /// The plain words a shared workout carries: what, when, how much. Never body weight or food.
-    public func summary(of workout: Workout) -> String {
-        var lines = ["\(workout.title) · \(workout.startedAt.formatted(date: .abbreviated, time: .omitted))"]
+    /// `named` is off where the title is already shown above it.
+    public func summary(of workout: Workout, named: Bool = true) -> String {
+        var lines = [(named ? "\(workout.title) · " : "") + "\(workout.startedAt.formatted(date: .abbreviated, time: .omitted))"]
         lines.append("\(HealthClock.minutes(workout.seconds)) · \(units.weight(workout.volume)) lifted · \(workout.doneSetCount) \(workout.doneSetCount == 1 ? "set" : "sets")")
         for entry in workout.entries {
             guard let best = entry.bestSet else { continue }
@@ -198,7 +199,7 @@ extension HealthModel {
             notice = "Sharing to Social isn't available here."
             return
         }
-        onShare(PostDraft(title: workout.title, body: summary(of: workout), source: ref(for: workout)))
+        onShare(PostDraft(title: workout.title, body: summary(of: workout, named: false), source: ref(for: workout)))
     }
 
     public func sendInMessages(_ workout: Workout) {
@@ -208,8 +209,8 @@ extension HealthModel {
         }
         let text = summary(of: workout)
         onSendToChat(ShareRequest(
-            ref: ref(for: workout), author: "", authorName: workout.title, snippet: String(text.prefix(120)),
-            link: nil, linkReason: "A workout is private, so it has no link.", text: text
+            ref: ref(for: workout), author: "", authorName: workout.title, snippet: String(text.drop { $0 != "·" }.drop { $0 == "·" || $0 == " " }.prefix(120)),
+            link: nil, linkReason: nil, text: text
         ))
     }
 

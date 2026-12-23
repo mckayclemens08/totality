@@ -8,10 +8,20 @@ struct ActiveWorkoutView: View {
     @Bindable var model: HealthModel
     let onClose: () -> Void
 
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var draft: Workout?
     @State private var picking = false
     @State private var finished: Workout?
     @State private var confirmsDiscard = false
+    /// What was just taken out, and how to put it back where it was.
+    @State private var removed: Removed?
+
+    private struct Removed: Identifiable {
+        let id = UUID()
+        let text: String
+        let until = Date().addingTimeInterval(5)
+        let putBack: (inout Workout) -> Void
+    }
 
     var body: some View {
         Group {
@@ -39,8 +49,8 @@ struct ActiveWorkoutView: View {
         return VStack(spacing: 0) {
             HStack(alignment: .center, spacing: Space.s3) {
                 HeaderButton("Close", systemImage: "xmark") { save(); onClose() }
-                VStack(spacing: 2) {
-                    TextField("Workout", text: Binding(get: { draft?.title ?? "" }, set: { draft?.title = $0 }))
+                VStack(spacing: Space.s1 / 2) {
+                    TextField("Workout", text: Binding(get: { draft?.title ?? "" }, set: { draft?.title = $0 }), prompt: .prompt("Workout"))
                         .font(Typeface.headline)
                         .multilineTextAlignment(.center)
                         .foregroundStyle(theme.textPrimary.color)
@@ -64,17 +74,36 @@ struct ActiveWorkoutView: View {
                         entryCard(entry, startedAt: workout.startedAt)
                     }
                     if workout.entries.isEmpty {
-                        EmptyCard("No exercises yet", systemImage: "dumbbell", detail: "Add the first one. Sets you tick count; the rest are dropped at the end.")
+                        EmptyCard("No exercises yet", systemImage: "dumbbell")
                     }
                     HeaderPill("Add exercise", systemImage: "plus", expands: true) { picking = true }
-                    HeaderPill("Discard workout", systemImage: "trash", expands: true) { confirmsDiscard = true }
+                    HeaderPill("Discard workout", systemImage: "trash", expands: true, isDestructive: true) { confirmsDiscard = true }
                 }
                 .padding(Space.s4)
                 .padding(.bottom, Space.s8)
             }
             .scrollDismissesKeyboard(.interactively)
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                if model.restEnds != nil { RestBar(model: model) }
+                VStack(spacing: Space.s2) {
+                    if let removed {
+                        UndoBar(removed.text, until: removed.until) {
+                            if var workout = draft {
+                                removed.putBack(&workout)
+                                draft = workout
+                                save()
+                            }
+                            self.removed = nil
+                        }
+                        .padding(.horizontal, Space.s4)
+                        .padding(.bottom, model.restEnds == nil ? Space.s2 : 0)
+                    }
+                    if model.restEnds != nil { RestBar(model: model) }
+                }
+            }
+            .task(id: removed?.id) {
+                guard let until = removed?.until else { return }
+                try? await Task.sleep(for: .seconds(max(0, until.timeIntervalSinceNow)))
+                if !Task.isCancelled { removed = nil }
             }
         }
         .sheet(isPresented: $picking) {
@@ -102,34 +131,42 @@ struct ActiveWorkoutView: View {
         let exercise = model.exercise(entry.exerciseID)
         let addsWeight = exercise?.equipment.addsWeight ?? true
         return VStack(alignment: .leading, spacing: Space.s3) {
-            HStack {
+            HStack(spacing: Space.s2) {
                 Text(model.exerciseName(entry.exerciseID))
                     .font(Typeface.headline)
                     .foregroundStyle(theme.textPrimary.color)
                 Spacer()
                 Menu {
                     Button("Remove exercise", systemImage: "trash", role: .destructive) {
-                        draft?.entries.removeAll { $0.id == entry.id }
+                        guard let index = draft?.entries.firstIndex(where: { $0.id == entry.id }),
+                              let taken = draft?.entries.remove(at: index) else { return }
+                        removed = Removed(text: "Removed \(model.exerciseName(taken.exerciseID))") { workout in
+                            workout.entries.insert(taken, at: min(index, workout.entries.count))
+                        }
                         save()
                     }
                 } label: {
                     Image(systemName: "ellipsis")
                         .font(Typeface.callout)
                         .foregroundStyle(theme.textSecondary.color)
+                        .fixedIcon()
                         .frame(width: Space.s6, height: Space.s6)
-                        .contentShape(Rectangle())
+                        .touchTarget()
                 }
                 .accessibilityLabel("More for \(model.exerciseName(entry.exerciseID))")
             }
-            HStack(spacing: Space.s2) {
-                Text("Set").frame(width: Space.s5, alignment: .leading)
-                Text("Previous").frame(maxWidth: .infinity, alignment: .leading)
-                Text(addsWeight ? model.units.mass.symbol : "+\(model.units.mass.symbol)").frame(width: Space.s8)
-                Text("Reps").frame(width: Space.s7)
-                Color.clear.frame(width: Space.s6)
+            // The columns don't fit at the largest text sizes, where each set names its own numbers.
+            if !typeSize.isAccessibilitySize {
+                HStack(spacing: Space.s2) {
+                    Text("Set").frame(width: Space.s5, alignment: .leading)
+                    Text("Previous").frame(maxWidth: .infinity, alignment: .leading)
+                    Text(addsWeight ? model.units.mass.symbol : "+\(model.units.mass.symbol)").frame(width: HealthNumberField.wide)
+                    Text("Reps").frame(width: HealthNumberField.narrow)
+                    Color.clear.frame(width: Space.s6)
+                }
+                .font(Typeface.micro)
+                .foregroundStyle(theme.textSecondary.color)
             }
-            .font(Typeface.micro)
-            .foregroundStyle(theme.textSecondary.color)
             ForEach(Array(entry.sets.enumerated()), id: \.element.id) { index, set in
                 setRow(entry: entry, set: set, number: index + 1, previous: previous.indices.contains(index) ? previous[index] : nil)
             }
@@ -141,7 +178,7 @@ struct ActiveWorkoutView: View {
             } label: {
                 Label("Add set", systemImage: "plus").font(Typeface.callout)
             }
-            .buttonStyle(SoftPress())
+            .buttonStyle(TextPress())
             .foregroundStyle(theme.textPrimary.color)
         }
         .itemCard()
@@ -150,27 +187,17 @@ struct ActiveWorkoutView: View {
     private func setRow(entry: WorkoutEntry, set: WorkoutSet, number: Int, previous: WorkoutSet?) -> some View {
         let theme = Theme.current
         let units = model.units
-        return HStack(spacing: Space.s2) {
-            Text("\(number)")
-                .font(Typeface.callout)
-                .monospacedDigit()
-                .foregroundStyle(theme.textSecondary.color)
-                .frame(width: Space.s5, alignment: .leading)
-            Text(previous.map(model.setText) ?? "–")
-                .font(Typeface.caption)
-                .monospacedDigit()
-                .foregroundStyle(theme.textSecondary.color)
-                .lineLimit(1)
-                .frame(maxWidth: .infinity, alignment: .leading)
+        let fields = Group {
             HealthNumberField(prompt: units.mass.symbol, text: Binding(
                 get: { set.kilograms > 0 ? FoodText.number(units.massValue(set.kilograms)) : "" },
                 set: { text in update(entry.id, set.id) { $0.kilograms = units.kilograms(from: HealthNumbers.parse(text) ?? 0) } }
-            ), width: Space.s8)
+            ))
             HealthNumberField(prompt: "reps", text: Binding(
                 get: { set.reps > 0 ? "\(set.reps)" : "" },
                 set: { text in update(entry.id, set.id) { $0.reps = Int(text.filter(\.isNumber).prefix(4)) ?? 0 } }
-            ), decimals: false, width: Space.s7)
-            Button {
+            ), decimals: false, width: HealthNumberField.narrow)
+        }
+        let done = Button {
                 update(entry.id, set.id) { $0.isDone.toggle() }
                 if let done = draft?.entries.first(where: { $0.id == entry.id })?.sets.first(where: { $0.id == set.id })?.isDone, done {
                     model.startRest()
@@ -180,15 +207,52 @@ struct ActiveWorkoutView: View {
                 Image(systemName: set.isDone ? "checkmark.circle.fill" : "circle")
                     .font(Typeface.title)
                     .foregroundStyle(set.isDone ? theme.accent.color : theme.textTertiary.color)
+                    .fixedIcon()
                     .frame(width: Space.s6, height: Space.s6)
+                    .touchTarget(gap: Space.s2)
             }
             .buttonStyle(SoftPress())
             .accessibilityLabel(set.isDone ? "Set \(number) done" : "Mark set \(number) done")
+        return Group {
+            if typeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: Space.s2) {
+                    HStack(spacing: Space.s2) {
+                        Text("Set \(number)").font(Typeface.callout).foregroundStyle(theme.textPrimary.color)
+                        Spacer(minLength: Space.s2)
+                        done
+                    }
+                    if let previous {
+                        Text("Last time \(model.setText(previous))").font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
+                    }
+                    HStack(spacing: Space.s2) { fields }
+                }
+            } else {
+                HStack(spacing: Space.s2) {
+                    Text("\(number)")
+                        .font(Typeface.callout)
+                        .monospacedDigit()
+                        .foregroundStyle(theme.textSecondary.color)
+                        .frame(width: Space.s5, alignment: .leading)
+                    Text(previous.map(model.setText) ?? "–")
+                        .font(Typeface.caption)
+                        .monospacedDigit()
+                        .foregroundStyle(theme.textSecondary.color)
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    fields
+                    done
+                }
+            }
         }
         .contextMenu {
             Button("Remove set", systemImage: "minus.circle", role: .destructive) {
                 guard let e = draft?.entries.firstIndex(where: { $0.id == entry.id }) else { return }
-                draft?.entries[e].sets.removeAll { $0.id == set.id }
+                guard let s = draft?.entries[e].sets.firstIndex(where: { $0.id == set.id }),
+                      let taken = draft?.entries[e].sets.remove(at: s) else { return }
+                removed = Removed(text: "Removed set \(number)") { workout in
+                    guard let e = workout.entries.firstIndex(where: { $0.id == entry.id }) else { return }
+                    workout.entries[e].sets.insert(taken, at: min(s, workout.entries[e].sets.count))
+                }
                 save()
             }
         }

@@ -29,8 +29,7 @@ struct WebMessage: View {
                 EmptyCard(title, systemImage: systemImage, detail: detail)
             }
         }
-        .padding(Space.s4)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .statePage()
     }
 
     @ViewBuilder private var actions: some View {

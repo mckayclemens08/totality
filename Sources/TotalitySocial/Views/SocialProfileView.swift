@@ -155,33 +155,15 @@ struct SocialProfileView: View {
                 Task { if let profile, await model.setBlocked(true, profile) { dismiss() } }
             }
         } message: {
-            Text("Neither of you will see the other's posts, likes, comments or follows, here or in Messages. They aren't told.")
+            Text("Neither of you will see the other's posts, likes, comments or follows, here or in Messages. They aren't told. You can unblock them in Social settings.")
         }
     }
 
     private var profileTabs: some View {
-        let theme = Theme.current
-        return ScrollView(.horizontal) {
-            HStack(spacing: Space.s4) {
-                ForEach(Tab.allCases.filter { $0 != .saved || isMe }, id: \.self) { option in
-                    Button {
-                        tab = option
-                        if option == .saved { Task { await model.loadSaved() } }
-                    } label: {
-                        Text(option.rawValue)
-                            .font(Typeface.callout)
-                            .foregroundStyle(tab == option ? theme.textPrimary.color : theme.textTertiary.color)
-                            .frame(minHeight: Metric.headerButton)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(SoftPress())
-                    .accessibilityAddTraits(tab == option ? .isSelected : [])
-                }
-            }
-            .padding(.horizontal, Space.s4 + 2)
-        }
-        .scrollIndicators(.hidden)
-        .accessibilityLabel("Profile sections")
+        WordTabs(Tab.allCases.filter { $0 != .saved || isMe }, selection: $tab) { $0.rawValue }
+            .padding(.horizontal, Space.s4)
+            .onChange(of: tab) { if tab == .saved { Task { await model.loadSaved() } } }
+            .accessibilityLabel("Profile sections")
     }
 
     /// Posts in time order, each in its own form. Your own posts carry only their date; a repost or a saved
@@ -208,14 +190,14 @@ struct SocialProfileView: View {
     @ViewBuilder
     private func profilePosts(_ profile: SocialProfile) -> some View {
         if profile.isClosed && !isMe {
-            EmptyFeed(systemImage: "lock", title: "This account is private",
-                      detail: profile.requested ? "You asked to follow \(profile.name). Once they accept, you'll see their posts."
-                                                : "Once \(profile.name) accepts your request, you'll see their posts.")
+            EmptyFeed(systemImage: "lock", title: "This account is private")
+                .padding(.horizontal, Space.s4)
         } else if tab == .saved {
             if !model.savedLoaded && model.saved.isEmpty {
                 loading("Loading saved posts…")
             } else if model.saved.isEmpty {
-                EmptyFeed(systemImage: "bookmark", title: "Nothing saved yet", detail: "Posts you save appear here. Your saved list is private.")
+                EmptyFeed(systemImage: "bookmark", title: "Nothing saved yet", detail: "Your saved list is private.")
+                    .padding(.horizontal, Space.s4)
             } else {
                 timeline(model.saved, authors: true)
             }
@@ -234,8 +216,8 @@ struct SocialProfileView: View {
                 if !hasPosts {
                     loading("Loading \(tab.rawValue.lowercased())…")
                 } else if !hasMore {
-                    EmptyFeed(systemImage: tab.symbol, title: "No \(tab.rawValue.lowercased()) yet",
-                              detail: isMe ? "Your \(tab.rawValue.lowercased()) will appear here." : "\(profile.name)’s \(tab.rawValue.lowercased()) will appear here.")
+                    EmptyFeed(systemImage: tab.symbol, title: "No \(tab.rawValue.lowercased()) yet")
+                        .padding(.horizontal, Space.s4)
                 }
             }
             if hasMore {
@@ -243,7 +225,7 @@ struct SocialProfileView: View {
                     if loadingMore {
                         ProgressView("Loading older posts…")
                     } else {
-                        HeaderPill(pagingFailed ? "Retry loading older posts" : "Load older posts", systemImage: "arrow.down") {
+                        HeaderPill(pagingFailed ? "Try older posts again" : "Load older posts", systemImage: "arrow.down") {
                             Task { await loadMore() }
                         }
                     }
@@ -405,7 +387,7 @@ struct SocialProfileView: View {
     private var coverError: some View {
         Text("Couldn’t load the cover photo.").font(Typeface.caption)
             .foregroundStyle(Theme.current.textSecondary.color)
-        HeaderPill("Retry cover photo") { backgroundRetry += 1 }
+        HeaderPill("Load the cover again") { backgroundRetry += 1 }
     }
 
     private func profileStats(_ profile: SocialProfile) -> some View {
@@ -437,6 +419,7 @@ struct SocialProfileView: View {
         } else if profile.requested {
             HeaderPill("Requested", systemImage: "clock", expands: expands) { Task { await follow(false) } }.disabled(busy)
                 .accessibilityHint("Takes back your request")
+            messageButton(profile, expands: expands)
         } else {
             HeaderPill(profile.privateAccount ? "Request to follow" : profile.followsMe ? "Follow back" : "Follow",
                        isProminent: true, expands: expands) { Task { await follow(true) } }
@@ -467,21 +450,7 @@ struct SocialProfileView: View {
             .onTapGesture { if model.ring(for: username) != nil { model.requestedStories = username } }
             .overlay(alignment: .bottomTrailing) {
                 if isMe {
-                    Button { model.requestsStoryComposer = true } label: {
-                        Image(systemName: "plus")
-                            .font(Typeface.tileLabel.weight(.bold))
-                            .foregroundStyle(theme.accentOn.color)
-                            .frame(width: Metric.choiceMark, height: Metric.choiceMark)
-                            .background(theme.accent.color, in: Circle())
-                            .overlay {
-                                Circle().strokeBorder(theme.surface.color, lineWidth: Metric.selectionOutline)
-                            }
-                            .frame(width: Metric.headerButton, height: Metric.headerButton, alignment: .bottomTrailing)
-                            .offset(x: -Space.s1 / 2, y: -Space.s1 / 2)
-                            .contentShape(Circle())
-                    }
-                    .buttonStyle(SoftPress())
-                    .accessibilityLabel("Add to your story")
+                    AddStoryButton { model.requestsStoryComposer = true }
                 }
             }
     }
@@ -587,23 +556,19 @@ struct SocialProfileView: View {
 struct PeopleSearchView: View {
     let model: SocialModel
     let onPick: (String) -> Void
-    /// None when Search is a tab rather than a sheet.
-    var onClose: (() -> Void)?
     @State private var query = ""
     @State private var results: [SocialProfile] = []
     /// The query the shown results answer, so "No one matches" never shows while a newer search is still running.
     @State private var answered = ""
 
+    private var wanted: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
+
     var body: some View {
         let theme = Theme.current
         VStack(alignment: .leading, spacing: Space.s4) {
-            HStack {
-                Text("Search").font(Typeface.screenTitle).foregroundStyle(theme.textPrimary.color)
-                Spacer()
-                if let onClose { HeaderButton("Close", systemImage: "xmark", action: onClose) }
-            }
+            ScreenTitle("Search")
             SearchBox("People on Totality", text: $query)
-            ScrollView {
+            PageScroll {
                 VStack(alignment: .leading, spacing: Space.s3) {
                     if !results.isEmpty {
                         GlassGroup {
@@ -614,7 +579,7 @@ struct PeopleSearchView: View {
                                 Button { onPick(person.username) } label: {
                                     HStack(spacing: Space.s3) {
                                         PersonFace(photo: model.photos[person.username], name: person.name, diameter: Space.s6 + Space.s2)
-                                        VStack(alignment: .leading, spacing: 2) {
+                                        VStack(alignment: .leading, spacing: Space.s1 / 2) {
                                             Text(person.name).font(Typeface.tileRow.weight(.medium)).foregroundStyle(theme.textPrimary.color)
                                             Text(person.followsMe ? "\(Handle.display(person.username)) · Follows you" : Handle.display(person.username))
                                                 .font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
@@ -629,23 +594,23 @@ struct PeopleSearchView: View {
                             }
                         }
                     }
-                    if results.isEmpty && !query.isEmpty && answered != query {
+                    if results.isEmpty && !wanted.isEmpty && answered != wanted {
                         ProgressView().padding(Space.s4).frame(maxWidth: .infinity).accessibilityLabel("Searching")
-                    } else if results.isEmpty && !query.isEmpty {
-                        Text("No one matches \"\(query)\".").font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
-                    } else if query.isEmpty {
-                        Text("Find people by their name or @handle.").font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
+                    } else if results.isEmpty && !wanted.isEmpty {
+                        EmptyCard("No one matches “\(wanted)”", systemImage: "magnifyingglass")
                     }
                 }
                 .padding(.bottom, Space.s5)
             }
+            .topScrollFade()
+            .scrollDismissesKeyboard(.interactively)
         }
         .padding(Space.s4)
         .background(Backdrop().ignoresSafeArea())
-        .task(id: query) {
+        .task(id: wanted) {
             try? await Task.sleep(for: .milliseconds(300))
             guard !Task.isCancelled else { return }
-            let asked = query
+            let asked = wanted
             results = await model.search(asked)
             answered = asked
         }

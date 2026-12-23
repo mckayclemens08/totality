@@ -84,8 +84,10 @@ public final class MusicModel {
         appleMusicListeningTask = Task { @MainActor [weak self] in
             var previous: ListeningSample?
             while !Task.isCancelled, let self {
-                self.appleMusicTime = self.providers.appleMusicPosition ?? 0
-                self.appleMusicIsPlaying = self.providers.isAppleMusicPlaying
+                // Set only when they change, so a paused song redraws nothing.
+                let position = self.providers.appleMusicPosition ?? 0, playing = self.providers.isAppleMusicPlaying
+                if self.appleMusicTime != position { self.appleMusicTime = position }
+                if self.appleMusicIsPlaying != playing { self.appleMusicIsPlaying = playing }
                 if self.appleMusicIsPlaying || self.player.audioFocus?.activeModule == .player {
                     self.publishAppleMusic()
                 }
@@ -98,7 +100,8 @@ public final class MusicModel {
                 } else {
                     previous = nil
                 }
-                try? await Task.sleep(for: .milliseconds(250))
+                // Paused, it only has to notice the song starting again somewhere else, like the lock screen.
+                try? await Task.sleep(for: .milliseconds(self.appleMusicIsPlaying ? 250 : 1000))
             }
         }
     }
@@ -118,12 +121,13 @@ public final class MusicModel {
         vault: MusicVault,
         subsonic: OpenSubsonicClient = OpenSubsonicClient(),
         providers: MusicProviderManager = MusicProviderManager(),
-        audioFocus: AudioTransportCoordinator? = nil
+        audioFocus: AudioTransportCoordinator? = nil,
+        defaults: UserDefaults = .standard
     ) {
         self.vault = vault
         self.subsonic = subsonic
         self.providers = providers
-        self.player = MusicAudioPlayer()
+        self.player = MusicAudioPlayer(defaults: defaults)
         self.spotify = SpotifyPlayer(providers: providers)
         self.player.audioFocus = audioFocus
         spotify.onPlayback = { [weak self] playing, position in
@@ -369,7 +373,9 @@ public final class MusicModel {
 
     // MARK: Queue & Playback
 
-    public func play(_ track: MusicTrack, in list: [MusicTrack]? = nil) async {
+    /// False when it couldn't start; `notice` says why.
+    @discardableResult
+    public func play(_ track: MusicTrack, in list: [MusicTrack]? = nil) async -> Bool {
         let sourceList = list ?? filteredTracks
         if let idx = sourceList.firstIndex(where: { $0.id == track.id }) {
             queue = sourceList
@@ -378,7 +384,7 @@ public final class MusicModel {
             queue = [track]
             queueIndex = 0
         }
-        await startPlayback(of: track)
+        return await startPlayback(of: track)
     }
 
     func playSpotifyPlaylist(_ playlist: SpotifyPlaylist) {
@@ -398,12 +404,52 @@ public final class MusicModel {
         queue.insert(track, at: insertIndex)
     }
 
-    /// Undo for Ask's Play next: takes the queued copy back out, unless it's already playing.
-    public func unqueueForAsk(_ id: UUID) {
-        guard player.currentTrack?.id != id, let index = queue.indices.last(where: { queue[$0].id == id }),
-              index != queueIndex else { return }
+    /// Only reverse the reviewed insertion while the queue and playback position still match.
+    public func unqueueForAsk(_ id: UUID, info: [String: String]) -> Bool {
+        guard let index = info["index"].flatMap(Int.init), queue.indices.contains(index),
+              queue[index].id == id, info["current"] == String(queueIndex),
+              info["queue"] == queue.map({ $0.id.uuidString }).joined(separator: ","),
+              index != queueIndex || (queue.count == 1 && player.currentTrack == nil
+                  && activeYouTubeTrack == nil && spotify.request == nil && appleMusicTrack == nil) else { return false }
         queue.remove(at: index)
-        if index < queueIndex { queueIndex -= 1 }
+        return true
+    }
+
+    /// Plays a track or a playlist now, and says what was in the queue so it can be put back. `nil` when it's gone.
+    public func playForAsk(_ id: UUID, isPlaylist: Bool) async -> [String: String]? {
+        let list: [MusicTrack]
+        if isPlaylist {
+            guard let playlist = catalog.playlists.first(where: { $0.id == id }) else { return nil }
+            list = playlist.trackIDs.compactMap { id in catalog.tracks.first { $0.id == id } }
+        } else {
+            list = catalog.tracks.filter { $0.id == id }
+        }
+        guard let first = list.first else { return nil }
+        var info = ["queue": queue.map(\.id.uuidString).joined(separator: ","), "index": String(queueIndex)]
+        let before = (queue: queue, index: queueIndex)
+        let attempt = playAttempt + 1
+        guard await play(first, in: list) else {
+            // Something played by hand meanwhile keeps its own queue.
+            guard attempt == playAttempt else { return ["problem": "Something else started playing."] }
+            // Nothing is playing, so the queue that was there comes back.
+            queue = before.queue
+            queueIndex = before.index
+            return ["problem": notice ?? "Music couldn’t play that."]
+        }
+        info["played"] = queue.map(\.id.uuidString).joined(separator: ",")
+        return info
+    }
+
+    /// Stops what Ask started and puts the earlier queue back, while that queue is still the one Ask made.
+    public func undoPlayForAsk(_ info: [String: String]) -> Bool {
+        guard info["played"] == queue.map(\.id.uuidString).joined(separator: ",") else { return false }
+        stopAppleMusic()
+        stopSpotify()
+        activeYouTubeTrack = nil
+        player.stop()
+        queue = (info["queue"] ?? "").split(separator: ",").compactMap { id in catalog.tracks.first { $0.id.uuidString == id } }
+        queueIndex = min(max(info["index"].flatMap(Int.init) ?? 0, 0), max(queue.count - 1, 0))
+        return true
     }
 
     public func enqueue(_ track: MusicTrack) {
@@ -456,7 +502,13 @@ public final class MusicModel {
         await skipNext()
     }
 
-    private func startPlayback(of track: MusicTrack) async {
+    /// Counts each start, so a slow one that fails can tell whether a newer one took its place.
+    @ObservationIgnored private var playAttempt = 0
+
+    @discardableResult
+    private func startPlayback(of track: MusicTrack) async -> Bool {
+        playAttempt += 1
+        let attempt = playAttempt
         activeYouTubeTrack = nil
         stopAppleMusic()
         if track.source != .spotify { stopSpotify() }
@@ -465,32 +517,35 @@ public final class MusicModel {
             do {
                 let playableURL = try await vault.preparePlayableFile(for: track)
                 let art = await artwork(for: track)
-                guard !closed, !Task.isCancelled else { return }
+                // Something chosen while this was being got ready keeps playing.
+                guard !closed, !Task.isCancelled, attempt == playAttempt else { return false }
                 player.playLocalFile(url: playableURL, track: track, artwork: art)
             } catch {
-                notice = error.localizedDescription
+                if attempt == playAttempt { notice = error.localizedDescription }
+                return false
             }
         case .openSubsonic:
             guard let serverID = track.serverID,
                   let server = catalog.servers.first(where: { $0.id == serverID }) else {
                 notice = "The OpenSubsonic server for this track was removed."
-                return
+                return false
             }
             do {
                 let streamURL = try subsonic.streamURL(for: track, server: server)
                 player.playStream(url: streamURL, track: track, artwork: nil)
                 if let art = try? await subsonic.coverArtwork(for: track, server: server) {
-                    guard !closed, !Task.isCancelled else { return }
+                    guard !closed, !Task.isCancelled else { return false }
                     player.setArtwork(art, for: track.id)
                 }
             } catch {
                 notice = error.localizedDescription
+                return false
             }
         case .appleMusic:
             player.stop()
             do {
                 try await providers.playAppleMusicTrack(id: track.sourceID)
-                guard !closed, !Task.isCancelled, queue.indices.contains(queueIndex), queue[queueIndex].id == track.id else { return }
+                guard !closed, !Task.isCancelled, attempt == playAttempt else { return false }
                 appleMusicTrack = track
                 appleMusicTime = 0
                 appleMusicIsPlaying = true
@@ -498,6 +553,7 @@ public final class MusicModel {
                 trackAppleMusicListening()
             } catch {
                 notice = error.localizedDescription
+                return false
             }
         case .spotify:
             player.pause()
@@ -508,6 +564,7 @@ public final class MusicModel {
             player.pause()
             activeYouTubeTrack = track
         }
+        return true
     }
 
     // MARK: OpenSubsonic Servers
@@ -805,8 +862,10 @@ public final class MusicModel {
                 providers.pauseAppleMusic()
             } else {
                 Task {
-                    do { try await providers.resumeAppleMusic() }
-                    catch { notice = error.localizedDescription }
+                    do {
+                        try await providers.resumeAppleMusic()
+                        if appleMusicTrack != nil { trackAppleMusicListening() }
+                    } catch { notice = error.localizedDescription }
                 }
             }
         } else {

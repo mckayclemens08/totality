@@ -51,7 +51,7 @@ private actor FakeBrowsers: BrowsersService {
         await service.set(failRemove: true)
         let model = BrowsersModel(service: service)
         await model.load()
-        await model.remove(mac)
+        #expect(await model.remove(mac) == false)
         #expect(model.phase == .loaded([mac]))
         #expect(model.message?.contains("Nothing changed") == true)
     }
@@ -61,7 +61,7 @@ private actor FakeBrowsers: BrowsersService {
         await service.set(failMatrix: true)
         let model = BrowsersModel(service: service)
         await model.load()
-        await model.remove(mac)
+        #expect(await model.remove(mac) == false)
         #expect(model.phase == .loaded([]))
         #expect(model.message?.contains("signed out") == true)
     }

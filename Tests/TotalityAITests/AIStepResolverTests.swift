@@ -177,6 +177,78 @@ struct AIStepResolverTests {
         #expect(daily.proposals.isEmpty && !daily.notes.isEmpty)
     }
 
+    /// Usernames are lowercase.
+    @Test(arguments: ["Message test_account2 that the stove is packed", "tell test_account2 that the stove is packed"])
+    func aLowercaseNameIsStillSomeoneToMessage(question: String) throws {
+        let steps = AIPlanner.heuristicSteps(question: question, about: nil)
+        let chats = [AIContextItem(id: "c1", module: .messages, title: "test_account2"), AIContextItem(id: "c2", module: .messages, title: "Jules")]
+        let proposal = try #require(resolve(steps, question, context: [.messages: chats], propose: [.messages]).proposals.first)
+        #expect(proposal.kind == .sendMessage && proposal.recipientOrTarget == "test_account2")
+        #expect(proposal.body == "The stove is packed")
+    }
+
+    @Test func aPostWithNothingMarkingItsWordsIsStillUnderstood() {
+        let cases = [("Post Snow is coming this weekend to friends", "Snow is coming this weekend", "friends"),
+                     ("post snow is coming to my close friends", "Snow is coming", "close_friends"),
+                     ("Post dinner is cancelled to close friends only", "Dinner is cancelled", "close_friends"),
+                     ("Post snow is coming to close friends.", "Snow is coming.", "close_friends"),
+                     ("Post snow is coming only to my friends!", "Snow is coming!", "friends"),
+                     ("Post to only my close friends: Dinner is cancelled.", "Dinner is cancelled.", "close_friends"),
+                     ("Post tickets are just for friends!", "Tickets are just for friends!", "friends"),
+                     ("Post tickets are reserved for friends!", "Tickets are reserved for friends!", "friends"),
+                     ("Post \"Dinner is cancelled\" with my close friends", "Dinner is cancelled", "close_friends"),
+                     ("Post welcome to everyone who says hello", "Welcome to everyone who says hello", "friends"),
+                     ("Post saying Access is restricted to close friends", "Access is restricted to close friends", "close_friends"),
+                     ("Post publicly: Snow is coming", "Snow is coming", "public"),
+                     ("Post to everyone: Snow is coming", "Snow is coming", "public"),
+                     ("Post update for public transit riders", "Update for public transit riders", "friends"),
+                     ("Post welcome to everyone at 5:30", "Welcome to everyone at 5:30", "friends"),
+                     ("Post \"Dinner is cancelled\" with my close friends?", "Dinner is cancelled", "close_friends"),
+                     ("Post saying Dinner is cancelled with my close friends", "Dinner is cancelled", "close_friends"),
+                     ("Post snow is coming to everyone", "Snow is coming to everyone", "friends")]
+        for (question, words, audience) in cases {
+            let result = AIStepResolver.resolve([AIPlanStep(tool: "draft_post", args: [""])], question: question, about: nil,
+                                                context: [:], propose: [.social], now: Date())
+            #expect(result.proposals.first?.body == words, "\(question)")
+            #expect(result.proposals.first?.metadata["audience"] == audience, "\(question)")
+        }
+        #expect(AIStepResolver.postText("Post a photo") == "")
+        #expect(AIStepResolver.postText("Post about the hike to friends") == "")
+    }
+
+    @Test func whatAskCannotDeleteNamesWhereToGo() {
+        #expect(AIIntentGuard.placeToDelete("delete the task buy fuel canister") == "Tasks")
+        #expect(AIIntentGuard.placeToDelete("Please delete my last two emails") == "Mail")
+        #expect(AIIntentGuard.placeToDelete("Delete the gear swap") == nil, "that's an event")
+        #expect(AIIntentGuard.placeToDelete("Which tasks did I delete?") == nil)
+        #expect(AIIntentGuard.placeToDelete("Delete my to-do") == "Tasks")
+        #expect(AIIntentGuard.placeToDelete("Delete my chat with Alice") == "Messages")
+        #expect(AIIntentGuard.placeToDelete("Delete the note-taking meeting") == nil, "that's an event")
+    }
+
+    @Test func addingToTheCalendarMakesAnEvent() {
+        for question in ["add gear check to my calendar tomorrow at 3pm", "Put gear check on the calendar tomorrow at 3pm"] {
+            #expect(AIIntentGuard.instructions(question).map(\.tool) == ["create_event"], "\(question)")
+            let result = AIStepResolver.resolve([AIPlanStep(tool: "create_event", args: ["", ""])], question: question, about: nil,
+                                                context: [:], propose: [.calendar], now: Date())
+            #expect(result.proposals.first?.body == "Gear check", "\(question)")
+        }
+        #expect(AIStepResolver.cleanedTitle(from: "Remind me to add birthdays to my calendar tomorrow") == "Add birthdays to my calendar")
+    }
+
+    @Test func deletingAnEventOpensCalendarWhateverItIsCalled() {
+        for question in ["Delete the trail cleanup", "delete pick a day for the gear swap", "Cancel the chat about photos event"] {
+            #expect(AIReadScope(question: question, focusedModule: nil, granted: [.calendar]).modules == [.calendar], "\(question)")
+        }
+    }
+
+    @Test func askingForTheScheduleIsNotMakingAnEvent() {
+        for question in ["Schedule for today?", "schedule", "Schedule this week", "Schedule on Friday?"] {
+            #expect(AIIntentGuard.instructions(question).isEmpty, "\(question)")
+        }
+        #expect(AIIntentGuard.instructions("Schedule lunch with Ana today").map(\.tool) == ["create_event"])
+    }
+
     @Test func groupReviewSeparatesParticipantsFromWeekdays() throws {
         let question = "Find a time for Trail group with Jules and Sam Friday"
         let steps = AIPlanner.heuristicSteps(question: question, about: nil)
@@ -465,5 +537,125 @@ struct AIModuleBatchTwoTests {
         #expect(afternoon.hasDay)
         #expect(cal.component(.hour, from: afternoon.date) == 14)
         #expect(cal.isDate(afternoon.date, inSameDayAs: morning))
+    }
+}
+
+extension AIStepResolverTests {
+    @Test func actionScopeIgnoresBodyKeywordsAndPartialWords() {
+        let granted = Set(AIAccessGrant.emptyGrants.keys)
+        for question in ["Tell Jules that lunch moved", "Tell Jules saying check the calendar"] {
+            #expect(AIReadScope(question: question, focusedModule: nil, granted: granted).modules == [.messages])
+        }
+        #expect(!LocalOpenModelEngine.modulesMatching("what is my package status?").contains(.tasks))
+        #expect(LocalOpenModelEngine.modulesMatching("pack for the weekend").contains(.tasks))
+    }
+
+    @Test func dictatedAddressIsContentOnly() throws {
+        let alex = AIContextItem(id: "alex", module: .contacts, title: "Alex Jones", detail: "alex@example.org")
+        let step = AIPlanStep(tool: "draft_email", args: ["billing@example.org", "Contacts", "Wrong wording"])
+        let draft = try #require(resolve([step], "Email Alex saying contact billing@example.org",
+                                         context: [.contacts: [alex]]).proposals.first)
+        #expect(draft.recipientEmail == alex.detail)
+        #expect(draft.body == "contact billing@example.org")
+        #expect(resolve([step], "Email Alex and billing@example.org saying hello", context: [.contacts: [alex]]).proposals.isEmpty)
+    }
+
+    @Test func postAudienceExcludesDictation() {
+        for question in ["Post to Social saying everyone should bring lunch", "Post to friends saying the public library is closed",
+                         "Post to Social “public event”"] {
+            let result = resolve([.init(tool: "draft_post", args: ["Lunch"])], question, propose: [.social])
+            #expect(result.proposals.first?.metadata["audience"] == "friends")
+        }
+    }
+
+    @Test func selectedMessageUsesChatIdentity() {
+        let item = AIContextItem(id: "message", module: .messages, title: "Jules", metadata: ["chat": "room"])
+        let result = resolve([.init(tool: "draft_message")], "Tell Jules saying hello", about: item, context: [.messages: [item]])
+        #expect(result.proposals.first?.metadata["chat"] == "room")
+    }
+
+    @Test func surnameMustMatchMailAndChat() {
+        let alex = AIContextItem(id: "alex", module: .contacts, title: "Alex Jones", detail: "alex@example.org")
+        #expect(resolve([.init(tool: "draft_email")], "Email Alex Smith saying hello", context: [.contacts: [alex]]).proposals.isEmpty)
+        #expect(resolve([.init(tool: "draft_message")], "Tell Jules Smith saying hello", context: [.messages: [Self.jules]]).proposals.isEmpty)
+    }
+
+    @Test func dictatedReplyAlwaysWins() {
+        for hint in ["", "I will attend"] {
+            let reply = resolve([.init(tool: "reply_email", args: [hint])], "Reply saying I cannot attend", about: Self.injected)
+            #expect(reply.proposals.first?.body == "I cannot attend")
+        }
+    }
+
+    @Test func clarifySuspendsEvenEarlierSteps() {
+        let result = resolve([.init(tool: "add_task"), .init(tool: "clarify", args: ["Which map?"])], "Add a task to print the map")
+        #expect(result.proposals.isEmpty && result.pendingSteps.isEmpty && result.notes == ["Which map?"])
+    }
+
+    @Test func explicitYearAndInvalidDate() throws {
+        for text in ["January 5, 2029", "1/5/2029"] {
+            let date = try #require(AIDateResolver.find(in: text, now: Self.now, calendar: Self.calendar))
+            #expect(Self.calendar.component(.year, from: date.date) == 2029)
+        }
+        #expect(AIDateResolver.find(in: "February 29, 2029 at 3pm", now: Self.now, calendar: Self.calendar) == nil)
+    }
+
+    @Test func halfHourHasTheSameLengthForTimersAndOpenings() {
+        #expect(AIStepResolver.timerSeconds(in: "Start a timer for half an hour") == 1800)
+        #expect(AIFindTime.request(in: "Find half an hour tomorrow", now: Self.now, calendar: Self.calendar)?.minutes == 30)
+    }
+
+    @Test func explicitAmbiguousHourRequiresMeridiem() {
+        for question in ["Create an event Friday at 5", "Create an event Friday at 5:30", "Tell me if Mara hasn't replied by Friday at 5"] {
+            let result = resolve(AIPlanner.heuristicSteps(question: question, about: Self.injected), question, about: Self.injected)
+            #expect(result.proposals.isEmpty && result.notes.first?.contains("AM or PM") == true)
+        }
+        #expect(AIDateResolver.find(in: "Friday at 17:30", now: Self.now, calendar: Self.calendar)?.date == Self.at(17, 30, daysAhead: 3))
+        #expect(AIDateResolver.find(in: "Friday", now: Self.now, calendar: Self.calendar)?.date == Self.at(9, daysAhead: 3))
+    }
+
+    @Test func moveUsesOriginalDayAndReviewedRevision() throws {
+        let question = "Move Friday’s 3 PM meeting to Monday"
+        let step = AIPlanStep(tool: "move_event")
+        #expect(resolve([step], question, context: [.calendar: [Self.standup]]).proposals.isEmpty)
+        let event = AIContextItem(id: UUID().uuidString, module: .calendar, title: "Review", date: Self.at(15, daysAhead: 3),
+                                  metadata: ["end": "23", "revision": "17"])
+        let move = try #require(resolve([step], question, context: [.calendar: [Self.standup, event]]).proposals.first)
+        #expect(move.metadata["itemID"] == event.id && move.metadata["revision"] == "17" && move.metadata["end"] == "23")
+        let access = AIReadAccess(grant: AIAccessGrant(module: .calendar, name: "Calendar"), question: question)
+        #expect(access.requestedDay(now: Self.now, calendar: Self.calendar) == event.date)
+    }
+
+    @Test func plannerFailuresExplainMissingReview() {
+        let outputs: [String?] = [nil, "broken", "[]", #"[{"tool":"unsupported","args":[]}]"#]
+        let issues = outputs.compactMap { AIPlanner.checkedPlan($0).issue }
+        #expect(Set(issues).count == outputs.count)
+        #expect(issues.allSatisfy { $0.contains("No review") })
+    }
+
+    @Test func overflowDoesNotProduceAPartialReview() {
+        let step = #"{"tool":"add_task","args":["Bring boots"]}"#
+        let seven = "[" + Array(repeating: step, count: 7).joined(separator: ",") + "]"
+        #expect(AIPlanner.parse(seven).isEmpty)
+        #expect(AIPlanner.checkedPlan(seven).issue == AIPlanner.overflow)
+        let long = String(repeating: "a", count: 2001)
+        #expect(AIPlanner.checkedPlan("[{\"tool\":\"add_task\",\"args\":[\"\(long)\"]}]").issue == AIPlanner.overflow)
+        let result = resolve([.init(tool: "draft_message")], "Tell Jules saying " + long, context: [.messages: [Self.jules]])
+        #expect(result.proposals.isEmpty && result.notes == [AIPlanner.overflow])
+        #expect(resolve([.init(tool: "add_task")], "Add a task to " + long).notes == [AIPlanner.overflow])
+    }
+
+    @Test func readSummaryCountsOnlyPromptItems() async throws {
+        let items = (1...10).map { AIContextItem(id: String($0), module: .tasks, title: "Review chapter \($0)") }
+        let answer = try await LocalOpenModelEngine().answerInScope(question: "List tasks", about: nil, grantedRead: [.tasks],
+            grantedPropose: [], context: [.tasks: items], now: Self.now)
+        #expect(answer.readSummary.first?.count == 6)
+        #expect(answer.answer.contains("part of"))
+    }
+
+    @Test func modulesWithoutActionsOfferOnlyRead() {
+        for module in [ModuleID.hiking, .news, .weather, .calls] {
+            #expect(AIAccessGrant.emptyGrants[module]?.supportsPropose == false)
+        }
     }
 }

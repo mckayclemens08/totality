@@ -33,8 +33,20 @@ struct RootView: View {
         nonmutating set {
             guard newValue != openModule else { return }
             clearShareAndAsk()
+            if newValue != .web { webReturn = nil }
             openModule = newValue
         }
+    }
+    /// Where a web link was tapped, so leaving the page goes back there instead of Home.
+    @State private var webReturn: WebReturn?
+
+    private struct WebReturn {
+        /// Nil when it was opened from Home.
+        let module: ModuleID?
+        /// The chat it was tapped in, when it came from Messages.
+        let chat: String?
+        /// The tab opened for one page, closed on the way back.
+        var visit: WebModel.Visit?
     }
     /// A module asked for from search, opened once the search sheet is gone.
     @State private var pendingOpen: ModuleID?
@@ -92,11 +104,20 @@ struct RootView: View {
     @State private var groups: GroupsModel?
     @State private var homeGroup: String?
     /// Social, made the first time it's opened (issue 149). It needs the sign-in, not the content key.
-    @State private var social: SocialModel?
+    private var social: SocialModel? {
+        get { sharedAccess.social }
+        nonmutating set { sharedAccess.social = newValue }
+    }
     /// A post Social asked to send to a chat, which Messages' picker takes over (share to chat, 2026-11-26).
     @State private var shareRequest: PendingChatShare?
-    @State private var contentRevision = UUID()
-    @State private var sharedCardRefresh = UUID()
+    /// What a card for something shared is checked against. In an object of its own: while another view draws
+    /// itself, this view's `@State` reads as it was when this view last drew, and a chat's cards would compare
+    /// against that for good.
+    @State private var sharedAccess = SharedAccess()
+    private var contentRevision: UUID {
+        get { sharedAccess.revision }
+        nonmutating set { sharedAccess.revision = newValue }
+    }
     @State private var profileEditor: ProfileEditorSheet.Mode?
     /// Quick add from the Tasks tile, over the home page.
     @State private var quickAddingTask = false
@@ -136,6 +157,8 @@ struct RootView: View {
     @State private var homeChoices = HomeChoicesModel(defaults: ContentSetup.defaults())
     /// The account whose space is open, and its own settings.
     @State private var followedAccount: String?
+    /// Whose alarms still ring after their session lapsed here.
+    @State private var lapsedAccount: String?
     @State private var followedUsername: String?
     @State private var closingContent = false
     @State private var accountDefaults = ContentSetup.defaults()
@@ -188,6 +211,7 @@ struct RootView: View {
         }
         _mailWiring = State(initialValue: wiring)
         let messages = AccountSetup.makeMessages()
+        messages.blockList = AppBlockList(messages: messages)
         _messages = State(initialValue: messages)
         AppRefresh.shared.afterBackground = { await messages.pauseSync() }
         _mail = State(initialValue: MailAccountModel { wiring.makeStore(account: $0) })
@@ -278,11 +302,20 @@ struct RootView: View {
             guard let url = activity.webpageURL else { return }
             openURL(url)
         }
-        .alert("Couldn’t open this file", isPresented: gpxNoticeShown) {
-            Button("OK", role: .cancel) { gpxNotice = nil }
-        } message: {
-            Text(gpxNotice ?? "")
-        }
+    }
+
+    /// Calendar's sheets that other modules ask for (an invite, a chat message, an email, a weather place)
+    /// and a file that didn't open. The module that asked is on top, so they come up over it.
+    private func handoffSheets(_ content: some View, isTop: Bool) -> some View {
+        content
+            .sheet(item: Binding(get: { isTop ? calendarPresentation : nil }, set: { calendarPresentation = $0 })) { request in
+                calendarSheet(request)
+            }
+            .alert("Couldn’t open this file", isPresented: Binding(get: { isTop && gpxNotice != nil }, set: { if !$0 { gpxNotice = nil } })) {
+                Button("OK", role: .cancel) { gpxNotice = nil }
+            } message: {
+                Text(gpxNotice ?? "")
+            }
     }
 
     private var notificationRoutingBody: some View {
@@ -338,9 +371,6 @@ struct RootView: View {
         mentionsBody
             .environment(\.calendarHandoffs, calendarHandoffs)
             .environment(\.calendarCalls, calendarCalls)
-            .sheet(item: $calendarPresentation) { request in
-                calendarSheet(request)
-            }
             .onChange(of: ObjectIdentifier(mail.current)) {
                 if case .email = calendarPresentation?.content { calendarPresentation = nil }
             }
@@ -475,10 +505,10 @@ struct RootView: View {
         calendarConnectionsBody
         #if os(iOS) && canImport(MatrixRustSDK) && canImport(WebRTC)
         .environment(\.startVoiceCall, voiceService == nil ? nil : dialVoiceChat)
+        .environment(\.chatGroupInvites, chatGroupInvites)
         .task(id: VoiceWatchKey(service: voiceService.map(ObjectIdentifier.init), rooms: Set(voiceChats.map(\.id)))) {
             await voiceCalls.watch(voiceService, chats: voiceChats)
         }
-        .modifier(VoiceCallPresentation(calls: voiceCalls, people: messages.people, showingCalls: open == .calls))
         // People keeps each finished call and calls back through the same chat.
         .task(id: PeopleCallsKey(contacts: contacts.map(ObjectIdentifier.init), canCall: voiceService != nil)) {
             guard let contacts else { return }
@@ -487,17 +517,27 @@ struct RootView: View {
             voiceCalls.onEnded = { [weak contacts] call in Task { await contacts?.record(call) } }
         }
         #endif
+        .onChange(of: Outbox.shared.isOffline) { _, offline in
+            if !offline { Task { await messages.drainPosts() } }
+        }
         // Every minute while Totality is in front, the modules fetch what's new, so opening one never waits.
         .task(id: scenePhase) {
             guard scenePhase == .active else { return }
+            var next = ContinuousClock.now + AppRefresh.every
             while !Task.isCancelled {
-                try? await Task.sleep(for: AppRefresh.every)
+                try? await Task.sleep(until: next, clock: .continuous)
                 guard !Task.isCancelled else { return }
                 await refreshAhead()
+                // On the minute, however long that took; a beat it ran over is skipped.
+                while next <= .now { next += AppRefresh.every }
             }
         }
         // Every module's photo chooser shows the Photos library first. Modules only see `PhotoChoosing`.
         .environment(\.photoChooser, photos)
+        .environment(\.askThumbnail) { [photos] id in
+            guard let id = UUID(uuidString: id) else { return nil }
+            return await photos.thumbnail(of: id)
+        }
         .onChange(of: ObjectIdentifier(photos), initial: true) {
             refreshers[.photos] = photos.refresher
         }
@@ -522,6 +562,7 @@ struct RootView: View {
         // The extension's account is named once Messages connects.
         .onChange(of: messages.phase == .ready) { _, ready in
             if ready, let groups = groups?.groups { ShareSetup.writeDirectory(groups) }
+            if ready { (messages.blockList as? AppBlockList)?.catchUp() }
         }
         .onChange(of: showingAccount) {
             if !showingAccount {
@@ -554,6 +595,10 @@ struct RootView: View {
                 }
             case .background:
                 AppRefresh.shared.scheduleBackground()
+                #if os(iOS)
+                // What was just read comes off the icon now, not at the next refresh.
+                Task { await NotificationHub.shared.updateBadge() }
+                #endif
                 pauseMessagesBeforeSuspend()
                 // Drive files opened lately wait to sync, so the server can't time each open.
                 Task {
@@ -587,10 +632,6 @@ struct RootView: View {
             Task { await NotificationHub.shared.updateBadge() }
         }
         #endif
-    }
-
-    private var gpxNoticeShown: Binding<Bool> {
-        Binding(get: { gpxNotice != nil }, set: { if !$0 { gpxNotice = nil } })
     }
 
     /// Routes incoming files and links to the module that opens them.
@@ -1005,6 +1046,14 @@ struct RootView: View {
             groupScreen: groups.flatMap { model in
                 homeGroup.flatMap(model.group).map { AnyView(GroupView(model: model, group: $0)) }
             },
+            onRefresh: {
+                if let groups, let homeGroup {
+                    await groups.refreshOpenGroup(homeGroup)
+                } else {
+                    await refreshAhead()
+                }
+            },
+            onLeaveGroup: { homeGroup = nil },
             onOutbox: { showingOutbox = true }
         ) { module in
             if module == .groups {
@@ -1025,14 +1074,9 @@ struct RootView: View {
         } onActivity: {
             showingActivity = true
         }
-        .overlay(alignment: .bottomTrailing) {
-            if let groups, let homeGroup, groups.showingForum == homeGroup,
-               let group = groups.group(homeGroup), groups.channels(of: group).contains(where: { $0.kind == .forum }),
-               let role = groups.ownRole(in: group), role >= .member {
-                AddButton("New topic") { groups.makingTopic = true }
-                    .padding(.trailing, Space.s4)
-                    .padding(.bottom, Metric.tabBar + Space.s4)
-            }
+        .placesOfferedAdd(above: Metric.tabBar)
+        .onChange(of: messages.chats.map(\.lastActivity)) {
+            groups?.privateMessageRevision = UUID()
         }
         // Groups load once Messages is connected; Home never signs in to it. They load again when rooms
         // change, as when an invite arrives or someone joins.
@@ -1107,6 +1151,7 @@ struct RootView: View {
             if let reader {
                 ReaderHomeView(model: reader, showsPlaybackControls: showsMiniPlayer) { open = nil }
                     .environment(\.openURL, contentLinkAction)
+                    .onChange(of: messages.sharedContentRevision) { Task { await reader.shared?.refresh() } }
             } else {
                 contentMessage { open = nil }
             }
@@ -1122,13 +1167,15 @@ struct RootView: View {
             }
         case .web:
             if let web {
-                WebHomeView(model: web) { open = nil }
+                WebHomeView(model: web, backTitle: ModuleEntry.all.first { $0.id == webReturn?.module }?.name ?? "Home", onClose: closeWeb)
             } else {
                 contentMessage { open = nil }
             }
         case .tasks:
             if let tasks {
                 TasksHomeView(model: tasks, shared: sharedLists) { open = nil }
+                    // Someone was asked in, joined or left.
+                    .onChange(of: messages.sharedContentRevision) { Task { await sharedLists?.refresh() } }
             } else {
                 contentMessage { open = nil }
             }
@@ -1195,7 +1242,8 @@ struct RootView: View {
                 unsubscribeArticle: { handle in
                     guard let server = makeArticleServer() else { throw SocialError.signedOut }
                     _ = try await server.articleSubscription(handle, subscribe: false)
-                }
+                },
+                onOpenAccount: { showingAccount = true }
             )
                 .id(ObjectIdentifier(mail.current))
                 .environment(\.contactEditor, suggestedContactEditor)
@@ -1238,7 +1286,10 @@ struct RootView: View {
         func gate(_ value: Binding<Bool>) -> Binding<Bool> {
             Binding(get: { isTop && value.wrappedValue }, set: { value.wrappedValue = $0 })
         }
-        return content
+        return handoffSheets(content, isTop: isTop)
+            #if os(iOS) && canImport(MatrixRustSDK) && canImport(WebRTC)
+            .modifier(VoiceCallPresentation(calls: voiceCalls, people: messages.people, showingCalls: open == .calls, isTop: isTop))
+            #endif
             .modifier(ModuleSharingEnvironment(chatPresenter: chatSharePresenter(from: presenter), photoSaver: photoCopySaver))
             // On whatever is on top, so a date tapped in a full-screen chat still asks.
             .confirmationDialog(mentionedDate?.shown ?? "", isPresented: gate(dateMentionShown), titleVisibility: .visible) {
@@ -1349,6 +1400,7 @@ struct RootView: View {
                     clearAsk()
                     show(source)
                 },
+                isSheet: true,
                 onClose: { if askTarget?.id == target.id { clearAsk() } }
             )
             .presentationBackground { Backdrop() }
@@ -1420,6 +1472,10 @@ struct RootView: View {
         glances[.contacts] = contacts?.glance
         glances[.hiking] = hiking?.glance
         glances[.health] = health?.glance
+        glances[.news] = news.map { news in
+            let titles = news.todayStories.prefix(2).map(\.title)
+            return titles.isEmpty ? ModuleGlance(lines: ["Your headlines"], isQuiet: true) : ModuleGlance(lines: Array(titles))
+        }
         glances[.ai] = ai?.glance
         glances[.player] = music?.glance
         glances[.social] = social?.glance
@@ -1626,7 +1682,7 @@ struct RootView: View {
         switch target.module {
         case .social:
             if social == nil { social = makeSocial() }
-        case .mail, .calendar, .tasks, .weather, .clock:
+        case .mail, .calendar, .tasks, .weather, .clock, .reader, .ai, .health:
             prepareContent()
         case .messages:
             if hub.sources[.messages] == nil { NotificationsSetup.connectMessages(messages) }
@@ -1644,7 +1700,7 @@ struct RootView: View {
     private func openActivityTarget() {
         guard let target = activityTarget else { return }
         activityTarget = nil
-        let routed: Set<ModuleID> = [.social, .mail, .calendar, .tasks, .weather, .clock, .messages]
+        let routed: Set<ModuleID> = [.social, .mail, .calendar, .tasks, .weather, .clock, .messages, .reader, .ai, .health]
         if routed.contains(target.module), target.owner != nil {
             Task { await NotificationHub.shared.respond(to: target, action: nil, text: nil) }
             return
@@ -1777,6 +1833,28 @@ struct RootView: View {
                 guard let model else { return AnyView(EmptyView()) }
                 return AnyView(AIModelView(model: model, onDone: done))
             }
+            messages.openGroupCommand = { [weak groupModel] channel, command, words in
+                guard let groupModel, groups === groupModel,
+                      let group = groupModel.groups.first(where: { groupModel.channels(of: $0).contains { $0.room == channel } }),
+                      let role = groupModel.ownRole(in: group), role >= .member else { return false }
+                switch command {
+                case .task:
+                    guard tasks != nil else { return false }
+                    newTaskRequest = NewTaskRequest(title: words)
+                    return true
+                case .event:
+                    guard groupModel.channels(of: group).contains(where: { $0.kind == .calendar }) else { return false }
+                    groupModel.eventDraft = (group.room, words)
+                case .doc:
+                    guard groupModel.canCreateDocs(in: group) else { return false }
+                    groupModel.documentDraft = (group.room, words)
+                case .ask:
+                    return groupModel.askGroupSources(group: group.room, question: words)
+                }
+                open = nil
+                homeGroup = group.room
+                return true
+            }
             groupModel?.showAskReview = { [weak groupModel] room in
                 guard let groupModel, groups === groupModel else { return }
                 clearAsk()
@@ -1795,6 +1873,7 @@ struct RootView: View {
                 }
                 return busy
             }
+            groupModel?.focusingUntil = { [weak clock = content.clock] in clock?.focusingUntil }
             groupModel?.documents = content.registry.providers(for: .messages).first { $0.module == .reader }
             groupModel?.openReference = { [weak groupModel] ref, room in
                 guard let groupModel, groups === groupModel, let registry else { return false }
@@ -1812,12 +1891,17 @@ struct RootView: View {
             // Only while Messages is connected: this never signs in to it.
             AppRefresh.shared.extras["sharedDocs"] = { @MainActor [weak reader = content.reader, messages] in
                 guard messages.phase == .ready else { return }
-                await reader?.shared?.refresh()
+                // It reads every shared doc's whole room, so it keeps to the Reader's own interval.
+                await reader?.shared?.refreshIfDue()
             }
             refreshers[.reader] = content.reader.refresher
             refreshers[.tasks] = content.tasks.refresher
             refreshers[.calendar] = content.calendar.refresher
             refreshers[.web] = content.web.refresher
+            AppRefresh.shared.extras["social"] = { @MainActor in
+                guard scenePhase == .active, !homeChoices.removed.contains(.social) else { return }
+                await social?.refreshForHome()
+            }
             refreshers[.messages] = messages.refresher
             #if os(iOS)
             // Instant Gmail sync: a push fetches and notifies, and the watches renew on the refresh beat.
@@ -1947,7 +2031,7 @@ struct RootView: View {
 
     /// Each module that keeps itself up to date fetches what's new, quietly.
     private func refreshAhead() async {
-        sharedCardRefresh = UUID()
+        sharedAccess.beat = UUID()
         await AppRefresh.shared.refresh()
         await refreshVisibleHomeFeeds()
         // A sync may have brought another device's choices.
@@ -2104,6 +2188,8 @@ struct RootView: View {
             guard let model, social === model else { return }
             stageShare(request, from: .social)
         }
+        model.blockList = messages.blockList
+        (messages.blockList as? AppBlockList)?.social = model
         model.onEditProfile = { profileEditor = .edit }
         model.onShareProfile = { profileEditor = .share }
         #if os(iOS)
@@ -2128,6 +2214,7 @@ struct RootView: View {
         // Photos first, before any wait, so the home tile can't show the old key's photos meanwhile.
         photosTurn += 1
         photos = PhotosModel(library: nil)
+        messages.openGroupCommand = nil
         let previousGroups = groups
         groups = nil
         homeGroup = nil
@@ -2139,6 +2226,8 @@ struct RootView: View {
         await tasks?.stopForKeyChange()
         await weather?.stopForKeyChange()
         weather = nil
+        // A key change keeps the account, so its alarms keep ringing.
+        if clearDeliveredAlerts { await stopClock() }
         clock = nil
         await contacts?.stopForKeyChange()
         contacts = nil
@@ -2154,6 +2243,7 @@ struct RootView: View {
         await music?.close()
         music = nil
         reader = nil
+        AppRefresh.shared.extras["social"] = nil
         AppRefresh.shared.extras["sharedDocs"] = nil
         calendar = nil
         web = nil
@@ -2174,6 +2264,19 @@ struct RootView: View {
         syncAreas = []
         contentProblem = nil
         GroupDocAttachmentCrypto.cleanupDecryptedLaunchDirectory()
+        if clearDeliveredAlerts { PlainLeftovers.sweep() }
+    }
+
+    /// Stops the leaving account's alarms, timers, bedtime and focus, even if its Clock never opened here.
+    /// A session that lapsed, or that couldn't be read just now, isn't someone leaving: a wake-up alarm
+    /// still rings, and whoever signs in next sets their own (`followAccount`).
+    private func stopClock() async {
+        // Signing out clears `hasSignedInHere` first, and another account taking over has an ID.
+        if account?.hasSignedInHere == true, await AccountSetup.accountID?() == nil {
+            lapsedAccount = lapsedAccount ?? followedAccount
+            return
+        }
+        if let clock { await clock.stopForAccountChange() } else { await SystemAlarms.make().cancelEverything() }
     }
 
     /// Opens the signed-in account's own space, after anyone else's has closed. Each account on this
@@ -2195,6 +2298,10 @@ struct RootView: View {
             SearchRecents.shared.erase(owner: previous)
             DatabaseAutomations.shared.erase(owner: previous)
             GroupsModel.discardNames(for: id)
+        }
+        if let now, let lapsed = lapsedAccount {
+            if lapsed != now { await SystemAlarms.make().cancelEverything() }
+            lapsedAccount = nil
         }
         ContentSetup.follow(account: now)
         if let now { SearchRecents.shared.open(owner: now) } else { SearchRecents.shared.close() }
@@ -2236,8 +2343,28 @@ struct RootView: View {
     /// lists are made again for whoever is next, and Messages stops the last account's connection. The
     /// content key and Messages' stores stay on the device, as the standing rules say.
     private func watchAccountChanges() {
+        account?.revokeOtherMatrixSessions = {
+            #if canImport(MatrixRustSDK)
+            guard let id = await AccountSetup.accountID?(), id == SignedInAccount.shared.id,
+                  let pass = AccountSetup.matrixPass else { return false }
+            do {
+                try await MatrixMessagesService.revokeOtherSessions(
+                    account: id, connected: messages.connectedService as? MatrixMessagesService, pass: pass
+                )
+                return true
+            } catch { return false }
+            #else
+            return false
+            #endif
+        }
+        account?.signOutFailed = {
+            mail.signOutFailed()
+            #if os(iOS)
+            PushSetup.shared.resume()
+            #endif
+        }
         account?.willSignOut = {
-            mail.current.cancelQueuedSends()
+            mail.beginSignOut()
             #if os(iOS)
             await PushSetup.shared.unregister()
             #endif
@@ -2245,6 +2372,7 @@ struct RootView: View {
         account?.onAccountLeft = { _ in
             mail.use(account: nil, restart: true)
             GroupDocAttachmentCrypto.cleanupDecryptedLaunchDirectory()
+            PlainLeftovers.sweep()
             if let previous = followedAccount { clearGroupSearch(for: previous) }
             if case .signedOut = account?.phase, let previous = followedAccount, let id = UUID(uuidString: previous) {
                 groups?.signedOut(account: id)
@@ -2266,12 +2394,14 @@ struct RootView: View {
             clearContentPresentations()
             social = nil
             if sharedLists != nil, let registry { sharedLists = makeSharedLists(directory: registry.profiles) }
-            let previousGroups = groups
+            messages.openGroupCommand = nil
+        let previousGroups = groups
             groups = nil
             homeGroup = nil
             if reader?.shared != nil, let registry { reader?.shared = makeSharedDocs(directory: registry.profiles) }
             if open == .social { open = nil }
             Task {
+                await stopClock()
                 await previousGroups?.closeCalendar()
                 #if os(iOS) && canImport(MatrixRustSDK) && canImport(WebRTC)
                 await voiceCalls.watch(nil, chats: [])
@@ -2281,6 +2411,7 @@ struct RootView: View {
                 await SystemTaskReminders.shared.replace(with: [], places: [])
                 await SystemReminders.clearPending(groups: false, departingOwner: departingOwner)
                 await SystemReminders.clearPending(groups: true, departingOwner: departingOwner)
+                await SystemReminders.clearSnoozed(departingOwner: departingOwner)
                 await SystemAIReminders.clearPending(departingOwner: departingOwner)
                 await followAccount()
                 await tellWhoIsHere()
@@ -2320,6 +2451,11 @@ struct RootView: View {
             inviteSigner: inviteSigner,
             inviteKeyStore: inviteKeyStore
         )
+        messages.onSharedRoomPost = { [weak model] room in
+            model?.posted(in: room)
+            sharedLists?.posted(in: room)
+            reader?.shared?.posted(in: room)
+        }
         let account = SignedInAccount.shared.id
         model.searchStorage = { [messages] in
             guard let service = messages.connectedService as? MatrixMessagesService,
@@ -2341,6 +2477,11 @@ struct RootView: View {
             messages.managedChats[room] = name
             messages.requestedChat = room
             bringUp(.messages)
+        }
+        messages.backToGroup = { [weak model] channel in
+            guard let model else { return }
+            open = nil
+            homeGroup = model.groups.first { $0.channels.contains { $0.room == channel } }?.room ?? homeGroup
         }
         return model
         #else
@@ -2464,10 +2605,25 @@ struct RootView: View {
                     .font(Typeface.caption)
                     .foregroundStyle(Theme.current.textSecondary.color)
                     .lineLimit(1)
-                    .padding(.horizontal, Space.s1)
                 ListenBar(listen: listen)
             }
         )
+    }
+
+    /// Web over what's open now, which leaving the page goes back to.
+    private func bringUpWeb(visit: WebModel.Visit? = nil) {
+        let from = open
+        bringUp(.web)
+        if from != .web {
+            webReturn = WebReturn(module: from, chat: from == .messages ? messages.openedChat : nil, visit: visit)
+        }
+    }
+
+    private func closeWeb() {
+        let back = webReturn
+        if let chat = back?.chat { messages.requestedChat = chat }
+        if let visit = back?.visit { web?.end(visit) }
+        open = back?.module
     }
 
     private enum ContentLinkOutcome {
@@ -2485,7 +2641,7 @@ struct RootView: View {
             }
             prepareContent()
             web?.open(url)
-            bringUp(.web)
+            bringUpWeb()
             return .handled
         case .system:
             if SharePolicy.publicPostID(in: url) != nil, openPublicPostLink(url) {
@@ -2568,6 +2724,10 @@ struct RootView: View {
         case .photos: present = photos.hasItem(source.itemID)
         case .reader:
             if DriveSearcher.parse(source.itemID) != nil { return reader == nil ? .unavailable : .available }
+            if let room = SharedDocSearcher.room(from: source.itemID) {
+                guard let shared = reader?.shared, shared.phase == .ready else { return .unavailable }
+                return TaskSourceAvailability(localPresence: shared.doc(room) != nil)
+            }
             present = reader?.hasItem(source.itemID)
         case .messages: present = messages.hasConversation(source.itemID)
         case .tasks:
@@ -2625,7 +2785,7 @@ struct RootView: View {
         if result == .available {
             if let url = source.webURL {
                 web?.open(url)
-                bringUp(.web)
+                bringUpWeb()
             } else {
                 show(source.hit)
             }
@@ -2650,7 +2810,31 @@ struct RootView: View {
         [contentRevision, messages.sharedContentRevision] + (social.map { [$0.sharedAudienceRevision] } ?? [])
     }
 
-    private var sharedCardRevision: [UUID] { sharedAccessRevision + [sharedCardRefresh] }
+    /// A chat shows the group invitations waiting from the person it's with; Groups still answers them.
+    private var chatGroupInvites: ChatGroupInvites? {
+        guard let model = groups else { return nil }
+        return ChatGroupInvites(
+            from: { handle in
+                model.invites.filter { $0.inviter?.lowercased() == handle.lowercased() }.map { invite in
+                    // The server leaves the role out of most invitations, so a missing one doesn't make it unusable.
+                    let role = model.inviteRoles[invite], link = model.verifiedLinkInvites[invite]
+                    let usable = model.confirmedInvites.contains(invite)
+                    return ChatGroupInvite(
+                        id: invite.room, groupName: link?.groupName, inviter: handle, role: role?.name, seatEnds: model.seatEnds(invite),
+                        state: model.joining == invite ? .joining : usable && !model.failedJoins.contains(invite) ? .waiting : .unusable
+                    )
+                }
+            },
+            decline: { room in
+                guard let invite = model.invites.first(where: { $0.room == room }) else { return }
+                await model.decline(invite)
+            },
+            review: {
+                open = nil
+                model.answeringInvites = true
+            }
+        )
+    }
 
     /// Messages asks Social to resolve and open shared posts using the current account's own access.
     private func connectSharedContent() {
@@ -2663,7 +2847,8 @@ struct RootView: View {
                 guard session == contentSession, social === model else { return .unavailable(author: author) }
                 return result
             },
-            revision: { sharedCardRevision },
+            revision: { sharedAccessRevision },
+            beat: { sharedAccess.beat },
             open: { ref, author in
                 guard open == .messages, let session = contentSession, let model = social else {
                     return .unavailable(author: author)
@@ -2881,7 +3066,7 @@ struct RootView: View {
                     return
                 }
                 model.openFromHome(bookmark)
-                bringUp(.web)
+                bringUpWeb()
             }
         case .hiking:
             hiking?.requestHike(ref)
@@ -2908,8 +3093,7 @@ struct RootView: View {
                 showsUnavailableArticle = true
                 return
             }
-            currentWeb.openInPrivateTab(url)
-            bringUp(.web)
+            bringUpWeb(visit: currentWeb.openInPrivateTab(url))
         }
     }
 
@@ -3009,10 +3193,14 @@ struct RootView: View {
         if let social { searchers.append(SocialSearcher(model: social)) }
         // Linked Google Drive folders, in the Reader's group.
         if let drive = reader?.drive { searchers += drive.searchers }
+        if let shared = reader?.shared { searchers.append(SharedDocSearcher(model: shared)) }
         return searchers
     }
 
     private func isHomeSearchHitVisible(_ hit: SearchHit) -> Bool {
+        if hit.module == .reader, let room = SharedDocSearcher.room(from: hit.itemID) {
+            return contentSession != nil && reader?.shared?.isStillIn(room) == true
+        }
         guard hit.module == .social else { return true }
         guard contentSession != nil, let id = UUID(uuidString: hit.itemID) else { return false }
         return social?.searchablePost(id) != nil
@@ -3027,6 +3215,8 @@ struct RootView: View {
         case .reader:
             if DriveSearcher.parse(hit.itemID) != nil {
                 reader?.requestedDriveHit = hit.itemID
+            } else if let room = SharedDocSearcher.room(from: hit.itemID) {
+                reader?.shared?.requestedLinkedRoom = room
             } else {
                 reader?.requestedItem = UUID(uuidString: hit.itemID)
             }
@@ -3088,6 +3278,15 @@ private enum ContentProblem {
 }
 
 /// A module's full-screen message, with the way back home.
+/// See `RootView.sharedAccess`.
+@MainActor @Observable
+private final class SharedAccess {
+    var revision = UUID()
+    /// Changes on the app's refresh beat, when a card on screen looks again.
+    var beat = UUID()
+    var social: SocialModel?
+}
+
 private struct ModuleMessage: View {
     let systemImage: String
     let title: String

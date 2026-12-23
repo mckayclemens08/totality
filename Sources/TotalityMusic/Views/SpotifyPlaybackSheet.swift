@@ -58,13 +58,12 @@ struct SpotifyPlayerSheet: View {
                 } else {
                     EmptyCard(
                         "Nothing is playing",
-                        systemImage: "music.note",
-                        detail: "Go back to Music and choose a Spotify playlist or track."
+                        systemImage: "music.note"
                     )
                 }
             }
             .frame(maxWidth: Metric.formWidth)
-            .padding(.horizontal, Space.s4 + Space.s1)
+            .padding(.horizontal, Space.s4)
             .padding(.top, Space.s4)
             .padding(.bottom, Space.s5)
             .frame(maxWidth: .infinity)
@@ -106,7 +105,7 @@ struct SpotifyPlayerSheet: View {
             }
             .clipShape(shape)
             .neumorphic(.raised, in: shape)
-            .padding(.horizontal, Space.s4 + Space.s1)
+            .padding(.horizontal, Space.s4)
             .padding(.top, Space.s4)
             .padding(.bottom, Space.s2)
             .accessibilityHidden(true)
@@ -145,7 +144,7 @@ struct SpotifyPlayerSheet: View {
             .tint(theme.accent.color)
             .disabled(!spotify.canSeek || spotify.track == nil)
 
-            HStack {
+            HStack(spacing: Space.s2) {
                 Text(MusicTrack.playbackTimeText(spotify.position))
                 Spacer()
                 let remaining = MusicTrack.playbackTimeText(max(0, spotify.duration - spotify.position))
@@ -168,6 +167,7 @@ struct SpotifyPlayerSheet: View {
                 Image(systemName: spotify.isPlaying ? "pause.fill" : "play.fill")
                     .font(Typeface.title)
                     .foregroundStyle(theme.accentOn.color)
+                    .fixedIcon()
                     .frame(width: Space.s8 + Space.s2, height: Space.s8 + Space.s2)
                     .background(theme.accent.color, in: Circle())
                     .contentShape(Circle())

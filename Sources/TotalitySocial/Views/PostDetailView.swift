@@ -34,7 +34,6 @@ struct PostDetailView: View {
     @State private var captionOpen = false
 
     var body: some View {
-        let theme = Theme.current
         let revision = shared == nil ? [] : sharedRevision()
         let load = SharedLoad(revision: revision ?? [], active: revision != nil && scenePhase == .active, attempt: sharedAttempt)
         let sharedIsReady = load.active && loadedShared == load
@@ -44,56 +43,18 @@ struct PostDetailView: View {
         Group {
             if let post, Self.fillsScreen(post) {
                 fullScreen(post)
-            } else if let post {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: Space.s4) {
-                        if post.isArticle {
-                            article(post)
-                        } else {
-                            author(post)
-                            if !post.media.isEmpty { PostMediaView(model: model, post: post) }
-                            VStack(alignment: .leading, spacing: Space.s3) {
-                                if let title = post.title { Text(title).font(Typeface.title).foregroundStyle(theme.textPrimary.color) }
-                                if !post.body.isEmpty {
-                                    Text(PostTags.linked(post.body)).font(Typeface.body).foregroundStyle(theme.textPrimary.color)
-                                        .tint(theme.accent.color).textSelection(.enabled)
-                                }
-                                postNotes(post)
-                            }
-                            .itemCard()
-                            .likesOnDoubleTap { Task { await model.like(post) } }
-                        }
-                        actions(post)
-                        commentList
-                    }
-                    .frame(maxWidth: post.isArticle ? 660 : .infinity)
-                    .padding(post.isArticle ? Space.s5 : Space.s4)
-                    .frame(maxWidth: .infinity)
-                }
-                .topScrollFade()
-                .safeAreaInset(edge: .bottom) {
-                    if post.audience == .everyone, let authorProfile, !authorProfile.canComment, post.author != model.me {
-                        Text("\(post.displayName) has turned comments off for you.")
-                            .font(Typeface.caption).foregroundStyle(Theme.current.textSecondary.color)
-                            .frame(maxWidth: .infinity).padding(Space.s3)
-                    } else {
-                        commentBox(post)
-                    }
-                }
-                .task(id: post.comments) { await loadComments(post) }
-                .task { if post.audience == .everyone, post.bluesky == nil { authorProfile = try? await model.profile(post.author) } }
-                .sheet(item: $reporting) { comment in
-                    ReportSheet(model: model, username: comment.author, post: post, comment: comment) { reporting = nil }
-                }
-            } else if shared != nil, !sharedIsReady {
-                ProgressView()
-            } else if shared != nil, sharedLoadFailed {
-                ProblemView(systemImage: "exclamationmark.circle", title: "Couldn't load this post", detail: "Check your connection.") {
-                    sharedAttempt += 1
-                }
             } else {
-                EmptyFeed(systemImage: "questionmark.circle", title: "This post isn't here any more", detail: "Its author may have deleted it.")
-                    .task { if shared == nil && !loadedOnly { await model.fetchPost(id) } }
+                page(post, sharedIsReady: sharedIsReady)
+                    .pageHeader(onBack: nil) {
+                        PageBar(onBack: { dismiss() }) {
+                            PageBarTitle(post?.isArticle == true ? "Article" : "Post")
+                        } trailing: {
+                            if let post {
+                                AskTotalityButton(context: AIAskContext(id: post.id.uuidString, module: .social))
+                                PostMoreMenu(model: model, post: post) { dismiss() }
+                            }
+                        }
+                    }
             }
         }
         .task(id: load) {
@@ -137,14 +98,72 @@ struct PostDetailView: View {
         .noticeBanner(Binding(get: { model.notice }, set: { model.notice = $0 }))
     }
 
+    /// A post of words, sound or an article, or what's shown while there's none.
+    @ViewBuilder
+    private func page(_ post: SocialPost?, sharedIsReady: Bool) -> some View {
+        let theme = Theme.current
+        if let post {
+            ScrollView {
+                VStack(alignment: .leading, spacing: Space.s4) {
+                    if post.isArticle {
+                        article(post)
+                    } else {
+                        authorLink(post, forArticle: false)
+                        if !post.media.isEmpty { PostMediaView(model: model, post: post) }
+                        VStack(alignment: .leading, spacing: Space.s3) {
+                            if let title = post.title { Text(title).font(Typeface.title).foregroundStyle(theme.textPrimary.color) }
+                            if !post.body.isEmpty {
+                                Text(PostTags.linked(post.body).linkingAddresses(webOnly: true)).font(Typeface.body).foregroundStyle(theme.textPrimary.color)
+                                    .tint(theme.accent.color).textSelection(.enabled)
+                            }
+                            postNotes(post)
+                        }
+                        .itemCard()
+                        .likesOnDoubleTap { Task { await model.like(post) } }
+                    }
+                    actions(post)
+                    commentList
+                }
+                .frame(maxWidth: post.isArticle ? 660 : .infinity)
+                .padding(post.isArticle ? Space.s5 : Space.s4)
+                .frame(maxWidth: .infinity)
+            }
+            .topScrollFade()
+            .safeAreaInset(edge: .bottom) {
+                if post.audience == .everyone, let authorProfile, !authorProfile.canComment, post.author != model.me {
+                    Text("\(post.displayName) has turned comments off for you.")
+                        .font(Typeface.caption).foregroundStyle(Theme.current.textSecondary.color)
+                        .frame(maxWidth: .infinity).padding(Space.s3)
+                } else {
+                    commentBox(post)
+                }
+            }
+            .task(id: post.comments) { await loadComments(post) }
+            .task { if post.audience == .everyone, post.bluesky == nil { authorProfile = try? await model.profile(post.author) } }
+            .sheet(item: $reporting) { comment in
+                ReportSheet(model: model, username: comment.author, post: post, comment: comment) { reporting = nil }
+            }
+        } else {
+            VStack(spacing: 0) {
+                if shared != nil, !sharedIsReady {
+                    ProgressView()
+                } else if shared != nil, sharedLoadFailed {
+                    ProblemView(systemImage: "exclamationmark.circle", title: "Couldn't load this post", detail: "Check your connection.") {
+                        sharedAttempt += 1
+                    }
+                } else {
+                    EmptyFeed(systemImage: "questionmark.circle", title: "This post isn't here any more", detail: "Its author may have deleted it.")
+                        .task { if shared == nil && !loadedOnly { await model.fetchPost(id) } }
+                }
+            }
+            .padding(Space.s4)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        }
+    }
+
     private func article(_ post: SocialPost) -> some View {
         let theme = Theme.current
         return VStack(alignment: .leading, spacing: Space.s5) {
-            HStack(spacing: Space.s3) {
-                HeaderButton("Back", systemImage: "chevron.left") { dismiss() }
-                Spacer(minLength: 0)
-                postControls(post)
-            }
             ArticleHeading(title: post.headline, subtitle: post.articleSubtitle)
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: Space.s3) {
@@ -174,19 +193,7 @@ struct PostDetailView: View {
     @ViewBuilder
     private func articleListen(_ post: SocialPost) -> some View {
         if let listen = model.onListenToArticle {
-            Button { listen(post) } label: {
-                Label("Listen", systemImage: "headphones")
-                    .font(Typeface.callout.weight(.semibold))
-                    .padding(.horizontal, Space.s3)
-                    .frame(minHeight: 44)
-                    .foregroundStyle(Theme.current.accent.color)
-                    .overlay {
-                        RoundedRectangle(cornerRadius: Radius.sm)
-                            .strokeBorder(Theme.current.accent.color.opacity(0.7), lineWidth: 1)
-                    }
-            }
-            .buttonStyle(SoftPress())
-            .fixedSize(horizontal: true, vertical: false)
+            HeaderPill("Listen", systemImage: "headphones") { listen(post) }
         }
     }
 
@@ -204,15 +211,6 @@ struct PostDetailView: View {
         }
     }
 
-    private func author(_ post: SocialPost) -> some View {
-        HStack(spacing: Space.s3) {
-            HeaderButton("Back", systemImage: "chevron.left") { dismiss() }
-            authorLink(post, forArticle: false)
-            Spacer(minLength: 0)
-            postControls(post)
-        }
-    }
-
     private func authorLink(_ post: SocialPost, forArticle: Bool) -> some View {
         let theme = Theme.current
         return Button { open(.profile(post.author)) } label: {
@@ -224,7 +222,7 @@ struct PostDetailView: View {
                         Text("\(post.date, format: .dateTime.month(.abbreviated).day()) · \(post.readingMinutes) min read")
                             .font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
                     } else {
-                        Text("\(Handle.display(post.bluesky?.handle ?? post.author)) · \(post.date.formatted(.relative(presentation: .numeric)))")
+                        Text(Handle.display(post.bluesky?.handle ?? post.author))
                             .font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
                     }
                 }
@@ -234,24 +232,15 @@ struct PostDetailView: View {
         .buttonStyle(SoftPress())
     }
 
-    @ViewBuilder
-    private func postControls(_ post: SocialPost) -> some View {
-        AskTotalityButton(context: AIAskContext(
-            id: post.id.uuidString, module: .social
-        ))
-        PostTopIcons(model: model, post: post) { dismiss() }
-    }
-
     private func actions(_ post: SocialPost) -> some View {
         let theme = Theme.current
         return VStack(alignment: .leading, spacing: Space.s2) {
-            PostFooter(model: model, post: post, showsAuthor: false, onAuthor: { open(.profile(post.author)) }, onComments: {})
+            PostFooter(model: model, post: post, showsAuthor: false, showsAudience: false, onAuthor: { open(.profile(post.author)) }, onComments: {})
             if post.isArticle, post.audience == .everyone, post.author != model.me {
                 ArticleSubscribeButton(model: model, handle: post.author)
             }
             if let url = post.publicArticleURL {
-                ShareLink(item: url) { Label("Share public article", systemImage: "square.and.arrow.up") }
-                    .buttonStyle(.bordered)
+                HeaderMenu("Share", systemImage: "square.and.arrow.up") { ShareMenuItems(link: url) }
             }
             if post.bluesky != nil {
                 // Literally true (non-negotiable 5): it's a public post on Bluesky, not on Totality.
@@ -276,11 +265,11 @@ struct PostDetailView: View {
             HStack(alignment: .top, spacing: Space.s3) {
                 PersonFace(photo: model.photos[comment.author], name: comment.authorName ?? comment.author, diameter: Space.s5 + Space.s1)
                 VStack(alignment: .leading, spacing: Space.s1) {
-                    (Text(comment.author).bold() + Text("  " + comment.body))
+                    (Text(comment.author).bold() + Text(AttributedString("  " + comment.body).linkingAddresses(webOnly: true)))
                         .font(Typeface.body)
                         .foregroundStyle(theme.textPrimary.color)
                     HStack(spacing: Space.s3) {
-                        Text(comment.date.formatted(.relative(presentation: .numeric)))
+                        Text(comment.date.ago(.numeric))
                         if comment.parent == nil {
                             Button("Reply") { replyingTo = comment }.foregroundStyle(theme.accent.color)
                         }
@@ -300,13 +289,14 @@ struct PostDetailView: View {
         let theme = Theme.current
         return VStack(alignment: .leading, spacing: Space.s1) {
             if let replyingTo {
-                HStack {
+                HStack(spacing: Space.s2) {
                     Text("Replying to \(Handle.display(replyingTo.author))").font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
                     Button("Cancel") { self.replyingTo = nil }.font(Typeface.caption)
                 }
             }
+            let isEmpty = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             HStack(spacing: Space.s2) {
-                TextField("Add a comment", text: $draft, axis: .vertical)
+                TextField("Add a comment", text: $draft, prompt: .prompt("Add a comment"), axis: .vertical)
                     .lineLimit(1...4)
                     .raisedField()
                 Button {
@@ -327,15 +317,17 @@ struct PostDetailView: View {
                         sending = false
                     }
                 } label: {
-                    Text("Post").font(Typeface.callout).foregroundStyle(theme.accentOn.color)
-                        .padding(.horizontal, Space.s4).frame(minHeight: Metric.headerButton)
-                        .background(Capsule().fill(theme.accent.color))
+                    Text("Post").font(Typeface.callout).foregroundStyle(isEmpty ? theme.textTertiary.color : theme.accentOn.color)
+                        .padding(.horizontal, Space.s4).frame(minHeight: Space.s7)
+                        .background { if !isEmpty { Capsule().fill(theme.accent.color) } }
+                        .neumorphic(.subtle, in: Capsule())
                 }
                 .buttonStyle(SoftPress())
-                .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || sending)
+                .disabled(isEmpty || sending)
             }
         }
-        .padding(Space.s3)
+        .padding(.horizontal, Space.s4)
+        .padding(.vertical, Space.s3)
         .background(Backdrop())
     }
 
@@ -375,7 +367,7 @@ struct PostDetailView: View {
                     }
                     .buttonStyle(SoftPress())
                 }
-                .padding(.horizontal, Space.s5)
+                .padding(.horizontal, Space.s4)
                 .padding(.top, Space.s8 + Space.s5)
                 .padding(.bottom, geo.safeAreaInsets.bottom + Space.s3)
                 .background {
@@ -386,13 +378,13 @@ struct PostDetailView: View {
             }
             .ignoresSafeArea()
             .overlay(alignment: .top) {
-                HStack {
+                HStack(spacing: Space.s2) {
                     OnPhotoButton(title: "Back", systemImage: "chevron.left") { dismiss() }
                     Spacer()
                     PostMoreMenu(model: model, post: post, onPhoto: true) { dismiss() }
                 }
                 .padding(.horizontal, Space.s4)
-                .padding(.top, Space.s1)
+                .padding(.top, Space.s2)
             }
         }
         .hidesNavigationBar()
@@ -414,12 +406,12 @@ struct PostDetailView: View {
             Group {
                 if captionOpen {
                     ScrollView {
-                        Text(PostTags.linked(text)).frame(maxWidth: .infinity, alignment: .leading)
+                        Text(PostTags.linked(text).linkingAddresses(webOnly: true)).frame(maxWidth: .infinity, alignment: .leading)
                     }
                     .frame(maxHeight: maxHeight)
                     .fixedSize(horizontal: false, vertical: true)
                 } else {
-                    Text(PostTags.linked(text)).lineLimit(3)
+                    Text(PostTags.linked(text).linkingAddresses(webOnly: true)).lineLimit(3)
                 }
             }
             .font(Typeface.tileRow)
@@ -430,7 +422,7 @@ struct PostDetailView: View {
                 Button(captionOpen ? "less" : "more") { withMotion(Motion.snappy) { captionOpen.toggle() } }
                     .font(Typeface.caption.weight(.semibold))
                     .foregroundStyle(PhotoOverlay.secondaryInk.color)
-                    .buttonStyle(SoftPress())
+                    .buttonStyle(TextPress())
                     .padding(.top, -Space.s3)
             }
         }
@@ -444,7 +436,7 @@ struct PostDetailView: View {
                 Text("\(post.comments)").font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
                 Spacer()
             }
-            .padding(.horizontal, Space.s5)
+            .padding(.horizontal, Space.s4)
             .padding(.top, Space.s5)
             .padding(.bottom, Space.s3)
             ScrollView {
@@ -455,7 +447,7 @@ struct PostDetailView: View {
                     commentList
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, Space.s5)
+                .padding(.horizontal, Space.s4)
             }
             if post.audience == .everyone, let authorProfile, !authorProfile.canComment, post.author != model.me {
                 Text("\(post.displayName) has turned comments off for you.")
@@ -466,8 +458,7 @@ struct PostDetailView: View {
             }
         }
         .background(Backdrop().ignoresSafeArea())
-        .presentationDetents([.medium, .large])
-        .presentationDragIndicator(.visible)
+        .halfSheet()
     }
 
     private func loadComments(_ post: SocialPost) async {

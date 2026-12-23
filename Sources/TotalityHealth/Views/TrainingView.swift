@@ -28,8 +28,8 @@ struct TrainingView: View {
         VStack(alignment: .leading, spacing: Space.s4) {
             if let active = model.activeWorkout {
                 Button { showsWorkout = true } label: {
-                    HStack {
-                        VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: Space.s2) {
+                        VStack(alignment: .leading, spacing: Space.s1 / 2) {
                             Text("Workout in progress")
                                 .font(Typeface.headline)
                                 .foregroundStyle(theme.textPrimary.color)
@@ -44,49 +44,39 @@ struct TrainingView: View {
                 }
                 .buttonStyle(SoftPress())
             } else {
-                HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Start an empty workout")
-                            .font(Typeface.headline)
-                            .foregroundStyle(theme.textPrimary.color)
-                        Text("Add exercises as you go")
-                            .font(Typeface.caption)
-                            .foregroundStyle(theme.textSecondary.color)
-                    }
-                    Spacer()
+                SideBySide(alignment: .center) {
+                    Text("Empty workout")
+                        .font(Typeface.headline)
+                        .foregroundStyle(theme.textPrimary.color)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     HeaderPill("Start", isProminent: true) { start(nil) }
                 }
                 .itemCard()
             }
 
-            HStack {
-                HealthSectionLabel("Routines")
-                Spacer()
-                Button { editingRoutine = Routine(name: "", exerciseIDs: []) } label: {
-                    Label("New routine", systemImage: "plus").font(Typeface.caption.weight(.medium))
+            SideBySide(alignment: .center, spacing: Space.s2) {
+                SectionLabel("Routines")
+                if !model.routines.isEmpty {
+                    HeaderPill("New routine", systemImage: "plus") { editingRoutine = Routine(name: "", exerciseIDs: []) }
                 }
-                .buttonStyle(SoftPress())
-                .foregroundStyle(theme.textPrimary.color)
-                .padding(.top, Space.s2)
             }
             if model.routines.isEmpty {
                 EmptyCard(
-                    "No routines yet", systemImage: "list.bullet.rectangle",
-                    detail: "Make a routine you'll repeat, such as Upper A. Last time's weights show beside every set."
+                    "No routines yet", systemImage: "list.bullet.rectangle"
                 ) {
-                    HeaderPill("Make a routine", isProminent: true) { editingRoutine = Routine(name: "", exerciseIDs: []) }
+                    HeaderPill("New routine", systemImage: "plus", isProminent: true) { editingRoutine = Routine(name: "", exerciseIDs: []) }
                 }
             }
             ForEach(model.routines) { routine in
                 routineRow(routine)
             }
 
-            HealthSectionLabel("This week")
+            SectionLabel("This week")
             WeekStrip(days: model.activeDaysThisWeek)
                 .itemCard()
 
             if !history.isEmpty {
-                HealthSectionLabel("History")
+                SectionLabel("History")
                 GlassGroup {
                     ForEach(Array(history.enumerated()), id: \.element.id) { index, item in
                         if index > 0 { Divider().overlay(theme.highlight.color) }
@@ -101,24 +91,13 @@ struct TrainingView: View {
         .sheet(item: $viewing) { workout in
             WorkoutSummaryView(model: model, workout: workout, isNew: false) { viewing = nil }
         }
-        .confirmationDialog(
-            pendingDeletion?.title ?? "Delete from training?",
-            isPresented: Binding(
-                get: { pendingDeletion != nil },
-                set: { if !$0 { pendingDeletion = nil } }
-            ),
-            titleVisibility: .visible,
-            presenting: pendingDeletion
-        ) { deletion in
-            Button("Delete permanently", role: .destructive) {
-                Task {
-                    switch deletion {
-                    case .routine(let routine): await model.deleteRoutine(routine)
-                    case .workout(let workout): await model.delete(workout)
-                    }
+        .confirmsPermanentDelete($pendingDeletion, title: { $0.title }) { deletion in
+            Task {
+                switch deletion {
+                case .routine(let routine): await model.deleteRoutine(routine)
+                case .workout(let workout): await model.delete(workout)
                 }
             }
-            Button("Cancel", role: .cancel) {}
         }
     }
 
@@ -132,10 +111,10 @@ struct TrainingView: View {
         let theme = Theme.current
         let names = routine.exerciseIDs.map(model.exerciseName).joined(separator: ", ")
         var last = "Not done yet"
-        if let date = model.lastDone(routine) { last = "Last done " + date.formatted(.relative(presentation: .named)) }
+        if let date = model.lastDone(routine) { last = "Last done " + date.ago() }
         return HStack(alignment: .center, spacing: Space.s3) {
             Button { editingRoutine = routine } label: {
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: Space.s1 / 2) {
                     Text(routine.name)
                         .font(Typeface.headline)
                         .foregroundStyle(theme.textPrimary.color)
@@ -215,8 +194,9 @@ struct TrainingView: View {
             Image(systemName: icon)
                 .font(Typeface.callout)
                 .foregroundStyle(theme.textSecondary.color)
+                .fixedIcon()
                 .frame(width: Space.s5)
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: Space.s1 / 2) {
                 Text(title).font(Typeface.body).foregroundStyle(theme.textPrimary.color)
                 Text(detail).font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
             }
@@ -237,7 +217,7 @@ struct WeekStrip: View {
         let symbols = calendar.veryShortWeekdaySymbols
         let first = calendar.firstWeekday
         let today = calendar.component(.weekday, from: Date())
-        HStack {
+        HStack(spacing: Space.s2) {
             ForEach(0..<7, id: \.self) { offset in
                 let weekday = (first - 1 + offset) % 7 + 1
                 VStack(spacing: Space.s2) {

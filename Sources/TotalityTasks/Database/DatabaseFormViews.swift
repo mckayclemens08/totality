@@ -48,20 +48,11 @@ struct DatabaseFormBuilder: View {
                 .disabled(isBusy)
             }
             .background(Backdrop())
-            .navigationTitle(sharing ? form.title : "Form builder")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button(sharing ? "Back" : "Cancel") { if sharing { sharing = false } else { dismiss() } }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    if sharing {
-                        Button("Save") { Task { await save() } }.disabled(isBusy || !canSave)
-                    } else {
-                        Button("Preview") { previewing = true }.disabled(!canSave)
-                    }
+            .sheetHeader(sharing ? form.title : "Form builder", close: sharing ? "Back" : "Cancel", onClose: { if sharing { sharing = false } else { dismiss() } }) {
+                if sharing {
+                    HeaderPill("Save", isProminent: true) { Task { await save() } }.disabled(isBusy || !canSave)
+                } else {
+                    HeaderPill("Preview", isProminent: true) { previewing = true }.disabled(!canSave)
                 }
             }
         }
@@ -76,13 +67,13 @@ struct DatabaseFormBuilder: View {
     @ViewBuilder private var builder: some View {
         let theme = Theme.current
         VStack(alignment: .leading, spacing: Space.s2) {
-            Text("Form title").font(Typeface.tileLabel).foregroundStyle(theme.textSecondary.color)
+            SectionLabel("Form title")
             TextField("", text: Binding(get: { form.title }, set: { form.title = String($0.prefix(DBLimits.name)) }))
                 .font(Typeface.headline)
                 .raisedField()
         }
         VStack(alignment: .leading, spacing: Space.s2) {
-            Text("Fields in order").font(Typeface.tileLabel).foregroundStyle(theme.textSecondary.color)
+            SectionLabel("Fields in order")
             ForEach(form.fields, id: \.property) { field in
                 if let property = schema.properties.first(where: { $0.id == field.property }) {
                     HStack(spacing: Space.s3) {
@@ -93,34 +84,30 @@ struct DatabaseFormBuilder: View {
                                 .foregroundStyle(theme.textSecondary.color)
                         }
                         Spacer()
-                        Menu {
+                        PillMenu("Edit") {
                             Button(field.required ? "Make optional" : "Make required") { toggleRequired(field.property) }
                             Button("Move up") { move(field.property, by: -1) }
                             Button("Move down") { move(field.property, by: 1) }
                             Button("Remove from form", role: .destructive) { removeField(field.property) }
-                        } label: {
-                            Text("Edit").font(Typeface.callout)
                         }
                     }
                     .itemCard()
                 }
             }
             if !hidden.isEmpty {
-                Menu {
+                PillMenu("Add property", systemImage: "plus") {
                     ForEach(hidden) { property in
                         Button(property.name) {
                             form.defaults[property.id.uuidString] = nil
                             form.fields.append(DBForm.Field(property: property.id, required: false))
                         }
                     }
-                } label: {
-                    Label("Add property", systemImage: "plus").font(Typeface.callout)
                 }
             }
         }
         if !hidden.isEmpty {
             VStack(alignment: .leading, spacing: Space.s2) {
-                Text("Hidden from respondents").font(Typeface.tileLabel).foregroundStyle(theme.textSecondary.color)
+                SectionLabel("Hidden from respondents")
                 ForEach(hidden) { property in
                     VStack(alignment: .leading, spacing: Space.s1) {
                         Text("\(property.name) · Default").font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
@@ -137,13 +124,12 @@ struct DatabaseFormBuilder: View {
     }
 
     private var sharingCard: some View {
-        let theme = Theme.current
         return VStack(alignment: .leading, spacing: Space.s3) {
             Toggle("Accept responses", isOn: $form.accepting)
                 .toggleStyle(GlassToggleStyle())
                 .font(Typeface.callout)
             VStack(alignment: .leading, spacing: Space.s1) {
-                Text("Who can respond").font(Typeface.tileLabel).foregroundStyle(theme.textSecondary.color)
+                SectionLabel("Who can respond")
                 Text("Members · In the app").font(Typeface.callout)
             }
             if let service {
@@ -234,13 +220,7 @@ struct DatabaseFormResponder: View {
                 .disabled(isBusy)
             }
             .background(Backdrop())
-            .navigationTitle(form.title)
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button(sent ? "Done" : "Cancel") { dismiss() } }
-            }
+            .sheetHeader(form.title, close: sent ? "Done" : "Cancel", onClose: { dismiss() })
         }
         .foregroundStyle(theme.textPrimary.color)
         .interactiveDismissDisabled(isBusy || (!sent && !values.isEmpty))
@@ -344,11 +324,7 @@ struct DatabaseFormsSheet: View {
                 .padding(Space.s4)
             }
             .background(Backdrop())
-            .navigationTitle("Forms")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } } }
+            .sheetHeader("Forms", close: "Done", onClose: { dismiss() })
         }
         .foregroundStyle(theme.textPrimary.color)
     }

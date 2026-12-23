@@ -60,18 +60,24 @@ final class SealedMovieLoader: NSObject, AVAssetResourceLoaderDelegate, @uncheck
     }
 }
 
-/// A video from the library, opened on the device and played with the system's controls.
+/// A video from the library, opened on the device and played with the shared player bar.
 struct SealedVideoView: View {
     let model: PhotosModel
     let item: PhotoItem
     @State private var player: AVPlayer?
+    @Environment(\.mediaBarHeight) private var barHeight
     @State private var loader: SealedMovieLoader?
     @State private var failed = false
 
     var body: some View {
         ZStack {
             if let player {
-                VideoPlayer(player: player)
+                VStack(spacing: Space.s3) {
+                    PlayerPicture(player: player)
+                    PlayerBar(item.details.caption ?? "Video", player: player).padding(.horizontal, Space.s4)
+                }
+                // Clear of the close button above and the name and actions below.
+                .padding(.bottom, barHeight - Space.s1)
             } else if failed {
                 ProblemCard(
                     "This video couldn't be opened", systemImage: "video.slash",

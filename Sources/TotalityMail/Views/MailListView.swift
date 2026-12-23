@@ -68,6 +68,7 @@ struct MailListView: View {
                         } label: {
                             VStack(alignment: .leading, spacing: Space.s1) {
                                 Label("Article · \(item.handle)@usetotality.com", systemImage: "doc.text")
+                                    .labelStyle(.snug)
                                     .font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
                                 Text(item.title).font(Typeface.tileRow.weight(.medium)).foregroundStyle(theme.textPrimary.color)
                                 Text(item.subtitle.isEmpty ? item.excerpt : item.subtitle)
@@ -93,8 +94,7 @@ struct MailListView: View {
                         Text("Mail here is permanently deleted after 30 days.")
                             .font(Typeface.caption)
                             .foregroundStyle(theme.textSecondary.color)
-                            .listRowBackground(Color.clear)
-                            .listRowSeparator(.hidden)
+                            .bareListRow()
                     }
                     ForEach(Array(conversations.enumerated()), id: \.element.id) { index, conversation in
                         row(conversation)
@@ -108,8 +108,7 @@ struct MailListView: View {
                     }
                     if isSearching {
                         olderMail
-                            .listRowBackground(Color.clear)
-                            .listRowSeparator(.hidden)
+                            .bareListRow()
                     }
                 }
                 .listStyle(.plain)
@@ -199,6 +198,7 @@ struct MailListView: View {
             VStack(alignment: .leading, spacing: Space.s2) {
                 if state?.isSearching == true {
                     Label("Searching \(names)…", systemImage: "magnifyingglass")
+                        .labelStyle(.snug)
                         .font(Typeface.caption)
                         .foregroundStyle(theme.textSecondary.color)
                 } else if let state {
@@ -209,10 +209,9 @@ struct MailListView: View {
                         MailStrip(systemImage: "exclamationmark.triangle", text: problem, isWarning: true)
                     }
                 } else {
-                    Button("Search \(names) for older mail", systemImage: "clock.arrow.circlepath") {
+                    HeaderPill("Search \(names) for older mail", systemImage: "clock.arrow.circlepath", expands: true) {
                         Task { await model.searchOutside() }
                     }
-                    .font(Typeface.body)
                     Text(OutsideWording.searchNote(names))
                         .font(Typeface.caption)
                         .foregroundStyle(theme.textSecondary.color)
@@ -488,6 +487,7 @@ struct MailMailboxNotes: View {
             }
             if model.mailbox.isFull {
                 Label("Your mailbox is full, so new mail is going back to its senders. Delete some mail to make room.", systemImage: "externaldrive.badge.exclamationmark")
+                    .labelStyle(.snug)
                     .font(Typeface.caption)
                     .foregroundStyle(theme.danger.color)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -548,7 +548,7 @@ struct MailStats: View {
     var body: some View {
         let unread = model.inboxConversations.filter(\.isUnread)
         let outside = OutsideWording.names(model.mailbox.outsideAccounts.map(\.provider))
-        HStack(alignment: .top, spacing: Space.s3) {
+        SideBySide {
             StatTile("Unread", value: "\(unread.count)", detail: unread.isEmpty ? "All caught up" : "In your inbox")
             StatTile(
                 "Accounts", value: model.mailbox.address, detail: outside.isEmpty ? "Just Totality" : "+ \(outside)", isNumber: false

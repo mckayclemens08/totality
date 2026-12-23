@@ -8,6 +8,8 @@ public struct SharedPost: Codable, Sendable, Equatable {
     public static let version = 1
     /// The longest comment kept, in characters.
     public static let commentLimit = 4000
+    /// The largest part of a copy, in bytes. A Matrix event holds 64 KB, sealed.
+    public static let byteLimit = 30_000
 
     public enum Kind: String, Codable, Sendable {
         /// The list itself: name, kind, headings, deadline.
@@ -45,6 +47,7 @@ public struct SharedPost: Codable, Sendable, Equatable {
     public var text: String?
     public var snapshotTasks: [SharedTask]?
     public var snapshotComments: [SharedComment]?
+    public var copy: CopyPart?
 
     public init(
         kind: Kind, list: TaskList? = nil, task: TaskItem? = nil, assignment: Assignment? = nil, taskID: UUID? = nil,
@@ -137,6 +140,10 @@ public struct SharedListState: Sendable, Equatable, Identifiable {
     public private(set) var isClosed = false
     /// Posts this device couldn't open, such as ones from before it joined.
     public private(set) var unreadable = 0
+    /// Something couldn't be opened, or didn't load, and no whole copy has come since: this may be missing
+    /// changes others see.
+    public private(set) var hasGap = false
+    private var copies = CopyTracker()
     /// Posts dropped because their sender wasn't allowed to make them.
     public private(set) var refused = 0
     public let isEncrypted: Bool
@@ -153,6 +160,7 @@ public struct SharedListState: Sendable, Equatable, Identifiable {
     /// The list as its room's history makes it, oldest post first.
     public static func build(room: String, history: SharedRoomHistory) -> SharedListState {
         var state = SharedListState(room: room, isEncrypted: history.isEncrypted)
+        state.hasGap = !history.reachedStart
         for event in history.events { state.apply(event) }
         state.members = history.members
         return state
@@ -164,6 +172,8 @@ public struct SharedListState: Sendable, Equatable, Identifiable {
             roles = levels
         case .unreadable:
             unreadable += 1
+            hasGap = true
+            copies.sawUnreadable()
         case .post(let id, let sender, let date, let body):
             guard let post = SharedPost.decode(body) else { return }
             if !apply(post, id: id, sender: sender, date: date) { refused += 1 }
@@ -171,14 +181,17 @@ public struct SharedListState: Sendable, Equatable, Identifiable {
     }
 
     /// The sender's role at this point in the history.
-    public func role(of username: String) -> SharedRole? {
-        roles[username].map(SharedRole.init(powerLevel:))
+    /// The server drops whoever holds the room's default level from its list, and lets only people in the room
+    /// post, so anyone unlisted is a viewer.
+    public func role(of username: String) -> SharedRole {
+        SharedRole(powerLevel: roles[username] ?? 0)
     }
 
     /// Applies one post, if its sender may make it. Returns whether it counted.
     @discardableResult
     public mutating func apply(_ post: SharedPost, id: String, sender: String, date: Date) -> Bool {
-        guard let role = role(of: sender), !isClosed else { return false }
+        guard !isClosed else { return false }
+        let role = self.role(of: sender)
         switch post.kind {
         case .list:
             guard role.canEdit, var incoming = post.list else { return false }
@@ -279,8 +292,16 @@ public struct SharedListState: Sendable, Equatable, Identifiable {
                     comments.append(comment)
                 }
             }
-            isComplete = true
-            waitingForCopy = []
+            // Answered once the last part is sent. Someone who missed a part asks again.
+            if post.copy?.isLast != false { waitingForCopy = [] }
+            switch copies.take(post.copy) {
+            case .partial: break
+            case .whole:
+                isComplete = true
+                hasGap = false
+            case .wholeWithGap:
+                isComplete = true
+            }
             return true
 
         case .closeList:
@@ -290,16 +311,43 @@ public struct SharedListState: Sendable, Equatable, Identifiable {
         }
     }
 
-    public func snapshotPost() -> SharedPost? {
-        guard let list else { return nil }
-        return SharedPost(kind: .snapshot, list: list, snapshotTasks: Array(tasks.values), snapshotComments: comments)
+    /// The whole list as one post or more, for someone who can't open what came before they were asked in.
+    /// Tasks go before the comments on them, since a comment only counts on a task already there.
+    public func snapshotPosts() throws -> [String] {
+        guard let list else { return [] }
+        var parts: [SharedPost] = []
+        var current = SharedPost(kind: .snapshot, list: list, snapshotTasks: [], snapshotComments: [])
+        var size = try current.encoded().utf8.count
+        let empty = (post: current, size: size)
+        func take(_ bytes: Int, _ add: (inout SharedPost) -> Void) {
+            if size + bytes > SharedPost.byteLimit, size > empty.size {
+                parts.append(current)
+                (current, size) = empty
+            }
+            add(&current)
+            size += bytes
+        }
+        for task in tasks.values.sorted(by: { ($0.task.order, $0.id.uuidString) < ($1.task.order, $1.id.uuidString) }) {
+            let alone = SharedPost(kind: .snapshot, snapshotTasks: [task])
+            take(try alone.encoded().utf8.count) { $0.snapshotTasks?.append(task) }
+        }
+        for comment in comments {
+            let alone = SharedPost(kind: .snapshot, snapshotComments: [comment])
+            take(try alone.encoded().utf8.count) { $0.snapshotComments?.append(comment) }
+        }
+        parts.append(current)
+        if parts.count > 1 {
+            let id = UUID()
+            for index in parts.indices { parts[index].copy = CopyPart(id: id, part: index + 1, of: parts.count) }
+        }
+        return try parts.map { try $0.encoded() }
     }
 
     /// Takes a newer assignment, if the person it names could edit at that point.
     private func take(_ assignment: SharedPost.Assignment?, into task: inout SharedTask, sender: String) {
         guard let assignment else { return }
         if let username = assignment.username {
-            guard role(of: username)?.canEdit == true else { return }
+            guard role(of: username).canEdit else { return }
         }
         let newer = assignment.at > task.assignedAt
             || (assignment.at == task.assignedAt && (assignment.username ?? "") > (task.assignee ?? ""))

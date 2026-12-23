@@ -280,7 +280,7 @@ public struct MusicCatalog: Codable, Equatable, Sendable, MergedRecord {
 public enum MusicFilterTab: String, CaseIterable, Identifiable, Sendable {
     case library = "Library"
     case playlists = "Playlists"
-    case uploads = "Uploads & Servers"
+    case uploads = "Files & servers"
     case connections = "Connections"
 
     public var id: String { rawValue }

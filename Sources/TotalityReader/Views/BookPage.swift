@@ -144,7 +144,7 @@ enum BookPage {
     static var colours: [String: String] {
         let theme = Theme.current
         return [
-            "bg": WritingPage.css(theme.bg), "highlight": WritingPage.css(theme.highlight),
+            "bg": WritingPage.css(theme.bg), "text": WritingPage.css(theme.textPrimary), "highlight": WritingPage.css(theme.highlight),
             "highlightStrong": WritingPage.css(theme.highlightStrong),
         ]
     }

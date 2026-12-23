@@ -133,7 +133,7 @@ public final class FollowList {
             if people.isEmpty {
                 phase = .failed(SocialModel.message(error))
             } else if reportNotice {
-                social.notice = SocialModel.message(error)
+                if !error.isStop { social.notice = SocialModel.message(error) }
             }
             return SocialModel.refreshFailure(error)
         }
@@ -151,7 +151,7 @@ public final class FollowList {
             hasMore = page.count == Self.pageSize
             await loadPhotos(page)
         } catch {
-            social.notice = SocialModel.message(error)
+            if !error.isStop { social.notice = SocialModel.message(error) }
         }
     }
 

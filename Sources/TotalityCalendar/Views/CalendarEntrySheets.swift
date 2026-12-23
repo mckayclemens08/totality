@@ -43,18 +43,11 @@ public struct CalendarInviteSheet: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .background(Backdrop())
-            .navigationTitle("Add invite")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel", action: onClose).disabled(saving) }
-                ToolbarItem(placement: .confirmationAction) {
-                    if saving {
-                        ProgressView("Adding invite…").labelsHidden()
-                    } else if invite != nil, duplicate == nil, !loading {
-                        HeaderPill("Add", isProminent: true) { Task { await add(copyAnyway: false) } }
-                    }
+            .sheetHeader("Add invite", close: "Cancel", isCloseDisabled: saving, onClose: onClose) {
+                if saving {
+                    ProgressView("Adding invite…").labelsHidden()
+                } else if invite != nil, duplicate == nil, !loading {
+                    HeaderPill("Add", isProminent: true) { Task { await add(copyAnyway: false) } }
                 }
             }
         }
@@ -120,7 +113,7 @@ public struct CalendarInviteSheet: View {
                 caption("Proposed \(reason) match found on \(calendarTitle).")
             }
             card {
-                Text("EXISTING EVENT").font(Typeface.tileLabel).foregroundStyle(Theme.current.textSecondary.color)
+                SectionLabel("Existing event")
                 Text(entry.title).font(Typeface.headline)
                 if entry.isAllDay, let days = entry.connectionDays(in: model.display) {
                     let first = model.written(days.first, Date.FormatStyle(date: .abbreviated, time: .omitted))

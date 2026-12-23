@@ -57,14 +57,6 @@ struct ReadingTypographySheet: View {
     var body: some View {
         let theme = Theme.current
         VStack(alignment: .leading, spacing: Space.s4) {
-            HStack {
-                Text("Reading typography").font(Typeface.title)
-                Spacer()
-                HeaderPill("Done", isProminent: true) {
-                    settings.save()
-                    dismiss()
-                }
-            }
             setting("Font size", value: $fontScale, range: ReadingTypography.fontRange,
                     display: fontScale.formatted(.percent.precision(.fractionLength(0))))
             setting("Line height", value: $lineHeight, range: ReadingTypography.lineRange,
@@ -75,14 +67,16 @@ struct ReadingTypographySheet: View {
         .font(Typeface.body)
         .foregroundStyle(theme.textPrimary.color)
         .tint(theme.accent.color)
-        .padding(Space.s5)
-        .frame(minWidth: Space.s8 * 4, idealWidth: Space.s8 * 6)
-        .background(Backdrop())
+        .padding(Space.s4)
+        .frame(minWidth: Space.s8 * 4, idealWidth: Space.s8 * 6, maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .sheetHeader("Text settings", onClose: { dismiss() })
+        .halfSheet()
+        .onChange(of: settings) { settings.save() }
     }
 
     private func setting(_ name: String, value: Binding<Double>, range: ClosedRange<Double>, display: String) -> some View {
         VStack(alignment: .leading, spacing: Space.s1) {
-            HStack {
+            HStack(spacing: Space.s2) {
                 Text(name)
                 Spacer()
                 Text(display).foregroundStyle(Theme.current.textSecondary.color)

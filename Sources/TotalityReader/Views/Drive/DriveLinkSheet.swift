@@ -16,14 +16,9 @@ struct DriveLinkSheet: View {
             DriveAccountsPage(model: model, path: $path, signIn: signIn) { dismiss() }
                 .navigationDestination(for: DriveRoute.self) { route in
                     DriveChooserPage(model: model, account: route.account, place: route.place, path: $path)
-                        .toolbar {
-                            ToolbarItem(placement: .confirmationAction) {
-                                Button("Done") { dismiss() }
-                            }
+                        .pushedHeader(route.place.title) {
+                            HeaderPill("Done", isProminent: true) { dismiss() }
                         }
-                        #if os(iOS)
-                        .toolbar(.visible, for: .navigationBar)
-                        #endif
                 }
         }
         .tint(Theme.current.accent.color)
@@ -57,13 +52,8 @@ private struct DriveAccountsPage: View {
 
     var body: some View {
         let theme = Theme.current
-        VStack(spacing: Space.s2) {
-            ModuleHeader("Google Drive", onBack: nil) {
-                HeaderPill("Done", isProminent: true, action: onDone)
-            }
-            .overlay(alignment: .leading) {
-                HeaderButton("Close", systemImage: "xmark", action: onDone)
-            }
+        VStack(spacing: 0) {
+            ModuleHeader("Google Drive", backTitle: "Close", onBack: onDone)
             .padding(.horizontal, Space.s4)
             .padding(.top, Space.s2)
             List {
@@ -73,7 +63,8 @@ private struct DriveAccountsPage: View {
                         .glassGroupRow(.only)
                 }
                 if !model.links.isEmpty {
-                    Section {
+                    Group {
+                        ListHeading("Linked folders")
                         ForEach(Array(model.links.enumerated()), id: \.element.id) { index, link in
                             DriveLinkRow(link: link)
                                 .glassGroupRow(GlassGroupPosition(index: index, count: model.links.count))
@@ -84,14 +75,12 @@ private struct DriveAccountsPage: View {
                                     Button("Unlink", systemImage: "link.badge.minus", role: .destructive) { unlinking = link }
                                 }
                         }
-                    } header: {
-                        Text("Linked folders")
-                    } footer: {
-                        Text("Unlinking only removes a folder from the Reader. Nothing in Google Drive changes.")
+                        ListNote("Unlinking only removes a folder from the Reader. Nothing in Google Drive changes.")
                     }
                     DriveCacheSection(model: model)
                 }
-                Section {
+                Group {
+                    ListHeading("Link folders")
                     if model.isConnecting {
                         ProgressView("Connecting to Google…")
                             .glassGroupRow(.only)
@@ -99,7 +88,7 @@ private struct DriveAccountsPage: View {
                         Label(DriveModel.signInUnreadableMessage, systemImage: "exclamationmark.lock")
                             .foregroundStyle(theme.danger.color)
                             .glassGroupRow(.first)
-                        Button("Try again") { Task { await model.load() } }
+                        HeaderPill("Try again") { Task { await model.load() } }
                             .glassGroupRow(.last)
                     } else {
                         ForEach(Array(model.accounts.enumerated()), id: \.element.address) { index, account in
@@ -126,12 +115,11 @@ private struct DriveAccountsPage: View {
                         Button(model.accounts.isEmpty ? "Connect Google Drive" : "Use Another Google Account") { choose(nil) }
                             .glassGroupRow(model.accounts.isEmpty ? .only : .last)
                     }
-                } header: {
-                    Text("Link folders")
-                } footer: {
-                    Label(DriveModel.explanation, systemImage: "lock.open")
+                    ListNote(DriveModel.explanation, systemImage: "lock.open")
                 }
             }
+            .contentMargins(.top, model.problem == nil ? 0 : Space.s4, for: .scrollContent)
+            .topScrollFade()
             .listStyle(.plain)
             .font(Typeface.body)
             .scrollContentBackground(.hidden)
@@ -219,6 +207,7 @@ struct DriveMark: View {
     var body: some View {
         Image(systemName: "folder")
             .foregroundStyle(Theme.current.accent.color)
+            .font(Typeface.body).fixedIcon()
             .frame(width: Space.s5)
             .overlay(alignment: .bottomTrailing) {
                 Image(systemName: "icloud.fill")
@@ -249,39 +238,41 @@ private struct DriveChooserPage: View {
         let theme = Theme.current
         List {
             if place == .myDrive {
-                Section {
-                    NavigationLink(value: DriveRoute(account: account, place: .sharedWithMe)) {
-                        Label("Shared with me", systemImage: "person.2")
-                    }
-                } footer: {
-                    Text("Signed in as \(account)").font(Typeface.caption)
+                NavigationLink(value: DriveRoute(account: account, place: .sharedWithMe)) {
+                    Label("Shared with me", systemImage: "person.2")
                 }
+                .glassGroupRow(.only)
+                ListNote("Signed in as \(account)")
             }
-            Section(place == .myDrive ? "My Drive" : "Folders") {
+            ListHeading(place == .myDrive ? "My Drive" : "Folders")
+            Group {
                 switch phase {
                 case .loading:
                     ProgressView("Reading your Drive…")
+                        .bareListRow()
                 case .failed(let message):
                     VStack(alignment: .leading, spacing: Space.s2) {
                         Text(message).foregroundStyle(theme.danger.color)
-                        Button("Try again") { Task { await read() } }
+                        HeaderPill("Try again") { Task { await read() } }
                     }
+                    .bareListRow()
                 case .ready(let folders) where folders.isEmpty:
                     Text(place == .sharedWithMe ? "No one has shared a folder with this account." : "There are no folders here.")
                         .foregroundStyle(theme.textSecondary.color)
+                        .bareListRow()
                 case .ready(let folders):
                     ForEach(folders) { folder in
                         row(folder)
+                            .glassGroupRow(GlassGroupPosition(folder, in: folders))
                     }
                 }
             }
         }
+        .contentMargins(.top, place == .myDrive ? Space.s4 : 0, for: .scrollContent)
+        .listStyle(.plain)
+        .font(Typeface.body)
         .scrollContentBackground(.hidden)
         .background(Backdrop())
-        .navigationTitle(place.title)
-        #if os(iOS)
-        .navigationBarTitleDisplayMode(.inline)
-        #endif
         .refreshable { await read() }
         .task { await read() }
     }
@@ -303,6 +294,8 @@ private struct DriveChooserPage: View {
             }
             .labelStyle(.iconOnly)
             .font(Typeface.title)
+            .frame(minWidth: Metric.headerButton, minHeight: Metric.headerButton)
+            .contentShape(Rectangle())
             .buttonStyle(.borderless)
             .accessibilityLabel(isLinked ? "Unlink \(folder.name)" : "Link \(folder.name)")
         }
@@ -324,25 +317,22 @@ private struct DriveCacheSection: View {
     let model: DriveModel
 
     var body: some View {
-        Section {
-            Picker("Keep up to", selection: limit) {
+        Group {
+            ListHeading("On this device")
+            PickerRow("Keep up to", selection: limit) {
                 ForEach(DriveCacheLimit.choices, id: \.self) { choice in
                     Text(Self.size(choice)).tag(choice)
                 }
             }
-            .pickerStyle(.menu)
             .glassGroupRow(.first)
-            Button("Clear Downloaded Files", role: .destructive) {
+            HeaderPill("Clear downloaded files", isDestructive: true) {
                 Task { await model.clearCache() }
             }
             .disabled(model.cachedBytes == 0)
             .glassGroupRow(.last)
-        } header: {
-            Text("On this device")
-        } footer: {
-            Text(footer).font(Typeface.caption)
+            ListNote(footer)
+                .task { await model.readCacheSize() }
         }
-        .task { await model.readCacheSize() }
     }
 
     private var limit: Binding<Int> {
@@ -351,7 +341,7 @@ private struct DriveCacheSection: View {
 
     private var footer: String {
         let used = model.cachedBytes.map { "Using \(Self.size($0)). " } ?? ""
-        return used + "Files you open are kept here, sealed with your key, so they open quickly and offline. "
+        return used + "Files you open are kept here, encrypted with your key, so they open quickly and offline. "
             + "The ones opened longest ago go first once this is full. They stay in Google Drive either way."
     }
 

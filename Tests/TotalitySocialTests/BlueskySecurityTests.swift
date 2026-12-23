@@ -79,6 +79,25 @@ import Testing
         #expect(try await model.blueskyProfile("rowan.bsky.social") == nil)
     }
 
+    @Test func aBlueskyPhotoOpensFullScreen() async throws {
+        let model = SocialModel(server: FakeSocialWorld().person("rowan"))
+        model.me = "rowan"
+        model.showBluesky = true
+        model.blueskySwitchLoad = { request in
+            BlueskyFixture.response(request, body: #"{"showBlueskyInForYou":true}"#)
+        }
+        let picture = Data([1, 2, 3])
+        model.blueskyClient = BlueskyClient(load: { request in
+            (picture, HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "image/jpeg"])!)
+        })
+        let photo = PostMedia(kind: .photo, path: "https://cdn.bsky.app/img/feed_fullsize/plain/did:plc:other/bafyone@jpeg", size: 0, width: 4, height: 3, store: .bluesky)
+        var post = SocialPost(id: UUID(), author: "rowan.bsky.social", audience: .everyone, title: nil, body: "Snow", tags: [], date: Date(), room: nil, media: [photo])
+        post.bluesky = BlueskyRef(uri: "at://did:plc:other/app.bsky.feed.post/3one", cid: "bafy-one", did: "did:plc:other", handle: post.author, avatar: nil,
+                                  threadRoot: BlueskyPostLink(uri: "at://did:plc:other/app.bsky.feed.post/3one", cid: "bafy-one"))
+        let viewed = try await model.photoForViewer(photo, from: post)
+        #expect(viewed.data == picture && !viewed.allowsCopy)
+    }
+
     @Test func profileResultFromBeforeDisableIsDiscarded() async throws {
         let late = HeldRequest()
         let model = SocialModel(server: FakeSocialWorld().person("rowan"))

@@ -30,13 +30,13 @@ struct ScheduleSheet: View {
                         .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
                     }
                     DateTimeField(target.kind == .when ? "Day" : "Deadline", selection: $day, displayedComponents: .date)
-                        .datePickerStyle(.graphical)
+                        .look(.month)
                         .environment(\.calendar, calendar)
                         .environment(\.timeZone, calendar.timeZone)
-                        .padding(Space.s3)
+                        .padding(Space.s4)
                         .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
                     if target.kind == .deadline {
-                        HStack {
+                        HStack(spacing: Space.s2) {
                             Toggle("At a time", isOn: Binding(
                                 get: { deadlineTime != nil },
                                 set: { deadlineTime = $0 ? TaskDay(year: 2026, month: 1, day: 15).date(at: TaskTime(hour: 17)!, in: calendar) : nil }
@@ -45,7 +45,7 @@ struct ScheduleSheet: View {
                             .tint(theme.accent.color)
                             if let chosen = deadlineTime {
                                 DateTimeField("Time", selection: Binding(get: { chosen }, set: { deadlineTime = $0 }), displayedComponents: .hourAndMinute)
-                                    .labelsHidden()
+                                    .hidingLabel()
                                     .environment(\.calendar, calendar)
                                     .environment(\.timeZone, calendar.timeZone)
                             }
@@ -53,7 +53,7 @@ struct ScheduleSheet: View {
                         .raisedField()
                     }
                     if target.kind == .deadline, task?.deadline != nil {
-                        Button("Remove deadline", role: .destructive) {
+                        HeaderPill("Remove deadline", expands: true, isDestructive: true) {
                             Task {
                                 for id in target.ids {
                                     await model.change(id) {
@@ -64,36 +64,27 @@ struct ScheduleSheet: View {
                                 onDone()
                             }
                         }
-                        .font(Typeface.callout)
-                        .foregroundStyle(theme.danger.color)
                     }
                 }
                 .padding(Space.s4)
             }
             .background(Backdrop())
-            .navigationTitle(target.kind == .when ? "When" : "Deadline")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel", action: onDone) }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Save") {
-                        let chosen = TaskDay(day, in: calendar)
-                        Task {
-                            if target.kind == .when {
-                                await model.schedule(target.ids, .day(chosen, evening: false))
-                            } else {
-                                let time = deadlineTime.map { TaskTime($0, in: calendar) }
-                                for id in target.ids {
-                                    await model.change(id) {
-                                        $0.deadline = chosen
-                                        $0.deadlineTime = time
-                                    }
+            .sheetHeader(target.kind == .when ? "When" : "Deadline", close: "Cancel", onClose: onDone) {
+                HeaderPill("Save", isProminent: true) {
+                    let chosen = TaskDay(day, in: calendar)
+                    Task {
+                        if target.kind == .when {
+                            await model.schedule(target.ids, .day(chosen, evening: false))
+                        } else {
+                            let time = deadlineTime.map { TaskTime($0, in: calendar) }
+                            for id in target.ids {
+                                await model.change(id) {
+                                    $0.deadline = chosen
+                                    $0.deadlineTime = time
                                 }
                             }
-                            onDone()
                         }
+                        onDone()
                     }
                 }
             }

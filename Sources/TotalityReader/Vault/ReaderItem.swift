@@ -91,7 +91,7 @@ extension ReaderError {
         case .notANote: "Only notes can be edited."
         case .tooLarge: "Files can be up to 5 GB."
         case .tooLargeToShow: "This file is too big to show here. It's kept safely, and Listen and search still read it."
-        case .storageFull: "Your Totality storage is full. Delete something from Recently Deleted or the Reader, then try again."
+        case .storageFull: "Your Totality storage is full. Delete something from Recently deleted or the Reader, then try again."
         case .noRoomHere: "There isn't room on this device for this file. Free up some space, then try again."
         case .passwordProtected: "This PDF is password protected, so it can be stored but not read."
         case .notReadable: "Totality can keep this file, but it can't read this format yet."

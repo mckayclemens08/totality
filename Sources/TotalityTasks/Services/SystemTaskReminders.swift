@@ -9,9 +9,6 @@ import UserNotifications
 public final class SystemTaskReminders: NSObject, TaskReminderScheduling, @unchecked Sendable {
     public static let shared = SystemTaskReminders()
 
-    /// iOS's cap on pending notifications for the whole app.
-    static let systemLimit = 64
-
     private let manager: CLLocationManager
     private let lock = NSLock()
     private var authorizationWaiters: [CheckedContinuation<Void, Never>] = []
@@ -52,17 +49,8 @@ public final class SystemTaskReminders: NSObject, TaskReminderScheduling, @unche
     }
 
     public func replace(with notifications: [PlannedTaskNotification], places: [PlannedPlace], owner: String?) async {
+        guard await Self.schedule(notifications, owner: owner) else { return }
         let center = UNUserNotificationCenter.current()
-        let pending = await center.pendingNotificationRequests()
-        let ours = pending.map(\.identifier).filter { $0.hasPrefix(TaskReminderPlanner.prefix) }
-        center.removePendingNotificationRequests(withIdentifiers: ours)
-        // Calendar's reminders share iOS's 64; Tasks takes what they leave. None at all while the
-        // Notifications page has Tasks' reminders switched off (issue 232).
-        let allowed = await MainActor.run { NotificationHub.shared.allows(NotificationHub.reminderKinds[0]) }
-        let room = allowed ? max(0, Self.systemLimit - (pending.count - ours.count)) : 0
-        for planned in notifications.prefix(room) {
-            try? await center.add(Self.request(id: planned.id, taskID: planned.taskID, title: planned.title, body: planned.body, at: planned.fireDate, owner: owner))
-        }
         // A finished or edited task's notification shouldn't stay on the lock screen.
         let live = Set(notifications.map(\.taskID))
         let delivered = await center.deliveredNotifications()
@@ -70,7 +58,47 @@ public final class SystemTaskReminders: NSObject, TaskReminderScheduling, @unche
             guard let id = TaskReminderPlanner.taskID(in: $0) else { return false }
             return !live.contains(id) && !places.contains { $0.taskID == id } && $0.hasPrefix(TaskReminderPlanner.prefix)
         })
-        watch(places, owner: owner)
+        // Checked and set in one turn, so a refresh the last account started can't watch its places again.
+        await MainActor.run {
+            guard owner == nil || NotificationHub.shared.owner == owner else { return }
+            watch(places, owner: owner)
+        }
+    }
+
+    /// Replaces the alerts set for times. False when `owner` isn't the account here any more: a refresh can
+    /// outlast a sign-out, and its account's tasks mustn't ring for the next one. No owner only clears.
+    static func schedule(
+        _ notifications: [PlannedTaskNotification], owner: String?,
+        backend: any NotificationCenterBackend = DefaultNotificationCenterBackend.shared,
+        hub hubProvider: @escaping @MainActor @Sendable () -> NotificationHub = { @MainActor in NotificationHub.shared }
+    ) async -> Bool {
+        let prefix = TaskReminderPlanner.prefix
+        let revision = await MainActor.run { hubProvider().accountRevision }
+        let pending = await backend.pendingRequests().map(\.identifier)
+        let preferences: NotificationPreferences? = await MainActor.run {
+            let hub = hubProvider()
+            guard owner == nil || (hub.owner == owner && hub.accountRevision == revision) else { return nil }
+            backend.removePending(identifiers: pending.filter { $0.hasPrefix(prefix) })
+            return hub.preferences
+        }
+        guard let preferences else { return false }
+        // None at all while the Notifications page has Tasks' reminders switched off (issue 232).
+        guard let owner, preferences.isOn(NotificationHub.reminderKinds[0]) else { return true }
+        let planned = notifications.prefix(PendingAlertBudget.available(replacing: prefix, pending: pending))
+        await PendingAlertBudget.makeRoom(for: planned.count, prefix: prefix, backend: backend)
+        for item in planned {
+            let alert = Self.request(
+                id: item.id, taskID: item.taskID, title: item.title, body: item.body, at: item.fireDate, owner: owner,
+                quiet: preferences.isQuiet(at: item.fireDate), session: revision
+            )
+            try? await backend.add(alert)
+            let stillHere = await MainActor.run { hubProvider().owner == owner && hubProvider().accountRevision == revision }
+            guard stillHere else {
+                await backend.removeMatching(identifier: item.id, expectedOwner: owner, expectedSession: revision.uuidString)
+                return false
+            }
+        }
+        return true
     }
 
     public func access() async -> ReminderAccess {
@@ -169,32 +197,40 @@ public final class SystemTaskReminders: NSObject, TaskReminderScheduling, @unche
 
     private func ring(_ region: CLRegion) {
         guard region.identifier.hasPrefix(TaskReminderPlanner.prefix), let words = words(for: region.identifier) else { return }
-        let request = Self.request(
-            id: TaskReminderPlanner.notificationID(words.taskID, Date()), taskID: words.taskID,
-            title: words.title, body: words.body, at: nil, owner: words.owner
-        )
         Task { @MainActor in
-            guard NotificationHub.shared.allows(NotificationHub.reminderKinds[0]) else { return }
-            try? await UNUserNotificationCenter.current().add(request)
+            let hub = NotificationHub.shared
+            // iOS may wake the app for this before anyone's account is known.
+            guard hub.allows(NotificationHub.reminderKinds[0]), hub.owner == nil || hub.owner == words.owner else { return }
+            try? await UNUserNotificationCenter.current().add(Self.request(
+                id: TaskReminderPlanner.notificationID(words.taskID, Date()), taskID: words.taskID,
+                title: words.title, body: words.body, at: nil, owner: words.owner, quiet: hub.preferences.isQuiet(at: Date())
+            ))
         }
     }
 
     // MARK: - Notifications
 
     static func request(
-        id: String, taskID: UUID, title: String, body: String, at date: Date?, owner: String? = nil
+        id: String, taskID: UUID, title: String, body: String, at date: Date?, owner: String? = nil,
+        quiet: Bool = false, session: UUID? = nil
     ) -> UNNotificationRequest {
         let content = UNMutableNotificationContent()
         content.title = title
         content.subtitle = NotificationWording.subtitle(for: .tasks)
         content.body = body
-        content.sound = .default
-        // A reminder the person set for a time comes through Focus.
-        content.interruptionLevel = .timeSensitive
+        if quiet {
+            // Quiet hours, as for Calendar's alerts: it arrives in Notification Centre with no sound.
+            content.interruptionLevel = .passive
+        } else {
+            content.sound = .default
+            // A reminder the person set for a time comes through Focus.
+            content.interruptionLevel = .timeSensitive
+        }
         content.categoryIdentifier = ReminderAction.category
         content.threadIdentifier = "tasks"
         var info = NotificationTarget(module: .tasks, kind: "task", item: taskID.uuidString, owner: owner).userInfo
         info["task"] = taskID.uuidString
+        info[DefaultNotificationCenterBackend.sessionUserInfoKey] = session?.uuidString
         content.userInfo = info
         let trigger = date.map {
             UNCalendarNotificationTrigger(
@@ -224,7 +260,8 @@ public final class SystemTaskReminders: NSObject, TaskReminderScheduling, @unche
         if case .snooze(let until) = action.kind, until > Date() {
             try? await center.add(Self.request(
                 id: TaskReminderPlanner.notificationID(action.taskID, until), taskID: action.taskID,
-                title: title, body: body, at: until, owner: owner
+                title: title, body: body, at: until, owner: owner,
+                quiet: NotificationHub.shared.preferences.isQuiet(at: until)
             ))
         }
     }

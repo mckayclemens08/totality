@@ -41,23 +41,29 @@ struct GroupSearchView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Space.s3) {
-            ModuleHeader("Search", backTitle: group.name, onBack: { dismiss() }) { EmptyView() }
+            ModuleHeader("Search", backTitle: "Close", onBack: { dismiss() }) { EmptyView() }
+            .padding(.bottom, Space.s1)
             SearchBox("Search \(group.name)", text: $query)
                 .focused($typing)
                 .onSubmit { remember() }
             if failed {
                 StateBanner("Couldn't index \(failures.sources.joined(separator: ", ")).", systemImage: "exclamationmark.circle")
-                HeaderPill("Retry") {
+                HeaderPill("Try again") {
                     Task {
                         await model.load()
                         attempt += 1
                     }
                 }
             } else if indexing {
-                ProgressView("Indexing… \(page.count) items")
-                    .font(Typeface.caption)
+                HStack(spacing: Space.s2) {
+                    ProgressView()
+                    Text("Indexing… \(page.count) items")
+                        .font(Typeface.caption)
+                        .foregroundStyle(Theme.current.textSecondary.color)
+                }
+                .accessibilityElement(children: .combine)
             }
-            ScrollView {
+            PageScroll {
                 LazyVStack(alignment: .leading, spacing: Space.s3) {
                     if let current {
                         if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -68,8 +74,9 @@ struct GroupSearchView: View {
                     }
                 }
             }
+            .topScrollFade()
         }
-        .padding(Space.s4)
+        .headerPageInsets()
         .foregroundStyle(Theme.current.textPrimary.color)
         .background(Backdrop().ignoresSafeArea())
         .onAppear { typing = true }
@@ -132,7 +139,7 @@ struct GroupSearchView: View {
 
     @ViewBuilder private var recent: some View {
         if !recentQueries.isEmpty {
-            Text("Recent searches").font(Typeface.headline)
+            SectionLabel("Recent searches")
             ForEach(recentQueries, id: \.self) { value in
                 Button { query = value; remember() } label: {
                     Label(value, systemImage: "clock").font(Typeface.body).itemCard()
@@ -161,7 +168,7 @@ struct GroupSearchView: View {
                 ForEach(rows) { row in
                     Button { open(row) } label: {
                         VStack(alignment: .leading, spacing: Space.s1) {
-                            HStack {
+                            HStack(spacing: Space.s2) {
                                 Text("\(row.label) · @\(row.author)")
                                 Spacer()
                                 Text(row.date, style: .date)
@@ -323,7 +330,8 @@ struct GroupSearchView: View {
                 try Task.checkCancellation()
                 do {
                     let opened = try await model.openDocState(doc, in: live)
-                    if opened.state.hasUnreadable { failures.record("Documents") }
+                    // A copy since the gap covers what couldn't be read.
+                    if opened.state.hasUncoveredGap { failures.record("Documents") }
                     guard let kind = doc.docKind, let host = model.docHosts[kind],
                           let export = host.export(room: doc.room, replay: opened.state.replay) else {
                         failures.record("Documents")

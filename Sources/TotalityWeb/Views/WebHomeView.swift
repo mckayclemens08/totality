@@ -6,6 +6,8 @@ import TotalityUI
 public struct WebHomeView: View {
     let model: WebModel
     let onClose: (() -> Void)?
+    /// What VoiceOver calls the back button: where it goes.
+    let backTitle: String
 
     @State private var typed = ""
     @FocusState private var isTyping: Bool
@@ -22,7 +24,8 @@ public struct WebHomeView: View {
     @State private var chatShare: ShareRequest?
     @AppStorage(SafeSearch.key) private var safety = SafeSearch.moderate.rawValue
 
-    public init(model: WebModel, onClose: (() -> Void)? = nil) {
+    public init(model: WebModel, backTitle: String = "Home", onClose: (() -> Void)? = nil) {
+        self.backTitle = backTitle
         self.model = model
         self.onClose = onClose
     }
@@ -31,7 +34,6 @@ public struct WebHomeView: View {
     private var page: WebPage? { tab.showing == .page ? tab.page : nil }
 
     public var body: some View {
-        let theme = Theme.current
         VStack(spacing: 0) {
             addressBar
             progress
@@ -146,7 +148,7 @@ public struct WebHomeView: View {
         let theme = Theme.current
         return HStack(spacing: Space.s2) {
             HStack(spacing: Space.s2) {
-                TextField("Find on page", text: $findText)
+                TextField("Find on page", text: $findText, prompt: .prompt("Find on page"))
                     .font(Typeface.body)
                     .foregroundStyle(theme.textPrimary.color)
                     .textFieldStyle(.plain)
@@ -162,17 +164,14 @@ public struct WebHomeView: View {
             .raisedField()
             control("chevron.up", label: "Previous match", enabled: !findText.isEmpty) { Task { await find(backwards: true) } }
             control("chevron.down", label: "Next match", enabled: !findText.isEmpty) { Task { await find() } }
-            Button("Done") {
+            HeaderPill("Done") {
                 finding = false
                 findText = ""
             }
-            .font(Typeface.callout)
-            .foregroundStyle(theme.accent.color)
-            .buttonStyle(.plain)
             .keyboardShortcut(.cancelAction)
         }
         .foregroundStyle(theme.textPrimary.color)
-        .padding(.horizontal, Space.s3)
+        .padding(.horizontal, Space.s4)
         .padding(.vertical, Space.s1)
     }
 
@@ -242,7 +241,7 @@ public struct WebHomeView: View {
         let theme = Theme.current
         return HStack(spacing: Space.s2) {
             if let onClose {
-                HeaderButton("Home", systemImage: "chevron.left", action: onClose)
+                HeaderButton(backTitle, systemImage: "chevron.left", action: onClose)
             }
             HStack(spacing: Space.s2) {
                 if tab.isPrivate {
@@ -264,7 +263,7 @@ public struct WebHomeView: View {
                         .foregroundStyle(theme.textSecondary.color)
                         .accessibilityHidden(true)
                 }
-                TextField(Self.prompt, text: $typed)
+                TextField(Self.prompt, text: $typed, prompt: .prompt(Self.prompt))
                     .font(Typeface.body)
                     .foregroundStyle(theme.textPrimary.color)
                     .textFieldStyle(.plain)
@@ -295,7 +294,7 @@ public struct WebHomeView: View {
                             .font(Typeface.body)
                             .foregroundStyle(theme.textSecondary.color)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(TextPress())
                     .accessibilityLabel("Clear")
                 } else if let page {
                     Button {
@@ -305,16 +304,16 @@ public struct WebHomeView: View {
                             .font(Typeface.body)
                             .foregroundStyle(theme.textSecondary.color)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(TextPress())
                     .accessibilityLabel(page.isLoading ? "Stop" : "Reload")
                 }
             }
-            .padding(.horizontal, Space.s3)
+            .padding(.horizontal, Space.s4)
             .frame(minHeight: Metric.headerButton)
-            .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.sm, style: .continuous))
+            .neumorphic(.raised, in: Capsule())
             AskTotalityButton(context: currentAskContext)
         }
-        .padding(.horizontal, Space.s3)
+        .padding(.horizontal, Space.s4)
         .padding(.vertical, Space.s2)
         .onChange(of: isTyping) {
             if isTyping, let url = page?.url { typed = url.absoluteString }
@@ -371,11 +370,7 @@ public struct WebHomeView: View {
                 Spacer(minLength: 0)
             }
             if let url = page?.url {
-                ShareLink(item: url) {
-                    ToolbarGlyph(systemImage: "square.and.arrow.up.fill")
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Share")
+                ShareMenu(link: url, onChat: chatAction(url)) { ToolbarGlyph(systemImage: "square.and.arrow.up.fill") }
                 Spacer(minLength: 0)
             }
             control("book.fill", label: "Bookmarks and history", enabled: true) { showingLibrary = true }
@@ -390,7 +385,7 @@ public struct WebHomeView: View {
             menu
         }
         .foregroundStyle(Theme.current.textPrimary.color)
-        .padding(.horizontal, Space.s3)
+        .padding(.horizontal, Space.s4)
     }
 
     private var menu: some View {
@@ -413,11 +408,13 @@ public struct WebHomeView: View {
         .accessibilityLabel("More")
     }
 
+    /// Nothing goes in a chat from a private tab or a page that didn't open.
+    private func chatAction(_ url: URL) -> (() -> Void)? {
+        guard page?.failure == nil, let request = WebBookmark.messageShare(for: url, isPrivate: tab.isPrivate) else { return nil }
+        return { chatShare = request }
+    }
+
     @ViewBuilder private func pageMenu(_ page: WebPage, url: URL) -> some View {
-        if chatSharePresenter != nil, page.failure == nil,
-           let request = WebBookmark.messageShare(for: url, isPrivate: tab.isPrivate) {
-            Button("Share to Messages…", systemImage: "bubble.left") { chatShare = request }
-        }
         if let saved = model.bookmark(for: url) {
             Button("Remove bookmark", systemImage: "bookmark.slash", role: .destructive) {
                 bookmarkToRemove = saved

@@ -53,13 +53,7 @@ struct ChatInfoView: View {
                 .padding(Space.s4)
             }
             .background(Backdrop())
-            .navigationTitle(isChannel ? "Channel info" : "Group info")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button("Done", action: onDone) }
-            }
+            .sheetHeader(isChannel ? "Channel info" : "Group info", close: "Done", onClose: onDone)
         }
         .tint(theme.accent.color)
         .task { await reload() }
@@ -141,10 +135,7 @@ struct ChatInfoView: View {
                     .multilineTextAlignment(.center)
             }
             if permissions.canRename {
-                Button("Change name and photo") { editing = true }
-                    .font(Typeface.callout)
-                    .foregroundStyle(theme.accent.color)
-                    .buttonStyle(.plain)
+                HeaderPill("Change name and photo") { editing = true }
             }
         }
         .frame(maxWidth: .infinity)
@@ -215,7 +206,7 @@ struct ChatInfoView: View {
                         .font(Typeface.callout)
                         .foregroundStyle(theme.accent.color)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(TextPress())
             }
         }
     }
@@ -223,7 +214,7 @@ struct ChatInfoView: View {
     private var settingsCard: some View {
         let theme = Theme.current
         return card {
-            HStack {
+            HStack(spacing: Space.s2) {
                 Text("Disappearing messages").font(Typeface.body).foregroundStyle(theme.textPrimary.color)
                 Spacer(minLength: Space.s2)
                 TimerChip(setting: chat.disappearing) { setting in
@@ -253,13 +244,13 @@ struct ChatInfoView: View {
                     .font(Typeface.callout)
                     .foregroundStyle(theme.danger.color)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(TextPress())
             Button { reporting = true } label: {
                 Label(isChannel ? "Report channel" : "Report group", systemImage: "exclamationmark.bubble")
                     .font(Typeface.callout)
                     .foregroundStyle(theme.danger.color)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(TextPress())
         }
     }
 
@@ -370,14 +361,3 @@ enum ReportReason: CaseIterable, Identifiable {
     }
 }
 
-private struct SectionLabel: View {
-    let text: String
-    init(_ text: String) { self.text = text }
-
-    var body: some View {
-        Text(text)
-            .font(Typeface.headline)
-            .foregroundStyle(Theme.current.textPrimary.color)
-            .accessibilityAddTraits(.isHeader)
-    }
-}

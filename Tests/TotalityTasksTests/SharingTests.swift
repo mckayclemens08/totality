@@ -312,6 +312,146 @@ import TotalityCore
         #expect(one.list(room)?.comments(on: rack.id).map(\.text) == ["Got both ropes."])
     }
 
+    @Test("Two-user: someone asked in later can read the whole list, long or short, with its comments")
+    func askedInLater() async throws {
+        let one = SharedListsModel(rooms: server.device(for: "userone"), now: { agreed })
+        let two = SharedListsModel(rooms: server.device(for: "usertwo"), now: { agreed })
+        await one.refresh()
+        let list = TaskList(name: "Red Rock climbing trip", kind: .project, createdAt: agreed)
+        let tasks = (0..<200).map { TaskItem(title: "Pack item \($0)", notes: String(repeating: "Check it twice. ", count: 30), listID: list.id, order: Double($0), createdAt: agreed) }
+        let room = try #require(await one.share(list, tasks: tasks, with: [:]))
+        #expect(await one.comment("Bring the long rope.", on: tasks[199].id, in: room))
+        #expect(await one.invite("usertwo", as: .editor, to: room))
+        let longest = server.rooms[room]!.events.compactMap { event -> Int? in
+            if case .post(_, _, _, let body) = event { body.utf8.count } else { nil }
+        }.max()
+        #expect(try #require(longest) < 45_000, "each part fits in one Matrix event once sealed")
+        await two.refresh()
+        await two.accept(try #require(two.invites.first))
+        let seen = try #require(two.list(room))
+        #expect(seen.isComplete && seen.displayName == "Red Rock climbing trip")
+        #expect(seen.liveTasks.count == 200)
+        #expect(seen.comments.map(\.text) == ["Bring the long rope."] && seen.comments.first?.author == "userone")
+        #expect(seen.waitingForCopy.isEmpty)
+    }
+
+    @Test("Two-user: a copy that stopped partway isn't taken as whole, and is asked for and sent again")
+    func copyStoppedPartway() async throws {
+        let one = SharedListsModel(rooms: server.device(for: "userone"), now: { agreed })
+        let two = SharedListsModel(rooms: server.device(for: "usertwo"), now: { agreed })
+        await one.refresh()
+        let list = TaskList(name: "Red Rock climbing trip", kind: .project, createdAt: agreed)
+        let rack = TaskItem(title: "Pack the rack", listID: list.id, createdAt: agreed)
+        let room = try #require(await one.share(list, tasks: [rack], with: [:]))
+        let rooms = server.device(for: "userone")
+        try await rooms.invite("usertwo", as: .editor, to: room)
+        var half = SharedPost(kind: .snapshot, list: list, snapshotTasks: [])
+        half.copy = CopyPart(id: UUID(), part: 1, of: 2)
+        try await rooms.post(try half.encoded(), to: room)
+        await two.refresh()
+        await two.accept(try #require(two.invites.first))
+        #expect(two.list(room)?.isComplete == false)
+        #expect(two.list(room)?.waitingForCopy == ["usertwo"], "their phone asks")
+        await one.refresh()
+        await two.refresh()
+        #expect(two.list(room)?.isComplete == true)
+        #expect(two.list(room)?.liveTasks.map(\.task.title) == ["Pack the rack"])
+    }
+
+    @Test("Two-user: someone made a viewer can still comment, though the server drops them from its list of roles")
+    func unlistedViewer() throws {
+        let list = TaskList(name: "Red Rock climbing trip", kind: .project, createdAt: agreed)
+        let task = TaskItem(title: "Rope", listID: list.id, createdAt: agreed)
+        func post(_ id: String, _ who: String, _ post: SharedPost) throws -> SharedRoomEvent { .post(id: id, sender: who, date: agreed, body: try post.encoded()) }
+        var done = task
+        done.completedAt = agreed
+        let state = SharedListState.build(room: "!r", history: SharedRoomHistory(events: [
+            .roles(["userone": 100, "usertwo": 50]), try post("$1", "userone", SharedPost(kind: .list, list: list)),
+            try post("$2", "userone", SharedPost(kind: .task, task: task)), .roles(["userone": 100]),
+            try post("$3", "usertwo", SharedPost(kind: .comment, taskID: task.id, text: "I have a rope")),
+            try post("$4", "usertwo", SharedPost(kind: .task, task: done)),
+        ], members: [], isEncrypted: true))
+        #expect(state.comments(on: task.id).map(\.text) == ["I have a rope"])
+        #expect(state.liveTasks.first?.task.isCompleted == false)
+    }
+
+    @Test("A copy with a lost middle part isn't whole, and someone missing a change never sends their copy on")
+    func gaps() throws {
+        let list = TaskList(name: "Red Rock climbing trip", kind: .project, createdAt: agreed)
+        let tasks = (1...3).map { TaskItem(title: "Item \($0)", listID: list.id, order: Double($0), createdAt: agreed) }
+        let id = UUID()
+        func part(_ n: Int) throws -> SharedRoomEvent {
+            var post = SharedPost(kind: .snapshot, list: list, snapshotTasks: [SharedTask(task: tasks[n - 1], assignee: nil, assignedAt: .distantPast, assignedBy: nil, addedBy: "userone")])
+            post.copy = CopyPart(id: id, part: n, of: 3)
+            return .post(id: "$\(n)", sender: "userone", date: agreed, body: try post.encoded())
+        }
+        func state(_ events: [SharedRoomEvent]) -> SharedListState {
+            SharedListState.build(room: "!r", history: SharedRoomHistory(events: [.roles(["userone": 100, "usertwo": 50])] + events, members: [], isEncrypted: true))
+        }
+        let lost = SharedRoomEvent.unreadable(id: "$x", sender: "userone", date: agreed)
+        #expect(state([lost, try part(1), lost, try part(3)]).isComplete == false)
+        let whole = state([lost, try part(1), try part(2), try part(3)])
+        #expect(whole.isComplete && !whole.hasGap && whole.liveTasks.count == 3)
+        let later = state([lost, try part(1), try part(2), try part(3), lost])
+        #expect(later.isComplete && later.hasGap, "what's there shows, and a fresh copy is asked for")
+    }
+
+    @Test("Two-user: a post from someone else shows without anyone pulling down")
+    func liveChanges() async throws {
+        let one = SharedListsModel(rooms: server.device(for: "userone"), now: { agreed })
+        let two = SharedListsModel(rooms: server.device(for: "usertwo"), now: { agreed.addingTimeInterval(60) })
+        await one.refresh()
+        let list = TaskList(name: "Red Rock climbing trip", kind: .project, createdAt: agreed)
+        let rack = TaskItem(title: "Pack the rack", listID: list.id, createdAt: agreed)
+        let room = try #require(await one.share(list, tasks: [rack], with: ["usertwo": .editor]))
+        await two.refresh()
+        await two.accept(try #require(two.invites.first))
+        await two.toggle(rack.id, in: room)
+        one.posted(in: "!elsewhere")
+        one.posted(in: room)
+        for _ in 0..<40 where one.list(room)?.openCount != 0 { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(one.list(room)?.openCount == 0)
+    }
+
+    @Test("Two-user: whoever made a list can hand it over and leave, even though the server keeps them an owner")
+    func creatorHandsOver() async throws {
+        server.creatorsStayOwners = true
+        let one = SharedListsModel(rooms: server.device(for: "userone"), now: { agreed })
+        let two = SharedListsModel(rooms: server.device(for: "usertwo"), now: { agreed })
+        await one.refresh()
+        let list = TaskList(name: "Red Rock climbing trip", kind: .project, createdAt: agreed)
+        let room = try #require(await one.share(list, tasks: [], with: ["usertwo": .editor]))
+        await two.refresh()
+        await two.accept(try #require(two.invites.first))
+        await one.refresh()
+        #expect(await one.handOverAndLeave(room, to: "usertwo"))
+        #expect(one.lists.isEmpty && one.notice == nil)
+        await two.refresh()
+        #expect(two.isOwner(room))
+    }
+
+    @Test("Two-user: after user 2 is removed, nothing done in the list reaches them")
+    func removedMeansNoLaterChanges() async throws {
+        let one = SharedListsModel(rooms: server.device(for: "userone"), now: { agreed })
+        let two = SharedListsModel(rooms: server.device(for: "usertwo"), now: { agreed })
+        await one.refresh()
+        let list = TaskList(name: "Red Rock climbing trip", kind: .project, createdAt: agreed)
+        let rack = TaskItem(title: "Pack the rack", listID: list.id, createdAt: agreed)
+        let room = try #require(await one.share(list, tasks: [rack], with: ["usertwo": .editor]))
+        await two.refresh()
+        await two.accept(try #require(two.invites.first))
+        #expect(two.lists.count == 1)
+        await one.refresh()
+        await one.remove("usertwo", from: room)
+        await one.refresh()
+        #expect(await one.comment("Moved to Saturday.", on: rack.id, in: room))
+        await two.refresh()
+        #expect(two.lists.isEmpty && two.assignedToMe.isEmpty)
+        #expect(!(await two.comment("Still here", on: rack.id, in: room)))
+        await one.refresh()
+        #expect(one.list(room)?.comments(on: rack.id).map(\.text) == ["Moved to Saturday."])
+    }
+
     @Test("Two-user live: two real accounts on two iPhones", .disabled("Waits for the owner's friend's account. Steps: docs/module-contracts.md, Tasks sharing, live two-user run."))
     func live() {}
 }

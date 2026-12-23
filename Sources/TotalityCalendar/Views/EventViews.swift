@@ -130,7 +130,7 @@ struct EventDetailView: View {
                     }
                     actions
                     if chatSharePresenter != nil, calendarName != nil {
-                        HeaderPill("Share to Messages…", systemImage: "bubble.left", expands: true) {
+                        HeaderPill("Send in a chat", systemImage: "bubble.left", expands: true) {
                             chatShare = entry.messageShare(date: dateLine, time: timeLine, zone: model.display.timeZone)
                         }
                     }
@@ -294,17 +294,7 @@ struct EventDetailView: View {
     }
 
     private func detailRow(_ label: String, _ value: String) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: Space.s2) {
-            Text(label)
-            Text(value)
-                .font(Typeface.caption)
-                .foregroundStyle(Theme.current.textSecondary.color)
-                .multilineTextAlignment(.trailing)
-                .frame(maxWidth: .infinity, alignment: .trailing)
-        }
-        .padding(.vertical, Space.s2)
-        .frame(minHeight: Metric.headerButton)
-        .accessibilityElement(children: .combine)
+        SettingsRow(label, value: value, hasChevron: false)
     }
 
     @ViewBuilder private func deviceDetails(_ event: DeviceEvent) -> some View {
@@ -322,7 +312,7 @@ struct EventDetailView: View {
                         Text(GoogleCalendarWording.allowEditing)
                             .font(Typeface.caption)
                             .foregroundStyle(Theme.current.textSecondary.color)
-                        Button("Allow editing for \(account)") {
+                        HeaderPill("Allow editing for \(account)", expands: true) {
                             let session = webAuthenticationSession
                             Task {
                                 await model.allowGoogleEditing(account) { page, scheme in
@@ -427,7 +417,7 @@ private struct AttachmentRow: View {
                     Label(current.preview.title, systemImage: current.kind == .note ? "note.text" : "doc")
                         .foregroundStyle(theme.accent.color)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(TextPress())
             case .missing:
                 Label("\(ref.preview.title) is no longer here.", systemImage: "questionmark.folder")
                     .foregroundStyle(theme.textSecondary.color)
@@ -438,7 +428,7 @@ private struct AttachmentRow: View {
                     Label("\(ref.preview.title) couldn’t open. Unlock and try again.", systemImage: "lock.slash")
                         .foregroundStyle(theme.accent.color)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(TextPress())
             case .unsupported:
                 Label(ref.preview.title, systemImage: "doc")
                     .foregroundStyle(theme.textSecondary.color)
@@ -517,18 +507,14 @@ struct EventEditorView: View {
 
     var body: some View {
         let theme = Theme.current
-        return VStack(spacing: Space.s2) {
-            ModuleHeader(occurrence == nil && google == nil ? "New event" : "Edit event", onBack: nil) {
+        return VStack(spacing: 0) {
+            ModuleHeader(occurrence == nil && google == nil ? "New event" : "Edit event", backTitle: "Cancel", isBackDisabled: savingAppointment, onBack: onCancel) {
                 if savingAppointment {
                     ProgressView("Saving event…").labelsHidden()
                 } else {
                     HeaderPill("Save", isProminent: true, action: save)
                         .disabled(appointment?.needsTimeConfirmation == true && !confirmedTime)
                 }
-            }
-            .overlay(alignment: .leading) {
-                HeaderButton("Cancel", systemImage: "xmark", action: onCancel)
-                    .disabled(savingAppointment)
             }
             .padding(.horizontal, Space.s4)
             .padding(.top, Space.s2)
@@ -537,7 +523,7 @@ struct EventEditorView: View {
                     if appointment != nil {
                         VStack(alignment: .leading, spacing: Space.s2) {
                             GlassGroup {
-                                LabeledContent("Calendar", value: "Totality")
+                                LabeledContent("Calendar", value: "Totality").frame(minHeight: Metric.headerButton)
                             }
                             Text("Kept in Totality, encrypted with your key.")
                                 .font(Typeface.caption)
@@ -547,7 +533,7 @@ struct EventEditorView: View {
                         VStack(alignment: .leading, spacing: Space.s2) {
                             GlassGroup {
                                 VStack(alignment: .leading, spacing: Space.s3) {
-                                    Picker("Calendar", selection: $target) {
+                                    PickerRow("Calendar", selection: $target) {
                                         Text("Totality").tag(GoogleTarget?.none)
                                         ForEach(model.googleTargets) { target in
                                             Text("\(target.title) (\(target.account))").tag(Optional(target))
@@ -565,7 +551,6 @@ struct EventEditorView: View {
                                         }
                                     }
                                 }
-                                .padding(.vertical, Space.s2)
                             }
                             Text(isGoogle ? GoogleCalendarWording.savedToGoogle : "Kept in Totality, encrypted with your key.")
                                 .font(Typeface.caption)
@@ -576,6 +561,7 @@ struct EventEditorView: View {
                         VStack(alignment: .leading, spacing: Space.s2) {
                             GlassGroup {
                                 Label("\(google.calendarTitle) (\(google.account))", systemImage: "calendar")
+                                    .frame(maxWidth: .infinity, minHeight: Metric.headerButton, alignment: .leading)
                             }
                             Text(GoogleCalendarWording.savedToGoogle)
                                 .font(Typeface.caption)
@@ -584,11 +570,11 @@ struct EventEditorView: View {
                     }
                     GlassGroup {
                         VStack(alignment: .leading, spacing: Space.s3) {
-                            TextField("Title", text: $draft.title)
+                            TextField("Title", text: $draft.title, prompt: .prompt("Title"))
                                 .font(Typeface.title)
                                 .focused($typingTitle)
                                 .raisedField()
-                            TextField("Location", text: $draft.location)
+                            TextField("Location", text: $draft.location, prompt: .prompt("Location"))
                                 .raisedField()
                         }
                         .padding(.vertical, Space.s2)
@@ -600,12 +586,12 @@ struct EventEditorView: View {
                                     if appointment != nil { confirmedTime = true }
                                 }
                                 if appointment?.needsTimeConfirmation == true, !confirmedTime {
-                                    Button("Use these times") { confirmedTime = true }
+                                    HeaderPill("Use these times") { confirmedTime = true }
                                 }
                             }
                             .padding(.vertical, Space.s2)
                         }
-                        if let appointment {
+                        if let appointment, !appointment.timeNote.isEmpty {
                             Text(appointment.timeNote)
                                 .font(Typeface.caption)
                                 .foregroundStyle(theme.textSecondary.color)
@@ -623,7 +609,7 @@ struct EventEditorView: View {
                     } else {
                         GlassGroup {
                             VStack(alignment: .leading, spacing: Space.s3) {
-                                Picker("Repeat", selection: $draft.frequency) {
+                                PickerRow("Repeat", selection: $draft.frequency) {
                                     Text("Never").tag(RepeatRule.Frequency?.none)
                                     ForEach(RepeatRule.Frequency.allCases, id: \.self) { Text($0.name).tag(Optional($0)) }
                                 }
@@ -634,7 +620,6 @@ struct EventEditorView: View {
                                     }
                                 }
                             }
-                            .padding(.vertical, Space.s2)
                         }
                     }
                     if let source = draft.appointmentSource { appointmentBacklink(source) }
@@ -652,13 +637,13 @@ struct EventEditorView: View {
                             if showingNotes || !draft.notes.isEmpty {
                                 if google == nil && target == nil {
                                     MentionEditor(text: $draft.notes, active: true) { notes in
-                                        TextField("Notes", text: notes, axis: .vertical)
+                                        TextField("Notes", text: notes, prompt: .prompt("Notes"), axis: .vertical)
                                             .lineLimit(3...8)
                                             .raisedField(.block)
                                     }
                                 } else {
                                     // Google's events get plain words, never Totality's link codes.
-                                    TextField("Notes", text: $draft.notes, axis: .vertical)
+                                    TextField("Notes", text: $draft.notes, prompt: .prompt("Notes"), axis: .vertical)
                                         .lineLimit(3...8)
                                         .raisedField(.block)
                                 }
@@ -666,16 +651,16 @@ struct EventEditorView: View {
                                 Button("Add notes", systemImage: "text.alignleft") { showingNotes = true }
                             }
                             ForEach(draft.attachments, id: \.id) { ref in
-                                HStack {
+                                HStack(spacing: Space.s2) {
                                     Text(ref.preview.title).lineLimit(1)
                                     Spacer()
                                     Button("Remove", systemImage: "xmark") { draft.attachments.removeAll { $0.id == ref.id } }
                                         .labelStyle(.iconOnly)
-                                        .buttonStyle(.plain)
+                                        .buttonStyle(TextPress())
                                 }
                             }
                             if !isGoogle {
-                                Button("Attach from Reader", systemImage: "paperclip") { attaching = true }
+                                Button(.reader) { attaching = true }
                                 if occurrence != nil, calendarCalls != nil || draft.callRoomID != nil {
                                     Button(draft.callRoomID == nil ? "Link a 1:1 chat" : "Change linked 1:1 chat", systemImage: "phone") {
                                         choosingCallChat = true
@@ -683,6 +668,7 @@ struct EventEditorView: View {
                                 }
                             }
                         }
+                        .labelStyle(RowLabel())
                         .padding(.vertical, Space.s2)
                     }
                 }
@@ -691,6 +677,7 @@ struct EventEditorView: View {
                 .pickerStyle(.menu)
                 .padding(Space.s4)
             }
+            .topScrollFade()
         }
         .background(Backdrop())
         .tint(Theme.current.accent.color)
@@ -752,11 +739,14 @@ struct EventEditorView: View {
             Label {
                 VStack(alignment: .leading, spacing: Space.s1) {
                     Text("From Messages · \(source.title)")
-                    Text("Chat text isn’t copied.").font(Typeface.caption).foregroundStyle(Theme.current.textSecondary.color)
+                    if appointment?.isSharedEvent != true {
+                        Text("Chat text isn’t copied.").font(Typeface.caption).foregroundStyle(Theme.current.textSecondary.color)
+                    }
                 }
             } icon: {
                 Image(systemName: "bubble.left")
             }
+            .frame(maxWidth: .infinity, minHeight: Metric.headerButton, alignment: .leading)
         }
     }
 
@@ -828,18 +818,19 @@ private struct AttachmentPicker: View {
             if let available {
                 let options = available.filter { option in !chosen.contains { $0.id == option.id } }
                 if options.isEmpty {
-                    CalendarMessage(systemImage: "book", title: "Nothing to attach", detail: "Items available on this device show up here.")
+                    CalendarMessage(systemImage: "book", title: "Nothing to attach")
                 } else {
-                    List(options, id: \.id) { ref in
+                    List(Array(options.enumerated()), id: \.element.id) { index, ref in
                         Button {
                             pick(ref)
                         } label: {
                             Label(ref.preview.title, systemImage: ref.kind == .note ? "note.text" : "doc")
                                 .foregroundStyle(theme.textPrimary.color)
                         }
-                        .listRowBackground(Color.clear)
+                        .glassGroupRow(GlassGroupPosition(index: index, count: options.count))
                         .disabled(lookup != nil)
                     }
+                    .contentMargins(.top, Space.s4, for: .scrollContent)
                     .listStyle(.plain)
                     .scrollContentBackground(.hidden)
                 }
@@ -849,12 +840,7 @@ private struct AttachmentPicker: View {
             }
         }
         .background(Backdrop())
-        .navigationTitle("Attach")
-        .toolbar {
-            ToolbarItem(placement: .cancellationAction) {
-                Button("Cancel", action: onCancel)
-            }
-        }
+        .sheetHeader("Attach", close: "Cancel", onClose: onCancel)
         .task { available = await model.attachableContent() }
         .onDisappear { lookup?.cancel() }
         .alert("Attach", isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {
@@ -910,16 +896,13 @@ struct GoogleConfirmSheet: View {
 
     var body: some View {
         let theme = Theme.current
-        VStack(spacing: Space.s2) {
-            ModuleHeader("Google Calendar", onBack: nil) {
+        VStack(spacing: 0) {
+            ModuleHeader("Google Calendar", backTitle: "Cancel", onBack: onCancel) {
                 if model.isSendingToGoogle {
                     ProgressView()
                 } else {
                     HeaderPill("Save to Google", isProminent: true, action: send)
                 }
-            }
-            .overlay(alignment: .leading) {
-                HeaderButton("Cancel", systemImage: "xmark", action: onCancel)
             }
             .padding(.horizontal, Space.s4)
             .padding(.top, Space.s2)
@@ -959,6 +942,7 @@ struct GoogleConfirmSheet: View {
                 .foregroundStyle(Theme.current.textPrimary.color)
                 .padding(Space.s4)
             }
+            .topScrollFade()
         }
         .background(Backdrop())
         .tint(Theme.current.accent.color)

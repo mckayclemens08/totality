@@ -483,7 +483,7 @@ private struct ExportTwoUserMissing: Error {}
         #expect(rooms.privateMessages[0].text.contains("The mobile proofs are ready."))
         rooms.me = "mckay"
         await owner.load()
-        #expect(owner.updateJobs(in: group).first?.answers.isEmpty == true)
+        #expect(owner.updateJobs(in: group).first?.answers == ["priya": "The mobile proofs are ready."])
     }
 
     @Test("Free/busy search: approve once, find a time, invite; standing grant answers; revoke stops it")

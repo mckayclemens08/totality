@@ -15,7 +15,7 @@ body {
 #editor {
   max-width: var(--tl-width);
   margin: 0 auto;
-  padding: 0 var(--tl-gutter) var(--tl-end-space);
+  padding: 0 var(--tl-gutter);
 }
 .cm-editor {
   font-family: -apple-system, system-ui, sans-serif;
@@ -36,14 +36,18 @@ body {
   line-height: var(--tl-line);
   overflow: visible;
 }
-.cm-content {
-  padding: var(--tl-s2) 0;
+/* The writing area fills the page, so a tap anywhere below the words puts the cursor after them. The id
+   outranks CodeMirror's own two-class rules for the same element. */
+#editor .cm-content {
+  box-sizing: border-box;
+  min-height: 100vh;
+  padding: var(--tl-s2) 0 var(--tl-end-space);
   caret-color: var(--tl-accent);
 }
-.cm-line {
+#editor .cm-line {
   padding: 0;
 }
-.cm-placeholder {
+#editor .cm-placeholder {
   color: var(--tl-text3);
 }
 .cm-cursor {

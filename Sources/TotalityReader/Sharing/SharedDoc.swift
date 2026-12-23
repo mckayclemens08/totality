@@ -11,6 +11,9 @@ public struct SharedBlock: Codable, Sendable, Equatable, Identifiable {
     public var rev: Int
     /// A tombstone, so a later copy of an older revision can't bring it back.
     public var deleted: Bool
+    /// The words an edit started from, while it travels. Someone else's change to the same paragraph is put
+    /// together with it rather than lost. Never kept in the doc itself.
+    public var was: String?
 
     public init(id: UUID = UUID(), order: Double, text: String, rev: Int = 1, deleted: Bool = false) {
         self.id = id
@@ -50,6 +53,8 @@ public struct SharedDocPost: Codable, Sendable, Equatable {
     public var title: String?
     public var titleRev: Int?
     public var blocks: [SharedBlock]?
+    /// Which part of a copy this is, when it takes more than one post.
+    public var copy: CopyPart?
 
     public init(kind: Kind, docID: UUID? = nil, title: String? = nil, titleRev: Int? = nil, blocks: [SharedBlock]? = nil) {
         v = Self.version
@@ -79,10 +84,13 @@ public struct SharedDocPost: Codable, Sendable, Equatable {
     public static func chunked(
         _ blocks: [SharedBlock], first: SharedDocPost, rest: Kind
     ) throws -> [String]? {
-        var posts: [String] = []
+        var posts: [SharedDocPost] = []
         var current = first
         current.blocks = []
         for block in blocks {
+            var block = block
+            // A long paragraph goes without the words it started from, which only help when two people edit it.
+            if (block.was?.utf8.count ?? 0) + block.text.utf8.count > byteLimit / 2 { block.was = nil }
             var trial = current
             trial.blocks?.append(block)
             if try trial.encoded().utf8.count <= byteLimit {
@@ -90,12 +98,16 @@ public struct SharedDocPost: Codable, Sendable, Equatable {
                 continue
             }
             guard current.blocks?.isEmpty == false else { return nil }
-            posts.append(try current.encoded())
+            posts.append(current)
             current = SharedDocPost(kind: rest, docID: first.docID, blocks: [block])
             guard try current.encoded().utf8.count <= byteLimit else { return nil }
         }
-        posts.append(try current.encoded())
-        return posts
+        posts.append(current)
+        if first.kind == .snapshot, posts.count > 1 {
+            let id = UUID()
+            for index in posts.indices { posts[index].copy = CopyPart(id: id, part: index + 1, of: posts.count) }
+        }
+        return try posts.map { try $0.encoded() }
     }
 }
 
@@ -123,6 +135,7 @@ public struct SharedDocState: Sendable, Equatable, Identifiable {
     public private(set) var started: Date?
     public let isEncrypted: Bool
     private var roles: [String: Int] = [:]
+    private var copies = CopyTracker()
 
     public var id: String { room }
 
@@ -193,13 +206,16 @@ public struct SharedDocState: Sendable, Equatable, Identifiable {
     }
 
     /// The sender's role at this point in the history.
-    public func role(of username: String) -> SharedRole? {
-        roles[username].map(SharedRole.init(powerLevel:))
+    /// The server drops whoever holds the room's default level from its list, and lets only people in the room
+    /// post, so anyone unlisted is a viewer.
+    public func role(of username: String) -> SharedRole {
+        SharedRole(powerLevel: roles[username] ?? 0)
     }
 
     @discardableResult
     public mutating func apply(_ post: SharedDocPost, sender: String, date: Date) -> Bool {
-        guard let role = role(of: sender), !isClosed else { return false }
+        guard !isClosed else { return false }
+        let role = self.role(of: sender)
         switch post.kind {
         case .doc:
             // Only the owner starts a doc, and only once: a later one can't swap in another.
@@ -219,8 +235,9 @@ public struct SharedDocState: Sendable, Equatable, Identifiable {
             docID = id
             take(title: post.title, rev: post.titleRev ?? 0, strict: true)
             take(post.blocks ?? [], sender: sender, date: date, strict: true)
-            isComplete = true
-            waitingForCopy = []
+            // Answered once the last part is sent. Someone who missed a part asks again.
+            if post.copy?.isLast != false { waitingForCopy = [] }
+            if copies.take(post.copy) != .partial { isComplete = true }
             return true
         case .askForCopy:
             waitingForCopy.insert(sender)
@@ -248,10 +265,17 @@ public struct SharedDocState: Sendable, Equatable, Identifiable {
     }
 
     private mutating func take(_ incoming: [SharedBlock], sender: String, date: Date, strict: Bool) {
-        for block in incoming where block.order.isFinite {
+        for sent in incoming where sent.order.isFinite {
+            var block = sent
+            block.was = nil
+            if !strict, let was = sent.was, !block.deleted, let current = blocks[block.id], !current.deleted, !current.text.utf8.elementsEqual(was.utf8) {
+                // Written without seeing the latest words: both changes stay.
+                block.text = WordMerge.merge(base: was, mine: current.text, theirs: block.text)
+                block.rev = max(block.rev, current.rev)
+            }
             if let current = blocks[block.id] {
                 let wins = strict ? block.rev > current.rev : block.rev >= current.rev
-                guard wins, block != current else { continue }
+                guard wins, block != current || !block.text.utf8.elementsEqual(current.text.utf8) else { continue }
             }
             blocks[block.id] = block
             if !strict { editors[block.id] = (sender, date) }
@@ -320,6 +344,16 @@ public enum DocBlocks {
         blocks.joined(separator: "\n\n")
     }
 
+    /// `blocks` with a save's changes made, in order.
+    public static func applying(_ changes: [SharedBlock], to blocks: [SharedBlock]) -> [SharedBlock] {
+        var map = Dictionary(blocks.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+        for var block in changes {
+            block.was = nil
+            map[block.id] = block
+        }
+        return map.values.filter { !$0.deleted }.sorted { $0.order == $1.order ? $0.id.uuidString < $1.id.uuidString : $0.order < $1.order }
+    }
+
     /// The new blocks a save should post: what changed between `base`, the blocks the editor started
     /// from, and `text`, what's in it now. Blocks the person didn't touch aren't posted, so someone else's
     /// change to them still stands. `current` gives each block's latest revision, so an edit outranks
@@ -375,6 +409,7 @@ public enum DocBlocks {
                     edited.order = current[from.id]?.order ?? from.order
                     edited.rev = next(from)
                     edited.deleted = false
+                    edited.was = from.text
                     out.append(edited)
                 }
                 position += 1

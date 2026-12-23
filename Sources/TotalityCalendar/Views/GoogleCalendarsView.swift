@@ -14,7 +14,7 @@ enum GoogleCalendarWording {
 
     static func synced(_ date: Date?) -> String {
         guard let date else { return "Not read from Google yet. Pull down on the Calendar to read it." }
-        return "Updated \(date.formatted(.relative(presentation: .named)))."
+        return "Updated \(date.ago())."
     }
 
     static func disconnecting(alsoEnds: Set<GoogleUse>) -> String {
@@ -57,10 +57,7 @@ struct GoogleCalendarsSection: View {
     var body: some View {
         let theme = Theme.current
         VStack(alignment: .leading, spacing: Space.s2) {
-            Text("Google Calendar")
-                .font(Typeface.tileLabel)
-                .foregroundStyle(Theme.current.textSecondary.color)
-                .accessibilityAddTraits(.isHeader)
+            SectionLabel("Google Calendar")
             GlassGroup {
                 VStack(alignment: .leading, spacing: Space.s3) {
                     Text(GoogleCalendarWording.intro)
@@ -76,21 +73,19 @@ struct GoogleCalendarsSection: View {
                             Text(GoogleCalendarWording.allowing(account))
                                 .font(Typeface.callout)
                                 .foregroundStyle(theme.textSecondary.color)
-                            Button("Allow Calendar for \(account)") {
+                            HeaderPill("Allow Calendar for \(account)") {
                                 Task { await model.connectGoogle(account, signingIn: signingIn) }
                             }
                             .disabled(model.isConnectingGoogle)
                         }
                     }
-                    Button {
-                        Task { await model.connectGoogle(signingIn: signingIn) }
-                    } label: {
-                        HStack(spacing: Space.s2) {
-                            Label("Connect Google Calendar", systemImage: "plus")
-                            if model.isConnectingGoogle { ProgressView().controlSize(.small) }
+                    HStack(spacing: Space.s2) {
+                        HeaderPill("Connect Google Calendar", systemImage: "plus") {
+                            Task { await model.connectGoogle(signingIn: signingIn) }
                         }
+                        .disabled(model.isConnectingGoogle)
+                        if model.isConnectingGoogle { ProgressView().controlSize(.small) }
                     }
-                    .disabled(model.isConnectingGoogle)
                 }
                 .padding(.vertical, Space.s2)
             }
@@ -128,14 +123,13 @@ struct GoogleCalendarsSection: View {
                                 .font(Typeface.caption)
                                 .foregroundStyle(theme.danger.color)
                             if problem == .expired || problem == .notAllowed {
-                                Button("Connect \(account.address) again") {
+                                HeaderPill("Connect again") {
                                     Task { await model.connectGoogle(account.address, signingIn: signingIn) }
                                 }
                                 .disabled(model.isConnectingGoogle)
                             }
                         }
-                        Button("Disconnect", role: .destructive) { disconnect(account.address) }
-                            .foregroundStyle(theme.danger.color)
+                        HeaderPill("Disconnect", isDestructive: true) { disconnect(account.address) }
                     }
                     .padding(.vertical, Space.s2)
                 }

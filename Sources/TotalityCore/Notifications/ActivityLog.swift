@@ -21,8 +21,11 @@ public final class ActivityLog {
         public let target: NotificationTarget
         public let date: Date
         public var read: Bool
+        /// The body came from something end-to-end encrypted. Nil for entries kept before this was written down.
+        public let isPrivate: Bool?
 
-        public init(id: String, module: ModuleID, kind: String, title: String, body: String, target: NotificationTarget, date: Date, read: Bool = false) {
+        public init(id: String, module: ModuleID, kind: String, title: String, body: String, target: NotificationTarget, date: Date,
+                    read: Bool = false, isPrivate: Bool? = nil) {
             self.id = id
             self.module = module
             self.kind = kind
@@ -31,7 +34,16 @@ public final class ActivityLog {
             self.target = target
             self.date = date
             self.read = read
+            self.isPrivate = isPrivate
         }
+
+        /// What the list may show under the title: encrypted words follow "Show message text", as alerts do.
+        public func shownBody(showsPrivateText: Bool) -> String {
+            mayBePrivate && !showsPrivateText ? "" : body
+        }
+
+        /// An entry kept before `isPrivate` was written down counts as private if its kind can quote a Friends post.
+        var mayBePrivate: Bool { isPrivate ?? [.messages, .social].contains(module) }
 
         /// Mentions get their own filter, whatever module they came from.
         public var isMention: Bool { kind == "mention" || kind.hasSuffix(".mention") }
@@ -80,7 +92,8 @@ public final class ActivityLog {
     }
 
     /// Adds what a module found. The same id is added once; a later copy doesn't mark it unread again.
-    public func record(_ notes: [AppNotification], owner: String) {
+    /// With "Show message text" off, words from anything encrypted aren't written down at all.
+    public func record(_ notes: [AppNotification], owner: String, keepsPrivateText: Bool = true) {
         guard owner == self.owner else { return }
         let known = Set(entries.map(\.id))
         let fresh = notes.filter {
@@ -88,7 +101,8 @@ public final class ActivityLog {
         }
         guard !fresh.isEmpty else { return }
         entries.append(contentsOf: fresh.map {
-            Entry(id: $0.id, module: $0.kind.module, kind: $0.kind.key, title: $0.title, body: $0.body, target: $0.target, date: $0.date)
+            Entry(id: $0.id, module: $0.kind.module, kind: $0.kind.key, title: $0.title,
+                  body: $0.isPrivate && !keepsPrivateText ? "" : $0.body, target: $0.target, date: $0.date, isPrivate: $0.isPrivate)
         })
         prune()
         save()

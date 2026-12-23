@@ -48,6 +48,7 @@ public struct HeaderButton: View {
             Image(systemName: systemImage)
                 .font(Typeface.body.weight(.medium))
                 .foregroundStyle(Theme.current.textPrimary.color)
+                .fixedIcon()
                 .frame(width: Metric.headerButton, height: Metric.headerButton)
                 .neumorphic(.subtle, in: Circle())
                 .contentShape(Circle())
@@ -64,53 +65,240 @@ public struct HeaderPill: View {
     let isProminent: Bool
     let iconOnly: Bool
     let expands: Bool
+    let isDestructive: Bool
     let action: () -> Void
     @Environment(\.isEnabled) private var isEnabled
 
     /// `iconOnly` shows just the icon (the title stays as the accessibility label) for a row that is tight.
-    public init(_ title: String, systemImage: String? = nil, isProminent: Bool = false, iconOnly: Bool = false, expands: Bool = false, action: @escaping () -> Void) {
+    public init(_ title: String, systemImage: String? = nil, isProminent: Bool = false, iconOnly: Bool = false, expands: Bool = false,
+                isDestructive: Bool = false, action: @escaping () -> Void) {
         self.title = title
         self.systemImage = systemImage
         self.isProminent = isProminent
         self.iconOnly = iconOnly && systemImage != nil
         self.expands = expands
+        self.isDestructive = isDestructive
         self.action = action
     }
 
     public var body: some View {
-        let theme = Theme.current
         let prominent = isProminent && isEnabled
-        Button(action: action) {
-            HStack(spacing: Space.s2) {
-                if let systemImage {
-                    Image(systemName: systemImage)
-                        .foregroundStyle(prominent ? theme.accentOn.color : isEnabled ? theme.accent.color : theme.textSecondary.color)
-                        .accessibilityHidden(true)
-                }
-                if !iconOnly {
-                    Text(title)
-                        .lineLimit(expands ? 2 : 1)
-                        .multilineTextAlignment(.center)
-                        .fixedSize(horizontal: !expands, vertical: expands)
-                }
-            }
-            .font(Typeface.callout.weight(.semibold))
-            .foregroundStyle(prominent ? theme.accentOn.color : theme.textSecondary.color)
-            .padding(.horizontal, Space.s4)
-            .frame(maxWidth: expands ? .infinity : nil, minHeight: Metric.headerButton)
-            .background {
-                if expands && isEnabled {
-                    Capsule().fill(prominent ? theme.accent.color : theme.surface.color)
-                        .shadow(color: ProfileBackgroundStyle.glass.color, radius: Space.s2, y: Space.s1)
-                } else if prominent {
-                    Capsule().fill(theme.accent.color)
-                }
-            }
-            .modifier(RaisedUnless(isFlat: isEnabled && (isProminent || expands), shape: Capsule()))
-            .contentShape(Capsule())
+        Button(role: isDestructive ? .destructive : nil, action: action) {
+            PillFace(title: title, systemImage: systemImage, isProminent: prominent, iconOnly: iconOnly, expands: expands, isDestructive: isDestructive)
         }
         .buttonStyle(SoftPress())
         .accessibilityLabel(title)
+    }
+}
+
+/// How a pill looks, shared by the button and the share pill.
+private struct PillFace: View {
+    let title: String
+    let systemImage: String?
+    var isProminent = false
+    var iconOnly = false
+    var expands = false
+    var isDestructive = false
+    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    /// At the accessibility sizes a pill's words wrap, because one long pill would push the page off both sides.
+    private var wraps: Bool { expands || typeSize.isAccessibilitySize }
+
+    var body: some View {
+        let theme = Theme.current
+        HStack(spacing: Space.s2) {
+            if let systemImage {
+                Image(systemName: systemImage)
+                    .dynamicTypeSize(...(iconOnly ? DynamicTypeSize.xxxLarge : .accessibility5))
+                    .foregroundStyle(isProminent ? theme.accentOn.color : isEnabled ? theme.accent.color : theme.textSecondary.color)
+                    .accessibilityHidden(true)
+            }
+            if !iconOnly {
+                Text(title)
+                    .lineLimit(wraps ? 2 : 1)
+                    .minimumScaleFactor(typeSize.isAccessibilitySize ? 0.6 : 1)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: !wraps, vertical: wraps)
+            }
+        }
+        .font(Typeface.callout.weight(.semibold))
+        .foregroundStyle(isProminent ? theme.accentOn.color : isDestructive ? theme.danger.color : theme.textSecondary.color)
+        // Two lines of large words need more room, or the round ends cut into them.
+        .padding(.horizontal, typeSize.isAccessibilitySize && !iconOnly ? Space.s5 : Space.s4)
+        .padding(.vertical, typeSize.isAccessibilitySize ? Space.s2 : 0)
+        .frame(maxWidth: expands ? .infinity : nil, minHeight: Metric.headerButton)
+        .background {
+            if isProminent {
+                Capsule().fill(theme.accent.color)
+            }
+        }
+        .modifier(RaisedUnless(isFlat: isProminent, shape: Capsule()))
+        .contentShape(Capsule())
+    }
+}
+
+/// Cards side by side, and one above the other at the sizes where their words would break.
+public struct SideBySide<Content: View>: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
+    private let alignment: VerticalAlignment
+    private let spacing: CGFloat
+    private let content: Content
+
+    public init(alignment: VerticalAlignment = .top, spacing: CGFloat = Space.s3, @ViewBuilder content: () -> Content) {
+        self.alignment = alignment
+        self.spacing = spacing
+        self.content = content()
+    }
+
+    public var body: some View {
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: spacing))
+            : AnyLayout(HStackLayout(alignment: alignment, spacing: spacing))
+        layout { content }
+    }
+}
+
+/// A `HeaderPill` that opens the iPhone's share sheet for a link, a file or some words.
+public struct SharePill: View {
+    private enum Item { case url(URL), text(String) }
+    private let item: Item
+    private let title: String
+    private let isProminent: Bool
+    private let expands: Bool
+
+    public init(_ title: String = "Share", item: URL, isProminent: Bool = false, expands: Bool = false) {
+        self.item = .url(item)
+        self.title = title
+        self.isProminent = isProminent
+        self.expands = expands
+    }
+
+    public init(_ title: String = "Share", item: String, isProminent: Bool = false, expands: Bool = false) {
+        self.item = .text(item)
+        self.title = title
+        self.isProminent = isProminent
+        self.expands = expands
+    }
+
+    public var body: some View {
+        Group {
+            switch item {
+            case .url(let url): ShareLink(item: url) { face }
+            case .text(let text): ShareLink(item: text) { face }
+            }
+        }
+        .buttonStyle(SoftPress())
+        .accessibilityLabel(title)
+    }
+
+    private var face: some View {
+        PillFace(title: title, systemImage: "square.and.arrow.up", isProminent: isProminent, expands: expands)
+    }
+}
+
+/// The small capitals over a card, or at the top inside one. Every module's headings use it, so they match
+/// and start at the card's edge.
+public struct SectionLabel: View {
+    private let title: String
+
+    public init(_ title: String) { self.title = title }
+
+    public var body: some View {
+        Text(title)
+            .font(Typeface.tileLabel)
+            .tracking(Typeface.tileLabelTracking)
+            .textCase(.uppercase)
+            .foregroundStyle(Theme.current.textSecondary.color)
+            .accessibilityAddTraits(.isHeader)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// A page's sections as a row of words, the open one in the text colour. It scrolls sideways when they don't
+/// all fit, and never breaks a word.
+public struct WordTabs<Item: Hashable>: View {
+    private let items: [Item]
+    @Binding private var selection: Item
+    private let title: (Item) -> String
+
+    public init(_ items: [Item], selection: Binding<Item>, title: @escaping (Item) -> String) {
+        self.items = items
+        _selection = selection
+        self.title = title
+    }
+
+    public var body: some View {
+        let theme = Theme.current
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: Space.s4) {
+                    ForEach(items, id: \.self) { item in
+                        Button { selection = item } label: {
+                            Text(title(item))
+                                .font(Typeface.callout)
+                                .fixedSize()
+                                .foregroundStyle(selection == item ? theme.textPrimary.color : theme.textTertiary.color)
+                                .frame(minHeight: Metric.headerButton)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(SoftPress())
+                        .accessibilityAddTraits(selection == item ? .isSelected : [])
+                        .id(item)
+                    }
+                }
+            }
+            .scrollClipDisabled()
+            .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+            .onChange(of: selection, initial: true) { proxy.scrollTo(selection) }
+        }
+    }
+}
+
+/// A setting with a few short choices: its name, then the pills at the end of the line, or under it when
+/// large text leaves no room.
+public struct ChoiceRow<Item: Hashable>: View {
+    let name: String
+    let items: [Item]
+    @Binding var selection: Item
+    let title: (Item) -> String
+
+    public init(_ name: String, _ items: [Item], selection: Binding<Item>, title: @escaping (Item) -> String) {
+        self.name = name
+        self.items = items
+        _selection = selection
+        self.title = title
+    }
+
+    public var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: Space.s3) {
+                label
+                Spacer(minLength: 0)
+                pills
+            }
+            VStack(alignment: .leading, spacing: Space.s1) {
+                label
+                FilterPills(items, selection: $selection, title: title)
+            }
+        }
+        .frame(minHeight: Metric.headerButton)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(name)
+    }
+
+    private var label: some View {
+        Text(name).font(Typeface.body).foregroundStyle(Theme.current.textPrimary.color).fixedSize()
+    }
+
+    private var pills: some View {
+        HStack(spacing: Space.s2) {
+            ForEach(items, id: \.self) { item in
+                FilterPill(title(item), isSelected: item == selection) {
+                    withMotion(Motion.snappy) { selection = item }
+                }
+            }
+        }
     }
 }
 
@@ -141,7 +329,7 @@ public struct FilterPill: View {
                     if isSelected { Capsule().fill(theme.accent.color) }
                 }
                 .modifier(RaisedUnless(isFlat: isSelected, shape: Capsule()))
-                .contentShape(Capsule())
+                .touchTarget(gap: Space.s2)
         }
         .buttonStyle(SoftPress())
         .accessibilityAddTraits(isSelected ? .isSelected : [])
@@ -161,23 +349,36 @@ public struct FilterPills<Item: Hashable>: View {
     }
 
     public var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: Space.s2) {
-                ForEach(items, id: \.self) { item in
-                    FilterPill(title(item), isSelected: item == selection) {
-                        withMotion(Motion.snappy) { selection = item }
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: Space.s2) {
+                    ForEach(items, id: \.self) { item in
+                        FilterPill(title(item), isSelected: item == selection) {
+                            withMotion(Motion.snappy) { selection = item }
+                        }
                     }
                 }
+                .padding(.vertical, Space.s2)
             }
-            .padding(Space.s2)
+            // The glass shadow is wider than any padding here; clipping it drew a hard line under the
+            // pills and cut them off before the screen's edge (2026-12-02).
+            .scrollClipDisabled()
+            // The chosen pill is never left off the side, whatever chose it.
+            .onAppear { proxy.scrollTo(selection, anchor: .center) }
+            .onChange(of: selection) { _, chosen in
+                withMotion(Motion.smooth) { proxy.scrollTo(chosen, anchor: .center) }
+            }
         }
-        // The glass shadow is wider than any padding here; clipping it drew a hard line under the
-        // pills and cut them off before the screen's edge (2026-12-02).
-        .scrollClipDisabled()
     }
 }
 
 extension View {
+    /// For an icon in a button or badge of a fixed size: it grows with the text only as far as the shape
+    /// around it allows, so at the largest sizes it still sits inside.
+    public func fixedIcon() -> some View {
+        dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+    }
+
     /// A raised card around one item in a list: a row of mail, a task, an event.
     public func itemCard() -> some View {
         padding(Space.s4)
@@ -186,10 +387,44 @@ extension View {
     }
 
     /// The accent round + at the bottom right of a screen. Its title is what VoiceOver says.
-    public func addButton(_ title: String, action: @escaping () -> Void) -> some View {
+    /// Hidden while the screen is empty, where the empty card has the same button.
+    public func addButton(_ title: String, isShown: Bool = true, action: @escaping () -> Void) -> some View {
         overlay(alignment: .bottomTrailing) {
-            AddButton(title, action: action)
-                .padding(Space.s4)
+            if isShown {
+                AddButton(title, action: action)
+                    .padding(Space.s4)
+            }
+        }
+    }
+}
+
+/// The + a page inside another screen wants, which that screen puts above its own bottom bar.
+private struct AddOffer: Equatable {
+    let title: String
+    let action: () -> Void
+
+    static func == (a: AddOffer, b: AddOffer) -> Bool { a.title == b.title }
+}
+
+private struct AddOfferKey: PreferenceKey {
+    static var defaultValue: AddOffer? { nil }
+    static func reduce(value: inout AddOffer?, nextValue: () -> AddOffer?) { value = value ?? nextValue() }
+}
+
+extension View {
+    /// Asks the screen around this page for the round +, as `.addButton` places it on a screen of its own.
+    public func offersAdd(_ title: String, isShown: Bool = true, action: @escaping () -> Void) -> some View {
+        preference(key: AddOfferKey.self, value: isShown ? AddOffer(title: title, action: action) : nil)
+    }
+
+    /// Shows the + the page inside asked for, this far above the bottom.
+    public func placesOfferedAdd(above bottom: CGFloat) -> some View {
+        overlayPreferenceValue(AddOfferKey.self, alignment: .bottomTrailing) { offer in
+            if let offer {
+                AddButton(offer.title, action: offer.action)
+                    .padding(.trailing, Space.s4)
+                    .padding(.bottom, bottom + Space.s4)
+            }
         }
     }
 }
@@ -210,6 +445,7 @@ public struct AddButton: View {
             Image(systemName: "plus")
                 .font(Typeface.title.weight(.semibold))
                 .foregroundStyle(theme.accentOn.color)
+                .fixedIcon()
                 .frame(width: Metric.addButton, height: Metric.addButton)
                 .background(Circle().fill(theme.accent.color))
                 // The glass look's one soft shadow, straight down.
@@ -324,6 +560,7 @@ public struct HeaderMenu<MenuContent: View>: View {
             Image(systemName: systemImage)
                 .font(Typeface.body.weight(.medium))
                 .foregroundStyle(Theme.current.textPrimary.color)
+                .fixedIcon()
                 .frame(width: Metric.headerButton, height: Metric.headerButton)
                 .contentShape(Circle())
         }
@@ -334,6 +571,46 @@ public struct HeaderMenu<MenuContent: View>: View {
                 .frame(width: Metric.headerButton, height: Metric.headerButton)
                 .neumorphic(.subtle, in: Circle())
         }
+        .accessibilityLabel(title)
+    }
+}
+
+/// A menu that looks like a `HeaderPill`. The raised capsule is behind the menu, as in `HeaderMenu`.
+public struct PillMenu<MenuContent: View>: View {
+    let title: String
+    let systemImage: String?
+    let content: MenuContent
+
+    public init(_ title: String, systemImage: String? = nil, @ViewBuilder content: () -> MenuContent) {
+        self.title = title
+        self.systemImage = systemImage
+        self.content = content()
+    }
+
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    public var body: some View {
+        let theme = Theme.current
+        Menu {
+            content
+        } label: {
+            HStack(spacing: Space.s2) {
+                if let systemImage {
+                    Image(systemName: systemImage)
+                        .foregroundStyle(theme.accent.color)
+                        .accessibilityHidden(true)
+                }
+                Text(title).lineLimit(typeSize.isAccessibilitySize ? 2 : 1).fixedSize(horizontal: !typeSize.isAccessibilitySize, vertical: true)
+            }
+            .font(Typeface.callout.weight(.semibold))
+            .foregroundStyle(theme.textSecondary.color)
+            .padding(.horizontal, Space.s4)
+            .frame(minHeight: Metric.headerButton)
+            .contentShape(Capsule())
+        }
+        .menuIndicator(.hidden)
+        .buttonStyle(.plain)
+        .background { Color.clear.neumorphic(.subtle, in: Capsule()) }
         .accessibilityLabel(title)
     }
 }

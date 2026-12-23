@@ -24,12 +24,11 @@ struct RestrictedDocumentView: View {
                 .padding(Space.s4)
             }
             .background(Backdrop().ignoresSafeArea())
-            .navigationTitle("Shared document")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done", action: onDone) } }
+            .sheetHeader("Shared document", close: "Done", onClose: onDone)
             .task(id: link) { await check() }
+            .onChange(of: model.privateMessageRevision) {
+                if state == .pending { Task { await check() } }
+            }
             .sheet(isPresented: $confirming) { requestSheet }
         }
     }
@@ -40,16 +39,15 @@ struct RestrictedDocumentView: View {
         Text("Private link")
             .font(Typeface.caption)
             .foregroundStyle(theme.textSecondary.color)
-            .padding(.horizontal, Space.s1)
         if requestFailed {
             ProblemCard("Your request didn’t reach the owner.", systemImage: "exclamationmark.triangle", detail: model.notice ?? "Check your connection.") {
-                HeaderPill("Retry request", isProminent: true) { Task { await send() } }
+                HeaderPill("Try the request again", isProminent: true) { Task { await send() } }
                     .disabled(sending)
             }
         } else {
             switch state {
             case .checking, .canOpen:
-                HStack {
+                HStack(spacing: Space.s2) {
                     Spacer(minLength: 0)
                     ProgressView("Checking access…")
                         .font(Typeface.callout)
@@ -86,13 +84,11 @@ struct RestrictedDocumentView: View {
                 Task { await send() }
             }
             .disabled(sending)
-            Button("Cancel") { confirming = false }
-                .font(Typeface.callout)
-                .foregroundStyle(theme.textPrimary.color)
-                .frame(maxWidth: .infinity)
+            HeaderPill("Cancel", expands: true) { confirming = false }
         }
-        .padding(Space.s5)
-        .presentationDetents([.medium])
+        .padding(Space.s4)
+        .fitsItsSheet()
+        .halfSheet()
         .background(Backdrop().ignoresSafeArea())
     }
 

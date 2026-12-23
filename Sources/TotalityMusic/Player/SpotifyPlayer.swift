@@ -357,16 +357,26 @@ public final class SpotifyPlayer {
     // MARK: Following Spotify
 
     /// Asks Spotify what's playing every few seconds while a request is open; the clock moves on between.
+    /// Left paused for a minute, it asks twice a minute instead, until something plays again.
     private func watch(_ id: UUID) {
         watcher?.cancel()
         watcher = Task { [weak self] in
+            var quiet = 0
             while !Task.isCancelled {
                 guard let self, self.request?.id == id else { return }
                 await self.refresh(id)
-                try? await Task.sleep(for: .seconds(self.isPlaying ? 3 : 6))
+                quiet = self.isPlaying ? 0 : quiet + 1
+                for turn in 0..<Self.quietTurns(after: quiet) {
+                    if turn > 0, self.isPlaying { break }
+                    try? await Task.sleep(for: .seconds(self.isPlaying ? 3 : 6))
+                    guard !Task.isCancelled else { return }
+                }
             }
         }
     }
+
+    /// How many waits go by before Spotify is asked again, after `quiet` looks in a row found nothing playing.
+    static func quietTurns(after quiet: Int) -> Int { quiet > 10 ? 5 : 1 }
 
     /// One look at what Spotify is playing, for request `id`. A reply that comes back after another song
     /// was picked is dropped, so it can't overwrite the new one or its device.

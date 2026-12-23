@@ -22,15 +22,14 @@ struct GroupFields: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(photo ?? current == nil ? "Choose a group photo" : "Change the group photo")
-                TextField("Group name (optional)", text: $name)
+                TextField("Group name (optional)", text: $name, prompt: .prompt("Group name (optional)"))
                     .textFieldStyle(.plain)
                     .font(Typeface.body)
                     .raisedField()
                     .accessibilityLabel("Group name")
             }
             if let onRemovePhoto, current != nil, photo == nil {
-                Button("Remove photo", role: .destructive, action: onRemovePhoto)
-                    .font(Typeface.callout)
+                HeaderPill("Remove photo", isDestructive: true, action: onRemovePhoto)
             }
             Label {
                 Text("\(GroupLabels.notEncrypted) \(GroupLabels.photoOnServer)")
@@ -86,27 +85,22 @@ struct GroupDetailsView: View {
     var body: some View {
         let theme = Theme.current
         NavigationStack {
-            VStack(alignment: .leading, spacing: Space.s4) {
-                GroupFields(name: $name, photo: $photo, current: removing ? nil : current, onRemovePhoto: { removing = true })
-                if let notice = chat.notice {
-                    Text(notice).font(Typeface.caption).foregroundStyle(theme.danger.color)
+            ScrollView {
+                VStack(alignment: .leading, spacing: Space.s4) {
+                    GroupFields(name: $name, photo: $photo, current: removing ? nil : current, onRemovePhoto: { removing = true })
+                    if let notice = chat.notice {
+                        Text(notice).font(Typeface.caption).foregroundStyle(theme.danger.color)
+                    }
+                    Text("Everyone in the group sees a change, and that you made it.")
+                        .font(Typeface.caption)
+                        .foregroundStyle(theme.textSecondary.color)
                 }
-                Text("Everyone in the group sees a change, and that you made it.")
-                    .font(Typeface.caption)
-                    .foregroundStyle(theme.textSecondary.color)
-                Spacer()
+                .padding(Space.s4)
             }
-            .padding(Space.s5)
+            .scrollDismissesKeyboard(.interactively)
             .background(Backdrop())
-            .navigationTitle("Name and photo")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel", action: onDone) }
-                ToolbarItem(placement: .confirmationAction) {
-                    if working { ProgressView() } else { Button("Save", action: save) }
-                }
+            .sheetHeader("Name and photo", close: "Cancel", onClose: onDone) {
+                if working { ProgressView() } else { HeaderPill("Save", isProminent: true, action: save) }
             }
         }
         .tint(theme.accent.color)
@@ -144,6 +138,7 @@ private struct PhotoChoice: View {
             Image(systemName: "camera")
                 .font(Typeface.body)
                 .foregroundStyle(theme.textSecondary.color)
+                .fixedIcon()
                 .frame(width: Space.s7 * 1.5, height: Space.s7 * 1.5)
                 .neumorphic(.raised, in: Circle())
         }

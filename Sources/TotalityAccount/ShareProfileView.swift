@@ -8,10 +8,10 @@ import TotalityUI
 /// with a way to take it down again. Only what's already public is on it.
 struct ShareProfileView: View {
     let model: AccountModel
+    var isSheet = false
     let onDone: () -> Void
 
     var body: some View {
-        let theme = Theme.current
         ScrollView {
             VStack(spacing: Space.s5) {
                 if let profile = model.profile {
@@ -21,13 +21,10 @@ struct ShareProfileView: View {
                     LoadingCard("Share profile", status: "Loading your profile")
                 }
             }
-            .padding(Space.s5)
+            .padding(Space.s4)
         }
+        .modifier(ProfileScreenHeader(title: "Share profile", isSheet: isSheet, onClose: onDone) { EmptyView() })
         .background(Backdrop())
-        .navigationTitle("Share profile")
-        #if os(iOS)
-        .navigationBarTitleDisplayMode(.inline)
-        #endif
         .task {
             if model.webPage != true { await model.setWebPage(published: true) }
         }
@@ -41,30 +38,28 @@ struct ShareProfileView: View {
                 .padding(Space.s4)
                 .neumorphic(.subtle, in: RoundedRectangle(cornerRadius: Radius.md))
             AccountDetail(text: "Anyone with this link or code can see your name, photo, and bio. Nothing else is on the page.")
-            Button("Stop sharing on the web") {
+            HeaderPill("Stop sharing on the web", expands: true, isDestructive: true) {
                 Task { if await model.setWebPage(published: false) { onDone() } }
             }
-            .font(Typeface.callout)
-            .foregroundStyle(Theme.current.danger.color)
             .disabled(model.isChangingWebPage)
         } else if let problem = model.webPageProblem, !model.isChangingWebPage {
             AccountDetail(text: "Your page didn't go up. \(problem)")
-            Button("Try again") { Task { await model.setWebPage(published: true) } }
-                .font(Typeface.callout)
+            HeaderPill("Try again") { Task { await model.setWebPage(published: true) } }
         } else {
             LoadingCard("Share profile", status: "Putting your page on the web")
         }
     }
 }
 
-/// A QR code for a link, drawn in the text colour on a white card so any camera can read it.
+/// A QR code for a link, always dark on a white card: plenty of scanners can't read one drawn light on dark.
 struct ProfileQRCode: View {
-    private static let side = Space.s8 * 5
+    /// As wide as the cards around it, up to a size that's easy to scan.
+    private static let widest = Space.s8 * 6
 
     let url: URL
 
     var body: some View {
-        let theme = Theme.current
+        let theme = Theme.light
         Group {
             if let image = Self.mask(for: url) {
                 Image(decorative: image, scale: 1)
@@ -76,8 +71,9 @@ struct ProfileQRCode: View {
                 Image(systemName: "qrcode").font(Typeface.display)
             }
         }
-        .frame(width: Self.side, height: Self.side)
+        .aspectRatio(1, contentMode: .fit)
         .padding(Space.s4)
+        .frame(maxWidth: Self.widest)
         .background(theme.accentOn.color, in: RoundedRectangle(cornerRadius: Radius.md))
         .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.md))
         .accessibilityLabel("QR code for your profile link")
@@ -118,15 +114,7 @@ public struct OtherProfileView: View {
                 PersonProfileView(username: username, phase: phase, onRetry: isSignedIn ? { Task { await load() } } : nil)
             }
             .background(Backdrop())
-            .navigationTitle("@\(username)")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done", action: onDone)
-                }
-            }
+            .sheetHeader("@\(username)", onClose: onDone)
         }
         .tint(theme.accent.color)
         .task { await load() }

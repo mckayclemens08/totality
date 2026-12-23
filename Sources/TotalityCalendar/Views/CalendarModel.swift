@@ -312,6 +312,7 @@ public final class CalendarModel {
         hiddenCalendars = Self.hiddenCalendars(in: defaults)
         refresher.add("device") { [weak self] in
             self?.refreshDeviceCalendars()
+            await self?.deviceRead?.value
             return .done
         }
         refresher.add("google") { [weak self] in
@@ -545,24 +546,47 @@ public final class CalendarModel {
     /// Stops anything that could write, for when every blob is about to be rewritten under a new key.
     public func stopForKeyChange() async {
         connectionsClosed = true
+        deviceRead?.cancel()
+        deviceRead = nil
         forecastRead = UUID()
         dayForecast = nil
         placeForecast = nil
         isCheckingPlaceForecast = false
         await vault.close()
         await google?.close()
+        // What was loaded goes too, so a screen that outlives its account has nothing of it to show.
+        events = []
+        deletedEventIDs = []
+        unreadable = 0
+        deviceCalendars = []
+        deviceEvents = []
+        googleAccounts = []
+        googleNeedsAllowing = []
+        googleProblems = [:]
+        googleEditable = []
+        googleTargets = []
+        googleEvents = []
+        entriesByDay = [:]
+        linkedByDay = [:]
+        unplanned = []
+        built = nil
+        requestedHit = nil
+        requestedDay = nil
+        notice = nil
+        phase = .loading
     }
 
     public func load() async {
         do {
             let listing = try await vault.list()
+            guard !connectionsClosed else { return }
             events = listing.events
             unreadable = listing.unreadable
             deletedEventIDs.formUnion(listing.deleted)
             deletedEventIDs.subtract(listing.present)
             phase = .ready
         } catch {
-            phase = .failed
+            if !connectionsClosed { phase = .failed }
             return
         }
         if let google {
@@ -570,6 +594,8 @@ public final class CalendarModel {
             await keepGoogleEditing(google)
         }
         refreshDevice()
+        await deviceRead?.value
+        guard !connectionsClosed else { return }
         rebuild()
         await syncReminders()
     }
@@ -640,6 +666,7 @@ public final class CalendarModel {
         if let date = hit.date {
             let day = CalendarDay(date, in: display)
             select(day)
+            finishDeviceRead()
             if let entry = entries(on: day).first(where: { $0.id == hit.itemID }) { return entry }
             if let entry = entryForAsk(hit.itemID), entry.isAllDay,
                let expected = entry.connectionDays(in: display), expected.first == day { return entry }
@@ -759,16 +786,19 @@ public final class CalendarModel {
         let outside = await connectionEntries(on: day)
         try Task.checkCancellation()
         guard !connectionsClosed else { throw CalendarInvite.Problem.invalid }
-        let chosen = Set(devices.calendars().map(\.id)).subtracting(hiddenCalendars)
-        var uidMatches = devices.events(externalID: invite.uid, calendarIDs: chosen)
-        if let original = invite.originalStart, original != invite.start {
-            var utc = Calendar(identifier: .gregorian)
-            utc.timeZone = .gmt
-            let originalDay = CalendarDay(original, in: invite.isAllDay ? utc : display)
-            uidMatches += devices.events(from: originalDay.start(in: display),
-                to: originalDay.adding(days: 1, in: display).start(in: display), calendarIDs: chosen)
-                .filter { $0.externalID == invite.uid }
-        }
+        var uidMatches = await Task.detached(priority: .userInitiated) { [devices, hiddenCalendars, display] in
+            let chosen = Set(devices.calendars().map(\.id)).subtracting(hiddenCalendars)
+            var matches = devices.events(externalID: invite.uid, calendarIDs: chosen)
+            if let original = invite.originalStart, original != invite.start {
+                var utc = Calendar(identifier: .gregorian)
+                utc.timeZone = .gmt
+                let originalDay = CalendarDay(original, in: invite.isAllDay ? utc : display)
+                matches += devices.events(from: originalDay.start(in: display),
+                    to: originalDay.adding(days: 1, in: display).start(in: display), calendarIDs: chosen)
+                    .filter { $0.externalID == invite.uid }
+            }
+            return matches
+        }.value
         uidMatches += await google?.events(inviteUID: invite.uid) ?? []
         try Task.checkCancellation()
         guard !connectionsClosed else { throw CalendarInvite.Problem.invalid }
@@ -1054,6 +1084,7 @@ public final class CalendarModel {
     public func allowDeviceCalendars() async {
         if await devices.requestAccess() {
             refreshDevice()
+            await deviceRead?.value
             rebuild()
         } else {
             deviceAccess = devices.access()
@@ -1072,16 +1103,61 @@ public final class CalendarModel {
         rebuild()
     }
 
+    /// The read of this device's calendars that's under way, for whoever has to have its answer.
+    @ObservationIgnored private(set) var deviceRead: Task<Void, Never>?
+
+    /// Reads this device's calendars off the main thread, where a busy one can take long enough to stutter,
+    /// and fills the days in when it's done. What was read before stays up until then.
     private func refreshDevice() {
+        refreshGoogleEvents()
+        deviceRead?.cancel()
+        deviceRead = nil
         deviceAccess = devices.access()
-        deviceCalendars = devices.calendars()
+        guard deviceAccess == .allowed else {
+            deviceCalendars = []
+            deviceEvents = []
+            return
+        }
+        let read = deviceReading()
+        deviceRead = Task { [weak self] in
+            let found = await Task.detached(priority: .userInitiated) { read() }.value
+            // A newer read, another range or a closed Calendar has taken this one's place.
+            guard let self, !Task.isCancelled, !connectionsClosed else { return }
+            show(found)
+        }
+    }
+
+    /// The same read, waited for here: opening one event has to find it now.
+    private func finishDeviceRead() {
+        guard let deviceRead else { return }
+        deviceRead.cancel()
+        show(deviceReading()())
+    }
+
+    private typealias DeviceListing = (calendars: [DeviceCalendar], events: [DeviceEvent])
+
+    private func deviceReading() -> @Sendable () -> DeviceListing {
         let window = visibleWindow
-        let chosen = Set(deviceCalendars.map(\.id)).subtracting(hiddenCalendars)
-        deviceEvents = devices.events(
-            from: window.first.start(in: display),
-            to: window.last.adding(days: 1, in: display).start(in: display),
-            calendarIDs: chosen
-        )
+        let from = window.first.start(in: display), to = window.last.adding(days: 1, in: display).start(in: display)
+        return { [devices, hiddenCalendars] in
+            let calendars = devices.calendars()
+            let chosen = Set(calendars.map(\.id)).subtracting(hiddenCalendars)
+            return (calendars, devices.events(from: from, to: to, calendarIDs: chosen))
+        }
+    }
+
+    private func show(_ found: DeviceListing) {
+        deviceRead = nil
+        // Permission can go while the read runs.
+        deviceAccess = devices.access()
+        let allowed = deviceAccess == .allowed
+        deviceCalendars = allowed ? found.calendars : []
+        deviceEvents = allowed ? found.events : []
+        rebuild()
+    }
+
+    private func refreshGoogleEvents() {
+        let window = visibleWindow
         googleEvents = GoogleCalendars.events(
             in: googleAccounts, from: window.first.start(in: display), to: window.last.adding(days: 1, in: display).start(in: display),
             editable: googleEditable, display: display
@@ -1104,7 +1180,7 @@ public final class CalendarModel {
         googleNeedsAllowing = result.needsAllowing
         googleProblems = result.problems
         await keepGoogleEditing(google)
-        refreshDevice()
+        refreshGoogleEvents()
         rebuild()
     }
 
@@ -1156,7 +1232,7 @@ public final class CalendarModel {
             await refreshGoogle()
         } else {
             googleAccounts = await google.kept()
-            refreshDevice()
+            refreshGoogleEvents()
             rebuild()
         }
     }
@@ -1267,7 +1343,7 @@ public final class CalendarModel {
     private func afterGoogleChange(_ google: GoogleCalendars) async {
         googleAccounts = await google.kept()
         await keepGoogleEditing(google)
-        refreshDevice()
+        refreshGoogleEvents()
         rebuild()
     }
 
@@ -1379,6 +1455,12 @@ public final class CalendarModel {
         entriesByDay = days.mapValues { entries in
             entries.sorted(by: Self.entryOrder)
         }
+    }
+
+    /// The Notifications page changed: alerts already planned follow the new switch and quiet hours.
+    public func alertSwitchesChanged() async {
+        guard phase == .ready else { return }
+        await syncReminders()
     }
 
     private func syncReminders() async {

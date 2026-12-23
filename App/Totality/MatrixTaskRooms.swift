@@ -143,9 +143,12 @@ final class MatrixTaskRooms: SharedRooms {
             // The SDK changes power levels from its own copy of the room's state, so it can't until that
             // has synced, as for a room made a moment ago. The role has to be set before the invite.
             guard try await Self.powerLevelsArrived(in: room) else { throw Self.settingsNotHere }
+            // The server gives whoever made a room full control for good, whatever role it's told.
+            guard try await room.roomInfo().creators?.contains(person) != true else { throw SharedRoomError.creatorLeft(username) }
             // The role is set before the invite, so they never hold more than they were given.
             try await room.updatePowerLevelsForUsers(updates: [UserPowerLevelUpdate(userId: person, powerLevel: Int64(Self.invitedLevel(role)))])
             try await room.inviteUserById(userId: person)
+            await Self.memberArrived(person, in: room)
         } catch {
             throw Self.translate(error)
         }
@@ -184,7 +187,11 @@ final class MatrixTaskRooms: SharedRooms {
             let room = try await room(id)
             guard try await Self.powerLevelsArrived(in: room) else { throw Self.settingsNotHere }
             let info = try await room.roomInfo()
-            let (_, unlimited) = try await Self.members(of: room)
+            let (members, unlimited) = try await Self.members(of: room)
+            // Someone who has left can still be given power, and then nobody could manage it.
+            if role == .owner, !members.contains(where: { $0.username == username && !$0.isInvited }) {
+                throw SharedRoomError.failed("They’ve left, so they can’t become the owner.")
+            }
             // Room version 12 creators hold infinite power outside `m.room.power_levels.users`, and the
             // server refuses updates naming them (M_INVALID_PARAM). Never include any creator in `updates`.
             let creators = Set((info.creators ?? []) + unlimited.map(Self.userID))
@@ -192,16 +199,16 @@ final class MatrixTaskRooms: SharedRooms {
             if creators.contains(target), role != .owner {
                 throw SharedRoomError.failed("The original creator stays an owner unless they leave.")
             }
-            var updates: [UserPowerLevelUpdate] = []
             if !creators.contains(target) {
-                updates.append(UserPowerLevelUpdate(userId: target, powerLevel: Int64(role.rawValue)))
+                try await room.updatePowerLevelsForUsers(updates: [UserPowerLevelUpdate(userId: target, powerLevel: Int64(role.rawValue))])
             }
-            // Non-creators handing over step down to editor in the same change.
+            // Someone handing over steps down to editor, but only once the new owner is sure to still be here:
+            // leaving at the same moment would leave nobody who can manage it.
             if role == .owner, !creators.contains(service.userID) {
-                updates.append(UserPowerLevelUpdate(userId: service.userID, powerLevel: Int64(SharedRole.editor.rawValue)))
-            }
-            if !updates.isEmpty {
-                try await room.updatePowerLevelsForUsers(updates: updates)
+                guard try await Self.members(of: room).0.contains(where: { $0.username == username && !$0.isInvited }) else {
+                    throw SharedRoomError.failed("They’ve left, so you’re still the owner.")
+                }
+                try await room.updatePowerLevelsForUsers(updates: [UserPowerLevelUpdate(userId: service.userID, powerLevel: Int64(SharedRole.editor.rawValue))])
             }
         } catch {
             throw Self.translate(error)
@@ -386,7 +393,8 @@ final class MatrixTaskRooms: SharedRooms {
 
     /// The live timeline can omit encrypted Social events that are already in room history.
     /// Read the server's history order, then let the SDK decrypt each message on this device.
-    private func encryptedHistory(of room: Room, service: MatrixMessagesService) async throws -> ([SharedRoomEvent], Bool) {
+    func encryptedHistory(of room: Room, service: MatrixMessagesService, privateMessages: Bool = false,
+                          since: Date? = nil) async throws -> ([SharedRoomEvent], Bool) {
         var url = URLComponents(string: MatrixMessagesService.homeserver)
         url?.path = "/_matrix/client/v3/rooms/\(room.id())/messages"
         var cursor: String?
@@ -395,7 +403,7 @@ final class MatrixTaskRooms: SharedRooms {
         var events: [SharedRoomEvent] = []
         var reachedStart = false
 
-        for _ in 0..<40 {
+        pages: for _ in 0..<40 {
             try Task.checkCancellation()
             var query = [
                 URLQueryItem(name: "dir", value: "b"),
@@ -420,6 +428,13 @@ final class MatrixTaskRooms: SharedRooms {
                 } else if item.type == "m.room.encrypted", item.content.ciphertext?.isEmpty == false, item.content.relation == nil {
                     try Task.checkCancellation()
                     let date = Date(timeIntervalSince1970: Double(item.origin_server_ts) / 1000)
+                    if let since, date < since { break pages }
+                    if !privateMessages, let known = service.sharedPosts.post(item.event_id, in: room.id(), from: item.sender) {
+                        if known.type == marker.messageType {
+                            events.append(.post(id: item.event_id, sender: sender, date: date, body: known.body))
+                        }
+                        continue
+                    }
                     guard let event = try? await room.loadOrFetchEvent(eventId: item.event_id),
                           event.eventId() == item.event_id, event.senderId() == item.sender,
                           let content = try? event.content() else {
@@ -427,7 +442,13 @@ final class MatrixTaskRooms: SharedRooms {
                         continue
                     }
                     switch content {
-                    case .messageLike(.roomMessage(.other(let type, let body), _)) where type == marker.messageType:
+                    case .messageLike(.roomMessage(.text(let text), _)) where privateMessages:
+                        if PrivatePost.isOne(text.body) {
+                            events.append(.post(id: item.event_id, sender: sender, date: date, body: text.body))
+                        }
+                    case .messageLike(.roomMessage(.other(let type, let body), _)) where !privateMessages:
+                        service.sharedPosts.keep(.init(sender: item.sender, type: type, body: body), event: item.event_id, in: room.id())
+                        guard type == marker.messageType else { continue }
                         events.append(.post(id: item.event_id, sender: sender, date: date, body: body))
                     case .messageLike(.roomEncrypted):
                         events.append(.unreadable(id: item.event_id, sender: sender, date: date))
@@ -444,6 +465,18 @@ final class MatrixTaskRooms: SharedRooms {
             cursor = next
         }
         return (events.reversed(), reachedStart)
+    }
+
+    /// Waits until this phone knows the person it just invited is in the room. A post is encrypted for the
+    /// members this phone knows of, so one sent any sooner can't be opened by the person it was sent for.
+    static func memberArrived(_ person: String, in room: Room) async {
+        _ = try? await MatrixWait.until(attempts: 50) {
+            guard let known = try? await room.membersNoSync() else { return false }
+            while let chunk = known.nextChunk(chunkSize: 100) {
+                if chunk.contains(where: { $0.userId == person && ($0.membership == .invite || $0.membership == .join) }) { return true }
+            }
+            return false
+        }
     }
 
     /// Who's in the room or invited, and who among them holds unlimited power.
@@ -513,7 +546,9 @@ final class MatrixTaskRooms: SharedRooms {
     static func translate(_ error: any Error) -> any Error {
         if let error = error as? SharedRoomError { return error }
         // Messages' wording, which only blames the connection when the network really failed.
-        return SharedRoomError.failed((MatrixMessagesService.translate(error) as? MessagesError)?.message ?? "That didn't go through. Try again.")
+        let told = MatrixMessagesService.translate(error)
+        if told is CancellationError { return told }
+        return SharedRoomError.failed((told as? MessagesError)?.message ?? "That didn't go through. Try again.")
     }
 }
 

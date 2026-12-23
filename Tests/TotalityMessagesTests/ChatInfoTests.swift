@@ -183,3 +183,39 @@ private final class CursorTestService: MessagesService, @unchecked Sendable {
     #expect(alerts.count == 1)
     #expect(alerts[0].title == "Carter")
 }
+
+@MainActor @Test func aMentionCountsUnderNewerMessagesAndStopsAtAGroupsMute() {
+    let now = Date()
+    let since = now.addingTimeInterval(-60)
+    let chat = ChatSummary(
+        id: "!a:usetotality.com", title: "Hikers", lastMessage: "See you there", lastActivity: now, unread: 3,
+        isGroup: true, lastSender: "@bea:usetotality.com", mentions: 1
+    )
+    let earlier = MessagesNotifications.notes(chats: [chat], requests: [], since: since, ownHandle: "ana")
+    #expect(earlier.map(\.kind) == [MessagesNotifications.mention])
+    #expect(earlier.first?.title == "You were mentioned in Hikers" && earlier.first?.body == "3 new messages")
+    // One already told about isn't told again.
+    let told = MessagesNotifications.notes(chats: [chat], requests: [], since: since, ownHandle: "ana", mentionsBefore: [chat.id: 1])
+    #expect(told.map(\.kind) == [MessagesNotifications.message])
+    // It breaks through a chat muted by itself, never a whole group's mute.
+    #expect(MessagesNotifications.notes(chats: [chat], requests: [], since: since, muted: [chat.id], ownHandle: "ana").count == 1)
+    #expect(MessagesNotifications.notes(
+        chats: [chat], requests: [], since: since, muted: [chat.id], mutedByGroup: [chat.id], ownHandle: "ana"
+    ).isEmpty)
+}
+
+@MainActor @Test func aRequestWithNoTimeAlertsOnce() async {
+    let suite = UserDefaults(suiteName: "chat-info-request-\(UUID().uuidString)")!
+    let service = CursorTestService()
+    let model = MessagesModel(account: { "a" }, connector: { _ in service })
+    await model.connect()
+    let start = Date()
+    let source = MessagesNotifications(model: model, defaults: suite, clock: { start })
+    source.primeCursorIfNeeded()
+    let chat = ChatSummary(id: "!dm:usetotality.com", title: "Bea", lastMessage: "Hi", lastActivity: start.addingTimeInterval(1), unread: 1, lastSender: "@bea:usetotality.com")
+    service.push([chat])
+    _ = await source.newNotifications()
+    let later = MessagesNotifications(model: model, defaults: suite, clock: { start.addingTimeInterval(60) })
+    service.push([chat, ChatSummary(id: "!r:usetotality.com", title: "Cal", isRequest: true, from: "@cal:usetotality.com")])
+    #expect(await later.newNotifications().map(\.title) == ["Message request from cal"])
+}

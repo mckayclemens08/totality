@@ -259,8 +259,8 @@ public struct MentionAccessSheet: View {
                     }
                 }
                 Text(titles.count == 1
-                     ? "Sharing moves it into a shared doc everyone here can open; your private copy goes to Recently Deleted. Or send the mention by itself."
-                     : "Sharing moves each into a shared doc everyone here can open; your private copies go to Recently Deleted. Or send the mentions by themselves.")
+                     ? "Sharing moves it into a shared doc everyone here can open; your private copy goes to Recently deleted. Or send the mention by itself."
+                     : "Sharing moves each into a shared doc everyone here can open; your private copies go to Recently deleted. Or send the mentions by themselves.")
                     .font(Typeface.callout)
                     .foregroundStyle(theme.textSecondary.color)
             }
@@ -269,15 +269,12 @@ public struct MentionAccessSheet: View {
                 choice("Share · Can view", systemImage: "eye") { onChoice(.share(.viewer)) }
                 choice("Mention without sharing", systemImage: "at") { onChoice(.mentionOnly) }
             }
-            Button("Cancel") { onChoice(.cancel) }
-                .font(Typeface.callout)
-                .foregroundStyle(theme.textSecondary.color)
-                .frame(maxWidth: .infinity)
+            HeaderPill("Cancel", expands: true) { onChoice(.cancel) }
         }
-        .padding(Space.s5)
+        .padding(Space.s4)
         }
         .background(Backdrop())
-        .presentationDetents([.medium, .large])
+        .halfSheet()
     }
 
     private func choice(_ title: String, systemImage: String, action: @escaping () -> Void) -> some View {

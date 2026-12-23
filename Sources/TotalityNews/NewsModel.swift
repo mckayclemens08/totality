@@ -343,7 +343,7 @@ public final class NewsModel: ModuleSearcher, ModuleRefresher, ArticleLinkProvid
         !loading && !loadingTopStories && todayStories.isEmpty && (headlineNotice != nil || topStoriesFailed)
     }
 
-    var todayStories: [NewsArticle] {
+    public var todayStories: [NewsArticle] {
         var seen = Set<URL>()
         // The weather service issues one alert per zone, each with its own link but the same words; one
         // is enough (sim walkthrough 2026-12-14: the same advisory three times).

@@ -183,11 +183,17 @@ final class FakeChannel: ChatChannel, @unchecked Sendable {
     func rename(_ name: String?) async throws { lock.withLock { names.append(name) } }
     func setPhoto(_ photo: GroupPhoto?) async throws { lock.withLock { groupPhotos.append(photo) } }
     var extraPeople: [String] = []
+    var knowsPeople = true
     var channelAccess: ChannelAccess?
     var channelOwner: String?
     var channelMembers = 0
 
+    private(set) var publish: (@Sendable ([ChatMessage]) -> Void)?
+    private(set) var earlierLoads = 0
+    /// What asking for earlier messages brings back.
+    var earlier: [ChatMessage] = []
     func observe(messages: @escaping @Sendable ([ChatMessage]) -> Void, typing: @escaping @Sendable ([String]) -> Void) async {
+        lock.withLock { publish = messages }
         messages(startingMessages)
     }
     func observeDisappearing(_ onChange: @escaping @Sendable (DisappearingState) -> Void) async { onChange(startingSetting) }
@@ -199,7 +205,10 @@ final class FakeChannel: ChatChannel, @unchecked Sendable {
         lock.withLock { videos.append(video) }
     }
     func video(_ message: String) async throws -> Data { Data(message.utf8) }
-    func loadEarlier() async {}
+    func loadEarlier() async {
+        lock.withLock { earlierLoads += 1 }
+        if !earlier.isEmpty { publish?(earlier) }
+    }
     func appointmentMessage(eventID: String) async -> AppointmentMessageLookup {
         lock.withLock {
             requestedAppointments.append(eventID)
@@ -697,9 +706,14 @@ func pinningAndArchiving() {
     let channel = FakeChannel()
     let chat = ChatModel(channel: channel, defaults: defaults)
     await chat.start()
+    for _ in 0..<20 { await Task.yield() }
+    let shared = channel.receipts.count
+    #expect(shared > 0 && channel.receipts.allSatisfy { $0 })
     defaults.set(false, forKey: MessagesPreferences.shareReadAndTypingKey)
     await chat.start()
-    #expect(channel.receipts == [true, false])
+    for _ in 0..<20 { await Task.yield() }
+    #expect(channel.receipts.count > shared)
+    #expect(channel.receipts.dropFirst(shared).allSatisfy { !$0 })
 }
 
 @MainActor
@@ -994,7 +1008,7 @@ private func on(_ setting: Disappearing) -> DisappearingState {
 }
 
 @MainActor
-@Test func groupsStartFromTypedNamesAndBlockingCanBeUndone() async {
+@Test func groupsStartFromTypedNamesAndBlockingCanBeUndone() async throws {
     let service = FakeService(account: mckay, user: "mckay_clemens", chats: [
         ChatSummary(id: "!dm", title: "mckay_test", lastMessage: "Hi", lastActivity: jan1),
     ])
@@ -1012,7 +1026,7 @@ private func on(_ setting: Disappearing) -> DisappearingState {
     #expect(model.chats.isEmpty)
     await model.loadBlocked()
     #expect(model.blockedPeople == ["@mckay_test:usetotality.com"])
-    await model.unblock("@mckay_test:usetotality.com")
+    try await model.unblock("@mckay_test:usetotality.com")
     #expect(model.blockedPeople.isEmpty)
     #expect(service.actions.contains("group ana_ruiz,mckay_test -"))
 }
@@ -1075,6 +1089,9 @@ private func on(_ setting: Disappearing) -> DisappearingState {
     #expect(DirectChatRule.isJustTheTwoOfYou(members: [ana, me], own: me, other: ana))
     // Someone invited a third person.
     #expect(!DirectChatRule.isJustTheTwoOfYou(members: [me, ana, eve], own: me, other: ana))
+    #expect(DirectChatRule.onlyOther(in: [me, ana], own: me) == ana)
+    #expect(DirectChatRule.onlyOther(in: [me, ana, eve], own: me) == nil)
+    #expect(DirectChatRule.onlyOther(in: [me], own: me) == nil)
     // They left, or a stranger is there instead.
     #expect(!DirectChatRule.isJustTheTwoOfYou(members: [me], own: me, other: ana))
     #expect(!DirectChatRule.isJustTheTwoOfYou(members: [me, eve], own: me, other: ana))
@@ -1082,6 +1099,14 @@ private func on(_ setting: Disappearing) -> DisappearingState {
     #expect(!DirectChatRule.isJustTheTwoOfYou(members: [], own: me, other: ana))
     #expect(!DirectChatRule.isJustTheTwoOfYou(members: [me, ana, ana], own: me, other: ana))
     #expect(DirectChatRule.extraPeople(members: [me, ana, eve], own: me, other: ana) == [eve])
+}
+
+@Test func messageOpensTheChatWithMessagesThenTheNewest() {
+    let early = Date(timeIntervalSince1970: 100), late = Date(timeIntervalSince1970: 200)
+    #expect(DirectChatRule.prefers((true, early), over: (false, late)), "an empty newer chat doesn't win")
+    #expect(!DirectChatRule.prefers((false, late), over: (true, early)))
+    #expect(DirectChatRule.prefers((true, late), over: (true, early)))
+    #expect(!DirectChatRule.prefers((false, early), over: (false, late)))
 }
 
 // MARK: Home tile and search
@@ -1933,7 +1958,7 @@ private func privacyModel(_ privacy: FakePrivacy, chats: [ChatSummary] = []) asy
 @MainActor
 @Test func withNoDefaultNewChatsAreLeftAlone() async throws {
     let defaults = try #require(UserDefaults(suiteName: UUID().uuidString))
-    #expect(MessagesPreferences.newChatsDisappear(defaults) == .off)
+    #expect(MessagesPreferences.newChatsDisappear(defaults, user: nil) == .off)
     let service = FakeService(account: mckay, user: "mckay_clemens", chats: [])
     let model = MessagesModel(account: { mckay }, connector: { _ in service }, defaults: defaults)
     await model.connect()
@@ -2083,4 +2108,28 @@ import UniformTypeIdentifiers
     #expect(channel.edits == ["$print": "Meet at 11:30"])
     #expect(chat.editingEvent == nil && !chat.editFailed && channel.sent.isEmpty)
     #expect(chat.draft == "Bring the proofs" && chat.replyingTo == original)
+}
+
+@MainActor
+@Test func aTimelineClearedWhileTheChatIsOpenLoadsItsHistoryAgain() async {
+    let hello = ChatMessage(id: "hello", sender: "@rowan:usetotality.com", body: "See you at the trailhead", isOwn: false, time: jan1, matrixEventID: "$hello")
+    let reply = ChatMessage(id: "reply", sender: "@me:usetotality.com", body: "Nine works", isOwn: true, time: jan1, matrixEventID: "$reply")
+    let channel = FakeChannel()
+    channel.startingMessages = [hello, reply]
+    let chat = ChatModel(channel: channel)
+    await chat.start()
+    await settle()
+    defer { chat.close() }
+    let loads = channel.earlierLoads
+    channel.earlier = [hello, reply]
+    channel.publish?([])
+    await settle()
+    #expect(channel.earlierLoads == loads + 1)
+    #expect(chat.messages.map(\.id) == ["hello", "reply"])
+    #expect(chat.loaded)
+
+    // A list that only grew, or lost a message from its middle, is left alone.
+    #expect(!ChatModel.lostHistory(from: [hello, reply], to: [hello]))
+    #expect(!ChatModel.lostHistory(from: [], to: []))
+    #expect(ChatModel.lostHistory(from: [hello, reply], to: [reply]))
 }

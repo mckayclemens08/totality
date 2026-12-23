@@ -17,14 +17,7 @@ enum AIFindTime {
             || lower.firstMatch(of: /find (\d{1,3}) ?(min|minutes|mins)/) != nil
             || lower.contains("find half an hour") || lower.contains("find a half hour")
         guard asks else { return nil }
-        var minutes = 30
-        if let match = lower.firstMatch(of: /(\d{1,3}) ?(?:min|minutes|mins)\b/), let value = Int(match.1) {
-            minutes = value
-        } else if lower.contains("an hour") || lower.contains("1 hour") || lower.contains("one hour") {
-            minutes = 60
-        } else if let match = lower.firstMatch(of: /(\d) hours?/), let value = Int(match.1) {
-            minutes = value * 60
-        }
+        var minutes = (AIStepResolver.timerSeconds(in: question) ?? 1800) / 60
         minutes = min(max(minutes, 10), 8 * 60)
         let found = AIDateResolver.find(in: question, now: now, calendar: calendar)
         let day = calendar.startOfDay(for: found?.hasDay == true ? found!.date : now)

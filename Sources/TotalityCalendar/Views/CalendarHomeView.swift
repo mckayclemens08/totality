@@ -52,7 +52,7 @@ public struct CalendarHomeView: View {
                 Text("\(model.skippedAlerts) \(model.skippedAlerts == 1 ? "alert is" : "alerts are") waiting. Totality keeps \(ReminderPlanner.limit) calendar alerts set at once. The rest are set up as these ring and when you open Calendar.")
                     .font(Typeface.caption)
                     .foregroundStyle(theme.textSecondary.color)
-                    .padding(Space.s3)
+                    .padding(Space.s4)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .neumorphic(.subtle, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
                     .padding(.horizontal, Space.s4)
@@ -132,7 +132,7 @@ public struct CalendarHomeView: View {
     }
 
     @ViewBuilder private var content: some View {
-        VStack(spacing: Space.s3) {
+        VStack(spacing: Space.s4) {
             buttons
             if let source = model.groupSource, !source.groupLayers.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
@@ -155,15 +155,13 @@ public struct CalendarHomeView: View {
         switch model.phase {
         case .loading:
             LoadingCard("Calendar", status: "Loading your calendar")
-                .padding(.horizontal, Space.s4)
-                .frame(maxHeight: .infinity, alignment: .top)
+                .statePage(top: 0)
         case .failed:
             ProblemCard(
                 "Your calendar didn't open", systemImage: "exclamationmark.triangle",
                 detail: "This device's storage couldn't be read. Close the Calendar and try again."
             )
-            .padding(.horizontal, Space.s4)
-            .frame(maxHeight: .infinity, alignment: .top)
+            .statePage(top: 0)
         case .ready:
             VStack(spacing: Space.s3) {
                 // On the phone the month's card names it, as on the canvas.
@@ -177,7 +175,9 @@ public struct CalendarHomeView: View {
                     .id(model.title)
                     .transition(Motion.isReduced ? .opacity : .push(from: movingForward ? .trailing : .leading))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .clipped()
+                    // Keeps a page sliding in from the side under the header, and still runs behind the
+                    // home indicator like every other page.
+                    .mask { Rectangle().ignoresSafeArea(edges: .bottom) }
             }
             #if os(iOS)
             .simultaneousGesture(swipe)
@@ -262,7 +262,7 @@ public struct CalendarHomeView: View {
             #if os(macOS)
             .overlay(alignment: .trailing) {
                 if model.canMove {
-                    HStack {
+                    HStack(spacing: Space.s2) {
                         Button("Previous", systemImage: "chevron.left") { move(by: -1) }
                             .keyboardShortcut(.leftArrow, modifiers: [])
                         Button("Next", systemImage: "chevron.right") { move(by: 1) }
@@ -299,13 +299,12 @@ public struct CalendarHomeView: View {
             EmptyCard(
                 "Nothing coming up", systemImage: "calendar",
                 detail: model.isSynced
-                    ? "Add an event, or show your Apple and Google calendars here. Events you add here are encrypted, and sync between your devices."
-                    : "Add an event, or show your Apple and Google calendars here. Events you add here are encrypted and aren't synced between your devices yet."
+                    ? "Events you add here are encrypted, and sync between your devices."
+                    : "Events you add here are encrypted and aren't synced between your devices yet."
             ) {
                 HeaderPill("New event", isProminent: true) { creating = model.newDraft() }
             }
-            .padding(.horizontal, Space.s4)
-            .frame(maxHeight: .infinity, alignment: .top)
+            .statePage(top: 0)
         } else {
             let next = model.nextEntry?.id
             ScrollView {
@@ -331,6 +330,7 @@ public struct CalendarHomeView: View {
                 .padding(.horizontal, Space.s4)
                 .padding(.bottom, Space.s6)
             }
+            .topScrollFade()
         }
     }
 
@@ -432,12 +432,11 @@ struct GoogleSyncNote: View {
 struct CalendarMessage: View {
     let systemImage: String
     let title: String
-    let detail: String
+    var detail: String? = nil
 
     var body: some View {
         EmptyCard(title, systemImage: systemImage, detail: detail)
-            .padding(.horizontal, Space.s4)
-            .frame(maxHeight: .infinity)
+            .statePage(top: 0)
     }
 }
 
@@ -450,23 +449,15 @@ struct DeviceCalendarsView: View {
 
     var body: some View {
         let theme = Theme.current
-        VStack(spacing: Space.s2) {
-            ModuleHeader("Calendars", onBack: nil) {
-                HeaderPill("Done", isProminent: true, action: onDone)
-            }
-            .overlay(alignment: .leading) {
-                HeaderButton("Close", systemImage: "xmark", action: onDone)
-            }
+        VStack(spacing: 0) {
+            ModuleHeader("Calendars", backTitle: "Close", onBack: onDone)
             .padding(.horizontal, Space.s4)
             .padding(.top, Space.s2)
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.s3) {
                     if model.canUseGoogle { GoogleCalendarsSection(model: model, signingIn: signIn, disconnect: askToDisconnect) }
                     VStack(alignment: .leading, spacing: Space.s2) {
-                        Text("Events you add here")
-                            .font(Typeface.tileLabel)
-                            .foregroundStyle(Theme.current.textSecondary.color)
-                            .accessibilityAddTraits(.isHeader)
+                        SectionLabel("Events you add here")
                         GlassGroup {
                             VStack(alignment: .leading, spacing: Space.s3) {
                                 Label(
@@ -488,7 +479,7 @@ struct DeviceCalendarsView: View {
                                 Text("Show the calendars already on this device, including any Google account you've added to it. They're read-only here, Totality doesn't copy or encrypt them, and Apple or Google keeps them in sync.")
                                     .font(Typeface.body)
                                     .foregroundStyle(theme.textSecondary.color)
-                                Button("Show my calendars") { Task { await model.allowDeviceCalendars() } }
+                                HeaderPill("Show my calendars") { Task { await model.allowDeviceCalendars() } }
                             }
                             .padding(.vertical, Space.s2)
                         }
@@ -532,6 +523,7 @@ struct DeviceCalendarsView: View {
                 .foregroundStyle(Theme.current.textPrimary.color)
                 .padding(Space.s4)
             }
+            .topScrollFade()
         }
         .background(Backdrop())
         .tint(Theme.current.accent.color)

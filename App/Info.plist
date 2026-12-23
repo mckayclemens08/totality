@@ -63,7 +63,7 @@
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>Shows the weather and trails where you are, records your hikes, lets a site you're on see your location when you agree, and lets this iPhone watch for the places in your task reminders. Totality's server never learns where you are, and recorded hikes stay on this iPhone. A location rounded to about 1 km goes to the weather service, and to OpenStreetMap to find trails.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Records sound for a short video you send in Messages or a voice clip you post in Social, hears what you dictate to Ask Totality, and lets a site you're on use your microphone when you agree. Totality keeps nothing you don't send.</string>
+	<string>Carries your voice in calls, records sound for a short video you send in Messages or a voice clip you post in Social, hears what you dictate to Ask Totality, and lets a site you're on use your microphone when you agree. Totality keeps nothing you don't send.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>Saves a photo or an image from a page to your photos, only when you choose to.</string>
 	<key>NSPhotoLibraryUsageDescription</key>

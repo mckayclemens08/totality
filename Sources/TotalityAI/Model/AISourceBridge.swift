@@ -106,9 +106,22 @@ public struct AIReadAccess: Sendable {
         if question.localizedCaseInsensitiveContains("yesterday") {
             return calendar.date(byAdding: .day, value: -1, to: now)
         }
-        guard let found = AIDateResolver.find(in: question, now: now, calendar: calendar), found.hasDay else { return nil }
+        let source = question.replacing(/(?i)^(.*\b(?:move|reschedule|postpone|push)\b.*)\s+to\s+.*$/) { String($0.1) }
+        guard let found = AIDateResolver.find(in: source, now: now, calendar: calendar), found.hasDay else { return nil }
         return found.date
     }
+
+    /// The day the person named, for things that already happened: "Nov 14" or "Saturday" is the last one, not the next.
+    public func requestedPastDay(now: Date, calendar: Calendar) -> Date? {
+        guard let day = requestedDay(now: now, calendar: calendar) else { return nil }
+        let today = calendar.startOfDay(for: now)
+        guard calendar.startOfDay(for: day) > today, question.firstMatch(of: /\b20\d{2}\b/) == nil else { return day }
+        let namesDate = question.lowercased().contains(/\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d|\b\d{1,2}\/\d{1,2}\b/)
+        return calendar.date(byAdding: namesDate ? .year : .day, value: namesDate ? -1 : -7, to: day)
+    }
+
+    /// Steps Ask recognised in the person's own words, which need whole lists rather than the closest few items.
+    public var directTools: Set<String> { AIIntentGuard.directTools(question) }
 
     /// Prefer matching local items before clipping to the model's budget. Preserve source order on ties.
     public func ranked<Item>(_ items: [Item], limit: Int, text: (Item) -> String) -> [Item] {

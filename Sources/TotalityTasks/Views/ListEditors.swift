@@ -2,62 +2,6 @@ import SwiftUI
 import TotalityCore
 import TotalityUI
 
-/// A small sheet with a title, Cancel and a confirm button, on the theme's surface.
-private struct SheetFrame<Content: View>: View {
-    let title: String
-    let confirm: String
-    let canConfirm: Bool
-    var hasChanges = false
-    let onCancel: () -> Void
-    let onConfirm: () -> Void
-    @ViewBuilder let content: Content
-    @State private var confirmingDiscard = false
-
-    var body: some View {
-        let theme = Theme.current
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: Space.s4) { content }
-                    .padding(Space.s4)
-            }
-            .background(Backdrop())
-            .navigationTitle(title)
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") {
-                        if hasChanges { confirmingDiscard = true } else { onCancel() }
-                    }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(confirm, action: onConfirm).disabled(!canConfirm)
-                }
-            }
-            .confirmationDialog("Discard changes?", isPresented: $confirmingDiscard, titleVisibility: .visible) {
-                Button("Discard changes", role: .destructive, action: onCancel)
-                Button("Cancel", role: .cancel) {}
-            }
-        }
-        .interactiveDismissDisabled(hasChanges)
-        .tint(theme.accent.color)
-    }
-}
-
-/// A label above a field, quiet.
-private struct FieldLabel: View {
-    let text: String
-    init(_ text: String) { self.text = text }
-
-    var body: some View {
-        Text(text)
-            .font(Typeface.caption.weight(.semibold))
-            .foregroundStyle(Theme.current.textSecondary.color)
-            .padding(.horizontal, Space.s1)
-    }
-}
-
 /// Makes an area or a project. A project can sit in an area and have a deadline.
 struct NewListSheet: View {
     let model: TasksModel
@@ -74,12 +18,12 @@ struct NewListSheet: View {
     var body: some View {
         let theme = Theme.current
         SheetFrame(
-            title: kind == .area ? "New area" : "New project", confirm: "Make", canConfirm: !trimmed.isEmpty,
+            title: kind == .area ? "New area" : "New project", confirm: "Create", canConfirm: !trimmed.isEmpty,
             hasChanges: !name.isEmpty || chosenArea != area || hasDeadline,
             onCancel: { onDone(nil) }, onConfirm: make
         ) {
-            FieldLabel("Name")
-            TextField(kind == .area ? "School" : "Hegel paper", text: $name)
+            SectionLabel("Name")
+            TextField("Name", text: $name, prompt: .prompt(kind == .area ? "School" : "Hegel paper"))
                 .font(Typeface.body)
                 .foregroundStyle(theme.textPrimary.color)
                 .focused($focused)
@@ -88,7 +32,7 @@ struct NewListSheet: View {
                 .raisedField()
             if kind == .project {
                 if !model.areas.isEmpty {
-                    HStack {
+                    HStack(spacing: Space.s2) {
                         Text("Area").font(Typeface.body).foregroundStyle(theme.textPrimary.color)
                         Spacer()
                         Picker("Area", selection: $chosenArea) {
@@ -106,7 +50,7 @@ struct NewListSheet: View {
                         .foregroundStyle(theme.textPrimary.color)
                     if hasDeadline {
                         DateTimeField("Deadline", selection: $deadline, displayedComponents: .date)
-                            .datePickerStyle(.graphical)
+                            .look(.month)
                             .environment(\.calendar, model.calendar)
                             .environment(\.timeZone, model.calendar.timeZone)
                     }
@@ -152,20 +96,18 @@ struct DeadlineSheet: View {
             }
         } content: {
             DateTimeField("Deadline", selection: $day, displayedComponents: .date)
-                .datePickerStyle(.graphical)
+                .look(.month)
                 .environment(\.calendar, model.calendar)
                 .environment(\.timeZone, model.calendar.timeZone)
-                .padding(Space.s3)
+                .padding(Space.s4)
                 .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
             if project.deadline != nil {
-                Button("Remove deadline", role: .destructive) {
+                HeaderPill("Remove deadline", expands: true, isDestructive: true) {
                     Task {
                         await model.changeList(project.id) { $0.deadline = nil }
                         onDone()
                     }
                 }
-                .font(Typeface.callout)
-                .foregroundStyle(theme.danger.color)
             }
         }
         .onAppear {
@@ -196,13 +138,13 @@ struct SmartListEditor: View {
             title: "Smart list", confirm: "Save", canConfirm: !trimmed.isEmpty,
             hasChanges: hasChanges, onCancel: onDone, onConfirm: save
         ) {
-            FieldLabel("Name")
-            TextField("Due this week, School", text: $name)
+            SectionLabel("Name")
+            TextField("Due this week, School", text: $name, prompt: .prompt("Due this week, School"))
                 .font(Typeface.body)
                 .foregroundStyle(theme.textPrimary.color)
                 .raisedField()
             HStack(spacing: Space.s2) {
-                Text("Show tasks that match")
+                Text("Match")
                 ForEach(SmartRules.Match.allCases, id: \.self) { match in
                     FilterPill(match.rawValue, isSelected: rules.match == match) {
                         withMotion(Motion.snappy) { rules.match = match }
@@ -219,23 +161,13 @@ struct SmartListEditor: View {
                 ForEach($rules.rules) { $rule in
                     ruleRow($rule)
                 }
-                Menu {
+                PillMenu("Add a rule", systemImage: "plus") {
                     ForEach(SmartRule.Kind.pickable, id: \.self) { kind in
                         Button(kind.name) { withMotion(Motion.snappy) { rules.rules.append(starter(kind)) } }
                     }
-                } label: {
-                    Label("Add a rule", systemImage: "plus")
-                        .font(Typeface.callout)
-                        .foregroundStyle(theme.accent.color)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.vertical, Space.s2)
-                        .padding(.horizontal, Space.s1)
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            Text("Rules can use tag, area, project, priority, when, deadline and whether a task has a note.")
-                .font(Typeface.caption)
-                .foregroundStyle(theme.textSecondary.color)
-                .padding(.horizontal, Space.s1)
             preview(found)
             Toggle("Pin to Lists", isOn: $isPinned)
                 .font(Typeface.body)
@@ -328,8 +260,9 @@ struct SmartListEditor: View {
                 Image(systemName: "xmark")
                     .font(Typeface.caption.weight(.semibold))
                     .foregroundStyle(theme.textSecondary.color)
+                    .fixedIcon()
                     .frame(width: Space.s6, height: Space.s6)
-                    .contentShape(Rectangle())
+                    .touchTarget()
             }
             .buttonStyle(SoftPress())
             .accessibilityLabel("Remove the \(value.kind.name) rule")
@@ -387,7 +320,7 @@ struct SmartListEditor: View {
     private func preview(_ found: [TaskItem]) -> some View {
         let theme = Theme.current
         return VStack(alignment: .leading, spacing: 0) {
-            HStack {
+            HStack(spacing: Space.s2) {
                 Text("Preview").font(Typeface.callout)
                 Spacer()
                 Text(found.count == 1 ? "1 task" : "\(found.count) tasks").font(Typeface.caption)
@@ -395,7 +328,7 @@ struct SmartListEditor: View {
             .foregroundStyle(theme.textSecondary.color)
             .padding(.bottom, Space.s1)
             if found.isEmpty {
-                Text(rules.rules.isEmpty ? "Add a rule to see what it finds." : "Nothing matches yet.")
+                Text(rules.rules.isEmpty ? "No rules yet" : "Nothing matches yet.")
                     .font(Typeface.callout.weight(.regular))
                     .foregroundStyle(theme.textSecondary.color)
                     .padding(.vertical, Space.s2)
@@ -468,6 +401,7 @@ struct MoveSheet: View {
                             }
                         } label: {
                             Label(choice.name, systemImage: choice.systemImage)
+                                .labelStyle(RowLabel())
                                 .font(Typeface.body)
                                 .foregroundStyle(theme.textPrimary.color)
                                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -482,13 +416,7 @@ struct MoveSheet: View {
                 .padding(Space.s4)
             }
             .background(Backdrop())
-            .navigationTitle(ids.count == 1 ? "Move 1 task" : "Move \(ids.count) tasks")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel", action: onDone) }
-            }
+            .sheetHeader(ids.count == 1 ? "Move 1 task" : "Move \(ids.count) tasks", close: "Cancel", onClose: onDone)
         }
         .tint(theme.accent.color)
     }
@@ -509,7 +437,7 @@ struct TagSheet: View {
         ) {
             apply(tag)
         } content: {
-            TextField("errands", text: $tag)
+            TextField("errands", text: $tag, prompt: .prompt("errands"))
                 .font(Typeface.body)
                 .foregroundStyle(theme.textPrimary.color)
                 #if os(iOS)
@@ -518,7 +446,7 @@ struct TagSheet: View {
                 .onSubmit { apply(tag) }
                 .raisedField()
             if !model.allTags.isEmpty {
-                FieldLabel("In use")
+                SectionLabel("In use")
                 FlowRow {
                     ForEach(model.allTags, id: \.self) { existing in
                         FilterPill(existing, isSelected: false) { apply(existing) }

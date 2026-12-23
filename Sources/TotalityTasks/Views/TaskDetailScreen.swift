@@ -148,7 +148,7 @@ struct TaskEditor: View {
     }
 
     private func header(onEditTags: @escaping () -> Void) -> some View {
-        HStack {
+        HStack(spacing: Space.s2) {
             HeaderButton("Back", systemImage: "chevron.left", action: onBack)
             Spacer()
             HeaderMenu("More", systemImage: "ellipsis") {
@@ -158,9 +158,10 @@ struct TaskEditor: View {
                 Picker("Priority", selection: $draft.priority) {
                     ForEach(TaskItem.Priority.allCases, id: \.self) { Text($0.name).tag($0) }
                 }
+                .pickerStyle(.menu)
                 Button("Edit tags", systemImage: "number", action: onEditTags)
                 if chatSharePresenter != nil {
-                    Button("Share to Messages…", systemImage: "bubble.left") { chatShare = draft.messageShare(in: model.calendar) }
+                    Button("Send in a chat", systemImage: "bubble.left") { chatShare = draft.messageShare(in: model.calendar) }
                 }
                 Button("Delete", systemImage: "trash", role: .destructive) { confirmingDelete = true }
             }
@@ -178,14 +179,14 @@ struct TaskEditor: View {
     private var detail: some View {
         let theme = Theme.current
         return VStack(alignment: .leading, spacing: Metric.tileGap) {
-            HStack(alignment: .top, spacing: Space.s3) {
+            HStack(alignment: .firstTextBaseline, spacing: Space.s3) {
                 TickBox(
                     isDone: task.isCompleted, title: draft.displayTitle,
-                    diameter: Space.s6, isProminent: true, action: toggleCompletion
+                    diameter: Space.s6, action: toggleCompletion
                 )
-                .padding(.top, Space.s1)
+                .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + Space.s3 }
                 .disabled(changingCompletion)
-                TextField("New task", text: $draft.title, axis: .vertical)
+                TextField("New task", text: $draft.title, prompt: .prompt("New task"), axis: .vertical)
                     .textFieldStyle(.plain)
                     .font(Typeface.display)
                     .foregroundStyle(theme.textPrimary.color)
@@ -206,7 +207,7 @@ struct TaskEditor: View {
             LinkedCard(model: model, task: task)
             if showsTags || !draft.tags.isEmpty {
                 GlassGroup {
-                    sectionLabel("Tags")
+                    SectionLabel("Tags")
                         .padding(.vertical, Space.s2)
                     tags
                 }
@@ -261,7 +262,6 @@ struct TaskEditor: View {
                     onSchedule(ScheduleTarget(id: task.id, kind: .when))
                 }
                 TaskTimeControl(time: $draft.time, calendar: calendar)
-                    .padding(.vertical, Space.s1)
             } else if task.place == .someday {
                 detailRow("Scheduled", value: "Someday") {
                     onSchedule(ScheduleTarget(id: task.id, kind: .when))
@@ -288,41 +288,17 @@ struct TaskEditor: View {
     }
 
     private func detailRow(_ title: String, value: String, action: @escaping () -> Void) -> some View {
-        let theme = Theme.current
-        return Button(action: action) {
-            HStack(spacing: Space.s3) {
-                Text(title)
-                    .font(Typeface.tileRow)
-                    .foregroundStyle(theme.textPrimary.color)
-                Spacer(minLength: 0)
-                Text(value)
-                    .font(Typeface.caption)
-                    .foregroundStyle(theme.textSecondary.color)
-                    .multilineTextAlignment(.trailing)
-            }
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(minHeight: Metric.headerButton)
-            .contentShape(Rectangle())
-        }
+        Button(action: action) { SettingsRow(title, value: value, hasChevron: false) }
         .buttonStyle(SoftPress())
         .accessibilityLabel(title)
         .accessibilityValue(value)
-    }
-
-    private func sectionLabel(_ title: String) -> some View {
-        Text(title)
-            .textCase(.uppercase)
-            .font(Typeface.tileLabel)
-            .tracking(Typeface.tileLabelTracking)
-            .foregroundStyle(Theme.current.textSecondary.color)
-            .accessibilityAddTraits(.isHeader)
     }
 
     private var notes: some View {
         let theme = Theme.current
         return GlassGroup {
             VStack(alignment: .leading, spacing: Space.s2) {
-                sectionLabel("Notes")
+                SectionLabel("Notes")
                 if focus == .notes || !draft.hasNotes {
                     // `@` mentions: shown short while typing, saved as links (see MentionEditor).
                     MentionEditor(text: $draft.notes, active: focus == .notes) { notes in
@@ -372,19 +348,19 @@ struct TaskEditor: View {
     }
 
     static func markdown(_ text: String) -> AttributedString {
-        (try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
-            ?? AttributedString(text)
+        ((try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
+            ?? AttributedString(text)).underliningLinks()
     }
 
     private var checklist: some View {
         let theme = Theme.current
         return GlassGroup {
-            sectionLabel(draft.checklist.isEmpty ? "Steps" : "Steps · \(draft.checklistDone) of \(draft.checklist.count)")
+            SectionLabel(draft.checklist.isEmpty ? "Steps" : "Steps · \(draft.checklistDone) of \(draft.checklist.count)")
                 .padding(.vertical, Space.s1)
             ForEach($draft.checklist) { $item in
                 HStack(spacing: Space.s2) {
                     TickBox(isDone: item.isDone, title: item.title, diameter: Space.s5) { item.isDone.toggle() }
-                    TextField("Step", text: $item.title, axis: .vertical)
+                    TextField("Step", text: $item.title, prompt: .prompt("Step"), axis: .vertical)
                         .textFieldStyle(.plain)
                         .font(Typeface.tileRow)
                         .foregroundStyle(item.isDone ? theme.textSecondary.color : theme.textPrimary.color)
@@ -396,8 +372,9 @@ struct TaskEditor: View {
                         Image(systemName: "xmark")
                             .font(Typeface.micro)
                             .foregroundStyle(theme.textSecondary.color)
+                            .fixedIcon()
                             .frame(width: Space.s6, height: Space.s6)
-                            .contentShape(Rectangle())
+                            .touchTarget()
                     }
                     .buttonStyle(SoftPress())
                     .accessibilityLabel("Remove step \(item.title)")
@@ -408,6 +385,7 @@ struct TaskEditor: View {
                 Image(systemName: "plus")
                     .font(Typeface.micro)
                     .foregroundStyle(theme.textSecondary.color)
+                    .fixedIcon()
                     .frame(width: Space.s6)
                     .accessibilityHidden(true)
                 TextField("Add a step", text: $newItem, prompt: Text("Add a step").foregroundStyle(theme.textSecondary.color))
@@ -444,7 +422,7 @@ struct TaskEditor: View {
                     .padding(.vertical, Space.s1)
                     .neumorphic(.subtle, in: Capsule())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(TextPress())
                 .accessibilityLabel("Remove tag \(tag)")
             }
             HStack(spacing: Space.s1) {
@@ -452,7 +430,7 @@ struct TaskEditor: View {
                     .font(Typeface.micro)
                     .foregroundStyle(theme.textSecondary.color)
                     .accessibilityHidden(true)
-                TextField("Add tag", text: $newTag)
+                TextField("Add tag", text: $newTag, prompt: .prompt("Add tag"))
                     .font(Typeface.callout.weight(.regular))
                     .focused($focus, equals: .newTag)
                     .frame(minWidth: Space.s8)
@@ -475,12 +453,18 @@ private struct TaskTimeControl: View {
 
     var body: some View {
         if let time {
-            HStack(spacing: Space.s1) {
+            HStack(spacing: 0) {
+                Text("Time")
+                    .font(Typeface.tileRow)
+                    .foregroundStyle(Theme.current.textPrimary.color)
+                    .accessibilityHidden(true)
+                Spacer(minLength: Space.s3)
                 DateTimeField("Time", selection: Binding(
                     get: { TaskDay(year: 2026, month: 1, day: 15).date(at: time, in: calendar) },
                     set: { self.time = TaskTime($0, in: calendar) }
                 ), displayedComponents: .hourAndMinute)
-                .labelsHidden()
+                .hidingLabel()
+                .font(Typeface.caption)
                 .environment(\.calendar, calendar)
                 .environment(\.timeZone, calendar.timeZone)
                 Button {
@@ -488,7 +472,9 @@ private struct TaskTimeControl: View {
                 } label: {
                     Image(systemName: "xmark").font(Typeface.micro)
                         .foregroundStyle(Theme.current.textSecondary.color)
+                        .fixedIcon()
                         .frame(width: Space.s5, height: Space.s5)
+                        .touchTarget()
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Remove time")
@@ -497,9 +483,13 @@ private struct TaskTimeControl: View {
             Button {
                 time = TaskTime(hour: 9)
             } label: {
-                GlassChip("Time", systemImage: "clock")
+                SettingsRow("Time", value: "Any time", hasChevron: false)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(SoftPress())
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Time")
+            .accessibilityValue("Any time")
+            .accessibilityAddTraits(.isButton)
         }
     }
 }

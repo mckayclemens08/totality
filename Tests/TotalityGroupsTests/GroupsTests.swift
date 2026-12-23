@@ -38,6 +38,8 @@ final class FakeRooms: GroupRooms {
     var throwAfterAccept: Set<String> = []
     var beforeGroups: (() async -> Void)?
     var failAccept: Set<String> = []
+    /// Totality's server (Tuwunel) leaves power levels out of an invitation, so it never tells the role.
+    var tellsInviteRole = false
     var onAccept: ((String) -> Void)?
     var failKick: Set<String> = []
     var ignoreKick = Set<String>()
@@ -89,9 +91,14 @@ final class FakeRooms: GroupRooms {
     }
 
     func invitedRole(for invite: SharedRoomInvite) async -> GroupRole? {
-        guard membership(in: invite.room) == .invited, await inviter(of: invite.room) == invite.inviter,
+        guard tellsInviteRole, membership(in: invite.room) == .invited, await inviter(of: invite.room) == invite.inviter,
               let level = rooms[invite.room]?.levels[me] else { return nil }
         return GroupRole(rawValue: level)
+    }
+
+    func isGroupInvite(for invite: SharedRoomInvite) async -> Bool {
+        guard rooms[invite.room]?.kind == .group, membership(in: invite.room) == .invited else { return false }
+        return await inviter(of: invite.room) == invite.inviter
     }
 
     func invites() async throws -> [SharedRoomInvite] {
@@ -137,6 +144,7 @@ final class FakeRooms: GroupRooms {
         guard var r = rooms[room], power(me, in: r) >= 75 else { throw SharedRoomError.notAllowed }
         r.levels[username] = level
         r.invited.insert(username)
+        if !r.joined.contains(username) { invitedAt[room, default: [:]][username] = r.timeline.count }
         r.timeline.append(.roles(r.levels.merging([r.creator: 100]) { a, _ in a }))
         if r.kind == .doc {
             var next = r.powerSettingsHistory.last ?? RoomPowerSettings()
@@ -252,10 +260,25 @@ final class FakeRooms: GroupRooms {
         return try await members(of: room)
     }
 
+    /// The real server's behaviour: nobody can decrypt what was posted before they were invited.
+    var hidesEarlierPosts = false
+    private var invitedAt: [String: [String: Int]] = [:]
+
+    /// The person's phone never got the key to anything posted so far.
+    func loseKeys(of username: String, in room: String) {
+        hidesEarlierPosts = true
+        invitedAt[room, default: [:]][username] = rooms[room]?.timeline.count ?? 0
+    }
+
     func history(of room: String) async throws -> SharedRoomHistory {
         historyReads.append(room)
         guard let r = rooms[room] else { throw SharedRoomError.failed("No room.") }
-        var history = SharedRoomHistory(events: r.timeline, members: try await members(of: room), isEncrypted: true)
+        let readableFrom = hidesEarlierPosts ? invitedAt[room]?[me] ?? 0 : 0
+        let timeline = r.timeline.enumerated().map { index, event -> SharedRoomEvent in
+            guard index < readableFrom, case .post(let id, let sender, let date, _) = event else { return event }
+            return .unreadable(id: id, sender: sender, date: date)
+        }
+        var history = SharedRoomHistory(events: timeline, members: try await members(of: room), isEncrypted: true)
         history.reachedStart = r.reachedStart
         history.messageTypes = r.messageTypes
         history.powerSettingsHistory = r.powerSettingsHistory
@@ -311,9 +334,17 @@ final class FakeRooms: GroupRooms {
         rooms[room]?.sessionRotations += 1
     }
 
-    var privateMessages: [(sender: String, recipients: [String], title: String?, text: String)] = []
+    var privateMessages: [(sender: String, recipients: [String], title: String?, text: String, date: Date)] = []
+    func privateEvents(in group: Group) async -> [SharedRoomEvent] {
+        privateMessages.enumerated().compactMap { index, message in
+            guard message.sender == me || message.recipients.contains(me),
+                  let body = PrivatePost.post(in: message.text, group: group.room) else { return nil }
+            return .post(id: "dm-\(index)", sender: message.sender, date: message.date, body: body)
+        }
+    }
+
     func sendPrivateMessage(_ text: String, to recipients: [String], title: String?) async throws {
-        privateMessages.append((sender: me, recipients: recipients, title: title, text: text))
+        privateMessages.append((sender: me, recipients: recipients, title: title, text: text, date: .now))
     }
 
     var redactions: [String] = []
@@ -934,6 +965,65 @@ struct GroupsTests {
         for channel in channels { #expect(rooms.membership(in: channel.room) == .left) }
     }
 
+    @Test func whatOthersPostShowsWhileTheGroupIsOpen() async throws {
+        let rooms = FakeRooms()
+        let owner = GroupsModel(rooms: rooms)
+        owner.catchUpDelay = .zero
+        let room = try #require(await owner.create(name: "Trail Crew", template: .workplace, showStatus: false))
+        let group = try #require(owner.group(room))
+        let calendar = try #require(owner.channels(of: group).first { $0.kind == .calendar })
+        let chat = try #require(owner.channels(of: group).first { $0.kind == .text })
+        func settled(after change: () -> Void) async -> Bool {
+            let before = owner.forumRevision
+            change()
+            for _ in 0..<200 where owner.forumRevision == before { try? await Task.sleep(for: .milliseconds(5)) }
+            return owner.forumRevision != before
+        }
+
+        // Nobody is looking, so nothing is read until the group opens.
+        #expect(await !settled { owner.posted(in: calendar.room) })
+        #expect(await settled { owner.appeared() })
+        #expect(await settled { owner.posted(in: calendar.room) })
+        // Chat channels keep themselves up to date, and other rooms aren't this group's.
+        #expect(await !settled { owner.posted(in: chat.room) })
+        #expect(await !settled { owner.posted(in: "!elsewhere:totality") })
+    }
+
+    /// Found on two real phones: every invited member has a gap, since nobody can read what came before them.
+    @Test(arguments: [GroupRole.member, .admin])
+    func someoneInvitedLaterJoinsFullyWithoutReadingEarlierPosts(_ role: GroupRole) async throws {
+        let rooms = FakeRooms()
+        rooms.hidesEarlierPosts = true
+        rooms.tellsInviteRole = true
+        let owner = GroupsModel(rooms: rooms)
+        let room = try #require(await owner.create(name: "Trail Crew", template: .workplace, showStatus: false))
+        #expect(await owner.invite("priya", as: role, to: try #require(owner.group(room))))
+
+        rooms.me = "priya"
+        let priya = GroupsModel(rooms: rooms)
+        await priya.load()
+        await priya.accept(try #require(priya.invites.first))
+        let group = try #require(priya.group(room))
+        #expect(group.hasUnreadable, "the fake server let a newcomer read earlier posts")
+        #expect(priya.invites.isEmpty, "joining finished")
+        #expect(priya.channelState(in: group) == .ready)
+        #expect(!priya.channels(of: group).isEmpty)
+        #expect(priya.canCreateDocs(in: group) == (role == .admin))
+        guard role == .admin else { return }
+        // An admin who came later can still run the group.
+        let general = try #require(priya.channels(of: group).first { $0.kind == .text })
+        #expect(await priya.renameChannel(general, to: "trailhead", in: group))
+        #expect(await priya.invite("jordan", as: .member, to: try #require(priya.group(room))))
+        rooms.me = "jordan"
+        let jordan = GroupsModel(rooms: rooms)
+        await jordan.load()
+        await jordan.accept(try #require(jordan.invites.first))
+        let seen = try #require(jordan.group(room))
+        #expect(jordan.invites.isEmpty)
+        #expect(jordan.channelState(in: seen) == .ready)
+        #expect(jordan.channels(of: seen).contains { $0.name == "trailhead" })
+    }
+
     @Test func aSnapshotRelistsChannelsAfterAGap() throws {
         let snapshot = GroupPost(kind: .snapshot, name: "Club", template: .club, showStatus: false, entries: [
             .init(room: "!a:totality", name: "chat", order: 0, retired: false),
@@ -950,6 +1040,7 @@ struct GroupsTests {
         // gap still blocks anything destructive.
         let group = try #require(Group.reading(history, room: "!g:totality"))
         #expect(group.hasUnreadable)
+        #expect(!group.listingIncomplete)
         #expect(group.channels.map(\.name) == ["chat"])
         #expect(group.retired.isEmpty)
     }

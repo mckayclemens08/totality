@@ -66,16 +66,16 @@ import TotalityCore
         // B's sync vault rejects A's sealed object directly, and A rejects B's forged replacement or wrong kind.
         let sealedWorkout = try #require(try await vaultA.sealedObject(workout.id))
         let separateB = HealthVault(store: MemoryBlobStore(), rootKey: keyB)
-        await #expect(throws: (any Error).self) { try await separateB.store(sealedWorkout, ifLocalHash: nil) }
+        await #expect(throws: CryptoError.authenticationFailed) { try await separateB.store(sealedWorkout, ifLocalHash: nil) }
 
         let theirWorkout = Workout(title: "Theirs", startedAt: t0, endedAt: t0.addingTimeInterval(1200))
         try await separateB.save(.workout(theirWorkout))
         let forged = try #require(try await separateB.sealedObject(theirWorkout.id))
         let swapped = SealedObject(id: workout.id, kind: .healthItem, meta: forged.meta, body: nil)
-        await #expect(throws: (any Error).self) { try await vaultA.store(swapped, ifLocalHash: sealedWorkout.hash) }
+        await #expect(throws: CryptoError.authenticationFailed) { try await vaultA.store(swapped, ifLocalHash: sealedWorkout.hash) }
 
         let relabelled = SealedObject(id: workout.id, kind: .task, meta: sealedWorkout.meta, body: nil)
-        await #expect(throws: (any Error).self) { try await vaultA.store(relabelled, ifLocalHash: sealedWorkout.hash) }
+        await #expect(throws: CryptoError.authenticationFailed) { try await vaultA.store(relabelled, ifLocalHash: sealedWorkout.hash) }
 
         #expect(try await vaultA.everything().workouts == [workout])
     }

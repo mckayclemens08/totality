@@ -22,19 +22,19 @@ struct CitationPicker: View {
 
     var body: some View {
         let theme = Theme.current
+        let shown = self.shown
         NavigationStack {
-            VStack(spacing: Space.s3) {
+            VStack(spacing: 0) {
                 if references.isEmpty {
                     ReaderMessage(
                         systemImage: "books.vertical",
-                        title: "No references yet",
-                        detail: "Import a .bib or CSL JSON file from Zotero or another reference manager into the Reader. It's sealed like any file, and every doc can cite it."
+                        title: "No .bib or CSL JSON files in the Reader yet"
                     )
                 } else {
                     SearchBox("Author, year or title", text: $query)
-                        .padding(.horizontal, Space.s4)
+                        .padding([.horizontal, .top], Space.s4)
                     if shown.isEmpty {
-                        ReaderMessage(systemImage: "magnifyingglass", title: "No matches", detail: "Nothing in your references matches that.")
+                        ReaderMessage(systemImage: "magnifyingglass", title: "No matches")
                     } else {
                         List(shown) { reference in
                             Button {
@@ -52,22 +52,16 @@ struct CitationPicker: View {
                                         .lineLimit(1)
                                 }
                             }
-                            .listRowBackground(Backdrop())
+                            .glassGroupRow(GlassGroupPosition(reference, in: shown))
                         }
+                        .contentMargins(.top, Space.s4, for: .scrollContent)
                         .listStyle(.plain)
                         .scrollContentBackground(.hidden)
                     }
                 }
             }
-            .padding(.top, Space.s3)
             .background(Backdrop())
-            .navigationTitle("Cite")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
-            }
+            .sheetHeader("Cite", close: "Cancel", onClose: { dismiss() })
         }
     }
 }
@@ -89,50 +83,38 @@ struct CrossReferencePicker: View {
                 if labels.isEmpty && unlabelled.isEmpty {
                     ReaderMessage(
                         systemImage: "arrow.turn.down.right",
-                        title: "Nothing to refer to yet",
-                        detail: "Add a heading, or a figure with an image, and it can be referred to by name or number. The reference updates if it moves."
+                        title: "Nothing to refer to yet"
                     )
                 } else {
                     List {
                         if !labels.isEmpty {
-                            Section("Labelled") {
-                                ForEach(labels) { label in
-                                    row(label.title, detail: "@" + label.id) {
-                                        onPick(label.id)
-                                    }
+                            ListHeading("Labelled")
+                            ForEach(labels) { label in
+                                row(label.title, detail: "@" + label.id) {
+                                    onPick(label.id)
                                 }
+                                .glassGroupRow(GlassGroupPosition(label, in: labels))
                             }
                         }
                         if !unlabelled.isEmpty {
-                            Section {
-                                ForEach(unlabelled) { heading in
-                                    row(heading.text, detail: "Heading \(heading.level)") {
-                                        onLabel(heading)
-                                    }
+                            ListHeading("Headings")
+                            ForEach(unlabelled) { heading in
+                                row(heading.text, detail: "Heading \(heading.level)") {
+                                    onLabel(heading)
                                 }
-                            } header: {
-                                Text("Headings")
-                            } footer: {
-                                Text("Picking one gives it a label, such as {#sec:method}, at the end of its line.")
+                                .glassGroupRow(GlassGroupPosition(heading, in: unlabelled))
                             }
+                            // Picking one changes the doc, so it's said here.
+                            ListNote("Picking one gives it a label, such as {#sec:method}, at the end of its line.")
                         }
                     }
-                    #if os(iOS)
-                    .listStyle(.insetGrouped)
-                    #else
-                    .listStyle(.inset)
-                    #endif
+                    .contentMargins(.top, 0, for: .scrollContent)
+                    .listStyle(.plain)
                     .scrollContentBackground(.hidden)
                 }
             }
             .background(Backdrop())
-            .navigationTitle("Refer to")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
-            }
+            .sheetHeader("Refer to", close: "Cancel", onClose: { dismiss() })
         }
     }
 
@@ -147,6 +129,5 @@ struct CrossReferencePicker: View {
                 Text(detail).font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
             }
         }
-        .listRowBackground(theme.surface.color)
     }
 }

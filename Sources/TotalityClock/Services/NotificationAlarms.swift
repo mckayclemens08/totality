@@ -20,6 +20,11 @@ public struct NotificationAlarms: AlarmScheduling {
         NotificationTarget(module: .clock, kind: kind, item: id.uuidString, owner: owner)
     }
 
+    /// Focus and bedtime have no row of their own, so a tap opens the screen they're on.
+    static func screenTarget(_ kind: String, owner: String?) -> NotificationTarget {
+        NotificationTarget(module: .clock, kind: kind, item: kind, owner: owner)
+    }
+
     public var ringsAsAlarm: Bool { false }
 
     public func access() async -> AlarmAccess {
@@ -40,7 +45,9 @@ public struct NotificationAlarms: AlarmScheduling {
         guard alarm.isOn else { return }
         guard await access() == .allowed else { throw AlarmSchedulingError.notAllowed }
         let center = UNUserNotificationCenter.current()
-        for (suffix, trigger) in Self.triggers(for: alarm) {
+        let triggers = Self.triggers(for: alarm)
+        await Self.makeRoom(for: triggers.count)
+        for (suffix, trigger) in triggers {
             let request = UNNotificationRequest(
                 identifier: Self.alarmID(alarm.id, suffix), content: Self.content(title: alarm.label.isEmpty ? "Alarm" : alarm.label, body: Self.time(of: alarm), sound: sound,
                     target: Self.target(kind: "alarm", id: alarm.id, owner: owner)),
@@ -64,7 +71,15 @@ public struct NotificationAlarms: AlarmScheduling {
                 target: Self.target(kind: "timer", id: timer.id, owner: owner)),
             trigger: UNTimeIntervalNotificationTrigger(timeInterval: left, repeats: false)
         )
+        await Self.makeRoom(for: 1)
         do { try await UNUserNotificationCenter.current().add(request) } catch { throw AlarmSchedulingError.failed }
+    }
+
+    /// An alarm rings even when iOS's 64 are full: something less urgent waits instead (decision B6). The
+    /// Clock's own alerts count too, since each one here is added beside them.
+    private static func makeRoom(for count: Int) async {
+        let set = await UNUserNotificationCenter.current().pendingNotificationRequests().filter { $0.identifier.hasPrefix(prefix) }.count
+        await PendingAlertBudget.makeRoom(for: set + count, prefix: prefix)
     }
 
     public func pause(_ timer: RunningTimer) async {
@@ -108,7 +123,7 @@ public struct NotificationAlarms: AlarmScheduling {
     ) async throws {
         guard seconds > 0 else { return }
         let request = UNNotificationRequest(
-            identifier: id, content: Self.content(title: title, body: body, sound: nil),
+            identifier: id, content: Self.content(title: title, body: body, sound: nil, target: Self.screenTarget("focus", owner: owner)),
             trigger: UNTimeIntervalNotificationTrigger(timeInterval: seconds, repeats: false)
         )
         try await center.add(request)
@@ -120,14 +135,35 @@ public struct NotificationAlarms: AlarmScheduling {
         for (weekday, parts) in Self.bedtimeParts(sleep) {
             let request = UNNotificationRequest(
                 identifier: Self.prefix + "bedtime.\(weekday)",
-                content: Self.content(title: "Bedtime", body: sleep.remindMinutes > 0 ? "Bed in \(sleep.remindMinutes) minutes." : "It's time for bed.", sound: nil),
+                content: Self.content(title: "Bedtime", body: sleep.remindMinutes > 0 ? "Bed in \(sleep.remindMinutes) minutes." : "It's time for bed.", sound: nil,
+                    target: Self.screenTarget("bedtime", owner: owner)),
                 trigger: UNCalendarNotificationTrigger(dateMatching: parts, repeats: true)
             )
             try? await UNUserNotificationCenter.current().add(request)
         }
     }
 
+    public func keepOnly(_ ids: Set<UUID>) async -> Set<UUID> {
+        let pending = await UNUserNotificationCenter.current().pendingNotificationRequests().map(\.identifier)
+        let set = Self.itemIDs(in: pending)
+        await remove { identifier in Self.itemIDs(in: [identifier]).contains { !ids.contains($0) } }
+        return set.intersection(ids)
+    }
+
+    public func cancelEverything() async {
+        await remove { $0.hasPrefix(Self.prefix) }
+    }
+
     // MARK: Parts
+
+    /// The alarms and timers these pending notifications belong to. Bedtime and focus have no item.
+    static func itemIDs(in identifiers: [String]) -> Set<UUID> {
+        Set(identifiers.compactMap { identifier in
+            let parts = identifier.split(separator: ".")
+            guard parts.count >= 3, parts[0] == "clock", parts[1] == "alarm" || parts[1] == "timer" else { return nil }
+            return UUID(uuidString: String(parts[2]))
+        })
+    }
 
     static func alarmID(_ id: UUID, _ suffix: String) -> String { prefix + "alarm.\(id.uuidString.lowercased())." + suffix }
     static func timerID(_ id: UUID) -> String { prefix + "timer.\(id.uuidString.lowercased())" }

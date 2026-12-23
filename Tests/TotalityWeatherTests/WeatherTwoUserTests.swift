@@ -16,7 +16,7 @@ import TotalityCore
         let sealed = try #require(try await a.sealedObject(id))
 
         // B's device is handed A's record, as a server could: it never opens it.
-        await #expect(throws: (any Error).self) { try await b.store(sealed, ifLocalHash: nil) }
+        await #expect(throws: CryptoError.authenticationFailed) { try await b.store(sealed, ifLocalHash: nil) }
         #expect(await b.load().places.isEmpty)
 
         // B's own record, sent to A's device under A's ID, is refused too, and A's places stay.
@@ -26,7 +26,7 @@ import TotalityCore
         let theirID = try #require(try await b.sealedObjectIDs().first)
         let forged = try #require(try await b.sealedObject(theirID))
         let swapped = SealedObject(id: id, kind: .weatherPlaces, meta: forged.meta, body: nil)
-        await #expect(throws: (any Error).self) { try await a.store(swapped, ifLocalHash: sealed.hash) }
+        await #expect(throws: CryptoError.authenticationFailed) { try await a.store(swapped, ifLocalHash: sealed.hash) }
         #expect(await a.load().places == [provo])
         #expect(id != theirID, "two people's records never meet")
     }

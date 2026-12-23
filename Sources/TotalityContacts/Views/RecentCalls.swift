@@ -15,7 +15,7 @@ struct RecentCallsCard: View {
             SectionLetter(text: "Recent calls")
                 .padding(.bottom, Space.s1)
             if model.calls.isEmpty {
-                Text(model.canCall ? "No calls yet. Call anyone you chat with in Messages." : "Sign in to Messages to make a voice call.")
+                Text(model.canCall ? "No calls yet" : "Sign in to Messages to make a voice call.")
                     .font(Typeface.caption)
                     .foregroundStyle(theme.textSecondary.color)
                     .padding(.vertical, Space.s2)
@@ -36,6 +36,7 @@ struct CallRow: View {
     let model: ContactsModel
     let call: CallRecord
     var compact = false
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         let theme = Theme.current
@@ -45,11 +46,11 @@ struct CallRow: View {
                 Text(call.name)
                     .font(compact ? Typeface.tileRow.weight(.semibold) : Typeface.body)
                     .foregroundStyle(theme.textPrimary.color)
-                    .lineLimit(1)
+                    .lineLimit(!compact && typeSize.isAccessibilitySize ? 2 : 1)
                 Text(call.detail(now: Date(), calendar: model.calendar))
                     .font((compact ? Typeface.tileDetail : Typeface.caption).weight(call.isMissed ? .semibold : .regular))
                     .foregroundStyle(call.isMissed ? theme.danger.color : theme.textSecondary.color)
-                    .lineLimit(1)
+                    .lineLimit(!compact && typeSize.isAccessibilitySize ? 2 : 1)
             }
             .accessibilityElement(children: .combine)
             Spacer(minLength: 0)

@@ -36,7 +36,7 @@ private struct RaisedField: ViewModifier {
 /// A text box's placeholder in `textTertiary`, bright enough to read in both modes (owner, 2026-12-02:
 /// the "Search" placeholder "has to be brighter"). The system's own placeholder grey is too faint.
 public func placeholder(_ words: String) -> Text {
-    Text(words).foregroundStyle(Theme.current.textTertiary.color)
+    .prompt(words)
 }
 
 /// A search box in the raised-field look: a magnifying glass, the words, and a button to clear them.
@@ -69,6 +69,7 @@ public struct SearchBox: View {
                 } label: {
                     Image(systemName: "xmark.circle.fill")
                         .foregroundStyle(theme.textSecondary.color)
+                        .touchTarget()
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Clear search")
@@ -76,5 +77,21 @@ public struct SearchBox: View {
         }
         .font(Typeface.body)
         .raisedField()
+    }
+}
+
+extension View {
+    /// True while the keyboard is up, for a bar that should make way for it.
+    public func tracksKeyboard(_ isUp: Binding<Bool>) -> some View {
+        #if os(iOS)
+        onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
+            withMotion(Motion.snappy) { isUp.wrappedValue = true }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+            withMotion(Motion.snappy) { isUp.wrappedValue = false }
+        }
+        #else
+        self
+        #endif
     }
 }

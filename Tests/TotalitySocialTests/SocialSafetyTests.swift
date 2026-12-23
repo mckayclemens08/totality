@@ -21,6 +21,20 @@ import TotalityCore
         #expect(source.contains("switch ContentLink.resolvedDestination(for: url"))
     }
 
+    /// A post can be in both feeds. Dropping the second one crashed the app.
+    @Test func askGetsEachPostOnce() async throws {
+        let ana = device("ana"), eli = device("eli")
+        await ana.load()
+        for number in 1...5 { _ = await ana.publish(.everyone, title: "", body: "Kiln day \(number).") }
+        await eli.load()
+        _ = await eli.setFollowing(true, "ana")
+        await eli.load()
+        for limit in [0, 1, 3, 25] {
+            let posts = eli.headlinesForAsk(limit: limit, question: "Post Snow is coming this weekend to friends")
+            #expect(Set(posts.map(\.id)).count == posts.count && posts.count == min(limit, 5))
+        }
+    }
+
     @Test func aPrivateAccountTurnsFollowsIntoRequests() async throws {
         let ana = device("ana"), eli = device("eli")
         await ana.load()
@@ -46,6 +60,65 @@ import TotalityCore
         #expect(world.mutes["ana"] == nil, "ana's side records nothing")
     }
 
+    @Test func muteCoversEncryptedPostsAndStoriesToo() async throws {
+        // Stories live for a day of real time.
+        matrix.clock = Date()
+        let ana = device("ana"), eli = device("eli")
+        await eli.load(); _ = await eli.setFollowing(true, "ana")
+        await ana.load(); _ = await ana.setFollowing(true, "eli")
+        #expect(await ana.publish(.friends, title: "", body: "Friends only: the kiln finally works."))
+        #expect(await ana.postStory(.friends, kind: .text, text: "Glaze day", background: .accent, attachments: []))
+        await eli.load()
+        #expect(eli.following.map(\.body) == ["Friends only: the kiln finally works."])
+        #expect(eli.stories.map(\.text) == ["Glaze day"])
+        let anaProfile = try await eli.profile("ana")
+        #expect(await eli.setMuted(true, anaProfile))
+        #expect(eli.following.isEmpty && eli.stories.isEmpty)
+        await eli.load()
+        #expect(eli.following.isEmpty && eli.stories.isEmpty, "a refresh doesn't bring them back")
+        #expect(await eli.setMuted(false, anaProfile))
+        #expect(eli.following.count == 1 && eli.stories.count == 1)
+    }
+
+    @Test func unfollowingTakesTheirPostsAwayAtOnceAndForGood() async throws {
+        let ana = device("ana"), eli = device("eli")
+        await eli.load(); _ = await eli.setFollowing(true, "ana")
+        await ana.load(); _ = await ana.setFollowing(true, "eli")
+        #expect(await ana.publish(.friends, title: "", body: "Friends only: the kiln finally works."))
+        _ = await ana.publish(.everyone, title: "", body: "Raku firing this weekend.")
+        await eli.load()
+        #expect(eli.following.count == 2)
+        #expect(await eli.setFollowing(false, "ana"))
+        #expect(eli.following.isEmpty)
+        await eli.load()
+        #expect(eli.following.isEmpty, "with no other private room to read, the old Friends post still goes")
+    }
+
+    @Test func friendsPostsOfEveryoneYouFollowArrivePastTheFirstPage() async throws {
+        let eli = device("eli")
+        for n in 0..<430 { world.lock.withLock { _ = world.follows.insert(["eli", String(format: "person%03d", n)]) } }
+        await eli.load()
+        #expect(eli.followingSet.count == 430)
+    }
+
+    @Test func whatOthersDoOnYourEncryptedPostsIsActivity() async throws {
+        let ana = device("ana"), eli = device("eli")
+        await eli.load(); _ = await eli.setFollowing(true, "ana")
+        await ana.load(); _ = await ana.setFollowing(true, "eli")
+        #expect(await ana.publish(.friends, title: "", body: "Friends only: the kiln finally works."))
+        await eli.load()
+        let post = try #require(eli.following.first)
+        await eli.toggleLike(post)
+        _ = await eli.comment("Congratulations!", on: post, replyingTo: nil)
+        await ana.load()
+        let done = ana.privatePosts!.timelines.values.flatMap(\.activity)
+        #expect(Set(done.map(\.kind)) == [.like, .comment] && done.allSatisfy { $0.username == "eli" && $0.post == post.id })
+        #expect(Set(done.map(\.id)).count == 2)
+        let note = SocialNotifications.note(try #require(done.first { $0.kind == .comment }), encrypted: true)
+        #expect(note.isPrivate && note.body == "Congratulations!")
+        #expect(eli.privatePosts!.timelines.values.flatMap(\.activity).isEmpty, "your own likes and comments aren't news to you")
+    }
+
     @Test func blockingTakesThemOutOfYourFriendsRoom() async throws {
         let ana = device("ana"), eli = device("eli")
         await eli.load(); _ = await eli.setFollowing(true, "ana")
@@ -57,6 +130,35 @@ import TotalityCore
         #expect(await ana.publish(.friends, title: "", body: "After the block."))
         await eli.load()
         #expect(!eli.following.contains { $0.body == "After the block." })
+    }
+
+    /// Blocking in Social covers Messages, and the one list can lift it again.
+    @Test func aBlockReachesMessagesAndCanBeLifted() async throws {
+        final class List: BlockList {
+            var blocked: Set<String> = []
+            var fails = false
+            func names() -> [String] { blocked.sorted() }
+            func block(_ name: String, by account: String) throws {
+                #expect(account == "ana")
+                if fails { throw SocialError.signedOut }
+                blocked.insert(name)
+            }
+            func unblock(_ name: String) { blocked.remove(name) }
+        }
+        let ana = device("ana"), eli = device("eli")
+        await eli.load(); await ana.load()
+        let list = List()
+        ana.blockList = list
+        #expect(await ana.setBlocked(true, try await ana.profile("eli")))
+        #expect(list.names() == ["eli"])
+        #expect(try await ana.server.blockedPeople().keys.sorted() == ["eli"] && ana.blockedAuthors == ["eli"])
+        await ana.blockLifted("eli")
+        #expect(ana.blockedAuthors.isEmpty)
+
+        // Messages being out of reach doesn't undo the block, and says so.
+        list.fails = true
+        #expect(await ana.setBlocked(true, try await ana.profile("eli")))
+        #expect(ana.notice != nil && ana.blockedAuthors == ["eli"])
     }
 
     @Test func reportingAnEncryptedPostSendsNoPost() async throws {

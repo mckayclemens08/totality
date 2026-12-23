@@ -1,6 +1,7 @@
 import AVFoundation
 import ImageIO
 import SwiftUI
+import TotalityCore
 import TotalityUI
 
 /// Loads one photo or clip for a view, with its loading and error states.
@@ -15,8 +16,14 @@ final class MediaLoad {
         if loadedPath == item.path, case .ready = state { return }
         loadedPath = item.path
         state = .loading
-        do { state = .ready(try await model.mediaData(item)) } catch {
-            state = .failed((error as? SocialError)?.message ?? "This didn't load.")
+        for attempt in 1...2 {
+            do { return state = .ready(try await model.mediaData(item)) } catch {
+                // Scrolling past stops the load. That isn't a failure: it starts again when the photo is back.
+                guard !Task.isCancelled else { return retry() }
+                // Something else stopped it while this photo is still on screen, so it asks once more.
+                if error.isStop, attempt == 1 { continue }
+                return state = .failed((error as? SocialError)?.message ?? "This didn't load.")
+            }
         }
     }
 
@@ -53,7 +60,8 @@ struct PostPhoto: View {
     var body: some View {
         let theme = Theme.current
         ZStack {
-            Rectangle().fill(fit ? PhotoOverlay.backdrop.color : theme.surface.color)
+            // A photo that failed keeps the dark ground its white captions were made for.
+            Rectangle().fill(onDark ? PhotoOverlay.backdrop.color : theme.surface.color)
             switch load.state {
             case .loading:
                 Image(systemName: "photo").font(Typeface.title)
@@ -61,6 +69,8 @@ struct PostPhoto: View {
                     .accessibilityLabel("Photo loading")
             case .ready(let data):
                 if let image = PhotoDecode.image(data, side: side) {
+                    let fit = fit || Self.isStrip(width: image.width, height: image.height)
+                    if fit { PhotoOverlay.backdrop.color }
                     let picture = Image(image, scale: 1, label: Text("Photo")).resizable().aspectRatio(contentMode: fit ? .fit : .fill)
                     if let onLike {
                         picture.likesOnDoubleTap(onOpen: onOpen, onLike: onLike)
@@ -86,16 +96,27 @@ struct PostPhoto: View {
         }
     }
 
+    /// Far wider or taller than any frame, such as a screenshot of one line. Filling with it would show a few
+    /// letters, so it's shown whole.
+    static func isStrip(width: Int, height: Int) -> Bool {
+        let long = Double(max(width, height)), short = Double(min(width, height))
+        return short > 0 && long / short > 2.4
+    }
+
+    private var onDark: Bool {
+        if case .failed = load.state { return true }
+        return fit
+    }
+
     private func failure(_ message: String) -> some View {
-        let theme = Theme.current
-        return Button { load.retry() } label: {
+        Button { load.retry() } label: {
             VStack(spacing: Space.s2) {
                 Image(systemName: "exclamationmark.triangle")
                 Text(message).multilineTextAlignment(.center)
-                Text("Tap to try again").foregroundStyle(fit ? PhotoOverlay.ink.color : theme.accent.color)
+                Text("Try again").foregroundStyle(PhotoOverlay.ink.color)
             }
             .font(Typeface.caption)
-            .foregroundStyle(fit ? PhotoOverlay.secondaryInk.color : theme.textSecondary.color)
+            .foregroundStyle(PhotoOverlay.secondaryInk.color)
             .padding(Space.s3)
         }
         .buttonStyle(SoftPress())
@@ -132,11 +153,11 @@ struct PostPhotos: View {
             .frame(height: height)
             .clipShape(shape)
             if photos.count > 1 {
-                HStack(spacing: Space.s1 + 2) {
+                HStack(spacing: Space.s1 + Space.s1 / 2) {
                     ForEach(photos.indices, id: \.self) { index in
                         Capsule()
                             .fill(index == (page ?? 0) ? theme.accent.color : theme.textTertiary.color)
-                            .frame(width: index == (page ?? 0) ? Space.s4 : 6, height: 6)
+                            .frame(width: index == (page ?? 0) ? Space.s4 : Metric.pageDot, height: Metric.pageDot)
                     }
                 }
                 .accessibilityElement()
@@ -243,7 +264,7 @@ struct AudioCard: View {
                         .accessibilityElement()
                         .accessibilityLabel("Playback position")
                         .accessibilityValue("\(ClipTime.text(player.position)) of \(ClipTime.text(total))")
-                    HStack {
+                    HStack(spacing: Space.s2) {
                         Text(ClipTime.text(player.position))
                         Spacer()
                         Text(ClipTime.text(total))

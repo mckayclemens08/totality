@@ -32,23 +32,23 @@ public struct NewTaskSheet: View {
         let theme = Theme.current
         VStack(spacing: Space.s3) {
             ModuleHeader("New task", backTitle: "Cancel", onBack: { if !saving { onDone(nil) } }) { EmptyView() }
-            ScrollView {
+            .padding(.bottom, Space.s1)
+            PageScroll {
                 VStack(alignment: .leading, spacing: Space.s4) {
                     VStack(alignment: .leading, spacing: Space.s2) {
                         Text("Title").font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
-                        TextField("Title", text: $title, axis: .vertical)
+                        TextField("Title", text: $title, prompt: .prompt("Title"), axis: .vertical)
                             .font(Typeface.body)
                             .focused($focused)
                             .raisedField()
                     }
                     VStack(alignment: .leading, spacing: Space.s3) {
-                        Picker("List", selection: $list) {
+                        PickerRow("List", selection: $list) {
                             Text("Inbox").tag(UUID?.none)
                             ForEach(model.activeProjects) { project in
                                 Text(project.name).tag(Optional(project.id))
                             }
                         }
-                        .pickerStyle(.menu)
                         Toggle("Due", isOn: Binding(
                             get: { hasDue },
                             set: { value in withMotion(Motion.snappy) { hasDue = value } }
@@ -60,20 +60,18 @@ public struct NewTaskSheet: View {
                     }
                     .font(Typeface.body)
                     .itemCard()
-                    TextField("Add a note", text: $notes, axis: .vertical)
+                    TextField("Add a note", text: $notes, prompt: .prompt("Add a note"), axis: .vertical)
                         .font(Typeface.body)
                         .lineLimit(1...6)
                         .raisedField()
                     if let problem { StateBanner(problem, systemImage: "exclamationmark.circle") }
                     HeaderPill(saving ? "Creating…" : "Create task", isProminent: true, expands: true) { create() }
                         .disabled(!canCreate)
-                    HeaderPill("Cancel", expands: true) { onDone(nil) }
-                        .disabled(saving)
                 }
             }
-            .scrollClipDisabled()
+            .topScrollFade()
         }
-        .padding(Space.s4)
+        .headerPageInsets()
         .foregroundStyle(theme.textPrimary.color)
         .tint(theme.accent.color)
         .background(Backdrop().ignoresSafeArea())

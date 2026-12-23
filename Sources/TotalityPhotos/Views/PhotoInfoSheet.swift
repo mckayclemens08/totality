@@ -16,13 +16,13 @@ struct PhotoInfoSheet: View {
     var body: some View {
         let theme = Theme.current
         let details = (model.current(item) ?? item).details
-        PhotoSheetLayout("Photo info", onClose: { dismiss() }, onDone: save) {
+        PhotoSheetLayout("Photo info", onClose: { dismiss() }, onSave: save) {
             GlassGroup {
                 VStack(alignment: .leading, spacing: Space.s2) {
                     Text("Caption")
                         .font(Typeface.caption)
                         .foregroundStyle(theme.textSecondary.color)
-                    TextField("Add a caption", text: $caption, axis: .vertical)
+                    TextField("Add a caption", text: $caption, prompt: .prompt("Add a caption"), axis: .vertical)
                         .lineLimit(1...5)
                         .raisedField()
                 }
@@ -36,9 +36,9 @@ struct PhotoInfoSheet: View {
                         .accessibilityAddTraits(.isHeader)
                     row("Taken", details.taken?.formatted(date: .long, time: .shortened) ?? "Not in the file")
                     row("Added", details.added.formatted(date: .long, time: .shortened))
-                    row("Size", "\(details.width) × \(details.height), \(details.byteCount.formatted(ByteCountFormatStyle(style: .file)))")
+                    row("Size", "\(details.width) × \(details.height), \(details.byteCount.formatted(ByteCountFormatStyle(style: .file, spellsOutZero: false)))")
                     if isReading {
-                        HStack {
+                        HStack(spacing: Space.s2) {
                             Text("Camera and place")
                             Spacer()
                             ProgressView()
@@ -69,7 +69,7 @@ struct PhotoInfoSheet: View {
     }
 
     private func row(_ label: String, _ value: String) -> some View {
-        HStack(alignment: .firstTextBaseline) {
+        HStack(alignment: .firstTextBaseline, spacing: Space.s2) {
             Text(label)
             Spacer(minLength: Space.s4)
             Text(value).foregroundStyle(Theme.current.textSecondary.color).multilineTextAlignment(.trailing)

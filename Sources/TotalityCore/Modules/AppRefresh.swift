@@ -35,7 +35,10 @@ public final class AppRefresh {
     /// The modules to refresh. Nil until content opens, and again while the key moves.
     /// Replacing or clearing the registry clears per-module timestamps so a new account fetches right away.
     public var registry: ModuleRegistry? {
-        didSet { lastRefreshed.removeAll() }
+        didSet {
+            lastRefreshed.removeAll()
+            opened += 1
+        }
     }
     /// Things kept fresh on the same beat that aren't modules, like settings' storage bars. They run after
     /// the modules, which may have just stored or removed something.
@@ -44,6 +47,14 @@ public final class AppRefresh {
     public var removed: Set<ModuleID> = []
     private var running: Task<Void, Never>?
     private var lastRefreshed: [ModuleID: ContinuousClock.Instant] = [:]
+    /// Counts registries, so a refresh begun for one account never marks another's modules as done.
+    private var opened = 0
+    /// The beat is never exact, so a module due within this long of it goes now, not a whole beat later.
+    public static let slack = Duration.seconds(5)
+    public static func isDue(last: ContinuousClock.Instant?, now: ContinuousClock.Instant, every: Duration) -> Bool {
+        guard let last else { return true }
+        return last.duration(to: now) + slack >= every
+    }
     /// Runs when a background refresh ends, cut short or not, before iOS suspends the app again.
     public var afterBackground: (@MainActor () async -> Void)?
     private static let log = Logger(subsystem: "app.totality.client", category: "refresh")
@@ -57,19 +68,21 @@ public final class AppRefresh {
             await running.value
             return
         }
+        // Counted from when a refresh starts, so a slow one doesn't push the next one back.
+        let now = ContinuousClock.now
         let refreshers = (registry?.refreshers ?? []).filter { refresher in
             guard !removed.contains(refresher.module) else { return false }
             if force { return true }
-            guard let previous = lastRefreshed[refresher.module] else { return true }
-            return previous.duration(to: .now) >= Self.interval(for: refresher.module)
+            return Self.isDue(last: lastRefreshed[refresher.module], now: now, every: Self.interval(for: refresher.module))
         }
         let extras = extras.sorted { $0.key < $1.key }.map(\.value)
+        let opened = opened
         let task = Task { @MainActor in
             for refresher in refreshers {
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, opened == self.opened else { return }
                 let start = ContinuousClock.now
                 await refresher.refreshAhead()
-                lastRefreshed[refresher.module] = ContinuousClock.now
+                if opened == self.opened { lastRefreshed[refresher.module] = now }
                 let took = (ContinuousClock.now - start).components
                 let milliseconds = Int(took.seconds * 1000 + took.attoseconds / 1_000_000_000_000_000)
                 let module = refresher.module.rawValue

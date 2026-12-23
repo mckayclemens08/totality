@@ -8,130 +8,31 @@ enum ShareTarget: Equatable {
     case room(String)
 }
 
-/// A sheet with Cancel, a title and a main button.
-private struct SharedSheetFrame<Content: View>: View {
-    let title: String
-    let confirm: String?
-    var canConfirm = true
-    let onCancel: () -> Void
-    var onConfirm: () -> Void = {}
-    @ViewBuilder let content: Content
-
-    var body: some View {
-        let theme = Theme.current
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: Space.s3) { content }.padding(Space.s4)
-            }
-            .background(Backdrop())
-            .navigationTitle(title)
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel", action: onCancel) }
-                if let confirm {
-                    ToolbarItem(placement: .confirmationAction) { Button(confirm, action: onConfirm).disabled(!canConfirm) }
-                }
-            }
-        }
-        .tint(theme.accent.color)
-    }
-}
-
-private struct Caption: View {
-    let text: String
-    init(_ text: String) { self.text = text }
-    var body: some View {
-        Text(text)
-            .font(Typeface.caption.weight(.semibold))
-            .foregroundStyle(Theme.current.textSecondary.color)
-            .padding(.horizontal, Space.s1)
-            .padding(.top, Space.s2)
-    }
-}
-
-/// Share by handle or with someone you chat with, as Can edit or Can view.
+/// Share with someone you chat with, or by handle.
 struct ShareSheet: View {
     let shared: SharedListsModel
     let target: ShareTarget
     let onDone: (String?) -> Void
-    @State private var handle = ""
-    @State private var picked: Set<String> = []
-    @State private var role = SharedRole.editor
-    @State private var partners: [String] = []
-    @State private var working = false
-
-    private var people: [String] {
-        var all = picked
-        let typed = SharedListsModel.handle(handle)
-        if !typed.isEmpty { all.insert(typed) }
-        return all.sorted()
-    }
 
     var body: some View {
-        let theme = Theme.current
-        SharedSheetFrame(title: "Share", confirm: working ? "Sending…" : "Send", canConfirm: !people.isEmpty && !working, onCancel: { onDone(nil) }, onConfirm: send) {
-            Caption("Invite by handle")
-            HStack {
-                Text("@").foregroundStyle(theme.textSecondary.color)
-                TextField("handle", text: $handle)
-                    #if os(iOS)
-                    .textInputAutocapitalization(.never)
-                    #endif
-                    .autocorrectionDisabled()
-            }
-            .raisedField()
-            if !partners.isEmpty {
-                Caption("People you chat with")
-                VStack(spacing: 0) {
-                    ForEach(partners, id: \.self) { person in
-                        Button {
-                            if picked.contains(person) { picked.remove(person) } else { picked.insert(person) }
-                        } label: {
-                            HStack(spacing: Space.s3) {
-                                SharedFace(shared: shared, username: person)
-                                VStack(alignment: .leading) {
-                                    Text(shared.name(of: person)).font(Typeface.body).foregroundStyle(theme.textPrimary.color)
-                                    Text("@\(person)").font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
-                                }
-                                Spacer()
-                                TickMark(isDone: picked.contains(person))
-                            }
-                            .padding(.vertical, Space.s2)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(SoftPress())
-                    }
-                }
-                .itemCard()
-            }
-            Caption("They can")
-            HStack(spacing: Space.s2) {
-                FilterPill("Can edit", isSelected: role == .editor) { role = .editor }
-                FilterPill("Can view", isSelected: role == .viewer) { role = .viewer }
-            }
-            Text("Can edit: add, tick off, assign and comment. Can view: read and comment.")
-                .font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
-            EncryptedLabel(detail: "End-to-end encrypted. Only the people in this list can read it; the server sees who's in it, not what's in it. Your other lists stay private.")
-        }
-        .task { partners = await shared.chatPartners() }
-    }
-
-    private func send() {
-        working = true
-        let invitees = Dictionary(uniqueKeysWithValues: people.map { ($0, role) })
-        Task {
+        ShareWithSheet(
+            title: "Share", people: shared.people,
+            privacy: "End-to-end encrypted. Only the people in this list can read it; the server sees who's in it, not what's in it. Your other lists stay private.",
+            partners: { await shared.chatPartners() }, onCancel: { onDone(nil) }
+        ) { invitees in
             switch target {
             case .list(let list, let tasks):
                 onDone(await shared.share(list, tasks: tasks, with: invitees))
             case .room(let room):
-                for person in invitees.keys.sorted() { _ = await shared.invite(person, as: role, to: room) }
+                for (person, role) in invitees.sorted(by: { $0.key < $1.key }) { _ = await shared.invite(person, as: role, to: room) }
                 onDone(room)
             }
-            working = false
         }
     }
+}
+
+extension SharedListsModel {
+    var people: SharingPeople { SharingPeople(own: own, name: name(of:), photo: photo(of:)) }
 }
 
 /// Give a task to someone in the list who can edit.
@@ -147,14 +48,14 @@ struct AssignSheet: View {
     var body: some View {
         let theme = Theme.current
         let list = shared.list(room)
-        SharedSheetFrame(title: "Assign", confirm: "Done", onCancel: onDone, onConfirm: save) {
-            Caption("People in this list")
+        SheetFrame(title: "Assign", confirm: "Done", onCancel: onDone, onConfirm: save) {
+            SheetCaption("People in this list")
             VStack(spacing: 0) {
                 ForEach(list?.members.filter { !$0.isInvited } ?? []) { member in
                     Button { if member.role.canEdit { choice = choice == member.username ? nil : member.username } } label: {
                         HStack(spacing: Space.s3) {
                             SharedFace(shared: shared, username: member.username)
-                            VStack(alignment: .leading) {
+                            VStack(alignment: .leading, spacing: Space.s1) {
                                 Text(shared.name(of: member.username)).font(Typeface.body).foregroundStyle(theme.textPrimary.color)
                                 Text(member.role.name).font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
                             }
@@ -173,7 +74,7 @@ struct AssignSheet: View {
             Text("Only people who can edit can be given a task.").font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
             if let choice, choice != shared.own {
                 Toggle(isOn: $messageThem) {
-                    VStack(alignment: .leading) {
+                    VStack(alignment: .leading, spacing: Space.s2) {
                         Text("Message \(shared.shortName(of: choice)) about it").font(Typeface.body)
                         Text("Sends a line in your chat with \(shared.shortName(of: choice))").font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
                     }
@@ -205,67 +106,27 @@ struct PeopleSheet: View {
     let onShare: () -> Void
     let onLeft: () -> Void
     let onDone: () -> Void
-    @State private var removing: String?
     @State private var confirmLeave = false
     @State private var confirmDelete = false
 
     var body: some View {
-        let theme = Theme.current
         let list = shared.list(room)
         let isOwner = shared.isOwner(room)
-        SharedSheetFrame(title: "People", confirm: nil, onCancel: onDone) {
-            Text(list?.displayName ?? "").font(Typeface.headline)
-            VStack(spacing: 0) {
-                ForEach(list?.members ?? []) { member in
-                    HStack(spacing: Space.s3) {
-                        SharedFace(shared: shared, username: member.username)
-                        VStack(alignment: .leading) {
-                            Text(shared.name(of: member.username)).font(Typeface.body).foregroundStyle(theme.textPrimary.color)
-                            Text("@\(member.username)" + (member.isInvited ? " · invited" : "")).font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
-                        }
-                        Spacer()
-                        if isOwner, member.username != shared.own {
-                            Menu(member.role.name) {
-                                Button("Can edit") { Task { await shared.setRole(.editor, for: member.username, in: room) } }
-                                Button("Can view") { Task { await shared.setRole(.viewer, for: member.username, in: room) } }
-                                Button("Remove", role: .destructive) { removing = member.username }
-                            }
-                            .font(Typeface.callout)
-                        } else {
-                            Text(member.role.name).font(Typeface.callout).foregroundStyle(theme.textSecondary.color)
-                        }
-                    }
-                    .padding(.vertical, Space.s2)
-                }
-            }
-            .itemCard()
+        SharedPeopleList(
+            title: list?.displayName ?? "", members: list?.members ?? [], people: shared.people, isOwner: isOwner,
+            removal: { "\($0) stops getting changes and can't read anything added after this. Their tasks go back to unassigned. What \($0) already saw stays on their phone." },
+            onInvite: onShare,
+            onChange: { person, role in Task { await shared.setRole(role, for: person, in: room) } },
+            onRemove: { person in Task { await shared.remove(person, from: room) } }, onDone: onDone
+        ) {
             if isOwner {
-                HeaderPill("Invite someone", systemImage: "person.badge.plus") { onShare() }
-                Menu("Make someone else the owner and leave") {
-                    ForEach(list?.members.filter { $0.role.canEdit && !$0.isInvited && $0.username != shared.own } ?? []) { member in
-                        Button(shared.name(of: member.username)) {
-                            Task { if await shared.handOverAndLeave(room, to: member.username) { onDone(); onLeft() } }
-                        }
-                    }
+                HandOverAndLeaveButton("list", title: list?.displayName ?? "this list", members: list?.members ?? [], people: shared.people) { person in
+                    Task { if await shared.handOverAndLeave(room, to: person) { onDone(); onLeft() } }
                 }
-                .font(Typeface.callout)
-                Text("To leave, make someone who can edit the owner first. Deleting removes it for all \(list?.members.count ?? 0) people.")
-                    .font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
-                Button("Delete for everyone", role: .destructive) { confirmDelete = true }
+                HeaderPill("Delete for everyone", expands: true, isDestructive: true) { confirmDelete = true }
             } else {
-                Text("Only \(list?.owner.map { shared.shortName(of: $0.username) } ?? "the owner"), the owner, can change roles or remove people.")
-                    .font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
-                Button("Leave this list", role: .destructive) { confirmLeave = true }
+                HeaderPill("Leave this list", expands: true, isDestructive: true) { confirmLeave = true }
             }
-        }
-        .confirmationDialog(removeTitle, isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), titleVisibility: .visible) {
-            Button("Remove \(removing.map(shared.shortName(of:)) ?? "")", role: .destructive) {
-                if let person = removing { Task { await shared.remove(person, from: room) } }
-                removing = nil
-            }
-        } message: {
-            let name = removing.map(shared.shortName(of:)) ?? "They"
-            Text("\(name) stops getting changes and can't read anything added after this. Their tasks go back to unassigned. What \(name) already saw stays on their phone.")
         }
         .confirmationDialog("Leave \(list?.displayName ?? "this list")?", isPresented: $confirmLeave, titleVisibility: .visible) {
             Button("Leave", role: .destructive) { Task { if await shared.leave(room) { onDone(); onLeft() } } }
@@ -277,9 +138,5 @@ struct PeopleSheet: View {
         } message: {
             Text("It leaves everyone's Tasks. What people already saw stays on their phones.")
         }
-    }
-
-    private var removeTitle: String {
-        "Remove \(removing.map(shared.shortName(of:)) ?? "")?"
     }
 }

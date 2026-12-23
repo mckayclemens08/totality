@@ -130,7 +130,7 @@ struct VideoCard: View {
                 Button { load.retry() } label: {
                     VStack(spacing: Space.s1) {
                         Text(message)
-                        Text("Tap to try again").foregroundStyle(theme.accent.color)
+                        Text("Try again").foregroundStyle(theme.accent.color)
                     }
                     .font(Typeface.caption).foregroundStyle(theme.textPrimary.color)
                     .padding(Space.s3)

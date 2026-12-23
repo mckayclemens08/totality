@@ -26,6 +26,7 @@ import TotalityCore
 
     @Test func directInvitationVerifiesSenderAndRetriesBothJoinSteps() async throws {
         let rooms = FakeRooms()
+        rooms.tellsInviteRole = true
         let owner = GroupsModel(rooms: rooms)
         let room = try #require(await owner.create(name: "Studio North", template: .empty, showStatus: false))
         let group = try #require(owner.group(room))
@@ -37,6 +38,7 @@ import TotalityCore
         await model.load()
         let invite = try #require(model.invites.first)
         #expect(model.inviteRoles[invite] == nil)
+        #expect(!model.confirmedInvites.contains(invite))
         #expect(model.groups.isEmpty)
         rooms.inviters[room] = nil
         await model.load()
@@ -67,9 +69,48 @@ import TotalityCore
         #expect(model.channels(of: joined).contains(text))
     }
 
+    /// What the real server does: the role isn't in the invitation. This once left every invitation by username
+    /// stuck on "Couldn’t verify this invitation".
+    @Test(arguments: [GroupRole.member, .admin])
+    func anInvitationWithoutItsRoleCanStillBeAccepted(role: GroupRole) async throws {
+        let rooms = FakeRooms()
+        let owner = GroupsModel(rooms: rooms)
+        let room = try #require(await owner.create(name: "Studio North", template: .empty, showStatus: false))
+        let group = try #require(owner.group(room))
+        #expect(await owner.invite("ana", as: role, to: group))
+        rooms.me = "ana"
+        let model = GroupsModel(rooms: rooms)
+        await model.load()
+        let invite = try #require(model.invites.first)
+        #expect(model.inviteRoles[invite] == nil)
+        #expect(model.confirmedInvites.contains(invite))
+        await model.accept(invite)
+        #expect(model.invites.isEmpty && model.failedJoins.isEmpty)
+        let joined = try #require(model.group(room))
+        #expect(model.ownRole(in: joined) == role)
+    }
+
+    /// Someone else's name on the invitation, or a room that isn't a group, is still refused.
+    @Test func anInvitationFromSomeoneElseIsNeverAccepted() async throws {
+        let rooms = FakeRooms()
+        let owner = GroupsModel(rooms: rooms)
+        let room = try #require(await owner.create(name: "Studio North", template: .empty, showStatus: false))
+        let group = try #require(owner.group(room))
+        #expect(await owner.invite("ana", as: .member, to: group))
+        rooms.me = "ana"
+        let model = GroupsModel(rooms: rooms)
+        await model.load()
+        let invite = try #require(model.invites.first)
+        rooms.inviters[room] = "sam"
+        await model.accept(invite)
+        #expect(model.failedJoins.contains(invite))
+        #expect(rooms.membership(in: room) == .invited)
+    }
+
     @Test(arguments: [false, true])
     func lostJoinResponseAndIncompleteHistoryKeepRecoveryUntilVerified(delayedSync: Bool) async throws {
         let rooms = FakeRooms()
+        rooms.tellsInviteRole = true
         let owner = GroupsModel(rooms: rooms)
         let room = try #require(await owner.create(name: "Studio North", template: .empty, showStatus: false))
         let group = try #require(owner.group(room))
@@ -108,6 +149,7 @@ import TotalityCore
 
     @Test func joinedGuestChannelsKeepSeparateInvitersAndRolesWhileBindingsAreUnreadable() async throws {
         let rooms = FakeRooms()
+        rooms.tellsInviteRole = true
         var bindings: [String: [SharedRoomEvent]] = [:]
         for (name, role) in [("mckay", GroupRole.guest), ("sam", .admin)] {
             rooms.me = name

@@ -221,6 +221,8 @@ extension View {
     public func tilePadding() -> some View {
         padding(Metric.tileGap)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            // A tile can't grow, so past this its words would spill onto the next one. Widgets stop here too.
+            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
     }
 
 }

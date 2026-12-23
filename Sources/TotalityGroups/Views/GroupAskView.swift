@@ -67,18 +67,19 @@ struct GroupAskView: View {
                         .disabled(busy)
                 }
             }
-            ScrollView {
+            .padding(.bottom, Space.s1)
+            PageScroll {
                 VStack(alignment: .leading, spacing: Space.s4) {
                     if picked.isEmpty && asked == nil { firstRun } else { conversation }
                 }
             }
-            .scrollClipDisabled()
+            .topScrollFade()
             if !picked.isEmpty { askBar }
             else if asked != nil && !busy {
                 HeaderPill("Choose sources", expands: true) { picking = true }
             }
         }
-        .padding(Space.s4)
+        .headerPageInsets()
         .foregroundStyle(theme.textPrimary.color)
         .tint(theme.accent.color)
         .background(Backdrop().ignoresSafeArea())
@@ -282,6 +283,9 @@ struct GroupAskView: View {
                     }
                 }
                 guard !Task.isCancelled else { return settle(.idle, restore: true) }
+                let current = try await model.openAskSources(chosen, in: group)
+                try Task.checkCancellation()
+                try UnavailableAskSources.check(chosen, opened: current, matching: sources)
                 settle(.answered(answer, sources, chosen))
             } catch let lost as UnavailableAskSources {
                 settle(.unavailable(lost.remaining))
@@ -326,10 +330,11 @@ struct AskSourcePicker: View {
         let theme = Theme.current
         VStack(spacing: Space.s3) {
             ModuleHeader("Choose sources", backTitle: "Cancel", onBack: onCancel) { EmptyView() }
+            .padding(.bottom, Space.s1)
             TextField("", text: $filter, prompt: Text("Find a document").foregroundStyle(theme.textTertiary.color))
                 .font(Typeface.body)
                 .raisedField()
-            ScrollView {
+            PageScroll {
                 VStack(alignment: .leading, spacing: Space.s2) {
                     if options.isEmpty {
                         Text("Nothing here you can open yet").font(Typeface.callout).foregroundStyle(theme.textSecondary.color)
@@ -348,7 +353,7 @@ struct AskSourcePicker: View {
                     }
                 }
             }
-            .scrollClipDisabled()
+            .topScrollFade()
             Picker("Source access", selection: $once) {
                 Text("This chat").tag(false)
                 Text("Just once").tag(true)
@@ -359,7 +364,7 @@ struct AskSourcePicker: View {
             }
             .disabled(chosen.isEmpty)
         }
-        .padding(Space.s4)
+        .headerPageInsets()
         .foregroundStyle(theme.textPrimary.color)
         .tint(theme.accent.color)
         .background(Backdrop().ignoresSafeArea())
@@ -415,12 +420,13 @@ struct AskCitationView: View {
         let number = (cited.firstIndex(of: line.passage.source) ?? 0) + 1
         VStack(spacing: Space.s3) {
             ModuleHeader(verified == index ? source.title : "Source \(number)", backTitle: "Back to answer", onBack: onClose) { EmptyView() }
+            .padding(.bottom, Space.s1)
             if let lost {
                 UnavailableSourceCard(remaining: lost.remaining, retry: retry)
             } else if verified != index {
                 ProgressView()
             } else {
-                ScrollView {
+                PageScroll {
                     VStack(alignment: .leading, spacing: Space.s3) {
                         Text("\(source.detail) · Source \(number) of \(cited.count)")
                             .font(Typeface.caption)
@@ -435,7 +441,7 @@ struct AskCitationView: View {
                             .itemCard()
                     }
                 }
-                .scrollClipDisabled()
+                .topScrollFade()
                 if index + 1 < lines.count {
                     HeaderPill("Next citation", expands: true) { index += 1 }
                 }
@@ -456,7 +462,7 @@ struct AskCitationView: View {
                 if !Task.isCancelled { lost = error as? UnavailableAskSources ?? UnavailableAskSources(remaining: []) }
             }
         }
-        .padding(Space.s4)
+        .headerPageInsets()
         .foregroundStyle(theme.textPrimary.color)
         .tint(theme.accent.color)
         .background(Backdrop().ignoresSafeArea())

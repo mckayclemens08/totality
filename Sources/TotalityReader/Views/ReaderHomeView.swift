@@ -84,6 +84,7 @@ public struct ReaderHomeView: View {
                 }
                 .padding(Space.s4)
             }
+            .topScrollFade()
         }
         .background(Backdrop())
     }
@@ -338,12 +339,20 @@ struct ReaderMessage: View {
     let systemImage: String
     let title: String
     var detail: String? = nil
+    var retry: (() -> Void)?
 
     var body: some View {
         // The glass canvas's empty board (2026-12-02).
-        EmptyCard(title, systemImage: systemImage, detail: detail)
-            .padding(Space.s4)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        Group {
+            if let retry {
+                EmptyCard(title, systemImage: systemImage, detail: detail) {
+                    HeaderPill("Try again", isProminent: true, action: retry)
+                }
+            } else {
+                EmptyCard(title, systemImage: systemImage, detail: detail)
+            }
+        }
+        .statePage()
     }
 }
 

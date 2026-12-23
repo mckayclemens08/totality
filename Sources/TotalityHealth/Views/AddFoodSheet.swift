@@ -49,18 +49,18 @@ struct AddFoodSheet: View {
                         }
                     }
                     if !results.isEmpty {
-                        HealthSectionLabel("Results")
+                        SectionLabel("Results")
                         list(results)
                     } else if !query.isEmpty, !searching, problem == nil, didSearch {
                         HealthNote("Nothing found for “\(query)”. Try fewer words, or make it yourself.")
                     }
                     if query.isEmpty || results.isEmpty {
                         if !model.recentFoods.isEmpty {
-                            HealthSectionLabel("Recent")
+                            SectionLabel("Recent")
                             list(model.recentFoods)
                         }
                         if !model.savedFoods.isEmpty {
-                            HealthSectionLabel("Your foods")
+                            SectionLabel("Your foods")
                             list(model.savedFoods)
                         }
                     }
@@ -70,13 +70,7 @@ struct AddFoodSheet: View {
                 .padding(Space.s4)
             }
             .background(Backdrop())
-            .navigationTitle("Add to \(meal.name)")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel", action: onDone) }
-            }
+            .sheetHeader("Add to \(meal.name)", close: "Cancel", onClose: onDone)
             .navigationDestination(for: FoodItem.self) { food in
                 ServingPicker(model: model, food: food, meal: meal, existing: nil, date: date, onDone: onDone)
             }
@@ -185,8 +179,8 @@ struct FoodRow: View {
         var detail = serving.map { "\($0.name)" } ?? "100 g"
         if n.protein >= 1 { detail += " · \(Int(n.protein.rounded())) g protein" }
         if let brand = food.brand, !brand.isEmpty { detail = brand + " · " + detail }
-        return HStack(alignment: .firstTextBaseline) {
-            VStack(alignment: .leading, spacing: 2) {
+        return HStack(alignment: .firstTextBaseline, spacing: Space.s2) {
+            VStack(alignment: .leading, spacing: Space.s1 / 2) {
                 Text(food.name)
                     .font(Typeface.body)
                     .foregroundStyle(theme.textPrimary.color)
@@ -278,7 +272,6 @@ struct ServingPicker: View {
                     }
                 }
                 FilterPills(units, selection: $unit, title: label)
-                    .padding(.horizontal, -Space.s2)
                     .onChange(of: unit) { old, new in convert(from: old, to: new) }
                 HStack(alignment: .firstTextBaseline, spacing: Space.s2) {
                     HealthNumberField(prompt: "0", text: $amount, width: Space.s8 + Space.s6)
@@ -296,15 +289,14 @@ struct ServingPicker: View {
                             .foregroundStyle(theme.textSecondary.color)
                     }
                 }
-                HStack(spacing: Space.s3) {
+                SideBySide {
                     HealthFigure(value: "\(Int(n.protein.rounded())) g", label: "protein")
                     HealthFigure(value: "\(Int(n.carbs.rounded())) g", label: "carbs")
                     HealthFigure(value: "\(Int(n.fat.rounded())) g", label: "fat")
                 }
                 .itemCard()
-                HealthSectionLabel("Meal")
+                SectionLabel("Meal")
                 FilterPills(Meal.allCases, selection: $meal) { $0.name }
-                    .padding(.horizontal, -Space.s2)
                 HeaderPill(existing == nil ? "Add to \(meal.name)" : "Save", isProminent: true, expands: true) {
                     Task { await save() }
                 }
@@ -332,15 +324,7 @@ struct ServingPicker: View {
             .padding(Space.s4)
         }
         .background(Backdrop())
-        .navigationTitle(existing == nil ? "Amount" : "Edit")
-        #if os(iOS)
-        .navigationBarTitleDisplayMode(.inline)
-        #endif
-        .toolbar {
-            if existing != nil {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel", action: onDone) }
-            }
-        }
+        .modifier(ServingHeader(isEditing: existing != nil, onClose: onDone))
     }
 
     /// Keeps the same amount of food when the unit changes.
@@ -408,7 +392,7 @@ struct CustomFoodSheet: View {
                     TextField("", text: $name, prompt: placeholder("Name, such as Mum's lasagne"))
                         .font(Typeface.body)
                         .raisedField()
-                    HealthSectionLabel("One serving")
+                    SectionLabel("One serving")
                     TextField("", text: $servingName, prompt: placeholder("Serving, such as 1 slice"))
                         .font(Typeface.body)
                         .raisedField()
@@ -423,23 +407,16 @@ struct CustomFoodSheet: View {
                         Divider().overlay(Theme.current.highlight.color)
                         row("Fat", unit: "g", text: $fat)
                     }
-                    HeaderPill("Save food", isProminent: true, expands: true) { Task { await save() } }
-                        .disabled(made == nil)
-                    HealthNote("Kept with your Health items, sealed on this iPhone before it syncs.")
+                    HealthNote("Kept with your Health items, encrypted on this iPhone before it syncs.")
                 }
                 .padding(Space.s4)
             }
             .background(Backdrop())
-            .navigationTitle("Your own food")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") {
-                        if hasChanges { confirmsDiscard = true } else { onDone(nil) }
-                    }
-                }
+            .sheetHeader("Your own food", close: "Cancel", onClose: {
+                if hasChanges { confirmsDiscard = true } else { onDone(nil) }
+            }) {
+                HeaderPill("Save", isProminent: true) { Task { await save() } }
+                    .disabled(made == nil)
             }
         }
         .interactiveDismissDisabled(hasChanges)
@@ -450,7 +427,7 @@ struct CustomFoodSheet: View {
     }
 
     private func row(_ title: String, unit: String, text: Binding<String>) -> some View {
-        HStack {
+        HStack(spacing: Space.s2) {
             Text(title).font(Typeface.callout).foregroundStyle(Theme.current.textPrimary.color)
             Spacer()
             HealthNumberField(prompt: "0", text: text)
@@ -478,5 +455,19 @@ struct CustomFoodSheet: View {
         guard let food = made else { return }
         await model.saveFood(food)
         onDone(food)
+    }
+}
+
+/// Editing an entry opens this in its own sheet, with ✕; adding one opens it from the food list, with Back.
+private struct ServingHeader: ViewModifier {
+    let isEditing: Bool
+    let onClose: () -> Void
+
+    func body(content: Content) -> some View {
+        if isEditing {
+            content.sheetHeader("Edit", close: "Cancel", onClose: onClose)
+        } else {
+            content.pushedHeader("Amount")
+        }
     }
 }

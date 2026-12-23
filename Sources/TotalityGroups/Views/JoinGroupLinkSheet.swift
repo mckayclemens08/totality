@@ -79,16 +79,7 @@ struct JoinGroupLinkSheet: View {
                 .padding(Space.s4)
             }
             .background(Backdrop().ignoresSafeArea())
-            .navigationTitle("Join with a link")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Done", action: onDone)
-                        .disabled(lookingUp || asking)
-                }
-            }
+            .sheetHeader("Join with a link", close: "Done", isCloseDisabled: lookingUp || asking, onClose: onDone)
             .task {
                 if let initialInput, !initialInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     await reviewLink()

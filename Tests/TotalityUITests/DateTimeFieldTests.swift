@@ -1,0 +1,51 @@
+import Foundation
+import Testing
+@testable import TotalityUI
+
+/// The month grid and the words in the shared date field (F8, B14).
+struct DateTimeFieldTests {
+    private func calendar(firstWeekday: Int = 1) -> Calendar {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "America/Denver")!
+        calendar.locale = Locale(identifier: "en_US")
+        calendar.firstWeekday = firstWeekday
+        return calendar
+    }
+
+    private func date(_ year: Int, _ month: Int, _ day: Int, _ hour: Int = 0, _ minute: Int = 0) -> Date {
+        calendar().date(from: DateComponents(year: year, month: month, day: day, hour: hour, minute: minute))!
+    }
+
+    @Test func aMonthLinesUpWithItsWeekdays() {
+        let sunday = MonthGrid(containing: date(2026, 12, 26), calendar: calendar())
+        #expect(sunday.days.prefix(2).allSatisfy { $0 == nil } && sunday.days[2] == date(2026, 12, 1), "December 2026 starts on a Tuesday")
+        #expect(sunday.days.compactMap { $0 }.count == 31)
+        #expect(sunday.days.count.isMultiple(of: 7))
+        let monday = MonthGrid(containing: date(2026, 12, 26), calendar: calendar(firstWeekday: 2))
+        #expect(monday.days[1] == date(2026, 12, 1))
+        #expect(MonthGrid.weekdays(calendar(firstWeekday: 2)) == ["M", "T", "W", "T", "F", "S", "S"])
+    }
+
+    @Test func aMonthWithAClockChangeHasEachDayOnce() {
+        let march = MonthGrid(containing: date(2026, 3, 8), calendar: calendar()).days.compactMap { $0 }
+        #expect(march.map { calendar().component(.day, from: $0) } == Array(1...31))
+    }
+
+    @Test func choosingADayKeepsTheTimeAndStaysInRange() {
+        let range = date(2026, 12, 22, 13, 30)...date(2027, 1, 31)
+        let moved = MonthGrid.moving(date(2026, 12, 26, 7, 30), to: date(2026, 12, 28), in: range, calendar: calendar())
+        #expect(moved == date(2026, 12, 28, 7, 30))
+        #expect(MonthGrid.moving(date(2026, 12, 26, 7, 30), to: date(2026, 12, 22), in: range, calendar: calendar()) == range.lowerBound)
+        #expect(MonthGrid.allows(date(2026, 12, 22), in: range, calendar: calendar()), "the rest of today can still be chosen")
+        #expect(!MonthGrid.allows(date(2026, 12, 21), in: range, calendar: calendar()))
+    }
+
+    @Test func theValueSaysOnlyWhatIsChosen() {
+        let now = date(2026, 12, 22)
+        let value = { DateFieldText.value(date(2026, 12, 26, 7, 30), parts: $0, calendar: calendar(), now: now).replacingOccurrences(of: "\u{202F}", with: " ") }
+        #expect(value([.date, .hourAndMinute]) == "Sat, Dec 26 · 7:30 AM")
+        #expect(value(.date) == "Sat, Dec 26")
+        #expect(value(.hourAndMinute) == "7:30 AM")
+        #expect(DateFieldText.value(date(2027, 1, 2), parts: .date, calendar: calendar(), now: now) == "Sat, Jan 2, 2027")
+    }
+}

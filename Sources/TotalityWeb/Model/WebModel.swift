@@ -241,6 +241,9 @@ public final class WebModel {
         savingHistory?.cancel()
         savingTabs?.cancel()
         await vault?.close()
+        // What was open goes too, so a screen that outlives its account has nothing of it to show.
+        reset()
+        account = nil
     }
 
     private func wakeCurrent() {
@@ -309,6 +312,8 @@ public final class WebModel {
     // MARK: History
 
     private func visited(_ url: URL, title: String, in tab: WebTab) {
+        // A page can still report in after its tab closed or its account left.
+        guard tabs.contains(where: { $0 === tab }) else { return }
         tab.address = url
         if !title.isEmpty { tab.savedTitle = title }
         tabsChanged()
@@ -570,6 +575,7 @@ public final class WebModel {
 
     /// The box at the top: an address opens, and anything else is a search.
     public func submit(_ text: String) {
+        keepTab()
         switch WebAddress.parse(text) {
         case .address(let url): open(url)
         case .search(let query): search(query)
@@ -593,12 +599,39 @@ public final class WebModel {
             .map { SearchHit(module: .web, itemID: $0.url.absoluteString, title: $0.title.isEmpty ? ($0.url.host() ?? $0.url.absoluteString) : $0.title, detail: $0.url.host(), date: $0.updatedAt) }
     }
 
-    public func openInPrivateTab(_ url: URL) {
+    @ObservationIgnored private var visiting: UUID?
+
+    /// Going somewhere else in a tab opened for one page makes it the person's own.
+    private func keepTab() {
+        if visiting == currentID { visiting = nil }
+    }
+
+    /// A page opened from another part of the app, and the tab that was showing before it.
+    public struct Visit: Equatable, Sendable {
+        let tab: UUID
+        let before: UUID
+    }
+
+    @discardableResult
+    public func openInPrivateTab(_ url: URL) -> Visit {
+        let before = currentID
         newTab(isPrivate: true)
         open(url)
+        visiting = currentID
+        return Visit(tab: currentID, before: before)
+    }
+
+    /// Going back to where the page was opened from closes it, and leaves Web as it was.
+    public func end(_ visit: Visit) {
+        guard visiting == visit.tab, let tab = tabs.first(where: { $0.id == visit.tab }) else { return }
+        visiting = nil
+        let wasShowing = currentID == tab.id
+        close(tab)
+        if wasShowing, let before = tabs.first(where: { $0.id == visit.before }) { select(before) }
     }
 
     public func open(_ url: URL, in tab: WebTab? = nil) {
+        if tab == nil || tab?.id == currentID { keepTab() }
         let tab = tab ?? current
         page(for: tab).load(url)
         tab.address = url
@@ -624,6 +657,9 @@ public final class WebModel {
             }
             self.downloads.insert(WebDownload(file: file, task: task), at: 0)
             return file
+        }
+        page.onFollow = { [weak self, weak tab] in
+            if let self, let tab, self.visiting == tab.id { self.visiting = nil }
         }
         page.onVisit = { [weak self, weak tab] url, title in
             guard let self, let tab else { return }

@@ -20,7 +20,7 @@ struct HealthSettingsSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.s5) {
                     VStack(alignment: .leading, spacing: Space.s2) {
-                        sectionLabel("Daily goals")
+                        SectionLabel("Daily goals")
                         GlassGroup {
                             field("Energy", unit: model.units.energy.symbol, text: $energy)
                             divider
@@ -37,33 +37,26 @@ struct HealthSettingsSheet: View {
                             HeaderPill("Save goals", isProminent: true, expands: true) { Task { await save() } }
                                 .disabled(typed == nil || typed == model.goals)
                         }
-                        Text(model.settings.goalsSet
-                             ? (model.keepsItems ? "Sealed on this iPhone before it syncs." : "Kept sealed on this iPhone.")
-                             : (model.keepsItems ? "These are a starting point until you set your own. Sealed on this iPhone before it syncs." : "These are a starting point until you set your own. Kept sealed on this iPhone."))
+                        Text(model.keepsItems ? "Encrypted on this iPhone before it syncs." : "Kept encrypted on this iPhone.")
                             .font(Typeface.caption)
                             .foregroundStyle(theme.textSecondary.color)
                     }
                     VStack(alignment: .leading, spacing: Space.s2) {
-                        sectionLabel("Units")
-                        Text("Weight").font(Typeface.tileLabel).foregroundStyle(theme.textSecondary.color)
-                        FilterPills(HealthUnits.Mass.allCases, selection: $model.units.mass) { $0.symbol }
-                            .padding(.horizontal, -Space.s2)
-                        Text("Height").font(Typeface.tileLabel).foregroundStyle(theme.textSecondary.color)
-                        FilterPills(HealthUnits.Length.allCases, selection: $model.units.length) { $0.symbol }
-                            .padding(.horizontal, -Space.s2)
-                        Text("Energy").font(Typeface.tileLabel).foregroundStyle(theme.textSecondary.color)
-                        FilterPills(HealthUnits.Energy.allCases, selection: $model.units.energy) { $0.symbol }
-                            .padding(.horizontal, -Space.s2)
-                        Text("Units start from your region and stay on this iPhone.")
-                            .font(Typeface.caption)
-                            .foregroundStyle(theme.textSecondary.color)
+                        SectionLabel("Units")
+                        GlassGroup {
+                            VStack(spacing: Space.s2) {
+                                ChoiceRow("Weight", HealthUnits.Mass.allCases, selection: $model.units.mass) { $0.symbol }
+                                ChoiceRow("Height", HealthUnits.Length.allCases, selection: $model.units.length) { $0.symbol }
+                                ChoiceRow("Energy", HealthUnits.Energy.allCases, selection: $model.units.energy) { $0.symbol }
+                            }
+                        }
                     }
                     if model.isAvailable {
                         VStack(alignment: .leading, spacing: Space.s2) {
-                            sectionLabel("Apple Health")
+                            SectionLabel("Apple Health")
                             Text(model.connected
                                  ? "Reading \(model.chosen.count) of \(HealthReadKind.allCases.count) types. To turn one off, open Settings › Health › Data Access & Devices › Totality."
-                                 : "Not connected. Steps, sleep and heart rate need it; goals don't.")
+                                 : "Not connected")
                                 .font(Typeface.caption)
                                 .foregroundStyle(theme.textSecondary.color)
                                 .fixedSize(horizontal: false, vertical: true)
@@ -80,16 +73,17 @@ struct HealthSettingsSheet: View {
                     }
                     if model.keepsItems {
                         VStack(alignment: .leading, spacing: Space.s2) {
-                            sectionLabel("Your data")
+                            SectionLabel("Your data")
                             HeaderPill("Export food diary and workouts", systemImage: "square.and.arrow.up") { exportFiles = model.exportFiles() }
-                            Text("Two CSV files, in your units. Your goals, diary, workouts, routines and own foods sync to your other devices, sealed on this iPhone first. Apple Health's numbers never leave it.")
+                            ExportWarning("copy", extra: "It’s two CSV files, in your units.")
+                            Text("Your goals, diary, workouts, routines and own foods sync to your other devices, encrypted on this iPhone first. Apple Health's numbers never leave it.")
                                 .font(Typeface.caption)
                                 .foregroundStyle(theme.textSecondary.color)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                     }
                     VStack(alignment: .leading, spacing: Space.s2) {
-                        sectionLabel("Data sources")
+                        SectionLabel("Data sources")
                         Text("Foods: USDA FoodData Central (public domain) and Open Food Facts (Open Database License, openfoodfacts.org). Exercises: free-exercise-db by yuhonas (public domain).")
                             .font(Typeface.caption)
                             .foregroundStyle(theme.textSecondary.color)
@@ -99,16 +93,10 @@ struct HealthSettingsSheet: View {
                 .padding(Space.s4)
             }
             .background(Backdrop())
-            .navigationTitle("Health settings")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button("Done", action: onDone) }
-            }
+            .sheetHeader("Health settings", onClose: onDone)
             #if os(iOS)
             .sheet(item: $exportFiles, onDismiss: { HealthExportFiles.clearAll() }) { files in
-                HealthShareSheet(items: files.urls)
+                SystemShareSheet(items: files.urls)
             }
             #endif
             .navigationDestination(isPresented: $showsCalculator) {
@@ -121,13 +109,6 @@ struct HealthSettingsSheet: View {
     }
 
     private var divider: some View { Divider().overlay(Theme.current.highlight.color) }
-
-    private func sectionLabel(_ text: String) -> some View {
-        Text(text.uppercased())
-            .font(Typeface.tileLabel)
-            .tracking(Typeface.tileLabelTracking)
-            .foregroundStyle(Theme.current.textSecondary.color)
-    }
 
     private func field(_ name: String, unit: String, text: Binding<String>) -> some View {
         let theme = Theme.current
@@ -223,7 +204,6 @@ struct GoalCalculatorView: View {
                 }
                 label("Formula")
                 FilterPills(BodyDetails.Formula.allCases, selection: $formula) { $0.name }
-                            .padding(.horizontal, -Space.s2)
                 Text("The formula has a version for female and male bodies. It's only used for this arithmetic.")
                     .font(Typeface.caption)
                     .foregroundStyle(theme.textSecondary.color)
@@ -232,7 +212,7 @@ struct GoalCalculatorView: View {
                     ForEach(Array(BodyDetails.Activity.allCases.enumerated()), id: \.element) { index, level in
                         Button { activity = level } label: {
                             HStack(spacing: Space.s3) {
-                                VStack(alignment: .leading, spacing: 2) {
+                                VStack(alignment: .leading, spacing: Space.s1 / 2) {
                                     Text(level.name).font(Typeface.callout).foregroundStyle(theme.textPrimary.color)
                                     Text(level.detail).font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
                                 }
@@ -255,7 +235,6 @@ struct GoalCalculatorView: View {
                 }
                 label("Aim")
                 FilterPills(BodyDetails.Aim.allCases, selection: $aim) { $0.name }
-                            .padding(.horizontal, -Space.s2)
                 if let body = details {
                     let goals = GoalCalculator.goals(for: body, steps: model.goals.steps)
                     VStack(alignment: .leading, spacing: Space.s2) {
@@ -288,18 +267,12 @@ struct GoalCalculatorView: View {
             .padding(Space.s4)
         }
         .background(Backdrop())
-        .navigationTitle("Work out goals")
-        #if os(iOS)
-        .navigationBarTitleDisplayMode(.inline)
-        #endif
+        .pushedHeader("Work out goals")
         .onAppear(perform: fill)
     }
 
     private func label(_ text: String) -> some View {
-        Text(text.uppercased())
-            .font(Typeface.tileLabel)
-            .tracking(Typeface.tileLabelTracking)
-            .foregroundStyle(Theme.current.textSecondary.color)
+        SectionLabel(text)
             .padding(.top, Space.s2)
     }
 

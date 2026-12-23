@@ -2,17 +2,11 @@ import CryptoKit
 import Foundation
 import Observation
 
-enum ChannelCommand: String, CaseIterable {
+enum ChannelCommand: String {
     case mute = "/mute", unmute = "/unmute"
 
     static func parse(_ text: String) -> Self? {
         return Self(rawValue: text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
-    }
-
-    static func suggestions(_ text: String) -> [Self] {
-        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard text.first == "/" else { return [] }
-        return allCases.filter { $0.rawValue.hasPrefix(text.lowercased()) }
     }
 }
 
@@ -25,18 +19,15 @@ public enum ComposerSlashCommand: String, CaseIterable, Sendable, Identifiable {
 
     public var id: String { rawValue }
 
-    public var title: String {
-        switch self {
-        case .event: "Event"
-        case .task: "Task"
-        case .doc: "Doc"
-        case .ask: "Ask"
-        }
+    public func arguments(in draft: String) -> String {
+        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        return String(text.dropFirst(rawValue.count)).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     public static func parse(_ text: String) -> Self? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return allCases.first { trimmed == $0.rawValue || trimmed.hasPrefix($0.rawValue + " ") }
+        guard let word = trimmed.split(whereSeparator: { $0.isWhitespace }).first else { return nil }
+        return Self(rawValue: String(word))
     }
 
     public static func suggestions(for text: String) -> [Self] {

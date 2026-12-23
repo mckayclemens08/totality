@@ -2,8 +2,8 @@ import SwiftUI
 
 /// A compact toolbar control. Use this for menu labels so they match neighboring buttons.
 public struct ToolbarGlyph: View {
-    /// Big enough to hit, small enough that a row of them stays a row.
-    public static let diameter: CGFloat = Space.s6 + Space.s1
+    /// Apple's smallest comfortable tap size. The icon in it stays small.
+    public static let diameter: CGFloat = Metric.headerButton
 
     let systemImage: String
     var isEnabled = true
@@ -21,6 +21,7 @@ public struct ToolbarGlyph: View {
         Image(systemName: systemImage)
             .font(Typeface.callout.weight(.semibold))
             .foregroundStyle(isEnabled ? theme.textSecondary.color : theme.textTertiary.color)
+            .fixedIcon()
             .frame(width: Self.diameter, height: Self.diameter)
             .contentShape(Circle())
     }

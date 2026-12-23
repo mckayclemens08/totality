@@ -6,8 +6,18 @@ struct ClockTabs: View {
     @Binding var selection: ClockModel.Tab
 
     var body: some View {
+        // Each as wide as its word, so none is set smaller than the rest. Larger text scrolls instead.
+        ViewThatFits(in: .horizontal) {
+            tabs
+            ScrollView(.horizontal) { tabs }.scrollIndicators(.hidden)
+        }
+        .padding(Space.s1 + Space.s1 / 4)
+        .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))
+    }
+
+    private var tabs: some View {
         let theme = Theme.current
-        HStack(spacing: Space.s1) {
+        return HStack(spacing: 0) {
             ForEach(ClockModel.Tab.allCases, id: \.self) { tab in
                 let isOn = tab == selection
                 Button {
@@ -16,9 +26,10 @@ struct ClockTabs: View {
                     Text(tab.title)
                         .font(Typeface.callout.weight(.semibold))
                         .lineLimit(1)
-                        .minimumScaleFactor(0.8)
+                        .fixedSize()
                         .foregroundStyle(isOn ? theme.accentOn.color : theme.textSecondary.color)
-                        .frame(maxWidth: .infinity, minHeight: Space.s6 + Space.s1 + Space.s1 / 2)
+                        .padding(.horizontal, Space.s3)
+                        .frame(minHeight: Metric.headerButton)
                         .background {
                             if isOn { RoundedRectangle(cornerRadius: Radius.sm + Space.s1, style: .continuous).fill(theme.accent.color) }
                         }
@@ -26,10 +37,9 @@ struct ClockTabs: View {
                 }
                 .buttonStyle(SoftPress())
                 .accessibilityAddTraits(isOn ? .isSelected : [])
+                if tab != ClockModel.Tab.allCases.last { Spacer(minLength: Space.s1) }
             }
         }
-        .padding(Space.s1 + Space.s1 / 4)
-        .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))
     }
 }
 
@@ -41,34 +51,7 @@ struct ClockButton: View {
     let action: () -> Void
 
     var body: some View {
-        let theme = Theme.current
-        Button(action: action) {
-            HStack(spacing: Space.s2) {
-                if let systemImage { Image(systemName: systemImage).accessibilityHidden(true) }
-                Text(title)
-            }
-            .font(Typeface.headline)
-            .foregroundStyle(isProminent ? theme.accentOn.color : theme.textPrimary.color)
-            .frame(maxWidth: .infinity, minHeight: Space.s7 + Space.s1 / 2)
-            .background {
-                if isProminent { RoundedRectangle(cornerRadius: Radius.md, style: .continuous).fill(theme.accent.color) }
-            }
-            .modifier(RaisedIfPlain(isPlain: !isProminent))
-            .contentShape(RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
-        }
-        .buttonStyle(SoftPress())
-    }
-}
-
-private struct RaisedIfPlain: ViewModifier {
-    let isPlain: Bool
-
-    func body(content: Content) -> some View {
-        if isPlain {
-            content.neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
-        } else {
-            content
-        }
+        HeaderPill(title, systemImage: systemImage, isProminent: isProminent, expands: true, action: action)
     }
 }
 
@@ -92,7 +75,7 @@ struct ClockNote: View {
 /// An empty part's words and its one button.
 struct ClockEmpty: View {
     let title: String
-    let detail: String
+    var detail: String? = nil
     let button: String?
     var action: () -> Void = {}
 
@@ -105,67 +88,18 @@ struct ClockEmpty: View {
     }
 }
 
-/// The days an alarm repeats on, as round buttons in the week's own order.
-struct WeekdayPicker: View {
-    @Binding var days: Set<Int>
-    let calendar: Calendar
-
-    var body: some View {
-        let theme = Theme.current
-        let order = (0..<7).map { (calendar.firstWeekday - 1 + $0) % 7 + 1 }
-        HStack(spacing: Space.s1 + Space.s1 / 2) {
-            ForEach(order, id: \.self) { day in
-                let isOn = days.contains(day)
-                Button {
-                    if isOn { days.remove(day) } else { days.insert(day) }
-                } label: {
-                    Text(calendar.veryShortWeekdaySymbols[day - 1])
-                        .font(Typeface.callout.weight(.semibold))
-                        .foregroundStyle(isOn ? theme.accentOn.color : theme.textSecondary.color)
-                        .frame(width: Space.s6 + Space.s1 + Space.s1 / 2, height: Space.s6 + Space.s1 + Space.s1 / 2)
-                        .background { if isOn { Circle().fill(theme.accent.color) } }
-                        .modifier(RaisedCircleIf(isPlain: !isOn))
-                        .contentShape(Circle())
-                }
-                .buttonStyle(SoftPress())
-                .accessibilityLabel(calendar.weekdaySymbols[day - 1])
-                .accessibilityAddTraits(isOn ? .isSelected : [])
-            }
-        }
-        .frame(maxWidth: .infinity)
-    }
-}
-
-private struct RaisedCircleIf: ViewModifier {
-    let isPlain: Bool
-
-    func body(content: Content) -> some View {
-        if isPlain { content.neumorphic(.subtle, in: Circle()) } else { content }
-    }
-}
-
-extension View {
-    /// A section's small heading.
-    func clockHeading() -> some View {
-        font(Typeface.caption.weight(.semibold))
-            .foregroundStyle(Theme.current.textSecondary.color)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, Space.s1)
-    }
-}
-
 /// An hour and minute as a date today, for a time picker.
 func timeDate(hour: Int, minute: Int, calendar: Calendar) -> Date {
     calendar.date(bySettingHour: hour, minute: minute, second: 0, of: Date()) ?? Date()
 }
 
-/// "7:30" and "am" apart, as the mockup sets them.
+/// "7:30" and "AM" apart, as the mockup sets them.
 func timeParts(hour: Int, minute: Int, calendar: Calendar) -> (time: String, suffix: String) {
     let date = timeDate(hour: hour, minute: minute, calendar: calendar)
     let style = Date.FormatStyle(date: .omitted, time: .shortened, locale: calendar.locale ?? .current, calendar: calendar, timeZone: calendar.timeZone)
     let text = date.formatted(style)
     for marker in [calendar.amSymbol, calendar.pmSymbol] where text.hasSuffix(marker) {
-        return (String(text.dropLast(marker.count)).trimmingCharacters(in: .whitespaces), marker.lowercased())
+        return (String(text.dropLast(marker.count)).trimmingCharacters(in: .whitespaces), marker)
     }
     return (text, "")
 }

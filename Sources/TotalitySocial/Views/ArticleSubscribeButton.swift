@@ -11,7 +11,7 @@ struct ArticleSubscribeButton: View {
     var body: some View {
         Group {
             if let subscribed {
-                Button(subscribed ? "Unsubscribe" : "Subscribe", systemImage: subscribed ? "checkmark" : "envelope.badge") {
+                HeaderPill(subscribed ? "Unsubscribe" : "Subscribe", systemImage: subscribed ? "checkmark" : "envelope.badge") {
                     updating = true
                     Task {
                         defer { updating = false }
@@ -21,8 +21,6 @@ struct ArticleSubscribeButton: View {
                         } catch { failed = true }
                     }
                 }
-                .buttonStyle(.bordered)
-                .tint(Theme.current.accent.color)
                 .disabled(updating)
             }
             if failed {

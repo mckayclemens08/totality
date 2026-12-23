@@ -1,49 +1,36 @@
 import SwiftUI
 import TotalityUI
 
-/// A small raised circle that fills with the accent and a check when the task is done.
-struct TickMark: View {
-    let isDone: Bool
-    var diameter: CGFloat = Space.s5
-    var isProminent = false
-
-    var body: some View {
-        let theme = Theme.current
-        Image(systemName: "checkmark")
-            .font(Typeface.micro.weight(.bold))
-            .foregroundStyle(theme.accentOn.color)
-            .opacity(isDone ? 1 : 0)
-            .scaleEffect(isDone ? 1 : 0.4)
-            .frame(width: diameter, height: diameter)
-            .background {
-                if isDone || isProminent { Circle().fill(theme.accent.color) }
-            }
-            .background {
-                if !isProminent {
-                    Circle().fill(theme.surface.color.opacity(0))
-                        .neumorphic(.subtle, in: Circle())
-                }
-            }
-            .motion(Motion.bouncy, value: isDone)
-            .accessibilityHidden(true)
-    }
-}
-
 /// The tick box as a button, with room around it for a finger.
 struct TickBox: View {
     let isDone: Bool
     let title: String
     var diameter: CGFloat = Space.s5
-    var isProminent = false
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
-            TickMark(isDone: isDone, diameter: diameter, isProminent: isProminent)
+            TickMark(isDone: isDone, diameter: diameter)
                 .frame(width: Space.s6, height: Space.s6)
-                .contentShape(Rectangle())
+                .touchTarget()
         }
         .buttonStyle(.plain)
         .accessibilityLabel(isDone ? "Mark \(title) as not done" : "Complete \(title)")
     }
+}
+
+/// Centres a small control on the first line of the text beside it, in a stack aligned to the first text
+/// baseline, without making the row taller.
+private struct OnFirstLine: ViewModifier {
+    @ScaledMetric(relativeTo: .body) private var halfCapHeight: CGFloat = 6
+
+    func body(content: Content) -> some View {
+        content
+            .padding(.vertical, -Space.s2)
+            .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + halfCapHeight }
+    }
+}
+
+extension View {
+    func onFirstLine() -> some View { modifier(OnFirstLine()) }
 }

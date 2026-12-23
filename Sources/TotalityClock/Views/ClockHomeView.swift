@@ -22,15 +22,13 @@ public struct ClockHomeView: View {
             switch model.phase {
             case .loading:
                 LoadingCard("Clock", status: "Opening the Clock")
-                    .padding(Space.s4)
-                Spacer()
+                    .statePage()
             case .failed:
                 ProblemCard(
                     "The Clock couldn't open", systemImage: "exclamationmark.triangle",
                     detail: "Its records on this iPhone couldn't be read. Sign in, then open the Clock again."
                 )
-                .padding(Space.s4)
-                Spacer()
+                .statePage()
             case .ready:
                 Group {
                     switch tab {
@@ -108,7 +106,7 @@ public struct ClockHomeView: View {
         }
         .padding(.horizontal, Space.s4)
         .padding(.top, Space.s2)
-        .padding(.bottom, Space.s2)
+        .padding(.bottom, tab == nil ? 0 : Space.s2)
     }
 
     private var backAction: (() -> Void)? {

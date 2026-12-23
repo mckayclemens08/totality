@@ -15,7 +15,7 @@ struct FoodDiaryView: View {
         let total = day.total
         let units = model.units
         VStack(alignment: .leading, spacing: Space.s4) {
-            HStack {
+            HStack(spacing: Space.s2) {
                 HeaderButton("Day before", systemImage: "chevron.left") { move(by: -1) }
                 Spacer()
                 Text(dayTitle)
@@ -26,7 +26,7 @@ struct FoodDiaryView: View {
                     .opacity(isToday ? 0.35 : 1)
                     .disabled(isToday)
             }
-            HStack(spacing: Space.s3) {
+            SideBySide {
                 HealthFigure(value: units.energyValue(total.kilocalories).formatted(), label: "eaten")
                 HealthFigure(value: units.energyValue(max(model.goals.kilocalories - total.kilocalories, 0)).formatted(), label: "left")
                 HealthFigure(value: "\(Int(total.protein.rounded())) g", label: "protein")
@@ -45,19 +45,8 @@ struct FoodDiaryView: View {
                 ServingPicker(model: model, food: entry.food, meal: entry.meal, existing: entry, date: model.foodDate) { editing = nil }
             }
         }
-        .confirmationDialog(
-            pendingRemoval.map { "Delete the food entry for “\($0.entry.food.name)”?" } ?? "Delete this food entry?",
-            isPresented: Binding(
-                get: { pendingRemoval != nil },
-                set: { if !$0 { pendingRemoval = nil } }
-            ),
-            titleVisibility: .visible,
-            presenting: pendingRemoval
-        ) { removal in
-            Button("Delete permanently", role: .destructive) {
-                Task { await model.removeFood(removal.entry, on: removal.date) }
-            }
-            Button("Cancel", role: .cancel) {}
+        .confirmsPermanentDelete($pendingRemoval, title: { "Delete the food entry for “\($0.entry.food.name)”?" }) { removal in
+            Task { await model.removeFood(removal.entry, on: removal.date) }
         }
     }
 
@@ -81,19 +70,14 @@ struct FoodDiaryView: View {
         let units = model.units
         let energy = entries.reduce(0) { $0 + $1.nutrients.kilocalories }
         return VStack(alignment: .leading, spacing: Space.s3) {
-            HStack {
+            SideBySide(alignment: .center, spacing: Space.s2) {
                 Text(meal.name)
                     .font(Typeface.headline)
                     .foregroundStyle(theme.textPrimary.color)
-                Spacer()
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 Text(units.energyText(energy))
                     .font(Typeface.caption)
                     .monospacedDigit()
-                    .foregroundStyle(theme.textSecondary.color)
-            }
-            if entries.isEmpty {
-                Text("Nothing yet")
-                    .font(Typeface.caption)
                     .foregroundStyle(theme.textSecondary.color)
             }
             ForEach(entries) { entry in
@@ -110,7 +94,7 @@ struct FoodDiaryView: View {
                     .font(Typeface.callout)
                     .foregroundStyle(theme.textPrimary.color)
             }
-            .buttonStyle(SoftPress())
+            .buttonStyle(TextPress())
         }
         .itemCard()
     }
@@ -120,8 +104,8 @@ struct FoodDiaryView: View {
         let n = entry.nutrients
         var detail = entry.amountText
         if n.protein >= 1 { detail += " · \(Int(n.protein.rounded())) g protein" }
-        return HStack(alignment: .firstTextBaseline) {
-            VStack(alignment: .leading, spacing: 2) {
+        return HStack(alignment: .firstTextBaseline, spacing: Space.s2) {
+            VStack(alignment: .leading, spacing: Space.s1 / 2) {
                 Text(entry.food.name)
                     .font(Typeface.body)
                     .foregroundStyle(theme.textPrimary.color)

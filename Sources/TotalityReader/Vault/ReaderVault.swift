@@ -229,6 +229,16 @@ public actor ReaderVault {
         return try storedItem(id)
     }
 
+    /// The item, or nil only when there isn't one. An item that's there and can't be read throws, so a
+    /// save never mistakes it for a missing one and writes over it.
+    func existing(_ id: UUID) throws -> ReaderItem? {
+        do {
+            return try item(id)
+        } catch ReaderError.notFound {
+            return nil
+        }
+    }
+
     /// The library record another module points at; refused once the vault is closed.
     func attachedItem(_ id: UUID) throws -> ReaderItem {
         guard !isClosed else { throw ReaderError.closed }
@@ -507,7 +517,7 @@ public actor ReaderVault {
     func saveNote(
         _ id: UUID, title: String, body: String, mime: String?, basedOn: Date, baseBody: String?, photos: [NotePhoto]
     ) throws -> NoteSave {
-        guard let current = try? item(id) else {
+        guard let current = try existing(id) else {
             let copy = try createNote(title: title.isEmpty ? "Untitled" : title, folder: nil)
             return .keptAsCopy(try saveNote(copy.id, title: copy.title, body: body, mime: mime, photos: photos))
         }
@@ -515,7 +525,7 @@ public actor ReaderVault {
             return .saved(try saveNote(id, title: title, body: body, mime: mime, photos: photos))
         }
         if (mime ?? current.mime) == MarkdownText.mime || current.kind == .note {
-            let remoteText = String(decoding: (try? self.body(of: id)) ?? Data(), as: UTF8.self)
+            let remoteText = try noteBody(id).text
             let mergedBody: String
             if let baseBody {
                 mergedBody = MarkdownMerge.threeWay(base: baseBody, local: body, remote: remoteText)
@@ -1577,11 +1587,11 @@ extension ReaderVault {
     }
 
     /// Saves today's entry or a note from the editor. A day that's over is refused, whatever the editor
-    /// thinks. `basedOn` is the version the editor loaded: when another device saved since, what was typed
-    /// is kept as a note under the same day, so neither is lost.
-    public func saveJournal(_ draft: ReaderItem, body: String, basedOn: Date, now: Date = Date()) throws -> NoteSave {
+    /// thinks. `basedOn` is the version the editor loaded, and `baseBody` its words: when another device
+    /// saved since, the two are merged, so neither is lost.
+    public func saveJournal(_ draft: ReaderItem, body: String, basedOn: Date, baseBody: String? = nil, now: Date = Date()) throws -> NoteSave {
         guard draft.kind == .journal, let draftStamp = draft.journal else { throw ReaderError.notANote }
-        let current = try? item(draft.id)
+        let current = try existing(draft.id)
         // The kept copy says what this is, so an editor can't move an entry to another day.
         let stamp = current?.journal ?? draftStamp
         guard current == nil || current?.kind == .journal else { throw ReaderError.notANote }
@@ -1591,11 +1601,15 @@ extension ReaderVault {
         let data = Data(body.utf8)
         guard data.count <= Self.maxTextBytes else { throw ReaderError.tooLarge }
         if let current, current.updatedAt != basedOn {
-            let remoteText = String(decoding: (try? self.body(of: current.id)) ?? Data(), as: UTF8.self)
-            let merged = MarkdownMerge.twoWay(
-                olderTitle: current.title, olderBody: remoteText,
-                newerTitle: current.title, newerBody: body
-            ).body
+            let remoteText = String(decoding: try self.body(of: current.id), as: UTF8.self)
+            let merged = if let baseBody {
+                MarkdownMerge.threeWay(base: baseBody, local: body, remote: remoteText)
+            } else {
+                MarkdownMerge.twoWay(
+                    olderTitle: current.title, olderBody: remoteText,
+                    newerTitle: current.title, newerBody: body
+                ).body
+            }
             let mergedData = Data(merged.utf8)
             guard mergedData.count <= Self.maxTextBytes else { throw ReaderError.tooLarge }
             var updated = current

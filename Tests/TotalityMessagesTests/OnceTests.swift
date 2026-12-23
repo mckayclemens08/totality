@@ -441,7 +441,7 @@ private func waitSync() async {
             userID: "@me:x",
             chats: [
                 ChatSummary(id: "!channel", title: "Updates", isChannel: true),
-                ChatSummary(id: "!dm", title: "Ana", otherPerson: "@ana:x", isChannel: false),
+                ChatSummary(id: "!dm", title: "Ana", otherPerson: "@peer:usetotality.com", isChannel: false),
             ],
             channels: [
                 "!channel": channelRoom.channel(for: "@me:x"),
@@ -465,6 +465,20 @@ private func waitSync() async {
         )
         #expect(sent == ["!dm"])
         #expect(channelRoom.entries.isEmpty)
+        #expect(dmRoom.entries.count == 1)
+
+        // Someone else joined Ana's chat: a photo offered under Ana's name goes to nobody.
+        let dm = try #require(service.channels["!dm"] as? UserRoomChannel)
+        dm.extraPeople = ["@eve:x"]
+        #expect(await model.sendOnceBatch(photo: try sampleJPEG(), to: ["!dm"]).isEmpty)
+        #expect(dmRoom.entries.count == 1 && model.notice != nil)
+        dm.extraPeople = []
+
+        // Ana left and Bob took her place before the chat opened: still nobody, and a recording stays for a retry.
+        dm.otherPerson = "@bob:x"
+        #expect(await model.sendOnceBatch(photo: try sampleJPEG(), to: ["!dm"]).isEmpty)
+        dm.otherPerson = "@peer:usetotality.com"
+        #expect(await model.sendOnceBatch(photo: try sampleJPEG(), to: ["!dm"], pickedFor: ["!dm": "@ana:x"]).isEmpty)
         #expect(dmRoom.entries.count == 1)
 
         // In-chat model also refuses open-once on a broadcast channel.

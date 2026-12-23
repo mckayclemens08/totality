@@ -281,6 +281,9 @@ public struct GroupDocReplay: Equatable, Sendable {
     public let isComplete: Bool
     public let isClosed: Bool
     public let hasUnreadable: Bool
+    /// Something this device couldn't open hasn't been covered by a whole copy since, so this may be missing
+    /// changes others see.
+    public let hasUncoveredGap: Bool
     public let refused: Int
     public let comments: [GroupDocComment]
     public let acceptedEventIDs: Set<String>
@@ -293,6 +296,7 @@ public struct GroupDocReplay: Equatable, Sendable {
         var docID: UUID?
         var list: ListHeader?
         var task: ListTaskHeader?
+        var copy: CopyPart?
 
         struct ListTaskHeader: Decodable {
             var listID: UUID?
@@ -319,7 +323,7 @@ public struct GroupDocReplay: Equatable, Sendable {
         guard history.isEncrypted else {
             return GroupDocReplay(
                 isEncrypted: false, isVoided: false, voidReason: nil, docID: expectedDocID,
-                isComplete: false, isClosed: false, hasUnreadable: false, refused: 0,
+                isComplete: false, isClosed: false, hasUnreadable: false, hasUncoveredGap: false, refused: 0,
                 comments: [], acceptedEventIDs: [],
                 sanitizedHistory: SharedRoomHistory(events: [], members: [], isEncrypted: false)
             )
@@ -346,6 +350,9 @@ public struct GroupDocReplay: Equatable, Sendable {
         var levels: [String: Int] = [:]
         var hasUncoveredGap = !history.reachedStart
         var hasUnreadable = false
+        var copies = CopyTracker()
+        // Between the parts of a copy that closes a gap, others' changes count: the copy was made before them.
+        var isCopying = false
         var docID = expectedDocID
         var isComplete = false
         var isClosed = false
@@ -377,6 +384,8 @@ public struct GroupDocReplay: Equatable, Sendable {
             case .unreadable:
                 hasUncoveredGap = true
                 hasUnreadable = true
+                isCopying = false
+                copies.sawUnreadable()
                 sanitizedEvents.append(event)
 
             case .post(let eventID, let sender, let date, let body):
@@ -456,14 +465,25 @@ public struct GroupDocReplay: Equatable, Sendable {
                         refused += 1
                         continue
                     }
-                    hasUncoveredGap = false
-                    isComplete = true
+                    switch copies.take(envelope.copy) {
+                    case .whole:
+                        hasUncoveredGap = false
+                        isCopying = false
+                        isComplete = true
+                    case .wholeWithGap:
+                        isCopying = false
+                        isComplete = true
+                    case .partial:
+                        isCopying = hasUncoveredGap
+                    }
                     accepted.insert(eventID)
                     sanitizedEvents.append(event)
 
                 case "blocks", "title", "task", "removeTask", "dbSchema", "dbRow", "dbRows", "dbRemoveRow", "dbView", "dbRemoveView",
                      "dbForm":
-                    guard senderLevel >= 50, !hasUncoveredGap, let existing = docID else {
+                    let isCopy = envelope.copy != nil
+                    guard senderLevel >= (isCopy && hasUncoveredGap ? 75 : 50), !hasUncoveredGap || isCopying || isCopy,
+                          let existing = docID else {
                         refused += 1
                         continue
                     }
@@ -472,13 +492,25 @@ public struct GroupDocReplay: Equatable, Sendable {
                         refused += 1
                         continue
                     }
+                    if isCopy {
+                        switch copies.take(envelope.copy) {
+                        case .whole:
+                            hasUncoveredGap = false
+                            isCopying = false
+                            isComplete = true
+                        case .wholeWithGap:
+                            isCopying = false
+                            isComplete = true
+                        case .partial: break
+                        }
+                    }
                     accepted.insert(eventID)
                     sanitizedEvents.append(event)
 
                 case "dbResponse":
                     // Anyone who can comment can answer a form. The database checks the form is open and
                     // that the response only adds a row.
-                    guard !hasUncoveredGap, let existing = docID else { refused += 1; continue }
+                    guard !hasUncoveredGap || isCopying, let existing = docID else { refused += 1; continue }
                     if let payloadID = envelope.docID, payloadID != existing { refused += 1; continue }
                     accepted.insert(eventID)
                     sanitizedEvents.append(event)
@@ -513,7 +545,7 @@ public struct GroupDocReplay: Equatable, Sendable {
 
         return GroupDocReplay(
             isEncrypted: true, isVoided: false, voidReason: nil, docID: docID,
-            isComplete: isComplete, isClosed: isClosed, hasUnreadable: hasUnreadable, refused: refused,
+            isComplete: isComplete, isClosed: isClosed, hasUnreadable: hasUnreadable, hasUncoveredGap: hasUncoveredGap, refused: refused,
             comments: comments, acceptedEventIDs: accepted, sanitizedHistory: sanitized
         )
     }
@@ -539,7 +571,7 @@ public struct GroupDocReplay: Equatable, Sendable {
     private static func voided(docID: UUID?, members: [SharedRoomMember]) -> GroupDocReplay {
         GroupDocReplay(
             isEncrypted: true, isVoided: true, voidReason: voidMessage, docID: docID,
-            isComplete: false, isClosed: false, hasUnreadable: false, refused: 0,
+            isComplete: false, isClosed: false, hasUnreadable: false, hasUncoveredGap: false, refused: 0,
             comments: [], acceptedEventIDs: [],
             sanitizedHistory: SharedRoomHistory(events: [], members: members, isEncrypted: true)
         )

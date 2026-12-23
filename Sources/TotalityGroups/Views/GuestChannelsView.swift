@@ -38,11 +38,7 @@ struct GuestChannelsView: View {
                 .padding(Space.s4)
             }
             .background(Backdrop().ignoresSafeArea())
-            .navigationTitle("Member detail")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel", action: onDone) } }
+            .sheetHeader("Member detail", close: "Cancel", onClose: onDone)
         }
         .task { await load() }
     }
@@ -83,7 +79,6 @@ struct GuestChannelsView: View {
         Text("Allowed channels")
             .font(Typeface.caption)
             .foregroundStyle(theme.textSecondary.color)
-            .padding(.horizontal, Space.s1)
         VStack(spacing: Space.s2) {
             ForEach(choices) { channel in
                 Toggle(isOn: Binding(get: { allowed.contains(channel.room) }, set: { on in

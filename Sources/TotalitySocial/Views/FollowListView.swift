@@ -67,7 +67,7 @@ struct FollowListView: View {
             tabs
             SearchBox(list.showingFollowers ? "Search followers" : "Search following", text: $query)
             if scrolling {
-                ScrollView {
+                PageScroll {
                     RefreshStatusLine(refresher)
                     content.padding(.bottom, Space.s5)
                 }
@@ -80,7 +80,7 @@ struct FollowListView: View {
             }
         }
         .padding(.horizontal, Space.s4)
-        .padding(.top, Space.s4)
+        .padding(.top, Space.s2)
         .background(Backdrop().ignoresSafeArea())
     }
 
@@ -101,12 +101,9 @@ struct FollowListView: View {
     }
 
     private var tabs: some View {
-        HStack(spacing: Space.s1) {
-            ListTab(title: count(profile?.followers, "Followers"), isSelected: list.showingFollowers) { list.showingFollowers = true }
-            ListTab(title: count(profile?.following, "Following"), isSelected: !list.showingFollowers) { list.showingFollowers = false }
+        WordTabs([true, false], selection: Binding(get: { list.showingFollowers }, set: { list.showingFollowers = $0 })) { followers in
+            followers ? count(profile?.followers, profile?.followers == 1 ? "Follower" : "Followers") : count(profile?.following, "Following")
         }
-        .padding(Space.s1)
-        .neumorphic(.raised, in: Capsule())
     }
 
     private func count(_ value: Int?, _ label: String) -> String {
@@ -149,14 +146,11 @@ struct FollowListView: View {
         let mine = list.isMine
         if !query.isEmpty {
             EmptyFeed(systemImage: "magnifyingglass",
-                      title: "No one \(list.showingFollowers ? "on this list" : mine ? "you follow" : "here") matches \"\(query)\"",
-                      detail: "Search looks at names and @usernames on this list. To find someone new, use Search on the Social home.")
+                      title: "No one \(list.showingFollowers ? "on this list" : mine ? "you follow" : "here") matches \"\(query)\"")
         } else if list.showingFollowers {
-            EmptyFeed(systemImage: "person.2", title: "No followers yet",
-                      detail: mine ? "When someone follows you, they show here." : "When someone follows \(profile?.name ?? username), they show here.")
+            EmptyFeed(systemImage: "person.2", title: "No followers yet")
         } else {
-            EmptyFeed(systemImage: "person.2", title: "Not following anyone yet",
-                      detail: mine ? "People you follow show here. Find them with Search on the Social home." : "When \(profile?.name ?? username) follows someone, they show here.")
+            EmptyFeed(systemImage: "person.2", title: "Not following anyone yet")
         }
     }
 
@@ -193,8 +187,8 @@ struct FollowListView: View {
                 HeaderButton("More for \(person.name)", systemImage: "ellipsis") { acting = person }
             }
         }
-        .padding(.vertical, Space.s2)
-        .padding(.horizontal, Space.s3)
+        .padding(.vertical, Space.s3)
+        .padding(.horizontal, Space.s4)
         .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))
     }
 
@@ -267,31 +261,6 @@ private struct TagBadge: View {
         .padding(.horizontal, Space.s2)
         .padding(.vertical, Space.s1 / 2)
         .neumorphic(.subtle, in: Capsule())
-    }
-}
-
-/// One half of the Followers | Following capsule: filled with the accent when it's showing.
-private struct ListTab: View {
-    let title: String
-    let isSelected: Bool
-    let action: () -> Void
-
-    var body: some View {
-        let theme = Theme.current
-        Button(action: action) {
-            Text(title.uppercased())
-                .font(Typeface.tileLabel)
-                .tracking(Typeface.tileLabelTracking)
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, Space.s1)
-                .foregroundStyle(isSelected ? theme.accentOn.color : theme.textSecondary.color)
-                .frame(maxWidth: .infinity, minHeight: Metric.headerButton - Space.s1)
-                .background { if isSelected { Capsule().fill(theme.accent.color) } }
-                .contentShape(Capsule())
-        }
-        .buttonStyle(SoftPress())
-        .accessibilityLabel(title)
-        .accessibilityAddTraits(isSelected ? [.isSelected, .isButton] : .isButton)
     }
 }
 
@@ -376,7 +345,7 @@ struct PersonActionsSheet: View {
                     .multilineTextAlignment(.center)
                 Text("\(first) isn't told. You stop being Friends, so \(first) won't get your new Friends or Close-friends posts. \(first) can follow you again unless you block.")
                     .font(Typeface.body).foregroundStyle(theme.textSecondary.color).multilineTextAlignment(.center)
-                SheetButton(title: "Remove follower", tint: theme.danger.color) {
+                HeaderPill("Remove follower", expands: true, isDestructive: true) {
                     Task { busy = true; await list.remove(person); busy = false; onClose() }
                 }
                 .disabled(busy)
@@ -414,22 +383,17 @@ struct PersonActionsSheet: View {
                 cancel
             }
         }
-        .padding(.horizontal, Space.s5)
+        .padding(.horizontal, Space.s4)
         .padding(.top, Space.s5)
         .padding(.bottom, Space.s4)
         .frame(maxWidth: .infinity)
-        .background(theme.surface.color.ignoresSafeArea())
-        .presentationDetents([.medium])
-        .presentationDragIndicator(.visible)
+        .fitsItsSheet()
+        .background(Backdrop().ignoresSafeArea())
+        .halfSheet()
     }
 
     private var cancel: some View {
-        Button("Cancel", action: onClose)
-            .font(Typeface.headline)
-            .foregroundStyle(Theme.current.textPrimary.color)
-            .frame(maxWidth: .infinity, minHeight: Space.s7)
-            .contentShape(Rectangle())
-            .buttonStyle(SoftPress())
+        HeaderPill("Cancel", expands: true, action: onClose)
     }
 }
 
@@ -457,24 +421,6 @@ private struct ActionRow: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .neumorphic(.subtle, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
             .contentShape(Rectangle())
-        }
-        .buttonStyle(SoftPress())
-    }
-}
-
-private struct SheetButton: View {
-    let title: String
-    let tint: Color
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            Text(title)
-                .font(Typeface.headline)
-                .foregroundStyle(tint)
-                .frame(maxWidth: .infinity, minHeight: Space.s7)
-                .neumorphic(.subtle, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
-                .contentShape(Rectangle())
         }
         .buttonStyle(SoftPress())
     }

@@ -177,9 +177,20 @@ public struct NotificationCursor: @unchecked Sendable {
     private let defaults: UserDefaults
     private let key: String
 
-    public init(_ name: String, defaults: UserDefaults = .standard) {
+    /// `owner` is the account the cursor belongs to, so one account's last look never decides what another
+    /// is told about. The first account to open after this was added takes over the phone's old cursor.
+    public init(_ name: String, owner: String? = nil, defaults: UserDefaults = .standard) {
         self.defaults = defaults
-        key = "notifications.cursor." + name
+        let shared = "notifications.cursor." + name
+        guard let owner else {
+            key = shared
+            return
+        }
+        key = shared + "." + owner
+        if let old = defaults.object(forKey: shared) {
+            if defaults.object(forKey: key) == nil { defaults.set(old, forKey: key) }
+            defaults.removeObject(forKey: shared)
+        }
     }
 
     public var date: Date? {

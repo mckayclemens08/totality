@@ -124,12 +124,12 @@ public struct TasksHomeView: View {
         .motion(Motion.smooth, value: openTask)
         .overlay(alignment: .bottom) {
             if let pending = model.pendingDelete {
-                DeleteUndoBar(pending: pending, onUndo: model.undoDelete)
+                UndoBar(pending.title, until: pending.until, onUndo: model.undoDelete)
                     .padding(.horizontal, Space.s4)
                     .padding(.bottom, openTask == nil && selection.isOn ? Space.s8 + Space.s6 : undoBottom)
                     .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
             } else if let last = model.lastCompleted {
-                UndoBar(title: last.title, line: last.line, onUndo: { Task { await model.undoCompletion() } }, onDismiss: model.dismissUndo)
+                UndoBar(last.line ?? "Completed “\(last.title)”", onUndo: { Task { await model.undoCompletion() } }, onDismiss: model.dismissUndo)
                     .padding(.horizontal, Space.s4)
                     .padding(.bottom, undoBottom)
                     .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
@@ -262,7 +262,7 @@ public struct TasksHomeView: View {
     /// with the pills under it saying which list is showing.
     private var header: some View {
         let ready = model.phase == .ready
-        return VStack(alignment: .leading, spacing: Space.s3) {
+        return VStack(alignment: .leading, spacing: Space.s4) {
             ModuleHeader("Tasks", onBack: onClose) {
                 if ready, !selection.isOn {
                     HeaderMenu("More", systemImage: "ellipsis") {
@@ -350,6 +350,7 @@ public struct TasksHomeView: View {
         let label = Image(systemName: "plus")
             .font(Typeface.headline)
             .foregroundStyle(Theme.current.textPrimary.color)
+            .fixedIcon()
             .frame(width: Metric.headerButton + Space.s5, height: Metric.headerButton)
             .neumorphic(.raised, in: Capsule())
             .contentShape(Capsule())
@@ -377,7 +378,7 @@ public struct TasksHomeView: View {
 
     private func pillLabel(_ item: TaskBucket) -> String {
         var parts = [item.name]
-        if item == .inbox || item == .today, model.count(item) > 0 { parts.append("\(model.count(item)) tasks") }
+        if item == .inbox || item == .today, model.count(item) > 0 { parts.append(model.count(item) == 1 ? "1 task" : "\(model.count(item)) tasks") }
         if item == .today, model.overdue > 0 { parts.append("\(model.overdue) overdue") }
         return parts.joined(separator: ", ")
     }
@@ -415,32 +416,6 @@ public struct TasksHomeView: View {
                 .id(bucket)
             }
         }
-    }
-}
-
-/// "Completed …  Undo", for a few seconds after a tick.
-struct UndoBar: View {
-    let title: String
-    var line: String?
-    let onUndo: () -> Void
-    let onDismiss: () -> Void
-
-    var body: some View {
-        let theme = Theme.current
-        HStack(spacing: Space.s3) {
-            Text(line ?? "Completed “\(title)”")
-                .font(Typeface.callout.weight(.regular))
-                .foregroundStyle(theme.textPrimary.color)
-                .lineLimit(1)
-            Spacer()
-            Button("Undo", action: onUndo)
-                .font(Typeface.callout)
-                .foregroundStyle(theme.textPrimary.color)
-        }
-        .padding(.horizontal, Space.s4)
-        .padding(.vertical, Space.s3)
-        .neumorphic(.raised, in: Capsule())
-        .onTapGesture(perform: onDismiss)
     }
 }
 

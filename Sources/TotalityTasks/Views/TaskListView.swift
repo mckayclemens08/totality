@@ -16,7 +16,6 @@ struct TaskListView: View {
     @AppStorage("tasks.splitToday") private var splitToday = false
     @State private var scheduling: ScheduleTarget?
     @State private var query = ""
-    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         let theme = Theme.current
@@ -28,6 +27,7 @@ struct TaskListView: View {
                     model.unreadable == 1 ? "1 task can't be opened with this device's key." : "\(model.unreadable) tasks can't be opened with this device's key.",
                     systemImage: "lock.trianglebadge.exclamationmark"
                 )
+                .labelStyle(.snug)
                 .font(Typeface.caption)
                 .foregroundStyle(theme.textSecondary.color)
                 .plainRow()
@@ -74,12 +74,12 @@ struct TaskListView: View {
             EmptyCard(
                 hasUnreadable || hasShared ? "No other tasks to show today" : "Nothing due today",
                 systemImage: hasUnreadable ? "exclamationmark.triangle" : "checkmark",
-                detail: hasUnreadable ? "Some tasks couldn’t be opened on this device." : hasShared ? nil : "You’re all caught up."
+                detail: hasUnreadable ? "Some tasks couldn’t be opened on this device." : nil
             ) {
                 HeaderPill("New task", isProminent: true, action: onAddToday)
                 HeaderPill("See upcoming", action: onSeeUpcoming)
             }
-            .padding(.top, Space.s6 + Space.s2)
+            .padding(.top, Space.s2)
             .padding(.bottom, Space.s3)
             .plainRow()
             emptyTodayStats.plainRow()
@@ -113,10 +113,7 @@ struct TaskListView: View {
     private var emptyTodayStats: some View {
         let upcoming = TaskStateTotals.upcomingWeek(from: model.tasks, today: model.today, in: model.calendar)
         let done = TaskStateTotals.doneToday(from: model.tasks, today: model.today, in: model.calendar)
-        let layout = typeSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(spacing: Space.s3))
-            : AnyLayout(HStackLayout(alignment: .top, spacing: Space.s3))
-        return layout {
+        return SideBySide {
             StatTile("Upcoming", value: upcoming.formatted(), detail: "Next 7 days")
             StatTile("Done today", value: done.formatted(), detail: done == 0 ? "No tasks completed yet" : "Tasks completed")
         }
@@ -146,6 +143,7 @@ struct TaskListView: View {
     @ViewBuilder private var logbook: some View {
         let days = model.logbook(matching: query)
         SearchBox("Search the Logbook", text: $query)
+            .padding(.top, Space.s2)
             .padding(.bottom, Space.s2)
             .plainRow()
         if days.isEmpty {
@@ -188,7 +186,7 @@ struct TaskRows: View {
             TaskRow(
                 model: model, task: task, bucket: bucket ?? TaskRules.bucket(of: task, today: model.today),
                 onTap: { openTask = task.id },
-                showsList: showsList, hasOwnCard: false
+                showsList: showsList, showsDay: bucket == nil, hasOwnCard: false
             )
             .dropsTask(above: task, in: tasks, model: model, selection: selection)
             // A long press opens this menu, and holding and moving drags instead, as everywhere on iOS.
@@ -295,8 +293,8 @@ struct EmptyList: View {
     let bucket: TaskBucket
 
     var body: some View {
-        // The canvas's empty board: a glass card, serif title, one calm line.
-        EmptyCard(bucket.emptyTitle, systemImage: bucket.systemImage, detail: bucket.emptyDetail)
+        // The canvas's empty board: a glass card, serif title.
+        EmptyCard(bucket.emptyTitle, systemImage: bucket.systemImage)
             .padding(.vertical, Space.s4)
     }
 }
@@ -318,7 +316,7 @@ struct WeekTile: View {
     var body: some View {
         let theme = Theme.current
         let most = max(byDay.max() ?? 0, 1)
-        HStack(alignment: .center) {
+        HStack(alignment: .center, spacing: Space.s2) {
             VStack(alignment: .leading, spacing: Space.s1) {
                 Text("DONE THIS WEEK")
                     .font(Typeface.tileLabel)

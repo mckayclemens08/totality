@@ -19,10 +19,17 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
     private let sync: SyncService
     let composerStore: ComposerStore?
     let searchStore: GroupSearchStore
+    /// Shared rooms' posts, decrypted once. It ends with this connection, and so with the account.
+    let sharedPosts = SharedPostCache()
     private let edits: MatrixEditStore
     private var needsSuppression = true
     private var cleaning = false
     private var watchedRooms = Set<String>()
+    /// Who a chat of two was with, once nobody else is in it.
+    private var departed: [String: String] = [:]
+    /// The newest message each chat's missed ones were fetched for.
+    private var fetchedMissed: [String: Date] = [:]
+    private var quietCounts: [String: (unread: Int, latest: Date?, quiet: Int)] = [:]
     private var previewTimers: [String: Task<Void, Never>] = [:]
     private var refreshRooms: (@Sendable () -> Void)?
     private let lock = NSLock()
@@ -32,7 +39,16 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
     private var rooms: [Room] = []
     private var summaryRound = 0
     private var joinedSharedRooms: Set<String> = []
+    /// Who's in each shared room, as counts and roles. One this account is only invited to is empty.
+    private struct RoomPeople: Equatable {
+        var joined: UInt64 = 0
+        var invited: UInt64 = 0
+        var levels: [String: Int64] = [:]
+    }
+    /// A change means someone was asked in, joined, left or was given another role.
+    private var sharedRoomPeople: [String: RoomPeople] = [:]
     private var sharedRoomMembershipChanged: (@Sendable () -> Void)?
+    private var sharedRoomPosted: (@Sendable (String) -> Void)?
     private var pusherRegistration: (key: String, at: Date)?
     private var registeringPusher = false
     private var isOnline = false
@@ -112,6 +128,9 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
 
     /// The service signed in most recently, so a push token that arrives later can still set the pusher.
     @MainActor static weak var latest: MatrixMessagesService?
+    /// How long a pusher is taken to still be there. The homeserver drops one the push service turned away,
+    /// and nothing tells the phone, so opening the app soon after sets it again.
+    static let pusherInterval: TimeInterval = 5 * 60
     static let pushGateway = "https://usetotality.com/_matrix/push/v1/notify"
 
     /// Stops the homeserver pushing to this phone, for when Messages alerts are turned off: the extension
@@ -133,7 +152,7 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
         let shouldRegister = lock.withLock {
             guard !registeringPusher else { return false }
             if let registered = pusherRegistration, registered.key == hex,
-               Date().timeIntervalSince(registered.at) < 60 * 60 { return false }
+               Date().timeIntervalSince(registered.at) < Self.pusherInterval { return false }
             registeringPusher = true
             return true
         }
@@ -320,6 +339,10 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
         lock.withLock { sharedRoomMembershipChanged = onChange }
     }
 
+    func observeSharedRoomPosts(_ onPost: @escaping @Sendable (String) -> Void) {
+        lock.withLock { sharedRoomPosted = onPost }
+    }
+
     func observeChats(_ onChange: @escaping @Sendable ([ChatSummary]) -> Void) async throws {
         do {
             let list = try await sync.roomListService().allRooms()
@@ -340,11 +363,16 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
 
     private func watchEdits(in joined: [Room]) {
         for room in joined where lock.withLock({ watchedRooms.insert(room.id()).inserted }) {
-            let listener = EditListener(room: room.id(), own: userID, store: edits) { [weak self] in
+            let id = room.id()
+            let listener = EditListener(room: id, own: userID, store: edits, posted: { [weak self] in
+                guard let self else { return }
+                let tell = self.lock.withLock { self.joinedSharedRooms.contains(id) ? self.sharedRoomPosted : nil }
+                tell?(id)
+            }, refresh: { [weak self] in
                 guard let self else { return }
                 let refresh = self.lock.withLock { self.refreshRooms }
                 refresh?()
-            }
+            })
             let subscriptions = listener.subscribe(room)
             lock.withLock { handles += subscriptions }
         }
@@ -373,15 +401,22 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
 
             // Membership protects live cards even when their rooms aren't on this page of chat summaries.
             var sharedRooms: Set<String> = []
-            for room in joined {
+            var people: [String: RoomPeople] = [:]
+            for room in client.rooms() where room.membership() == .joined || room.membership() == .invited {
                 guard let info = try? await room.roomInfo(),
-                      info.membership == .joined,
                       SharedRoomMarker.isSharedRoom(name: info.rawName, topic: info.topic) else { continue }
-                sharedRooms.insert(info.id)
+                if info.membership == .joined {
+                    sharedRooms.insert(info.id)
+                    people[info.id] = RoomPeople(joined: info.joinedMembersCount, invited: info.invitedMembersCount,
+                                                 levels: info.powerLevels?.userPowerLevels() ?? [:])
+                } else if info.membership == .invited {
+                    people[info.id] = RoomPeople()
+                }
             }
             let membershipChanged = lock.withLock { () -> (@Sendable () -> Void)? in
-                guard round == summaryRound, joinedSharedRooms != sharedRooms else { return nil }
+                guard round == summaryRound, joinedSharedRooms != sharedRooms || sharedRoomPeople != people else { return nil }
                 joinedSharedRooms = sharedRooms
+                sharedRoomPeople = people
                 return sharedRoomMembershipChanged
             }
             membershipChanged?()
@@ -407,6 +442,52 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
         request.setValue("Bearer \(session.accessToken)", forHTTPHeaderField: "Authorization")
         return request
+    }
+
+    /// The device list belongs to the SDK session, never to a browser-supplied account or device.
+    static func revokeOtherSessions(
+        account: String, connected: MatrixMessagesService?, pass: @Sendable () async throws -> String
+    ) async throws {
+        struct Device: Decodable { let device_id: String }
+        struct ListResponse: Decodable { let devices: [Device] }
+        struct Challenge: Decodable { let session: String }
+        let session: StoredSession
+        if let connected {
+            guard connected.account == account else { throw URLError(.userAuthenticationRequired) }
+            session = StoredSession(try connected.client.session())
+            guard session.userId == connected.userID else { throw URLError(.userAuthenticationRequired) }
+        } else {
+            // Messages may still be starting. Never guess which device to keep.
+            let keys = KeychainKeyStore(service: "app.totality.messages", afterFirstUnlock: true)
+            let secrets = MessagesSecrets(keys: keys, account: account)
+            guard let saved = try keys.load(secrets.sessionName) else { throw URLError(.userAuthenticationRequired) }
+            session = try JSONDecoder().decode(StoredSession.self, from: saved)
+        }
+        guard !session.deviceId.isEmpty,
+              let listURL = Self.clientURL(path: "/devices"),
+              let deleteURL = Self.clientURL(path: "/delete_devices") else { throw URLError(.badServerResponse) }
+        var request = URLRequest(url: listURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
+        request.setValue("Bearer \(session.accessToken)", forHTTPHeaderField: "Authorization")
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
+        let ids = try JSONDecoder().decode(ListResponse.self, from: data).devices.map(\.device_id)
+        guard ids.contains(session.deviceId) else { throw URLError(.badServerResponse) }
+        let others = ids.filter { $0 != session.deviceId }
+        guard !others.isEmpty else { return }
+
+        request.url = deleteURL
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONEncoder().encode(["devices": others])
+        let (body, result) = try await URLSession.shared.data(for: request)
+        let status = (result as? HTTPURLResponse)?.statusCode
+        if status == 200 { return }
+        guard status == 401 else { throw URLError(.badServerResponse) }
+        let challenge = try JSONDecoder().decode(Challenge.self, from: body)
+        let auth = ["type": "org.matrix.login.jwt", "session": challenge.session, "token": try await pass()]
+        request.httpBody = try JSONSerialization.data(withJSONObject: ["devices": others, "auth": auth] as [String: Any])
+        let (_, done) = try await URLSession.shared.data(for: request)
+        guard (done as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
     }
 
     static func isJoined(_ room: String, client: Client) async throws -> Bool {
@@ -437,20 +518,93 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
             // Messages only shows end-to-end encrypted chats, so its label stays true.
             guard await room.isEncrypted() else { return nil }
             let previewResult = await previewSummary(await room.latestEvent(), room: room, ownUserID: ownUserID)
-            let title = info.displayName ?? info.heroes.first.map { MessagesUsername.display($0.userId) } ?? "Chat"
-            let unread = Int(info.numUnreadMessages) + (info.isMarkedUnread ? 1 : 0)
+            let person = info.isDirect ? await otherPerson(in: room, info: info) : nil
+            let title = Self.title(info, person: person) ?? "Chat"
+            var unread = Int(info.numUnreadMessages)
+            fetchMissed(in: room, info: info, latest: previewResult.time)
+            unread -= await quietUnread(in: room, unread: unread, latest: previewResult.time)
+            if info.isMarkedUnread { unread += 1 }
             // A group's photo is shown once you've joined, never on a request: fetching it would tell
             // the server, and so whoever invited you, that the request was looked at.
             return ChatSummary(
                 id: info.id, title: title, lastMessage: previewResult.text, lastActivity: previewResult.time,
                 unread: unread, isGroup: !info.isDirect, photo: info.isDirect ? nil : info.avatarUrl,
-                otherPerson: info.isDirect ? info.heroes.first?.userId : nil, lastSender: previewResult.sender,
+                otherPerson: person, lastSender: previewResult.sender,
                 isChannel: Self.channelAccess(of: room, info: info) != nil,
-                lastOnce: previewResult.lastOnce
+                lastOnce: previewResult.lastOnce, mentions: Int(info.numUnreadMentions),
+                isEmptied: info.isDirect && info.joinedMembersCount + info.invitedMembersCount <= 1,
+                isCrowded: info.isDirect && info.joinedMembersCount + info.invitedMembersCount > 2
             )
         default:
             return nil
         }
+    }
+
+    /// After a time offline only a chat's newest message comes by itself, so three missed ones would count as
+    /// one. When the server knows of more, they're fetched, and the library counts again. Its own number isn't
+    /// shown: it can't tell a message from an edit.
+    private func fetchMissed(in room: Room, info: RoomInfo, latest: Date?) {
+        guard let latest, info.numUnreadMessages > 0, info.notificationCount > info.numUnreadMessages else { return }
+        let isNew = lock.withLock {
+            guard fetchedMissed[info.id] != latest else { return false }
+            fetchedMissed[info.id] = latest
+            return true
+        }
+        guard isNew else { return }
+        let count = UInt16(min(info.notificationCount, 100))
+        let id = info.id
+        Task {
+            do {
+                _ = try await room.timeline().paginateBackwards(numEvents: count)
+            } catch {
+                // Tried again when the list next changes.
+                lock.withLock { if fetchedMissed[id] == latest { fetchedMissed[id] = nil } }
+            }
+        }
+    }
+
+    /// How many of the unread messages are only hidden notes. The server counts "Opened" like any message, and
+    /// a chat with nothing new to read shouldn't have a number on it.
+    private func quietUnread(in room: Room, unread: Int, latest: Date?) async -> Int {
+        guard unread > 0 else { return 0 }
+        let id = room.id()
+        if let known = lock.withLock({ quietCounts[id] }), known.unread == unread, known.latest == latest { return known.quiet }
+        guard let timeline = try? await room.timeline() else { return 0 }
+        let (updates, sink) = AsyncStream<[TimelineDiff]>.makeStream()
+        let handle = await timeline.addListener(listener: TimelineDiffListener { sink.yield($0) })
+        let patience = Task { try? await Task.sleep(for: .seconds(2)); sink.finish() }
+        defer { handle.cancel(); patience.cancel(); sink.finish() }
+        var iterator = updates.makeAsyncIterator()
+        guard let first = await iterator.next() else { return 0 }
+        var items: [TimelineItem] = []
+        for diff in first { MatrixChat.change(diff).apply(to: &items) }
+        let notes: [Bool] = items.compactMap { item in
+            guard let event = item.asEvent(), !event.isOwn, case .msgLike(let like) = event.content else { return nil }
+            guard case .message(let message) = like.kind else { return false }
+            return message.msgType.quietNote != nil
+        }
+        let quiet = QuietNote.quietUnread(notes, unread: unread)
+        lock.withLock { quietCounts[id] = (unread, latest, quiet) }
+        return quiet
+    }
+
+    /// The person a chat of two is with. Someone who left, or blocked you, is still who it was with: the
+    /// server stops counting them, and calling the chat an empty room would tell you what they did.
+    private func otherPerson(in room: Room, info: RoomInfo) async -> String? {
+        if let person = info.heroes.first(where: { $0.userId != userID })?.userId { return person }
+        if let known = lock.withLock({ departed[info.id] }) { return known }
+        guard let members = try? await room.members() else { return nil }
+        var people: [String] = []
+        while let chunk = members.nextChunk(chunkSize: 100) { people += chunk.map(\.userId) }
+        guard let person = DirectChatRule.onlyOther(in: people, own: userID) else { return nil }
+        lock.withLock { departed[info.id] = person }
+        return person
+    }
+
+    private static func title(_ info: RoomInfo, person: String?) -> String? {
+        // The library's own name for a chat with nobody else left in it is "Empty Room (was …)".
+        if let person, info.isDirect, info.joinedMembersCount + info.invitedMembersCount <= 1 { return MessagesUsername.display(person) }
+        return info.displayName ?? person.map(MessagesUsername.display)
     }
 
     private struct PreviewSummary {
@@ -473,7 +627,7 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
             let validated: String?
             if case .msgLike(let like) = content, case .message(let message) = like.kind,
                message.isEdited || Self.isText(message.msgType) {
-                validated = await validatedPreview(room, sender: sender, time: when, own: isOwn)
+                validated = await validatedPreview(room, message: message, sender: sender, time: when, own: isOwn)
             } else {
                 validated = Self.preview(content, isOwn: isOwn)
             }
@@ -490,18 +644,29 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
         }
     }
 
+    private static func isMessage(_ latest: LatestEventValue) -> Bool {
+        switch latest {
+        case .remote(_, _, _, _, .msgLike), .local: true
+        default: false
+        }
+    }
+
     fileprivate static func isText(_ type: MessageType) -> Bool {
         if case .text = type { return true }
         return false
     }
 
-    private func validatedPreview(_ room: Room, sender: String, time: Date, own: Bool) async -> String? {
+    private func validatedPreview(_ room: Room, message: MessageContent, sender: String, time: Date, own: Bool) async -> String? {
+        guard let states = try? await room.stateEvents(eventType: .roomRetention) else { return nil }
+        let retention = states.first(where: { $0.stateKey.isEmpty })
+        // Its own words are enough when it's neither edited nor able to run out. The timeline can be a moment
+        // behind, or end in something other than a message, and neither makes the chat empty.
+        if retention == nil, !message.isEdited { return PrivatePost.words(message.body) }
         guard let timeline = try? await room.timeline(), let id = await timeline.latestEventId(),
               let event = try? await timeline.getEventTimelineItemByEventId(eventId: id),
               event.sender == sender, Self.date(event.timestamp) == time,
-              case .msgLike(let like) = event.content, case .message = like.kind,
-              let states = try? await room.stateEvents(eventType: .roomRetention) else { return nil }
-        if let retention = states.first(where: { $0.stateKey.isEmpty }) {
+              case .msgLike(let like) = event.content, case .message = like.kind else { return nil }
+        if let retention {
             let state = DisappearingState(setting: Disappearing(stateJSON: retention.contentJson),
                                           since: retention.timestamp.map { Date(timeIntervalSince1970: Double($0) / 1000) })
             let item = ChatMessage(id: id, sender: sender, body: "", isOwn: own, time: time)
@@ -519,7 +684,7 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
                     }
                 }
             }
-            let viewed = UserDefaults.standard.object(forKey: "messages.viewedUpTo.\(room.id())") as? Date
+            let viewed = ViewedMark.read(room: room.id(), user: userID)
             guard !DisappearingRule.visible([item], state: state, now: Date(), viewedUpTo: viewed).isEmpty else {
                 edits.remove(.init(room.id(), id), own: own, expired: true)
                 if own { await retryRedactions() }
@@ -536,6 +701,10 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
         ownUserID: String
     ) -> (preview: LastOncePreview?, fallbackText: String?)? {
         guard case .msgLike(let like) = content, case .message(let message) = like.kind, !message.isEdited else { return nil }
+        if let note = message.msgType.quietNote {
+            guard note.type == OnceEvent.messageType else { return nil }
+            return onceStatusPreview(note.payload, sender: sender, isOwn: isOwn, ownUserID: ownUserID)
+        }
         switch message.msgType {
         case .image(let image) where ViewOnce.isViewOnce(filename: image.filename):
             let kind: LastOncePreview.Kind = isOwn ? .outgoingDelivered : .incomingNewPhoto
@@ -545,27 +714,31 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
             let kind: LastOncePreview.Kind = isOwn ? .outgoingDelivered : .incomingNewVideo
             let label = isOwn ? "Delivered" : "New video"
             return (LastOncePreview(kind: kind, label: label), label)
-        case .other(let msgtype, let body) where msgtype == OnceEvent.messageType:
-            guard let event = try? JSONDecoder().decode(OnceEvent.self, from: Data(body.utf8)) else {
-                return (nil, nil)
-            }
-            switch event.kind {
-            case .opened, .replayed, .unsaved:
-                if event.mediaSender == ownUserID {
-                    return (LastOncePreview(kind: .outgoingOpened, label: "Opened"), "Opened")
-                }
-                let kind: LastOncePreview.Kind = event.media == .video ? .incomingOpenedVideo : .incomingOpenedPhoto
-                return (LastOncePreview(kind: kind, label: "Opened"), "Opened")
-            case .screenshot:
-                let line = isOwn ? "You took a screenshot" : "\(MessagesUsername.display(sender)) took a screenshot"
-                return (nil, line)
-            case .saved:
-                let what = event.media == .video ? "video" : "photo"
-                let line = isOwn ? "Saved a \(what)" : "\(MessagesUsername.display(sender)) saved a \(what)"
-                return (nil, line)
-            }
         default:
             return nil
+        }
+    }
+
+    private static func onceStatusPreview(
+        _ payload: String, sender: String, isOwn: Bool, ownUserID: String
+    ) -> (preview: LastOncePreview?, fallbackText: String?) {
+        guard let event = try? JSONDecoder().decode(OnceEvent.self, from: Data(payload.utf8)) else {
+            return (nil, nil)
+        }
+        switch event.kind {
+        case .opened, .replayed, .unsaved:
+            if event.mediaSender == ownUserID {
+                return (LastOncePreview(kind: .outgoingOpened, label: "Opened"), "Opened")
+            }
+            let kind: LastOncePreview.Kind = event.media == .video ? .incomingOpenedVideo : .incomingOpenedPhoto
+            return (LastOncePreview(kind: kind, label: "Opened"), "Opened")
+        case .screenshot:
+            let line = isOwn ? "You took a screenshot" : "\(MessagesUsername.display(sender)) took a screenshot"
+            return (nil, line)
+        case .saved:
+            let what = event.media == .video ? "video" : "photo"
+            let line = isOwn ? "Saved a \(what)" : "\(MessagesUsername.display(sender)) saved a \(what)"
+            return (nil, line)
         }
     }
 
@@ -583,7 +756,7 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
             case .audio: return "Audio"
             case .file: return "File"
             case .location: return "Location"
-            default: return message.body
+            default: return PrivatePost.words(message.body)
             }
         case .unableToDecrypt: return LockedMessage.placeholder(isOwn: isOwn)
         case .redacted: return "Message deleted"
@@ -728,17 +901,31 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
 
     // MARK: Starting and opening chats
 
+    /// The library names one chat per person, which can be one they've left, so every chat with them is looked at.
+    private func latestChat(with other: String) async -> String? {
+        var latest: (id: String, use: (hasMessages: Bool, used: Date))?
+        for room in client.rooms() where room.membership() == .joined {
+            guard let info = try? await room.roomInfo(), info.isDirect,
+                  !SharedRoomMarker.isSharedRoom(name: info.rawName, topic: info.topic),
+                  await otherPerson(in: room, info: info) == other, await room.isEncrypted(),
+                  DirectChatRule.isJustTheTwoOfYou(members: await Self.activeMembers(of: room), own: userID, other: other)
+            else { continue }
+            let newest = await room.latestEvent()
+            let preview = await previewSummary(newest, room: room, ownUserID: userID)
+            // A message that ran out has no preview, but the chat was still used.
+            let use = (hasMessages: preview.text != nil || Self.isMessage(newest), used: preview.time ?? .distantPast)
+            if latest.map({ DirectChatRule.prefers(use, over: $0.use) }) ?? true { latest = (info.id, use) }
+        }
+        return latest?.id
+    }
+
     func startChat(with username: String) async throws -> String {
         let other = "@\(username):\(Self.serverName)"
         guard other != userID else { throw MessagesError.ownUsername }
         do {
             // Reused only while it's still just the two of you: anyone in a chat can invite a third
             // person, and everything sent after that would reach them.
-            if let existing = try client.getDmRoom(userId: other),
-               await existing.isEncrypted(),
-               DirectChatRule.isJustTheTwoOfYou(members: await Self.activeMembers(of: existing), own: userID, other: other) {
-                return existing.id()
-            }
+            if let existing = await latestChat(with: other) { return existing }
             do {
                 _ = try await client.getProfile(userId: other)
             } catch let error as ClientError {
@@ -818,7 +1005,9 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
         let setting = retention.map { Disappearing(stateJSON: $0.contentJson) } ?? .off
         let since = retention?.timestamp.map { Date(timeIntervalSince1970: Double($0) / 1000) }
         var seen = Set<String>()
-        var locked = Set<String>()
+        var locked: [String: Date] = [:]
+        var joined: Date?
+        let ownUserID = userID
         var indexed = 0
 
         func consume(_ items: [TimelineItem]) async throws {
@@ -826,15 +1015,21 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
             var lines: [TranscriptLine] = []
             for item in items where indexed < limit {
                 try Task.checkCancellation()
+                if MatrixChat.isJoin(item, by: ownUserID), let event = item.asEvent() {
+                    joined = max(joined ?? .distantPast, Self.date(event.timestamp))
+                }
                 guard let event = item.asEvent(), case .eventId(let eid) = event.eventOrTransactionId,
                       case .msgLike(let like) = event.content else { continue }
                 if case .redacted = like.kind {
-                    locked.remove(eid)
+                    locked[eid] = nil
                     edits.remove(.init(id, eid), own: event.isOwn)
                     continue
                 }
-                if case .unableToDecrypt = like.kind { locked.insert(eid); continue }
-                locked.remove(eid)
+                if case .unableToDecrypt = like.kind {
+                    if !MatrixChat.isLockedForGood(event, beforeJoining: false) { locked[eid] = event.isOwn ? .distantFuture : Self.date(event.timestamp) }
+                    continue
+                }
+                locked[eid] = nil
                 // Only original text is eligible. View-once media and its control events never enter search.
                 guard case .message(let message) = like.kind, Self.isText(message.msgType),
                       seen.insert(eid).inserted else { continue }
@@ -910,7 +1105,8 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
                 }
             }
         }
-        if !locked.isEmpty { throw SharedRoomError.failed("Some messages are locked.") }
+        // What was sent before this person joined was never theirs to read, so it isn't missing.
+        if locked.values.contains(where: { $0 >= joined ?? .distantPast }) { throw SharedRoomError.failed("Some messages are locked.") }
     }
 
     func openChat(_ chat: String) async throws -> any ChatChannel {
@@ -920,15 +1116,18 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
             let info = try? await room.roomInfo()
             // A group's channel keeps its name encrypted inside the group, so the marker is all the room shows.
             let isGroupChannel = SharedRoomMarker.groupChannel.matches(name: info?.rawName, topic: info?.topic)
-            let title = isGroupChannel ? "Group channel" : (info?.displayName ?? room.displayName() ?? "Chat")
             let isGroup = !(info?.isDirect ?? true)
-            let other = isGroup ? nil : info?.heroes.first?.userId
-            let extra = isGroup ? [] : DirectChatRule.extraPeople(members: await Self.activeMembers(of: room), own: userID, other: other)
+            var other: String?
+            if !isGroup, let info { other = await otherPerson(in: room, info: info) }
+            let title = isGroupChannel ? "Group channel" : (info.flatMap { Self.title($0, person: other) } ?? room.displayName() ?? "Chat")
+            let members = isGroup ? [] : await Self.activeMembers(of: room)
+            let extra = DirectChatRule.extraPeople(members: members, own: userID, other: other)
             let timeline: Timeline
             if isGroupChannel {
+                // `reportUtds` needs a client-wide reporter Totality doesn't set up; asking for it fails the open.
                 timeline = try await room.timelineWithConfiguration(configuration: TimelineConfiguration(
                     focus: .live(hideThreadedEvents: true), filter: .all, internalIdPrefix: nil,
-                    dateDividerMode: .daily, trackReadReceipts: .allEvents, reportUtds: true
+                    dateDividerMode: .daily, trackReadReceipts: .allEvents, reportUtds: false
                 ))
             } else {
                 timeline = try await room.timeline()
@@ -936,7 +1135,7 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
             let chat = MatrixChat(
                 composerStore: composerStore, edits: edits, cleanup: { [weak self] in Task { await self?.retryRedactions() } },
                 client: client, room: room, timeline: timeline, title: title, ownUserID: userID,
-                isGroup: isGroup, otherPerson: other, extraPeople: extra, photo: isGroup ? info?.avatarUrl : nil,
+                isGroup: isGroup, otherPerson: other, extraPeople: extra, knowsPeople: isGroup || !members.isEmpty, photo: isGroup ? info?.avatarUrl : nil,
                 channelAccess: Self.channelAccess(of: room, info: info), channelOwner: info?.creators?.first,
                 channelMembers: info.map { Int($0.joinedMembersCount + $0.invitedMembersCount) } ?? 0,
                 channelInvited: info.map { Int($0.invitedMembersCount) } ?? 0
@@ -972,6 +1171,9 @@ final class MatrixMessagesService: MessagesService, @unchecked Sendable {
     static func translate(_ error: any Error) -> any Error {
         switch error {
         case let error as MessagesError: return error
+        // Stopped on purpose, by typing on or closing the page. Not a failure to tell anyone about.
+        case is CancellationError: return error
+        case let error as URLError where error.code == .cancelled: return CancellationError()
         case let error as ClientError: return failure(error).error
         case is URLError: return MessagesError.offline
         // The case's name only: the SDK's message can hold paths.
@@ -1023,6 +1225,8 @@ final class MatrixChat: ChatChannel, @unchecked Sendable {
     private let ownUserID: String
     private let lock = NSLock()
     private var items: [TimelineItem] = []
+    /// How many messages the last change left on the screen.
+    private var shownCount = 0
     /// What each shown message is to the SDK, so actions on it reach the right event.
     private var editableEvents: Set<String> = []
     let composerStore: ComposerStore?
@@ -1055,6 +1259,7 @@ final class MatrixChat: ChatChannel, @unchecked Sendable {
 
     let photo: String?
     let extraPeople: [String]
+    let knowsPeople: Bool
     let channelAccess: ChannelAccess?
     let channelOwner: String?
     let channelMembers: Int
@@ -1064,7 +1269,7 @@ final class MatrixChat: ChatChannel, @unchecked Sendable {
     init(
         composerStore: ComposerStore?, edits: MatrixEditStore, cleanup: @escaping @Sendable () -> Void,
         client: Client, room: Room, timeline: Timeline, title: String, ownUserID: String, isGroup: Bool, otherPerson: String?,
-        extraPeople: [String], photo: String?, channelAccess: ChannelAccess? = nil, channelOwner: String? = nil, channelMembers: Int = 0,
+        extraPeople: [String], knowsPeople: Bool = true, photo: String?, channelAccess: ChannelAccess? = nil, channelOwner: String? = nil, channelMembers: Int = 0,
         channelInvited: Int = 0
     ) {
         self.composerStore = composerStore
@@ -1076,6 +1281,7 @@ final class MatrixChat: ChatChannel, @unchecked Sendable {
         self.channelMembers = channelMembers
         self.photo = photo
         self.extraPeople = extraPeople
+        self.knowsPeople = knowsPeople
         self.client = client
         self.room = room
         self.timeline = timeline
@@ -1191,7 +1397,7 @@ final class MatrixChat: ChatChannel, @unchecked Sendable {
 
     func observe(messages: @escaping @Sendable ([ChatMessage]) -> Void, typing: @escaping @Sendable ([String]) -> Void) async {
         let own = ownUserID
-        let listener = EditListener(room: id, own: own, store: edits) { [weak self] in
+        let listener = EditListener(room: id, own: own, store: edits, posted: {}) { [weak self] in
             guard let self else { return }
             messages(self.apply([]))
         }
@@ -1245,9 +1451,9 @@ final class MatrixChat: ChatChannel, @unchecked Sendable {
                 guard let event = item.asEvent(),
                       case .msgLike(let like) = event.content,
                       case .message(let content) = like.kind,
-                      !content.isEdited, case .other(let msgtype, let body) = content.msgType,
-                      msgtype == OnceEvent.messageType,
-                      let once = try? JSONDecoder().decode(OnceEvent.self, from: Data(body.utf8))
+                      !content.isEdited, let note = content.msgType.quietNote,
+                      note.type == OnceEvent.messageType,
+                      let once = try? JSONDecoder().decode(OnceEvent.self, from: Data(note.payload.utf8))
                 else { continue }
                 if let media = once.media {
                     mediaByTarget[once.targetID] = media
@@ -1281,8 +1487,18 @@ final class MatrixChat: ChatChannel, @unchecked Sendable {
             editableEvents.removeAll(keepingCapacity: true)
             copyablePhotoEvents.removeAll(keepingCapacity: true)
             var readUpTo: Int?
-            for item in items {
+            let joined = items.lastIndex { Self.isJoin($0, by: ownUserID) }
+            for (index, item) in items.enumerated() {
                 guard let event = item.asEvent() else { continue }
+                if Self.isLockedForGood(event, beforeJoining: joined.map { index < $0 } ?? false) {
+                    if !result.contains(where: { $0.kind == .onceNotice(.beforeYouJoined) }) {
+                        result.append(ChatMessage(
+                            id: "before-joining", sender: event.sender, body: LockedMessage.beforeYouJoined, isOwn: false,
+                            time: MatrixMessagesService.date(event.timestamp), kind: .onceNotice(.beforeYouJoined), canReply: false
+                        ))
+                    }
+                    continue
+                }
                 let itemUniqueID = item.uniqueId().id
                 let serverEventID: String? = if case .eventId(let eid) = event.eventOrTransactionId { eid } else { nil }
                 let lookupKeys = serverEventID.map { [$0, itemUniqueID] } ?? [itemUniqueID]
@@ -1307,7 +1523,11 @@ final class MatrixChat: ChatChannel, @unchecked Sendable {
                     savedBy: savedBy,
                     onceMedia: onceMedia,
                     onceRemovedFromChat: onceRemovedFromChat
-                ) else { continue }
+                ) else {
+                    // Someone who read as far as a hidden note has read everything above it.
+                    if !result.isEmpty, event.readReceipts.keys.contains(where: { $0 != ownUserID }) { readUpTo = result.count - 1 }
+                    continue
+                }
                 result.append(message)
                 if message.canEdit, event.sender == ownUserID, let serverEventID {
                     editableEvents.insert(serverEventID)
@@ -1321,8 +1541,22 @@ final class MatrixChat: ChatChannel, @unchecked Sendable {
                     readUpTo = result.count - 1
                 }
             }
+            shownCount = result.count
             return ChatMessage.markingSeen(result, readUpTo: readUpTo)
         }
+    }
+
+    static func isJoin(_ item: TimelineItem, by user: String) -> Bool {
+        guard case .roomMembership(let who, _, let change, _)? = item.asEvent()?.content, who == user else { return false }
+        return change == .joined || change == .invitationAccepted || change == .knockAccepted
+    }
+
+    /// Someone else's message from before this person was in the room. Its key was never meant for them, so
+    /// "waiting for the key" would be untrue. The server doesn't always say so itself, so where they joined counts too.
+    static func isLockedForGood(_ event: EventTimelineItem, beforeJoining: Bool) -> Bool {
+        guard !event.isOwn, case .msgLike(let like) = event.content, case .unableToDecrypt(let encrypted) = like.kind else { return false }
+        if case .megolmV1AesSha2(_, let cause) = encrypted, cause == .sentBeforeWeJoined { return true }
+        return beforeJoining
     }
 
     private func message(
@@ -1354,6 +1588,7 @@ final class MatrixChat: ChatChannel, @unchecked Sendable {
             photoSources.removeValue(forKey: id)
             fileSources.removeValue(forKey: id)
             videoSources.removeValue(forKey: id)
+            if case .eventId(let eventID) = event.eventOrTransactionId, edits.wasEdit(.init(self.id, eventID)) { return nil }
             if let onceMedia {
                 viewOnce = true
                 onceGone = true
@@ -1367,12 +1602,12 @@ final class MatrixChat: ChatChannel, @unchecked Sendable {
             if case .other(let type, _) = content.msgType, ChannelPins.isControl(type) { return nil }
             if content.isEdited || (event.isRemote && MatrixMessagesService.isText(content.msgType)) {
                 guard let validated = Self.validatedEdit(event, room: self.id, edits: edits) else { return nil }
-                body = validated.text
+                body = PrivatePost.words(validated.text)
                 edited = validated.edited
                 plainText = true
             } else if case .text = content.msgType {
                 plainText = true
-                body = content.body
+                body = PrivatePost.words(content.body)
             } else if case .file(let file) = content.msgType {
                 fileSources[id] = file.source
                 body = file.caption ?? file.filename
@@ -1403,8 +1638,9 @@ final class MatrixChat: ChatChannel, @unchecked Sendable {
                     videoSources[id] = video.source
                     photoSources[id] = video.info?.thumbnailSource.map { ($0, nil) }
                 }
-            } else if case .other(let msgtype, let rawBody) = content.msgType, msgtype == OnceEvent.messageType {
-                guard let once = try? JSONDecoder().decode(OnceEvent.self, from: Data(rawBody.utf8)) else {
+            } else if let note = content.msgType.quietNote {
+                guard note.type == OnceEvent.messageType,
+                      let once = try? JSONDecoder().decode(OnceEvent.self, from: Data(note.payload.utf8)) else {
                     return nil
                 }
                 switch once.kind {
@@ -1492,6 +1728,8 @@ final class MatrixChat: ChatChannel, @unchecked Sendable {
 
     /// The server's event ID for a shown message, needed to reply to it.
     private func eventID(_ message: String) -> String? {
+        // A message written offline keeps the event it answers, not this timeline's name for it.
+        if message.hasPrefix("$") { return message }
         guard case .eventId(let id)? = lock.withLock({ sendIDs[message] }) else { return nil }
         return id
     }
@@ -1508,7 +1746,7 @@ final class MatrixChat: ChatChannel, @unchecked Sendable {
               await room.isEncrypted() else { throw MessagesError.failed("Couldn’t open thread.") }
         let focused = try await room.timelineWithConfiguration(configuration: TimelineConfiguration(
             focus: .thread(rootEventId: root), filter: .all, internalIdPrefix: root,
-            dateDividerMode: .daily, trackReadReceipts: .allEvents, reportUtds: true
+            dateDividerMode: .daily, trackReadReceipts: .allEvents, reportUtds: false
         ))
         let chat = MatrixChat(
             composerStore: composerStore, edits: edits, cleanup: cleanup, client: client, room: room, timeline: focused,
@@ -1554,14 +1792,14 @@ final class MatrixChat: ChatChannel, @unchecked Sendable {
                 // or read the original event directly when it is outside that window.
                 if let event = try? await timeline.getEventTimelineItemByEventId(eventId: root.eventId),
                    let validated = Self.validatedEdit(event, room: id, edits: edits) {
-                    body = validated.text
+                    body = PrivatePost.words(validated.text)
                 } else {
                     try Task.checkCancellation()
                     guard let original = try? await room.loadOrFetchEvent(eventId: root.eventId),
                           original.eventId() == root.eventId, original.senderId() == root.sender,
                           case .messageLike(.roomMessage(.text(let text), _))? = try? original.content(),
                           !edits.isRemoved(.init(id, root.eventId)) else { continue }
-                    body = text.body
+                    body = PrivatePost.words(text.body)
                 }
             } else {
                 guard let preview = MatrixMessagesService.preview(content, isOwn: root.isOwn) else { continue }
@@ -1589,8 +1827,14 @@ final class MatrixChat: ChatChannel, @unchecked Sendable {
     }
 
     func loadEarlier() async {
-        guard !isClosed else { return }
-        _ = try? await timeline.paginateBackwards(numEvents: 40)
+        // One request can bring back a single message, after time offline. Keep going until there's a screenful.
+        let before = lock.withLock { shownCount }
+        for _ in 0..<40 {
+            guard !isClosed, !Task.isCancelled else { return }
+            guard let reachedStart = try? await timeline.paginateBackwards(numEvents: 40), !reachedStart else { return }
+            try? await Task.sleep(for: .milliseconds(50))
+            if lock.withLock({ shownCount }) >= before + 25 { return }
+        }
     }
 
     func appointmentMessage(eventID: String) async -> AppointmentMessageLookup {
@@ -1645,7 +1889,10 @@ final class MatrixChat: ChatChannel, @unchecked Sendable {
         do {
             if !room.isSendQueueEnabled() { room.enableSendQueue(enable: true) }
             let content = try textContent(text)
-            if let replyingTo, let event = eventID(replyingTo) {
+            if let replyingTo {
+                guard let event = eventID(replyingTo) else {
+                    throw MessagesError.failed("The message you’re replying to hasn’t sent yet.")
+                }
                 _ = try await timeline.sendReply(msg: content, eventId: event)
             } else {
                 _ = try await timeline.send(msg: content)
@@ -1910,8 +2157,10 @@ final class MatrixChat: ChatChannel, @unchecked Sendable {
         register(subscriptions)
     }
 
-    /// Pin controls and power changes read so far, oldest first, and where the newest page ended.
-    private var pinScan: (events: [ChannelPins.Event], forward: String?)?
+    /// Pin controls and power changes read so far, oldest first, and the newest event among what was read.
+    /// Not the server's own place marker: asked for the newest page it hands back one that nothing ever
+    /// comes after, so a pin made while the channel was open wouldn't show until it was opened again.
+    private var pinScan: (events: [ChannelPins.Event], newest: String?)?
     /// How far back the transcript pages to find pinned messages. Older pins wait until the
     /// person scrolls back that far.
     private static let pinLookback = 5
@@ -1925,34 +2174,23 @@ final class MatrixChat: ChatChannel, @unchecked Sendable {
             throw MessagesError.failed("Couldn’t load pins.")
         }
         let cached = lock.withLock { pinScan }
-        var events = cached?.events ?? []
-        var forward = cached?.forward
-        if let from = cached?.forward {
-            var cursor: String? = from
-            var cursors = Set<String>()
-            while let current = cursor {
-                guard cursors.insert(current).inserted else { break }
-                let page = try await pinPage(base, direction: "f", from: current)
-                events += try await pinEvents(page.chunk)
-                if page.chunk.isEmpty || page.end == nil { break }
-                cursor = page.end
-                forward = page.end
-            }
-        } else {
-            var older = [ChannelPins.Event]()
-            var cursor: String?
-            var cursors = Set<String>()
-            repeat {
-                try Task.checkCancellation()
-                if let cursor, !cursors.insert(cursor).inserted { throw URLError(.badServerResponse) }
-                let page = try await pinPage(base, direction: "b", from: cursor)
-                if cursor == nil { forward = page.start }
-                older += try await pinEvents(page.chunk)
-                cursor = page.end
-            } while cursor != nil
-            events = older.reversed()
-        }
-        lock.withLock { pinScan = (events, forward) }
+        var fresh = [ChannelPins.Event]()
+        var newest: String?
+        var caughtUp = false
+        var cursor: String?
+        var cursors = Set<String>()
+        repeat {
+            try Task.checkCancellation()
+            if let cursor, !cursors.insert(cursor).inserted { throw URLError(.badServerResponse) }
+            let page = try await pinPage(base, from: cursor)
+            if cursor == nil { newest = page.chunk.first?["event_id"] as? String }
+            let known = cached?.newest.flatMap { id in page.chunk.firstIndex { $0["event_id"] as? String == id } }
+            fresh += try await pinEvents(Array(page.chunk.prefix(known ?? page.chunk.count)))
+            caughtUp = known != nil
+            cursor = page.end
+        } while cursor != nil && !caughtUp
+        let events = (caughtUp ? cached?.events ?? [] : []) + fresh.reversed()
+        lock.withLock { pinScan = (events, newest) }
 
         let info = try await room.roomInfo()
         let pins = ChannelPins(events: events, creators: Set(info.creators ?? []),
@@ -1976,10 +2214,10 @@ final class MatrixChat: ChatChannel, @unchecked Sendable {
         return pins
     }
 
-    private func pinPage(_ base: URL, direction: String, from: String?) async throws -> (chunk: [[String: Any]], start: String?, end: String?) {
+    private func pinPage(_ base: URL, from: String?) async throws -> (chunk: [[String: Any]], end: String?) {
         var url = base
         url.append(queryItems: [
-            URLQueryItem(name: "dir", value: direction),
+            URLQueryItem(name: "dir", value: "b"),
             URLQueryItem(name: "limit", value: "200"),
             URLQueryItem(name: "filter", value: #"{"types":["m.room.encrypted","m.room.power_levels"]}"#)
         ])
@@ -1989,7 +2227,7 @@ final class MatrixChat: ChatChannel, @unchecked Sendable {
         guard (response as? HTTPURLResponse)?.statusCode == 200,
               let page = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               let chunk = page["chunk"] as? [[String: Any]] else { throw URLError(.badServerResponse) }
-        return (chunk, page["start"] as? String, page["end"] as? String)
+        return (chunk, page["end"] as? String)
     }
 
     /// One page's pin controls and power changes, in the page's own order.
@@ -2031,8 +2269,7 @@ final class MatrixChat: ChatChannel, @unchecked Sendable {
                 mediaSender: event.mediaSender
             )
             let payload = String(decoding: try JSONEncoder().encode(payloadEvent), as: UTF8.self)
-            let content = ["msgtype": OnceEvent.messageType, "body": payload]
-            let json = String(decoding: try JSONEncoder().encode(content), as: UTF8.self)
+            let json = try QuietNote.content(type: OnceEvent.messageType, payload: payload, words: payloadEvent.words)
             _ = try await room.sendRaw(eventType: "m.room.message", content: json)
         } catch {
             throw MatrixMessagesService.translate(error)
@@ -2257,9 +2494,12 @@ private final class EditListener: RoomMessageLikeEventsListener {
     let room: String
     let own: String
     let store: MatrixEditStore
+    let posted: @Sendable () -> Void
     let refresh: @Sendable () -> Void
 
-    init(room: String, own: String, store: MatrixEditStore, refresh: @escaping @Sendable () -> Void) {
+    init(room: String, own: String, store: MatrixEditStore, posted: @escaping @Sendable () -> Void,
+         refresh: @escaping @Sendable () -> Void) {
+        self.posted = posted
         self.room = room
         self.own = own
         self.store = store
@@ -2271,6 +2511,7 @@ private final class EditListener: RoomMessageLikeEventsListener {
     }
 
     func onEvent(event: RoomMessageLikeEvent) {
+        if event.sender != own { posted() }
         guard let content = try? JSONSerialization.jsonObject(with: Data(event.contentJson.utf8)) as? [String: Any] else { return }
         if event.eventType == .roomRedaction, let target = content["redacts"] as? String {
             store.remove(.init(room, target), own: event.sender == own)

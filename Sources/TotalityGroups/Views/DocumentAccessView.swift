@@ -14,6 +14,9 @@ struct DocumentAccessView: View {
     @State private var confirmingRestore = false
     @State private var addingPerson = false
     @State private var requests: [GroupDocAccessRequest] = []
+    @State private var retrying = false
+    /// Everything saved after a retry, shown until the next change.
+    @State private var finished = false
 
     enum Phase: Equatable {
         case loading
@@ -32,19 +35,20 @@ struct DocumentAccessView: View {
                         HeaderPill("Try again", isProminent: true) { Task { await load() } }
                     }
                 case .ready(let snapshot):
-                    if saveFailed { failedBanner }
-                    if model.isWorking { loading }
+                    if let report, !report.changes.isEmpty, retrying || finished || !report.failed.isEmpty {
+                        reportCard(report, snapshot)
+                    } else if saveFailed {
+                        failedBanner
+                    }
+                    if model.isWorking, !retrying { loading }
                     ready(snapshot)
                 }
             }
             .padding(Space.s4)
         }
         .background(Backdrop().ignoresSafeArea())
-        .navigationTitle("Access")
-        #if os(iOS)
-        .navigationBarTitleDisplayMode(.inline)
-        #endif
-        .task { await load() }
+        .pushedHeader("Doc access")
+        .task(id: model.privateMessageRevision) { await load() }
         .confirmationDialog("Use the group’s access?", isPresented: $confirmingRestore, titleVisibility: .visible) {
             Button("Restore group access") { Task { await restoreGroup() } }
         } message: {
@@ -53,7 +57,7 @@ struct DocumentAccessView: View {
     }
 
     private var loading: some View {
-        HStack {
+        HStack(spacing: Space.s2) {
             Spacer(minLength: 0)
             ProgressView("Checking permissions…")
                 .font(Typeface.callout)
@@ -61,6 +65,74 @@ struct DocumentAccessView: View {
             Spacer(minLength: 0)
         }
         .padding(.vertical, Space.s4)
+    }
+
+    private var report: GroupDocAccessReport? { model.accessReport.flatMap { $0.room == doc.room ? $0 : nil } }
+
+    /// Which people's changes went through, with one button for the ones that didn't (approved mockup X80).
+    @ViewBuilder
+    private func reportCard(_ report: GroupDocAccessReport, _ snapshot: GroupDocAccessSnapshot) -> some View {
+        let theme = Theme.current
+        let failed = report.failed
+        VStack(alignment: .leading, spacing: Space.s3) {
+            HStack(spacing: Space.s3) {
+                Image(systemName: failed.isEmpty ? "checkmark.circle" : "exclamationmark.triangle")
+                    .font(Typeface.headline)
+                    .accessibilityHidden(true)
+                Text(report.summary).font(Typeface.headline)
+            }
+            .foregroundStyle(theme.textPrimary.color)
+            if !failed.isEmpty {
+                Text((failed.count == 1 ? "1 change did not apply." : "\(failed.count) changes did not apply.")
+                    + " Former readers may still hold earlier versions of this doc.")
+                    .font(Typeface.caption)
+                    .foregroundStyle(theme.danger.color)
+                HStack(spacing: Space.s2) {
+                    HeaderPill("Close", expands: true) { close() }
+                    HeaderPill(retrying ? "Trying again…" : "Try \(failed.count) again", isProminent: true, expands: true) {
+                        Task { await retry(report, snapshot) }
+                    }
+                }
+                .disabled(model.isWorking || retrying)
+            } else {
+                HeaderPill("Done", expands: true) { close() }
+            }
+        }
+        .itemCard()
+        AccessLabel("Per-person status")
+        VStack(spacing: Space.s2) {
+            ForEach(report.changes) { change in
+                HStack(spacing: Space.s3) {
+                    PersonFace(photo: nil, name: change.username, diameter: Metric.headerButton)
+                    VStack(alignment: .leading, spacing: Space.s1) {
+                        Text("@\(change.username)").font(Typeface.body).foregroundStyle(theme.textPrimary.color)
+                        Text(change.access == .noAccess ? (change.saved ? "Removed" : "Remove") : "Set to \(change.access.label)")
+                            .font(Typeface.caption)
+                            .foregroundStyle(theme.textSecondary.color)
+                    }
+                    Spacer(minLength: Space.s2)
+                    Text(change.saved ? "Saved" : retrying ? "Pending" : "Failed")
+                        .font(Typeface.caption.weight(.medium))
+                        .foregroundStyle((change.saved || retrying ? theme.textSecondary : theme.danger).color)
+                }
+                .itemCard()
+                .accessibilityElement(children: .combine)
+            }
+        }
+    }
+
+    private func close() {
+        model.accessReport = nil
+        finished = false
+        saveFailed = false
+    }
+
+    private func retry(_ report: GroupDocAccessReport, _ snapshot: GroupDocAccessSnapshot) async {
+        retrying = true
+        finished = await model.retryAccess(report, for: snapshot, in: model.group(group.room) ?? group)
+        saveFailed = !finished
+        await load()
+        retrying = false
     }
 
     private var failedBanner: some View {
@@ -100,7 +172,9 @@ struct DocumentAccessView: View {
         }
 
         AccessLabel("People")
-        if !snapshot.overrides.isEmpty {
+        if snapshot.overrides.isEmpty {
+            EmptyCard("No custom rules", systemImage: "person.2")
+        } else {
             VStack(spacing: Space.s2) {
                 ForEach(snapshot.overrides) { member in
                     NavigationLink {
@@ -130,10 +204,7 @@ struct DocumentAccessView: View {
         }
 
         if snapshot.restricted {
-            Button("Restore group access") { confirmingRestore = true }
-                .font(Typeface.callout)
-                .foregroundStyle(Theme.current.textPrimary.color)
-                .frame(maxWidth: .infinity)
+            HeaderPill("Restore group access", expands: true) { confirmingRestore = true }
                 .padding(.top, Space.s3)
                 .disabled(model.isWorking)
         }
@@ -185,6 +256,7 @@ struct DocumentAccessView: View {
 
     private func save(_ grants: GroupDocGrants, _ snapshot: GroupDocAccessSnapshot) async -> Bool {
         saveFailed = false
+        finished = false
         model.notice = nil
         let saved = await model.saveDocAccess(grants, for: snapshot, in: model.group(group.room) ?? group)
         saveFailed = !saved
@@ -255,11 +327,10 @@ private struct PersonAccessView: View {
             AccessButton("Save", warn: !snapshot.restricted, disabled: isWorking || level == snapshot.override(for: member)) {
                 _ = await save(snapshot.setting(level, for: member)); dismiss()
             }
-            Text("@\(member.username) will inherit \(snapshot.roleAccess(for: member).label) from \(member.role.pluralName).")
+            Text("@\(member.username) gets \(snapshot.roleAccess(for: member).label) as one of the \(member.role.pluralName.lowercased()) unless you choose something here.")
                 .font(Typeface.caption)
                 .foregroundStyle(Theme.current.textSecondary.color)
-                .padding(.horizontal, Space.s1)
-            AccessButton("Restore inherited access", prominent: false, disabled: isWorking) {
+            AccessButton("Use the group’s access", prominent: false, disabled: isWorking) {
                 _ = await save(snapshot.removingOverride(for: member)); dismiss()
             }
         }
@@ -334,10 +405,7 @@ private struct AccessScreen<Content: View>: View {
                 .padding(Space.s4)
         }
         .background(Backdrop().ignoresSafeArea())
-        .navigationTitle(title)
-        #if os(iOS)
-        .navigationBarTitleDisplayMode(.inline)
-        #endif
+        .pushedHeader(title)
     }
 }
 
@@ -349,7 +417,6 @@ private struct AccessLabel: View {
         Text(text)
             .font(Typeface.caption.weight(.semibold))
             .foregroundStyle(Theme.current.textSecondary.color)
-            .padding(.horizontal, Space.s1)
             .accessibilityAddTraits(.isHeader)
     }
 }

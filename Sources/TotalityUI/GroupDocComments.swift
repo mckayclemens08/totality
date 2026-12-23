@@ -35,7 +35,7 @@ public struct GroupDocCommentsSection: View {
                             .font(Typeface.micro)
                             .foregroundStyle(theme.textSecondary.color)
                     }
-                    Text(MentionText.attributed(comment.text))
+                    Text(MentionText.attributed(comment.text).linkingAddresses(webOnly: true))
                         .font(Typeface.callout)
                         .foregroundStyle(theme.textPrimary.color)
                         .fixedSize(horizontal: false, vertical: true)

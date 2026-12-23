@@ -40,15 +40,7 @@ struct GroupDeletingView: View {
             }
             .padding(Space.s4)
             .background(Backdrop().ignoresSafeArea())
-            .navigationTitle("Delete group")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Close", action: onDone).disabled(model.deletionProgress != nil)
-                }
-            }
+            .sheetHeader("Delete group", isCloseDisabled: model.deletionProgress != nil, onClose: onDone)
         }
         .interactiveDismissDisabled(model.deletionProgress != nil)
         .task { await run() }

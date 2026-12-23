@@ -26,7 +26,6 @@ struct DatabaseRowEditor: View {
                             Text("\(property.name) · \(property.kind.name)")
                                 .font(Typeface.tileLabel)
                                 .foregroundStyle(theme.textSecondary.color)
-                                .padding(.horizontal, Space.s1)
                             field(property)
                         }
                     }
@@ -39,16 +38,9 @@ struct DatabaseRowEditor: View {
                 .disabled(!canEdit || isBusy)
             }
             .background(Backdrop())
-            .navigationTitle(isNew ? "New row" : "Edit row")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button(canEdit ? "Cancel" : "Done") { dismiss() } }
+            .sheetHeader(isNew ? "New row" : "Edit row", close: canEdit ? "Cancel" : "Done", onClose: { dismiss() }) {
                 if canEdit {
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button("Save") { Task { await run(.save(row)) } }.disabled(isBusy)
-                    }
+                    HeaderPill("Save", isProminent: true) { Task { await run(.save(row)) } }.disabled(isBusy)
                 }
             }
             .confirmationDialog("Delete this row?", isPresented: $confirmingRemove, titleVisibility: .visible) {
@@ -116,14 +108,14 @@ struct DBValueField: View {
                 menuLabel(value.isEmpty ? "Choose a member" : "@\(value)")
             }
         case .date:
-            HStack {
+            HStack(spacing: Space.s2) {
                 if let date = DBDay.date(value) {
                     DateTimeField(property.name, selection: Binding {
                         date
                     } set: {
                         value = DBDay.text($0)
                     }, displayedComponents: .date)
-                    .labelsHidden()
+                    .hidingLabel()
                     Spacer()
                     HeaderButton("Clear \(property.name)", systemImage: "xmark") { value = "" }
                 } else {
@@ -139,14 +131,12 @@ struct DBValueField: View {
             })
             .toggleStyle(GlassToggleStyle())
             .font(Typeface.callout)
-            .padding(.vertical, Space.s2)
-            .padding(.horizontal, Space.s4)
             .itemCard()
         }
     }
 
     private func menuLabel(_ text: String) -> some View {
-        HStack {
+        HStack(spacing: Space.s2) {
             Text(text).font(Typeface.body).foregroundStyle(Theme.current.textPrimary.color)
             Spacer()
             Image(systemName: "chevron.up.chevron.down").font(Typeface.caption).foregroundStyle(Theme.current.textSecondary.color)
@@ -182,7 +172,7 @@ struct DatabasePropertiesSheet: View {
                 VStack(alignment: .leading, spacing: Space.s3) {
                     ForEach($properties) { $property in
                         VStack(alignment: .leading, spacing: Space.s2) {
-                            HStack {
+                            HStack(spacing: Space.s2) {
                                 TextField("", text: $property.name, prompt: Text("Name").foregroundStyle(theme.textTertiary.color))
                                     .font(Typeface.headline)
                                 Text(property.kind.name).font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
@@ -211,28 +201,21 @@ struct DatabasePropertiesSheet: View {
                 .disabled(!canEdit || isBusy)
             }
             .background(Backdrop())
-            .navigationTitle("Properties")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Save") {
-                        Task {
-                            isBusy = true
-                            defer { isBusy = false }
-                            let clean = properties.map { p in
-                                var p = p
-                                p.name = String(p.name.trimmingCharacters(in: .whitespaces).prefix(DBLimits.name))
-                                if p.kind == .select { p.options = DBProperty.options(choices[p.id] ?? "") }
-                                return p
-                            }
-                            if await onSave(clean) { dismiss() }
+            .sheetHeader("Properties", close: "Cancel", onClose: { dismiss() }) {
+                HeaderPill("Save", isProminent: true) {
+                    Task {
+                        isBusy = true
+                        defer { isBusy = false }
+                        let clean = properties.map { p in
+                            var p = p
+                            p.name = String(p.name.trimmingCharacters(in: .whitespaces).prefix(DBLimits.name))
+                            if p.kind == .select { p.options = DBProperty.options(choices[p.id] ?? "") }
+                            return p
                         }
+                        if await onSave(clean) { dismiss() }
                     }
-                    .disabled(isBusy || properties.contains { $0.name.trimmingCharacters(in: .whitespaces).isEmpty })
                 }
+                .disabled(isBusy || properties.contains { $0.name.trimmingCharacters(in: .whitespaces).isEmpty })
             }
             .alert("New property", isPresented: $adding) {
                 TextField("Name", text: $newName)
@@ -301,19 +284,13 @@ struct DatabaseViewSettings: View {
                 .foregroundStyle(theme.textPrimary.color)
             }
             .background(Backdrop())
-            .navigationTitle("View settings")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
-            }
+            .sheetHeader("View settings", close: "Done", onClose: { dismiss() })
         }
     }
 
     private func section(_ title: String, @ViewBuilder content: () -> some View) -> some View {
         VStack(alignment: .leading, spacing: Space.s2) {
-            Text(title).font(Typeface.tileLabel).foregroundStyle(Theme.current.textSecondary.color).padding(.horizontal, Space.s1)
+            Text(title).font(Typeface.tileLabel).foregroundStyle(Theme.current.textSecondary.color)
             VStack(alignment: .leading, spacing: Space.s3) { content() }
                 .padding(Space.s4)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -327,7 +304,7 @@ struct DatabaseViewSettings: View {
             Button(none) { selection.wrappedValue = nil }
             ForEach(choices) { property in Button(property.name) { selection.wrappedValue = property.id } }
         } label: {
-            HStack {
+            HStack(spacing: Space.s2) {
                 Text(title).font(Typeface.callout)
                 Spacer()
                 Text(choices.first { $0.id == selection.wrappedValue }?.name ?? none)
@@ -420,28 +397,21 @@ struct DatabaseSaveView: View {
                 .disabled(isBusy)
             }
             .background(Backdrop())
-            .navigationTitle("Save view")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Save view") {
-                        Task {
-                            isBusy = true
-                            defer { isBusy = false }
-                            var next = view
-                            next.id = asNew || updating == nil ? UUID() : updating!.id
-                            next.name = String(name.trimmingCharacters(in: .whitespaces).prefix(DBLimits.name))
-                            if await onSave(next, shared) { dismiss() }
-                        }
+            .sheetHeader("Save view", close: "Cancel", onClose: { dismiss() }) {
+                HeaderPill("Save view", isProminent: true) {
+                    Task {
+                        isBusy = true
+                        defer { isBusy = false }
+                        var next = view
+                        next.id = asNew || updating == nil ? UUID() : updating!.id
+                        next.name = String(name.trimmingCharacters(in: .whitespaces).prefix(DBLimits.name))
+                        if await onSave(next, shared) { dismiss() }
                     }
-                    .disabled(isBusy || name.trimmingCharacters(in: .whitespaces).isEmpty)
                 }
+                .disabled(isBusy || name.trimmingCharacters(in: .whitespaces).isEmpty)
             }
         }
-        .presentationDetents([.medium, .large])
+        .halfSheet()
         .onAppear {
             name = updating?.name ?? view.name
             asNew = updating == nil

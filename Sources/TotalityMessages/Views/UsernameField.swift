@@ -27,10 +27,11 @@ struct UsernameField: View {
         let token = UsernameTyping.currentToken(text)
         let shown = token == picked ? [] : UsernameTyping.shown(found, typing: token, excluding: excluded.union(UsernameTyping.finished(text)))
         VStack(alignment: .leading, spacing: Space.s2) {
-            HStack(alignment: .firstTextBaseline, spacing: Space.s1) {
+            // A box that grows has no first line to line up with, so both start at the top.
+            HStack(alignment: multiple ? .top : .firstTextBaseline, spacing: Space.s1) {
                 // The @ is already there, so people type only the name.
                 Text("@").foregroundStyle(theme.textSecondary.color).accessibilityHidden(true)
-                TextField(placeholder, text: $text, axis: multiple ? .vertical : .horizontal)
+                TextField(placeholder, text: $text, prompt: .prompt(placeholder), axis: multiple ? .vertical : .horizontal)
                     .textFieldStyle(.plain)
                     .autocorrectionDisabled()
                     #if os(iOS)

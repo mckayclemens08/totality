@@ -164,6 +164,7 @@ struct MailFoldersView: View {
                 Image(systemName: systemImage(place))
                     .font(Typeface.body)
                     .foregroundStyle(isCurrent ? theme.accent.color : theme.textSecondary.color)
+                    .fixedIcon()
                     .frame(width: Space.s5)
                     .accessibilityHidden(true)
                 Text(model.mailbox.name(of: place))
@@ -210,9 +211,6 @@ struct MailSignatureView: View {
         let theme = Theme.current
         NavigationStack {
             VStack(alignment: .leading, spacing: Space.s3) {
-                Text("Written under each new message, reply, and forward. Leave it empty for none.")
-                    .font(Typeface.caption)
-                    .foregroundStyle(theme.textSecondary.color)
                 TextEditor(text: $text)
                     .font(Typeface.body)
                     .foregroundStyle(theme.textPrimary.color)
@@ -224,20 +222,11 @@ struct MailSignatureView: View {
             }
             .padding(Space.s4)
             .background(Backdrop())
-            .navigationTitle("Signature")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel", action: onDone)
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Save") {
-                        let signature = text
-                        Task { await model.setSignature(signature) }
-                        onDone()
-                    }
+            .sheetHeader("Signature", close: "Cancel", onClose: onDone) {
+                HeaderPill("Save", isProminent: true) {
+                    let signature = text
+                    Task { await model.setSignature(signature) }
+                    onDone()
                 }
             }
         }

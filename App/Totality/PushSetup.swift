@@ -69,14 +69,33 @@ final class PushSetup {
         SharedContainer.showsVisibleAlerts = true
     }
 
-    /// Before signing out: the server forgets this phone for the account, so its Gmail, Matrix and
-    /// Social pushes stop waking it. Best effort; the server also drops a token after 60 days unused.
+    /// Before signing out: this phone stops taking the account's Gmail, Matrix and Social pushes. iOS
+    /// turns its token off whatever the network is like, and Apple then tells the push service it's gone.
+    /// The push service and the homeserver are also told here, so neither waits for that.
     func unregister() async {
         SharedContainer.account = nil
         SharedContainer.showsVisibleAlerts = false
         SharedContainer.matrixPusherActive = false
-        guard let token = AccountSetup.searchToken, let device = Self.device else { return }
-        try? await PushClient(token: token).remove(device: device)
+        UIApplication.shared.unregisterForRemoteNotifications()
+        guard let device = Self.device else { return }
+        Self.device = nil
+        var jobs: [@MainActor () async -> Void] = []
+        if let token = AccountSetup.searchToken {
+            jobs.append { try? await PushClient(token: token).remove(device: device) }
+        }
+        #if canImport(MatrixRustSDK)
+        // Left behind, it would push this account's messages to whoever signs in here next.
+        if let matrix = MatrixMessagesService.latest { jobs.append { await matrix.removePusher(device: device) } }
+        #endif
+        await FirstContent.wait(for: jobs, cap: .seconds(5))
+    }
+
+    /// Signing out didn't work, so the account is still here and its pushes come back.
+    func resume() {
+        #if canImport(MatrixRustSDK)
+        SharedContainer.account = MatrixMessagesService.latest?.account
+        #endif
+        start()
     }
 
     /// The watches renew, and notifications are asked for the first time there's something to show.

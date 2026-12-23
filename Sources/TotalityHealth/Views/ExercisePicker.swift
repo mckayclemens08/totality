@@ -32,9 +32,8 @@ struct ExercisePicker: View {
                         if case .muscle(let m) = filter { return m.name }
                         return "All"
                     }
-                    .padding(.horizontal, -Space.s2)
                     if found.isEmpty {
-                        HealthNote("No exercise by that name. You can make it yourself.")
+                        HealthNote("No exercise by that name")
                     } else {
                         GlassGroup {
                             ForEach(Array(found.enumerated()), id: \.element.id) { index, exercise in
@@ -44,22 +43,15 @@ struct ExercisePicker: View {
                             }
                         }
                     }
-                    HeaderPill("Make your own exercise", systemImage: "plus") { making = true }
-                    HealthNote("Exercises from free-exercise-db (public domain), plus any you make.")
+                    HeaderPill("New exercise", systemImage: "plus") { making = true }
+                    HealthNote("Exercises from free-exercise-db (public domain).")
                 }
                 .padding(Space.s4)
             }
             .background(Backdrop())
-            .navigationTitle(multiple && !picked.isEmpty ? "\(picked.count) picked" : "Add exercise")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { onDone([]) } }
+            .sheetHeader(multiple && !picked.isEmpty ? "\(picked.count) picked" : "Add exercise", close: "Cancel", onClose: { onDone([]) }) {
                 if multiple {
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button("Add") { onDone(picked) }.disabled(picked.isEmpty)
-                    }
+                    HeaderPill("Add", isProminent: true) { onDone(picked) }.disabled(picked.isEmpty)
                 }
             }
             .sheet(isPresented: $making) {
@@ -83,7 +75,7 @@ struct ExercisePicker: View {
         let theme = Theme.current
         let isPicked = picked.contains(exercise.id)
         return HStack(spacing: Space.s3) {
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: Space.s1 / 2) {
                 Text(exercise.name)
                     .font(Typeface.body)
                     .foregroundStyle(theme.textPrimary.color)
@@ -118,25 +110,20 @@ struct CustomExerciseSheet: View {
                     TextField("", text: $name, prompt: placeholder("Name, such as Landmine press"))
                         .font(Typeface.body)
                         .raisedField()
-                    HealthSectionLabel("Main muscle")
+                    SectionLabel("Main muscle")
                     FilterPills(Exercise.Muscle.allCases, selection: $muscle) { $0.name }
-                        .padding(.horizontal, -Space.s2)
-                    HealthSectionLabel("Equipment")
+                    SectionLabel("Equipment")
                     FilterPills(Exercise.Equipment.allCases, selection: $equipment) { $0.name }
-                        .padding(.horizontal, -Space.s2)
-                    HeaderPill("Save exercise", isProminent: true, expands: true) {
-                        Task { onDone(await model.addExercise(name: name, muscle: muscle, equipment: equipment)) }
-                    }
-                    .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty)
                 }
                 .padding(Space.s4)
             }
             .background(Backdrop())
-            .navigationTitle("Your own exercise")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { onDone(nil) } } }
+            .sheetHeader("New exercise", close: "Cancel", onClose: { onDone(nil) }) {
+                HeaderPill("Save", isProminent: true) {
+                    Task { onDone(await model.addExercise(name: name, muscle: muscle, equipment: equipment)) }
+                }
+                .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
         }
     }
 }
@@ -154,56 +141,48 @@ struct RoutineEditor: View {
         let isNew = !model.routines.contains { $0.id == routine.id }
         NavigationStack {
             List {
-                Section {
-                    TextField("", text: $routine.name, prompt: placeholder("Name, such as Upper A"))
+                TextField("", text: $routine.name, prompt: placeholder("Name, such as Upper A"))
+                    .font(Typeface.body)
+                    .raisedField()
+                    .bareListRow()
+                ListHeading("Exercises")
+                ForEach(Array(routine.exerciseIDs.enumerated()), id: \.element) { index, id in
+                    Text(model.exerciseName(id))
                         .font(Typeface.body)
+                        .foregroundStyle(theme.textPrimary.color)
+                        .glassGroupRow(GlassGroupPosition(index: index, count: routine.exerciseIDs.count))
                 }
-                Section("Exercises") {
-                    ForEach(routine.exerciseIDs, id: \.self) { id in
-                        Text(model.exerciseName(id)).font(Typeface.body).foregroundStyle(theme.textPrimary.color)
-                    }
-                    .onDelete { routine.exerciseIDs.remove(atOffsets: $0) }
-                    .onMove { routine.exerciseIDs.move(fromOffsets: $0, toOffset: $1) }
-                    Button { picking = true } label: { Label("Add exercises", systemImage: "plus") }
-                }
+                .onDelete { routine.exerciseIDs.remove(atOffsets: $0) }
+                .onMove { routine.exerciseIDs.move(fromOffsets: $0, toOffset: $1) }
+                HeaderPill("Add exercises", systemImage: "plus") { picking = true }
+                    .bareListRow()
                 if !isNew {
-                    Section {
-                        Button("Delete permanently", role: .destructive) { confirmsDeletion = true }
-                    }
+                    HeaderPill("Delete permanently", expands: true, isDestructive: true) { confirmsDeletion = true }
+                        .bareListRow()
                 }
             }
+            .contentMargins(.top, Space.s3, for: .scrollContent)
+            .listStyle(.plain)
             .scrollContentBackground(.hidden)
             .background(Backdrop())
-            .navigationTitle(isNew ? "New routine" : "Routine")
             #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
             .environment(\.editMode, .constant(.active))
             #endif
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel", action: onDone) }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Save") {
-                        Task {
-                            routine.name = routine.name.trimmingCharacters(in: .whitespacesAndNewlines)
-                            await model.saveRoutine(routine)
-                            onDone()
-                        }
-                    }
-                    .disabled(routine.name.trimmingCharacters(in: .whitespaces).isEmpty)
-                }
-            }
-            .confirmationDialog(
-                "Delete the routine “\(routine.name)”?",
-                isPresented: $confirmsDeletion,
-                titleVisibility: .visible
-            ) {
-                Button("Delete permanently", role: .destructive) {
+            .sheetHeader(isNew ? "New routine" : "Routine", close: "Cancel", onClose: onDone) {
+                HeaderPill("Save", isProminent: true) {
                     Task {
-                        await model.deleteRoutine(routine)
+                        routine.name = routine.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                        await model.saveRoutine(routine)
                         onDone()
                     }
                 }
-                Button("Cancel", role: .cancel) {}
+                .disabled(routine.name.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+            .confirmsPermanentDelete("Delete the routine “\(routine.name)”?", isPresented: $confirmsDeletion) {
+                Task {
+                    await model.deleteRoutine(routine)
+                    onDone()
+                }
             }
             .sheet(isPresented: $picking) {
                 ExercisePicker(model: model, multiple: true) { ids in

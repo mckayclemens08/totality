@@ -48,6 +48,16 @@ final class FakeAlarms: AlarmScheduling, @unchecked Sendable {
     func pause(_ timer: RunningTimer) async { timers[timer.id] = nil }
     func cancelTimer(_ id: UUID) async { timers[id] = nil }
     func bedtimeReminder(_ sleep: SleepSchedule?) async { bedtime = sleep }
+    func keepOnly(_ ids: Set<UUID>) async -> Set<UUID> {
+        alarms = alarms.filter { ids.contains($0.key) }
+        timers = timers.filter { ids.contains($0.key) }
+        return Set(alarms.keys).union(timers.keys)
+    }
+    func cancelEverything() async {
+        alarms = [:]
+        timers = [:]
+        bedtime = nil
+    }
 }
 
 /// A moving clock for tests.

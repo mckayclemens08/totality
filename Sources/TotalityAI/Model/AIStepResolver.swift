@@ -14,22 +14,47 @@ struct AIResolution: Equatable {
 /// Turns planner steps into proposals. Targets come only from items Ask was allowed to read, dates
 /// come only from the person's own words, and recipients must be named by the person.
 enum AIStepResolver {
+    static func needsAct(_ name: String) -> String { "Set \(name) to Act in Access to do that." }
+
+    /// Where a planned step makes its change. Moving something could mean a task or an event, so it isn't here.
+    static func changedModule(by tool: String) -> ModuleID? {
+        switch tool {
+        case "draft_message": .messages
+        case "draft_email", "reply_email": .mail
+        case "add_task", "complete_task", "reschedule_task": .tasks
+        case "create_event", "delete_event": .calendar
+        case "save_note": .reader
+        case "set_alarm", "start_timer": .clock
+        case "queue_track": .player
+        case "draft_post": .social
+        case "save_bookmark": .web
+        default: nil
+        }
+    }
+
     static func resolve(
         _ steps: [AIPlanStep], question: String, about: AIContextItem?, context: [ModuleID: [AIContextItem]],
         propose: Set<ModuleID>, now: Date, calendar: Calendar = .current
     ) -> AIResolution {
         var result = AIResolution()
         var instructions = AIIntentGuard.instructions(question)
+        let whole = context
+        // Lists and finished tasks are only there for the steps that name them.
+        var context = context
+        context[.tasks]?.removeAll { $0.metadata["isList"] == "1" || $0.metadata["completed"] == "1" }
         let extraction = AIPlanner.instructionsForExtraction(question)
         let passages = about.map { [$0] } ?? ((context[.mail] ?? []) + (context[.messages] ?? []))
         var extracted = Set<String>()
         var groups: [[AIProposedAction]] = []
         var firstPrompt: String?
+        var overflow = false
+        guard steps.count <= 6, instructions.count <= 6, !steps.contains(where: { $0.args.contains { $0.count > 2000 } }) else {
+            return AIResolution(notes: [AIPlanner.overflow])
+        }
+        if let clarification = steps.first(where: { $0.tool == "clarify" }) {
+            return AIResolution(notes: [clarification.arg(0).isEmpty ? "Which item did you mean?" : clarification.arg(0)])
+        }
         for step in steps {
-            if step.tool == "clarify" {
-                result.notes.append(step.arg(0).isEmpty ? "Which item did you mean?" : String(step.arg(0).prefix(200)))
-                continue
-            }
             guard let index = instructions.firstIndex(where: {
                 $0.tool == step.tool || ($0.tool == "move_event" && step.tool == "reschedule_task" &&
                     (about?.module == .tasks || (context[.tasks] ?? []).contains { item in
@@ -55,9 +80,27 @@ enum AIStepResolver {
                     continue
                 }
             }
+            if ["create_event", "move_event", "delete_event", "watch_reply", "schedule_review", "set_alarm", "add_task", "reschedule_task"].contains(step.tool),
+               AIDateResolver.needsMeridiem(sourceLine.map { String($0) } ?? question) {
+                return AIResolution(notes: ["Did you mean AM or PM?"])
+            }
             let reason = "You asked: “\(question.prefix(160))”"
             let before = result.notes.count
             defer {
+                for action in result.choices + result.proposals {
+                    let limit: Int
+                    switch action.kind {
+                    case .createTask: limit = 200
+                    case .setAlarm: limit = 60
+                    case .startTimer: limit = 40
+                    case .draftPost, .sendMessage, .replyPost: limit = 2000
+                    case .scheduleReview: limit = action.module == .mail ? 4000 : 2000
+                    case .saveReaderNote, .replyEmail, .newEmail: limit = 4000
+                    default: limit = Int.max
+                    }
+                    if action.body.count > limit || (action.kind == .newEmail && (action.subtitle?.count ?? 0) > 120)
+                        || (action.kind == .saveReaderNote && (action.metadata["title"]?.count ?? 0) > 120) { overflow = true }
+                }
                 let candidates = (result.choices.isEmpty ? result.proposals : result.choices).filter { $0.isValid(body: $0.body) }
                 if !candidates.isEmpty {
                     groups.append(candidates)
@@ -68,6 +111,14 @@ enum AIStepResolver {
                 result.proposals = []
                 result.choices = []
                 result.choicePrompt = nil
+            }
+            if AIDirectActions.tools.contains(step.tool) {
+                let direct = AIDirectActions.resolve(step.tool, question, about: about, context: whole, propose: propose, now: now, calendar: calendar)
+                result.proposals = direct.proposals
+                result.choices = direct.choices
+                result.choicePrompt = direct.choicePrompt
+                result.notes += direct.notes
+                continue
             }
             switch step.tool {
             case "save_bookmark":
@@ -122,7 +173,7 @@ enum AIStepResolver {
                 let candidates = about?.module == .mail ? [about!]
                     : (context[.mail] ?? []).filter { AIIntentGuard.mentions($0.metadata["sender"] ?? $0.detail, in: question) }
                 guard let mail = pick(candidates, prompt: "Which email should I reply to?", into: &result, make: { item in
-                    replyProposal(to: item, body: step.arg(0), reason: reason)
+                    replyProposal(to: item, body: messageText(step.arg(0), question: question), reason: reason)
                 }) else {
                     if candidates.isEmpty { result.notes.append("Open the email you want to answer, then ask again.") }
                     continue
@@ -130,11 +181,15 @@ enum AIStepResolver {
                 result.proposals.append(mail)
             case "draft_email":
                 guard propose.contains(.mail) else { continue }
-                let typed = emailAddress(in: question)
-                let person = AIIntentGuard.person(after: ["email to ", "mail to ", "email ", "mail ", "write to "], in: question) ?? step.arg(0)
+                let destination = emailDestination(question)
+                let typed = emailAddress(in: destination)
+                guard !destination.isEmpty, typed == nil || typed == destination else {
+                    result.notes.append("Which one email address should I use?")
+                    continue
+                }
+                let person = destination
                 let contacts = (context[.contacts] ?? []).filter {
-                    $0.detail.contains("@") && AIIntentGuard.mentions($0.title, in: question)
-                        && (person.isEmpty || AIIntentGuard.mentions(person, in: $0.title))
+                    $0.detail.contains("@") && AIIntentGuard.mentionsAll(person, in: $0.title)
                 }
                 if let typed {
                     result.proposals.append(newEmail(to: typed, name: typed, step: step, question: question, reason: reason))
@@ -147,21 +202,23 @@ enum AIStepResolver {
                 }
             case "draft_message":
                 guard propose.contains(.messages) else { continue }
-                let person = AIIntentGuard.person(after: ["message to ", "text to ", "tell ", "message ", "text ", "let ", "dm "], in: question) ?? step.arg(0)
+                let destination = question.replacing(/(?i)(?:\s+(?:saying|say|that|it)\b|:|["“])[\s\S]*$/, with: "")
+                let person = destination.firstMatch(of: /(?i)\bsend\s+(?!(?:an?|the|messages?|texts?)\b)([\w'-]+(?:\s+[\w'-]+)??)\s+(?:a\s+)?(?:message|text)\b/).map { String($0.1) }
+                    ?? AIIntentGuard.person(after: ["message to ", "text to ", "tell ", "message ", "text ", "let ", "dm "], in: destination) ?? destination.firstMatch(of: /(?i)\b(?:tell|message|text|dm)(?: to)?\s+([\w'-]+(?:\s+[\w'-]+)*)$/).map { String($0.1) } ?? ""
                 guard !person.isEmpty, AIIntentGuard.mentionsAll(person, in: question) else {
                     result.notes.append("Tell me who the message is for.")
                     continue
                 }
-                let named = (context[.messages] ?? []).filter { AIIntentGuard.mentions(person, in: $0.title) }
+                let named = (context[.messages] ?? []).filter { AIIntentGuard.mentionsAll(person, in: $0.title) }
                 // A chat whose whole name the person typed wins over chats that only share a first name.
-                let exact = named.filter { AIIntentGuard.mentionsAll($0.title, in: question) }
+                let exact = named.filter { AIIntentGuard.mentionsAll($0.title, in: person) }
                 let chats = exact.isEmpty ? named : exact
                 let text = messageText(step.arg(1), question: question)
                 if let proposal = pick(chats, prompt: "Which chat with \(person)?", into: &result, make: { chat in
                     AIProposedAction(
                         kind: .sendMessage, module: .messages, title: "Send message?", recipientOrTarget: chat.title,
                         subtitle: "Messages", body: text,
-                        metadata: ["chat": chat.id, "reason": reason + " · Chat: \(chat.title)"]
+                        metadata: ["chat": chat.metadata["chat"] ?? chat.id, "reason": reason + " · Chat: \(chat.title)"]
                     )
                 }) {
                     result.proposals.append(proposal)
@@ -182,7 +239,7 @@ enum AIStepResolver {
                 result.proposals.append(AIProposedAction(
                     kind: .createTask, module: .tasks, title: "Add task?", recipientOrTarget: "Tasks",
                     subtitle: metadata["when"] == nil ? "Inbox" : "Inbox · \(dayText(metadata["when"], calendar: calendar))",
-                    body: String(title.prefix(200)), metadata: metadata
+                    body: title, metadata: metadata
                 ))
             case "complete_task", "reschedule_task":
                 guard propose.contains(.tasks) else { continue }
@@ -215,7 +272,9 @@ enum AIStepResolver {
                     continue
                 }
                 var title = step.arg(0)
-                if sourceLine == nil && (title.isEmpty || !question.localizedCaseInsensitiveContains(title)) { title = cleanedTitle(from: question) }
+                if sourceLine == nil && (title.isEmpty || !question.localizedCaseInsensitiveContains(title)) {
+                    title = cleanedTitle(from: question.replacing(/(?i)\s+(?:to|on|in) (?:my |the )?calendar\b/, with: ""))
+                }
                 result.proposals.append(AIProposedAction(
                     kind: .createCalendarEvent, module: .calendar, title: "Add event?", recipientOrTarget: "Calendar",
                     subtitle: timeText(found.date, calendar: calendar), body: title,
@@ -242,7 +301,7 @@ enum AIStepResolver {
                 }) {
                     result.proposals.append(proposal)
                 } else if events.isEmpty {
-                    result.notes.append("I couldn't find that event in your calendar.")
+                    result.notes.append("I couldn't find that event in your calendar. I don't see events that came from an invitation.")
                 } else if events.count == 1 {
                     result.notes.append("Repeating events, invites and events from other calendars change in Calendar itself.")
                 }
@@ -253,7 +312,7 @@ enum AIStepResolver {
                 let body = step.arg(1).isEmpty ? title : step.arg(1)
                 result.proposals.append(AIProposedAction(
                     kind: .saveReaderNote, module: .reader, title: "Save note to Reader?", recipientOrTarget: "Reader",
-                    subtitle: "New note", body: String(body.prefix(4000)), metadata: ["title": String(title.prefix(120)), "reason": reason]
+                    subtitle: "New note", body: body, metadata: ["title": title, "reason": reason]
                 ))
             case "set_alarm":
                 guard propose.contains(.clock) else { continue }
@@ -264,7 +323,7 @@ enum AIStepResolver {
                 let label = step.arg(0).isEmpty || !question.lowercased().contains(step.arg(0).lowercased()) ? "Alarm" : step.arg(0)
                 result.proposals.append(AIProposedAction(
                     kind: .setAlarm, module: .clock, title: "Set an alarm?", recipientOrTarget: "Clock",
-                    subtitle: timeText(found.date, calendar: calendar), body: String(label.prefix(60)),
+                    subtitle: timeText(found.date, calendar: calendar), body: label,
                     metadata: ["when": String(found.date.timeIntervalSince1970), "reason": reason]))
             case "start_timer":
                 guard propose.contains(.clock) else { continue }
@@ -277,7 +336,7 @@ enum AIStepResolver {
                 result.proposals.append(AIProposedAction(
                     kind: .startTimer, module: .clock, title: "Start a timer?", recipientOrTarget: "Clock",
                     subtitle: minutes >= 1 ? "\(minutes) min\(seconds % 60 == 0 ? "" : " \(seconds % 60) s")" : "\(seconds) s",
-                    body: String(label.prefix(40)), metadata: ["seconds": String(seconds), "reason": reason]))
+                    body: label, metadata: ["seconds": String(seconds), "reason": reason]))
             case "queue_track":
                 guard propose.contains(.player) else { continue }
                 let tracks = match(step.arg(0), in: context[.player] ?? [], question: question, about: about)
@@ -294,17 +353,27 @@ enum AIStepResolver {
                 guard propose.contains(.social) else { continue }
                 var text = messageText(step.arg(0), question: question)
                 if text.isEmpty { text = postText(question) }
+                text = withoutCloseFriends(text, question: question)
                 guard !text.isEmpty else {
                     result.notes.append("Tell me what the post should say.")
                     continue
                 }
-                let lower = question.lowercased()
-                let audience = lower.contains("close friends") ? "close_friends"
-                    : (lower.contains("public") || lower.contains("everyone")) ? "public" : "friends"
+                var clause = question.lowercased().replacing(/(?:\b(?:saying|say|that|says)\b|:\s|[“"])[\s\S]*$/, with: "")
+                // Only words between the verb and a marked start can make a post public: "Post welcome to
+                // everyone" says it to them, and "Post update for public transit riders" is about them.
+                let opens = clause.firstMatch(of: /^\s*(?:please )?(?:post|publish|share)(?: (?:this|it|(?:a |an )?(?:note|post|update|message)))?(?: publicly| (?:to|for|with) (?:the )?(?:public|everyone))\s*$/) != nil
+                if clause.count == question.count {
+                    // Nothing marks where the post starts, so the same goes for the rest.
+                    clause = clause.firstMatch(of: /^\s*(?:please )?(?:post|publish|share)(?: (?:this|it))? (?:to|for|with) (?:just |only )*(?:my )?close friends\b/).map { String($0.0) } ?? ""
+                }
+                // At the very end it can only make the audience smaller.
+                let endsClose = question.firstMatch(of: /(?i)\b(?:to|for|with) (?:just |only )?(?:my )?close friends(?: only)?\s*[.!?]*\s*$/) != nil
+                let audience = endsClose || clause.contains("close friends") ? "close_friends"
+                    : opens ? "public" : "friends"
                 let name = ["public": "Public", "friends": "Friends", "close_friends": "Close friends"][audience] ?? "Friends"
                 result.proposals.append(AIProposedAction(
                     kind: .draftPost, module: .social, title: "Post to Social?", recipientOrTarget: name,
-                    subtitle: audience == "public" ? "Anyone can see it" : "End-to-end encrypted", body: String(text.prefix(2000)),
+                    subtitle: audience == "public" ? "Anyone can see it" : "End-to-end encrypted", body: text,
                     metadata: ["audience": audience, "reason": reason]))
             case "schedule_review":
                 let lower = question.lowercased()
@@ -346,9 +415,10 @@ enum AIStepResolver {
                     result.notes.append("Tell me when to remind you.")
                     continue
                 }
-                let named = (context[.messages] ?? []).filter { AIIntentGuard.mentions(person, in: $0.title) }
-                let exact = named.filter { AIIntentGuard.mentionsAll($0.title, in: question) }
-                var text = step.arg(1).isEmpty ? scheduledText(question, person: person) : step.arg(1)
+                let named = (context[.messages] ?? []).filter { AIIntentGuard.mentionsAll(person, in: $0.title) }
+                let exact = named.filter { AIIntentGuard.mentionsAll($0.title, in: person) }
+                var text = messageText(step.arg(1), question: question)
+                if text.isEmpty { text = scheduledText(question, person: person) }
                 if text.isEmpty { text = "Checking in." }
                 let when = String(found.date.timeIntervalSince1970)
                 let label = weekly ? "Every \(weekdayText(found.date, calendar: calendar)) · \(clockText(found.date, calendar: calendar))"
@@ -356,8 +426,8 @@ enum AIStepResolver {
                 if let proposal = pick(exact.isEmpty ? named : exact, prompt: "Which chat with \(person)?", into: &result, make: { chat in
                     AIProposedAction(
                         kind: .scheduleReview, module: .messages, title: weekly ? "Schedule weekly review?" : "Schedule a review?",
-                        recipientOrTarget: chat.title, subtitle: label, body: String(text.prefix(2000)),
-                        metadata: ["chat": chat.id, "when": when, "repeats": weekly ? "weekly" : "once",
+                        recipientOrTarget: chat.title, subtitle: label, body: text,
+                        metadata: ["chat": chat.metadata["chat"] ?? chat.id, "when": when, "repeats": weekly ? "weekly" : "once",
                                    "reason": reason + " · Each occurrence asks you before anything is sent."])
                 }) {
                     result.proposals.append(proposal)
@@ -367,7 +437,7 @@ enum AIStepResolver {
             case "watch_reply":
                 guard propose.contains(.mail) else { continue }
                 guard let found = AIDateResolver.find(in: question, now: now, calendar: calendar), found.date > now else {
-                    result.notes.append("Tell me the deadline, like “by Friday at 5”.")
+                    result.notes.append("Tell me the deadline, like “by Friday at 5 PM”.")
                     continue
                 }
                 let threads = about?.module == .mail ? [about!]
@@ -402,6 +472,10 @@ enum AIStepResolver {
                 continue
             }
         }
+        if overflow { return AIResolution(notes: [AIPlanner.overflow]) }
+        if let kept = AIIntentGuard.keptAsWords(question) {
+            result.notes.append("“\(kept.prefix(80))” stayed part of your message. Ask for it on its own if you meant a step.")
+        }
         if let choices = groups.first(where: { $0.count > 1 }) {
             result.pendingSteps = groups
             result.choices = choices
@@ -434,18 +508,22 @@ enum AIStepResolver {
     /// or time the person mentioned.
     static func match(_ hint: String, in items: [AIContextItem], question: String, about: AIContextItem?,
                       now: Date = Date(), calendar: Calendar = .current) -> [AIContextItem] {
+        let items = items.filter { item in
+            guard item.module == .calendar, let found = AIDateResolver.find(in: question, now: now, calendar: calendar),
+                  found.hasDay else { return true }
+            return item.date.map { calendar.isDate($0, inSameDayAs: found.date) } ?? false
+        }
         if let about, contextual(question), let selected = items.first(where: { $0.id == about.id }) { return [selected] }
         let lower = question.lowercased()
-        if let time = AIDateResolver.timeOfDay(in: lower) {
+        if items.first?.module == .calendar, let time = AIDateResolver.timeOfDay(in: lower) {
             let atTime = items.filter { item in
                 guard let date = item.date else { return false }
                 let parts = calendar.dateComponents([.hour, .minute], from: date)
                 return parts.hour == time.hour && parts.minute == time.minute && date >= calendar.startOfDay(for: now)
             }
-            if !atTime.isEmpty {
-                let byTitle = atTime.filter { titleWords($0.title).contains { lower.contains($0) } }
-                return byTitle.isEmpty ? atTime : byTitle
-            }
+            guard !atTime.isEmpty else { return [] }
+            let byTitle = atTime.filter { titleWords($0.title).contains { lower.contains($0) } }
+            return byTitle.isEmpty ? atTime : byTitle
         }
         return items.filter { titleWords($0.title).contains { lower.contains($0) } }
     }
@@ -491,17 +569,17 @@ enum AIStepResolver {
         metadata["reason"] = reason + " · Email: \(item.title)"
         return AIProposedAction(
             kind: .replyEmail, module: .mail, title: "Send this reply?", recipientOrTarget: email,
-            subtitle: subject, body: String(draft.prefix(4000)), metadata: metadata
+            subtitle: subject, body: draft, metadata: metadata
         )
     }
 
     private static func newEmail(to address: String, name: String, step: AIPlanStep, question: String, reason: String) -> AIProposedAction {
-        let subject = step.arg(1).isEmpty ? cleanedTitle(from: question) : step.arg(1)
-        let body = step.arg(2).isEmpty ? messageText("", question: question) : step.arg(2)
+        let subject = step.arg(1).isEmpty ? cleanedTitle(from: question.replacing(/(?i)(?:\s+(?:saying|say|that)\b|:|["“])[\s\S]*$/, with: "")) : step.arg(1)
+        let body = messageText(step.arg(2), question: question)
         return AIProposedAction(
             kind: .newEmail, module: .mail, title: "Send this email?", recipientOrTarget: address,
-            subtitle: String(subject.prefix(120)).replacingOccurrences(of: "\n", with: " "), body: String(body.prefix(4000)),
-            metadata: ["subject": String(subject.prefix(120)).replacingOccurrences(of: "\n", with: " "), "to": address,
+            subtitle: subject.replacingOccurrences(of: "\n", with: " "), body: body,
+            metadata: ["subject": subject.replacingOccurrences(of: "\n", with: " "), "to": address,
                        "reason": reason + " · To: \(name)"]
         )
     }
@@ -529,6 +607,7 @@ enum AIStepResolver {
             kind: .moveCalendarEvent, module: .calendar, title: "Move this event?", recipientOrTarget: "Calendar",
             subtitle: "\(from) → \(timeText(newStart, calendar: calendar))", body: event.title,
             metadata: ["itemID": eventID, "when": String(newStart.timeIntervalSince1970),
+                       "revision": event.metadata["revision"] ?? "", "end": event.metadata["end"] ?? "",
                        "from": event.date.map { String($0.timeIntervalSince1970) } ?? "",
                        "reason": reason + " · Event: \(event.title)"].filter { !$0.value.isEmpty }
         )
@@ -554,17 +633,20 @@ enum AIStepResolver {
         return text.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters)).capitalizedFirst
     }
 
-    /// "10 minutes", "1 hour", "90 seconds", "an hour and a half" is not supported and asks instead.
+    /// "10 minutes", "1 hour", "90 seconds", "1.5 hours", "an hour and a half". Other halves ask instead.
     static func timerSeconds(in question: String) -> Int? {
         let lower = question.lowercased()
         var total = 0
-        for match in lower.matches(of: /(\d{1,3})\s*(hours?|hrs?|h\b|minutes?|mins?|m\b|seconds?|secs?|s\b)/) {
-            guard let value = Int(match.1) else { continue }
-            let unit = match.2
-            total += unit.hasPrefix("h") ? value * 3600 : unit.hasPrefix("m") ? value * 60 : value
+        if lower.contains("and a half") {
+            return lower.contains(/\b(?:an|one|1) hour and a half\b/) ? 5400 : nil
         }
-        if total == 0, lower.contains("an hour") { total = 3600 }
-        if total == 0, lower.contains("half an hour") { total = 1800 }
+        for match in lower.matches(of: /(\d{1,3}(?:\.\d+)?)\s*(hours?|hrs?|h\b|minutes?|mins?|m\b|seconds?|secs?|s\b)/) {
+            guard let value = Double(match.1) else { continue }
+            let unit = match.2
+            total += Int((unit.hasPrefix("h") ? value * 3600 : unit.hasPrefix("m") ? value * 60 : value).rounded())
+        }
+        if total == 0, lower.contains("half an hour") || lower.contains("half hour") { total = 1800 }
+        if total == 0, lower.contains("an hour") || lower.contains("one hour") { total = 3600 }
         return (1...86_400).contains(total) ? total : nil
     }
 
@@ -576,7 +658,24 @@ enum AIStepResolver {
                 return String(question[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines).capitalizedFirst
             }
         }
+        // "Post snow is coming this weekend to friends". "Post a photo" and "post about the hike" say what, not the words.
+        if let match = question.firstMatch(of: /(?i)^\s*(?:please )?post (?!(?:an?|the|this|that|it|my|to|on|about|something|publicly)\b)(.+?)(?: (?:just |only )?(?:to (?:just |only )?(?:my )?(?:close )?friends|(?:for|with) (?:just |only )?(?:my )?close friends)(?: only)?)?([.!?]*)\s*$/) {
+            // In "tickets are just for friends" the ending is part of what it says.
+            if match.1.contains(#/(?i)\b(?:am|is|are|was|were|be|been|isn't|aren't|not|restricted|limited|reserved|open|closed|visible|available)$/#) {
+                return question.replacing(#/(?i)^\s*(?:please )?post\s+/#, with: "").trimmingCharacters(in: .whitespacesAndNewlines).capitalizedFirst
+            }
+            return (String(match.1) + String(match.2)).capitalizedFirst
+        }
         return ""
+    }
+
+    /// "Post saying dinner is cancelled with my close friends": the ending names who sees it, unless the post was
+    /// quoted or the ending is part of what it says, as in "tickets are for close friends".
+    private static func withoutCloseFriends(_ text: String, question: String) -> String {
+        guard question.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasSuffix(text.lowercased()),
+              let match = text.firstMatch(of: /(?i)^(.+?) (?:just |only )?(?:to|for|with) (?:just |only )?(?:my )?close friends(?: only)?([.!?]*)$/),
+              !match.1.contains(#/(?i)\b(?:am|is|are|was|were|be|been|isn't|aren't|not|restricted|limited|reserved|open|closed|visible|available)$/#) else { return text }
+        return String(match.1) + String(match.2)
     }
 
     static func weekdayText(_ date: Date, calendar: Calendar) -> String {
@@ -589,6 +688,12 @@ enum AIStepResolver {
         var style = Date.FormatStyle(date: .omitted, time: .shortened)
         style.timeZone = calendar.timeZone
         return date.formatted(style)
+    }
+
+    static func emailDestination(_ question: String) -> String {
+        question.replacing(/(?i)^.*?\b(?:(?:e?mail|write)\s+to|e?mail)\s+/, with: "")
+            .replacing(/(?i)(?:\s+(?:saying|say|that|about|regarding|with|to ask|to let)\b|:|["“])[\s\S]*$/, with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: ".!?")))
     }
 
     static func emailAddress(in text: String) -> String? {
@@ -606,17 +711,27 @@ enum AIStepResolver {
         return raw.isEmpty ? nil : raw
     }
 
+    /// Without quotation marks around the whole of it. Ones inside it are the person's own.
+    private static func unquoted(_ text: String) -> String {
+        guard text.count > 1, let first = text.first, let last = text.last, "\"“”".contains(first), "\"“”".contains(last) else { return text }
+        let inner = text.dropFirst().dropLast()
+        guard !inner.contains(where: { "\"“”".contains($0) }) else { return text }
+        return inner.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     /// The words after "saying", "that" or a colon in the person's request.
     static func messageText(_ hint: String, question: String) -> String {
-        let lower = question.lowercased()
-        for marker in [" saying ", " that says ", ": ", " say "] {
-            if let range = lower.range(of: marker) {
-                let text = question[range.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "\"“”")))
-                if !text.isEmpty { return String(text.prefix(2000)) }
-            }
+        if let marker = question.firstMatch(of: /(?i)(?:\s+(?:saying|that says|say|that reads)\s+|:\s+)/) {
+            let text = unquoted(question[marker.range.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines))
+            if !text.isEmpty { return text }
         }
-        if !hint.isEmpty { return String(hint.prefix(2000)) }
-        if let range = lower.range(of: " it ") ?? lower.range(of: " that ") {
+        if let quoted = question.firstMatch(of: /["“]([^"”]+)["”]/) { return String(quoted.1) }
+        if let range = question.range(of: " that ", options: .caseInsensitive) {
+            let body = question[range.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)
+            return question.lowercased().contains(/\b(?:reply|respond|email|mail|write to)\b/) ? body : body.capitalizedFirst
+        }
+        if !hint.isEmpty { return hint }
+        if let range = question.range(of: " it ", options: .caseInsensitive) {
             return String(question[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines).capitalizedFirst
         }
         return ""
@@ -627,7 +742,7 @@ enum AIStepResolver {
         let prefixes = ["add a task called ", "add a task to ", "add task ", "create task ", "add to tasks ", "remind me to ",
                         "add a calendar event called ", "add an event called ", "add event ", "schedule ", "create calendar event ",
                         "book a meeting ", "save a note titled ", "save a note ", "save note ", "create note ", "new note ",
-                        "add a task ", "add ", "create ", "make "]
+                        "add a task ", "add ", "put ", "create ", "make "]
         for prefix in prefixes where text.lowercased().hasPrefix(prefix) {
             text = String(text.dropFirst(prefix.count))
             break
@@ -644,7 +759,7 @@ enum AIStepResolver {
         return date.formatted(style)
     }
 
-    private static func dayText(_ when: String?, calendar: Calendar) -> String {
+    static func dayText(_ when: String?, calendar: Calendar) -> String {
         guard let when, let seconds = TimeInterval(when) else { return "" }
         var style = Date.FormatStyle(date: .abbreviated, time: .omitted)
         style.timeZone = calendar.timeZone
@@ -652,7 +767,7 @@ enum AIStepResolver {
     }
 }
 
-private extension String {
+extension String {
     var capitalizedFirst: String {
         guard let first else { return self }
         return first.uppercased() + dropFirst()

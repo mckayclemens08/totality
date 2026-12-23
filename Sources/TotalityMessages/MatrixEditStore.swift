@@ -16,6 +16,9 @@ public final class MatrixEditStore: @unchecked Sendable {
         var revisions: [Target: [String: Revision]] = [:]
         var removed: Set<Target> = []
         var pending: [Target: Set<String>] = [:]
+        /// Every event known to have been an edit. Deleting a message deletes its edits too, and a deleted
+        /// event no longer says what it was. Optional, because stores from before it was kept have none.
+        var editEvents: Set<Target>?
     }
 
     private let lock = NSLock()
@@ -59,6 +62,10 @@ public final class MatrixEditStore: @unchecked Sendable {
               raw["room_id"] == nil || raw["room_id"] as? String == room else { return false }
         let target = Target(room, event)
         return lock.withLock {
+            if state.editEvents?.contains(Target(room, id)) != true {
+                state.editEvents = (state.editEvents ?? []).union([Target(room, id)])
+                needsSave = true
+            }
             guard !state.removed.contains(Target(room, id)) else { return false }
             if state.removed.contains(target) {
                 if own, state.pending[target, default: []].insert(id).inserted { save() }
@@ -69,6 +76,11 @@ public final class MatrixEditStore: @unchecked Sendable {
             save()
             return true
         }
+    }
+
+    /// Whether this event was an edit of another message, which has no row of its own.
+    public func wasEdit(_ target: Target) -> Bool {
+        lock.withLock { state.editEvents?.contains(target) == true }
     }
 
     public func isRemoved(_ target: Target) -> Bool {
@@ -115,6 +127,7 @@ public final class MatrixEditStore: @unchecked Sendable {
             remaining.formUnion(failed)
             for id in attempted.subtracting(failed) {
                 state.removed.insert(Target(target.room, id))
+                if id != target.event { state.editEvents = (state.editEvents ?? []).union([Target(target.room, id)]) }
             }
             state.pending[target] = fetched && remaining.isEmpty ? nil : remaining
             save()

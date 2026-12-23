@@ -67,11 +67,17 @@ enum NotificationsSetup {
     /// by the Calendar itself, so it has nothing to fetch.
     static func connect(calendar: CalendarModel) {
         NotificationHub.shared.register(CalendarNotifications(model: calendar))
+        NotificationHub.shared.preferencesChanged["calendar"] = { [weak calendar] in Task { await calendar?.alertSwitchesChanged() } }
     }
 
     /// Device-scheduled alerts use the same account-bound route as alerts collected by the hub.
     static func connect(tasks: TasksModel, clock: ClockModel, weather: WeatherModel, reader: ReaderModel, ai: AIModel) {
         let hub = NotificationHub.shared
+        // Alerts already planned are changed with the switches, not at each module's next refresh.
+        hub.preferencesChanged["tasks"] = { [weak tasks] in tasks?.alertSwitchesChanged() }
+        hub.preferencesChanged["health"] = { HealthReminders.alertSwitchesChanged() }
+        hub.preferencesChanged["ai"] = { [weak ai] in Task { await ai?.alertSwitchesChanged() } }
+        hub.preferencesChanged["remindme"] = { RemindMe.shared.alertSwitchesChanged() }
         // Remind me on a Reader document opens that document.
         hub.register(LocalNotificationRoute(module: .reader) { target in
             guard target.kind == "item", let id = UUID(uuidString: target.item) else { return }
@@ -82,13 +88,15 @@ enum NotificationsSetup {
             tasks.requestedTask = UUID(uuidString: target.item)
         })
         hub.register(LocalNotificationRoute(module: .clock) { target in
-            guard target.kind == "alarm" || target.kind == "timer" else { return }
+            guard ["alarm", "timer", "bedtime", "focus"].contains(target.kind) else { return }
             clock.requestRow(target.kind + ":" + target.item)
         })
         // Ask's scheduled reviews and follow-ups open Ask, where the card waits.
         hub.register(LocalNotificationRoute(module: .ai) { [weak ai] target in
             if target.kind == "schedule" { ai?.openReminder(target.item) }
         })
+        // Health opens on demand, on its own first screen, where the goals are.
+        hub.register(LocalNotificationRoute(module: .health) { _ in })
         hub.register(LocalNotificationRoute(module: .weather) { target in
             guard target.kind == "alert" else { return }
             weather.requestedAlert = target.item
@@ -97,7 +105,7 @@ enum NotificationsSetup {
 
     /// Social joins once its model is made. Its likes, comments and follows poke the other person's phones.
     static func connect(social: SocialModel) {
-        NotificationHub.shared.register(SocialNotifications(model: social))
+        NotificationHub.shared.register(SocialNotifications(model: social, owner: SignedInAccount.shared.id))
         social.onActivity = { names in
             guard let token = AccountSetup.searchToken else { return }
             Task { try? await PushClient(token: token).poke(names) }
@@ -153,7 +161,7 @@ final class CalendarNotifications: NotificationSource {
 /// fetched itself, as before. Mark read works from the lock screen.
 @MainActor
 final class MailNotifications: NotificationSource {
-    static let newMail = NotificationKind(module: .mail, key: "newMail", name: "New mail", detail: "Instant for Gmail, sooner or later for the rest")
+    static let newMail = NotificationKind(module: .mail, key: "newMail", name: "New mail", detail: "")
 
     let module = ModuleID.mail
     let kinds = [newMail]
@@ -164,8 +172,9 @@ final class MailNotifications: NotificationSource {
     }
 
     func newNotifications() async -> [AppNotification] {
-        // In front, Mail is already showing it, and the minute-by-minute refresh fetches anyway.
-        guard GmailPushSettings.shared.isOn, UIApplication.shared.applicationState != .active,
+        // In front, Mail is already showing it, and the minute-by-minute refresh fetches anyway. Instant
+        // Gmail being off only means Gmail waits for the phone's own checks, as the rest does.
+        guard UIApplication.shared.applicationState != .active,
               let onWake = PushSetup.shared.onWake else { return [] }
         return await onWake().map { note in
             AppNotification(

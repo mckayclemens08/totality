@@ -68,6 +68,8 @@ struct ExportSheet: View {
     let currentText: () async -> String
     /// For the journal (issue 128): the days with writing, so a range of them can go out instead of all.
     var journalDays: [String] = []
+    /// The journal between two days, today's page included as it's typed.
+    var journalText: (_ first: String, _ last: String) async -> String = { _, _ in "" }
 
     private enum Phase: Equatable {
         case choosing, working, failed(String)
@@ -96,16 +98,13 @@ struct ExportSheet: View {
     var body: some View {
         let theme = Theme.current
         NavigationStack {
-            VStack(spacing: Space.s2) {
-                ModuleHeader("Export", onBack: nil) {
+            VStack(spacing: 0) {
+                ModuleHeader("Export", backTitle: "Cancel", onBack: { dismiss() }) {
                     if case .working = phase {
                         ProgressView().accessibilityLabel("Making the file")
                     } else {
                         HeaderPill("Export", isProminent: true) { Task { await export() } }
                     }
-                }
-                .overlay(alignment: .leading) {
-                    HeaderButton("Cancel", systemImage: "xmark") { dismiss() }
                 }
                 .padding(.horizontal, Space.s4)
                 .padding(.top, Space.s2)
@@ -114,14 +113,14 @@ struct ExportSheet: View {
                         VStack(alignment: .leading, spacing: Space.s2) {
                             GlassGroup {
                                 VStack(alignment: .leading, spacing: Space.s3) {
-                                    Picker("Format", selection: $format) {
+                                    PickerRow("Format", selection: $format) {
                                         ForEach(ExportFormat.allCases) { Text($0.name).tag($0) }
                                     }
                                     if format != .markdown {
-                                        Picker("Layout", selection: $template) {
+                                        PickerRow("Layout", selection: $template) {
                                             ForEach(ExportTemplate.allCases) { Text($0.name).tag($0) }
                                         }
-                                        Picker("Paper", selection: $paper) {
+                                        PickerRow("Paper", selection: $paper) {
                                             ForEach(PaperSize.allCases) { Text($0.name).tag($0) }
                                         }
                                     }
@@ -144,9 +143,6 @@ struct ExportSheet: View {
                                     }
                                     .padding(.vertical, Space.s2)
                                 }
-                                Text("Each day goes in under its date, with the notes added to it.")
-                                    .font(Typeface.caption)
-                                    .foregroundStyle(Theme.current.textSecondary.color)
                             }
                             .onAppear {
                                 firstDay = first
@@ -175,19 +171,14 @@ struct ExportSheet: View {
                         case .choosing:
                             EmptyView()
                         }
-                        Text(
-                            format == .markdown
-                            ? "The exported file isn't sealed. It's a plain Markdown file that any text editor can open."
-                            : "The exported file isn't sealed. It's an ordinary file, and anyone you give it to can read it. Citations, footnotes, images from your Reader and the bibliography go in. Images on the internet are left as their captions."
-                        )
-                        .font(Typeface.caption)
-                        .foregroundStyle(theme.textSecondary.color)
+                        ExportWarning("\(format == .word ? "Word" : format == .pdf ? "PDF" : "Markdown") file", extra: format == .markdown ? nil : "Images on the internet are left as their captions.")
                     }
                     .font(Typeface.body)
                     .foregroundStyle(Theme.current.textPrimary.color)
                     .pickerStyle(.menu)
                     .padding(Space.s4)
                 }
+                .topScrollFade()
             }
             .background(Backdrop())
             .tint(Theme.current.accent.color)
@@ -207,7 +198,7 @@ struct ExportSheet: View {
         phase = .working
         let chapterDocs = chapters ? siblings : []
         let text = if !journalDays.isEmpty, someDays {
-            await model.journalManuscript(from: Self.day(min(firstDay, lastDay)), to: Self.day(max(firstDay, lastDay)))
+            await journalText(Self.day(min(firstDay, lastDay)), Self.day(max(firstDay, lastDay)))
         } else if chapters {
             await chapterText(chapterDocs)
         } else {

@@ -1,27 +1,17 @@
 import SwiftUI
 import TotalityUI
 
-/// A small capital label over a section, as on the mockup.
-struct HealthSectionLabel: View {
-    let text: String
-    init(_ text: String) { self.text = text }
-
-    var body: some View {
-        Text(text.uppercased())
-            .font(Typeface.tileLabel)
-            .tracking(Typeface.tileLabelTracking)
-            .foregroundStyle(Theme.current.textSecondary.color)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.top, Space.s2)
-    }
-}
-
 /// A short number typed in place, such as a set's weight or reps. Raised, never sunken.
 struct HealthNumberField: View {
     let prompt: String
     @Binding var text: String
     var decimals = true
-    var width: CGFloat = Space.s8
+    /// The whole box, so a column heading of the same width sits right over it.
+    var width: CGFloat = Self.wide
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    static let wide = Space.s8 + Space.s4
+    static let narrow = Space.s8
 
     var body: some View {
         TextField("", text: $text, prompt: Text(prompt).foregroundStyle(Theme.current.textTertiary.color))
@@ -32,9 +22,11 @@ struct HealthNumberField: View {
             #if os(iOS)
             .keyboardType(decimals ? .decimalPad : .numberPad)
             #endif
-            .frame(width: width)
-            .padding(.vertical, Space.s1)
-            .raisedField()
+            .textFieldStyle(.plain)
+            .padding(.horizontal, Space.s1)
+            // At the largest text sizes nothing sits over it, and its number needs the room.
+            .frame(minWidth: width, maxWidth: typeSize.isAccessibilitySize ? .infinity : width, minHeight: Metric.headerButton)
+            .neumorphic(.raised, in: Capsule())
     }
 }
 
@@ -59,7 +51,7 @@ struct HealthFigure: View {
 
     var body: some View {
         let theme = Theme.current
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: Space.s1 / 2) {
             Text(value)
                 .font(Typeface.statNumber)
                 .monospacedDigit()

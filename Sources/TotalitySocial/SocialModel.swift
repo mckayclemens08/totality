@@ -27,7 +27,7 @@ public final class SocialModel {
     /// How many loads of the feeds are running. An empty list is only "nothing here" once this is zero.
     private var loadingCount = 0
     public var isLoading: Bool { loadingCount > 0 }
-    private var loadingFeeds = false
+    private var loading: Task<RefreshOutcome, Never>?
     private var lastFeedLoad: ContinuousClock.Instant?
     private let feedNow: @MainActor () -> ContinuousClock.Instant
     var publishingCount = 0
@@ -36,6 +36,17 @@ public final class SocialModel {
     /// Each profile's first page as last fetched, kept in memory only so a profile opens at once and refreshes
     /// behind it. Friends and Close-friends posts are in it, so it is never written to disk.
     private var profileCache: [String: [SocialPost]] = [:]
+    /// Those profiles, longest unopened first. Only the last few dozen are kept.
+    private var profileOrder: [String] = []
+    static let keptProfiles = 40
+
+    private func keepProfile(_ page: [SocialPost], of username: String) {
+        let name = username.lowercased()
+        profileCache[name] = page
+        profileOrder.removeAll { $0 == name }
+        profileOrder.append(name)
+        if profileOrder.count > Self.keptProfiles { profileCache[profileOrder.removeFirst()] = nil }
+    }
 
     /// The empty text shows only when loading has finished and found nothing, never while it's still coming.
     public static func showsEmpty(loaded: Bool, count: Int) -> Bool { loaded && count == 0 }
@@ -72,6 +83,9 @@ public final class SocialModel {
     public private(set) var savedPrivate: Set<UUID> = []
     /// Who you follow, for the Following feed and for which rooms' invites to accept.
     public private(set) var followingSet: Set<String> = []
+    /// People you follow and muted. The server leaves their public posts out; their Friends posts and
+    /// stories come from encrypted rooms, so those are left out here.
+    private(set) var mutedAuthors: Set<String> = []
     public var requestedProfile: String?
     /// Someone whose stories to play, asked for by a ringed photo outside the story row.
     public var requestedStories: String?
@@ -95,7 +109,7 @@ public final class SocialModel {
 
     /// A screen the home tile asked for: the composer or Search.
     public var homeRequest: HomeRequest?
-    public enum HomeRequest: Equatable { case compose, search }
+    public enum HomeRequest: Equatable { case compose, search, followRequests }
     /// A post another module started, such as a hike, which the composer opens with (issue 240). The app
     /// sets it with `homeRequest = .compose`; the composer takes it and clears it.
     public var draft: PostDraft?
@@ -115,7 +129,7 @@ public final class SocialModel {
     }
 
     var composerDraftNotice: String? {
-        composerSource.map { "Draft from “\($0.preview.title)”. Review it, then tap Post when ready." }
+        composerSource.map { "Draft from “\($0.preview.title)”" }
     }
 
     // Connections to the other modules (issue 149 §7), set by the app through the registry, so Social
@@ -143,6 +157,8 @@ public final class SocialModel {
     /// Wakes these people's phones after a public like, comment or follow, so their notifications come
     /// soon (issue 232). Usernames only; their phones ask Social what happened.
     public var onActivity: (@MainActor ([String]) -> Void)?
+    /// Everyone blocked here or in Messages, for the Blocked people list.
+    public var blockList: (any BlockList)?
     /// Your own Social settings, once loaded.
     public private(set) var settings = SocialSettings()
     /// People waiting for you to approve their follow, while your account is private.
@@ -239,15 +255,35 @@ public final class SocialModel {
 
     public func load() async { _ = await load(excludingShown: false) }
 
+    /// Everyone someone follows, however many: the server gives 200 at a time.
+    func everyoneFollowed(by username: String) async throws -> [SocialPerson] {
+        let size = 200
+        var found: [SocialPerson] = []
+        var seen: Set<String> = []
+        while true {
+            let page = try await server.people(of: username, followers: false, query: nil, after: found.last.map(PeopleCursor.init), limit: size)
+            let fresh = page.filter { seen.insert($0.username).inserted }
+            found += fresh
+            if page.count < size || fresh.isEmpty { return found }
+        }
+    }
+
     @discardableResult
     private func load(excludingShown: Bool) async -> RefreshOutcome {
-        guard !loadingFeeds else { return .done }
-        loadingFeeds = true
+        // Whoever asks while a load is running waits for that one. It runs on its own, so closing Social
+        // partway doesn't stop it and leave the next visit with nothing.
+        if let loading { return await loading.value }
+        let task = Task { await loadFeeds(excludingShown: excludingShown) }
+        loading = task
+        defer { loading = nil }
+        return await task.value
+    }
+
+    private func loadFeeds(excludingShown: Bool) async -> RefreshOutcome {
         lastFeedLoad = feedNow()
         loadingCount += 1
         defer {
             loadingCount -= 1
-            loadingFeeds = false
         }
         if forYou.isEmpty && following.isEmpty { phase = .loading }
         let outcome: RefreshOutcome
@@ -260,7 +296,9 @@ public final class SocialModel {
             if closeFriends.isEmpty { closeFriends = rememberedCloseFriends(of: me) }
             loadReaderReceipts(for: me)
             savedPrivate.formUnion(rememberedPrivateSaves(of: me))
-            followingSet = Set(try await server.followed(by: me))
+            let followed = try await everyoneFollowed(by: me)
+            followingSet = Set(followed.map(\.username))
+            mutedAuthors = Set(followed.filter(\.muted).map { $0.username.lowercased() })
             tags = (try? await server.topTags()) ?? tags
             settings = (try? await server.settings()) ?? settings
             if settings.privateAccount { followRequests = (try? await server.followRequests()) ?? followRequests }
@@ -271,6 +309,10 @@ public final class SocialModel {
             await bluesky
             phase = .ready
             if !excludingShown { await removeLeftoverMedia() }
+        } catch where error.isStop {
+            // What was showing stays.
+            phase = forYou.isEmpty && following.isEmpty ? .failed("Social didn't open. Pull down to try again.") : .ready
+            return .done
         } catch let error as SocialError {
             outcome = Self.refreshFailure(error)
             switch error {
@@ -317,11 +359,13 @@ public final class SocialModel {
         opened = [:]
         savedPrivate = []
         blockedAuthors = []
+        mutedAuthors = []
         followingSet = []
         followRequests = []
         saved = []
         savedLoaded = false
         profileCache = [:]
+        profileOrder = []
         settings = SocialSettings()
         photos = [:]
         requestedProfile = nil
@@ -345,7 +389,7 @@ public final class SocialModel {
             forYou = excludingShown ? posts.filter { !seenThisSession.contains($0.id) } : posts
             return .done
         } catch {
-            if case .ready = phase, !feedRefresher.isRefreshing { notice = (error as? SocialError)?.message }
+            if case .ready = phase, !feedRefresher.isRefreshing, !error.isStop { notice = (error as? SocialError)?.message }
             return Self.refreshFailure(error)
         }
     }
@@ -355,9 +399,10 @@ public final class SocialModel {
         do {
             try await loadPrivate(reconcileMembership: !forHome)
         } catch {
-            notice = "Friends posts didn't load: \((error as? SharedRoomError)?.message ?? "try again")."
+            if !error.isStop { notice = "Friends posts didn't load: \((error as? SharedRoomError)?.message ?? "try again")." }
         }
-        following = (publicPosts + privateFeed).sorted { $0.feedDate > $1.feedDate }.map { post in
+        let encryptedPosts = privateFeed.filter { !mutedAuthors.contains($0.author.lowercased()) }
+        following = (publicPosts + encryptedPosts).sorted { $0.feedDate > $1.feedDate }.map { post in
             guard post.audience != .everyone, savedPrivate.contains(post.id) else { return post }
             var post = post
             post.saved = true
@@ -373,7 +418,13 @@ public final class SocialModel {
         let timelines = try await privatePosts.refresh(following: followingSet, acceptInvites: reconcileMembership)
         // Matrix may not have synced its rooms yet, so none come back. That isn't "no posts": the last good
         // Friends posts stay until rooms say otherwise, or Home's tile would empty a minute after it filled.
-        if timelines.isEmpty, (!privateFeed.isEmpty || !privateStories.isEmpty) { return }
+        // Only those of someone you no longer follow go.
+        if timelines.isEmpty, (!privateFeed.isEmpty || !privateStories.isEmpty) {
+            let known = Set((followingSet + [me]).map { $0.lowercased() })
+            privateFeed.removeAll { !known.contains($0.author.lowercased()) }
+            privateStories.removeAll { !known.contains($0.author.lowercased()) }
+            return
+        }
         privateFeed = timelines.flatMap(\.posts)
         privateStories = timelines.flatMap(\.stories)
         guard reconcileMembership else { return }
@@ -601,6 +652,7 @@ public final class SocialModel {
     /// on this device with the key from its room post.
     public func mediaData(_ item: PostMedia) async throws -> Data {
         if item.store == .bluesky {
+            try Task.checkCancellation()
             guard let turn = await blueskyAccess() else { throw Self.blueskyOff }
             if let found = mediaCache[item.path] { return found }
             guard let url = URL(string: item.path) else { throw SocialError.failed("That photo has a bad address.") }
@@ -731,6 +783,7 @@ public final class SocialModel {
             notice = body.isEmpty ? "Write a comment first." : "That comment is too long."
             return false
         }
+        let before = self.post(post.id)?.comments ?? post.comments
         do {
             if post.audience == .everyone {
                 try await server.comment(body, on: post.id, replyingTo: parent)
@@ -739,7 +792,8 @@ public final class SocialModel {
                 try await privatePosts?.comment(body, on: post, replyingTo: parent)
                 try? await loadFollowing()
             }
-            update(post.id) { $0.comments += 1 }
+            // Reading the room back may have counted it already.
+            update(post.id) { $0.comments = max($0.comments, before + 1) }
             return true
         } catch {
             notice = Self.message(error)
@@ -811,8 +865,12 @@ public final class SocialModel {
         } else {
             candidates = (mixedForYou + mixedFollowing).sorted { $0.date > $1.date }
         }
-        return Array(candidates.lazy.filter { seen.insert($0.id).inserted }
-            .compactMap { [self] in postForAsk($0.id) }.prefix(limit))
+        // Not a lazy filter: those run more than once, and `seen` would answer differently the second time.
+        var posts: [SocialPost] = []
+        for candidate in candidates where posts.count < limit && seen.insert(candidate.id).inserted {
+            if let post = postForAsk(candidate.id) { posts.append(post) }
+        }
+        return posts
     }
 
     public func feedsForAsk(_ post: SocialPost) -> String {
@@ -917,7 +975,7 @@ public final class SocialModel {
     public func posts(by username: String, before: Date? = nil) async throws -> [SocialPost] {
         if before == nil {
             do { try await loadPrivate() } catch {
-                notice = "Friends posts didn't load: \((error as? SharedRoomError)?.message ?? "try again")."
+                if !error.isStop { notice = "Friends posts didn't load: \((error as? SharedRoomError)?.message ?? "try again")." }
             }
         }
         let publicPosts = try await server.posts(by: username, before: before)
@@ -928,7 +986,7 @@ public final class SocialModel {
             privateOnes = privateOnes.filter { $0.feedDate >= oldest }
         }
         let page = (publicPosts + privateOnes).sorted { $0.feedDate > $1.feedDate }
-        if before == nil { profileCache[username.lowercased()] = page }
+        if before == nil { keepProfile(page, of: username) }
         return page
     }
 
@@ -959,7 +1017,15 @@ public final class SocialModel {
     public func setFollowing(_ follow: Bool, _ username: String) async -> Bool {
         do {
             try await server.setFollowing(follow, username)
-            if follow { followingSet.insert(username) } else { followingSet.remove(username) }
+            if follow {
+                followingSet.insert(username)
+            } else {
+                followingSet.remove(username)
+                following.removeAll { Self.same($0.repostedBy?.handle ?? $0.author, username) }
+                privateFeed.removeAll { Self.same($0.author, username) }
+                privateStories.removeAll { Self.same($0.author, username) }
+                stories.removeAll { Self.same($0.author, username) }
+            }
             invalidateSharedAudience()
             if follow { nudge(username) }
             friends = Set((try? await server.friends()) ?? Array(friends))
@@ -1079,6 +1145,11 @@ public final class SocialModel {
         }
     }
 
+    func loadFollowRequests() async {
+        guard settings.privateAccount, let found = try? await server.followRequests() else { return }
+        followRequests = found
+    }
+
     public func answerRequest(_ username: String, approve: Bool) async {
         do {
             if approve { try await server.approveFollower(username) } else { try await server.removeFollower(username) }
@@ -1108,9 +1179,15 @@ public final class SocialModel {
         guard let id = profile.id else { return false }
         do {
             try await server.setMuted(muted, id)
+            let author = profile.username.lowercased()
             if muted {
-                forYou.removeAll { $0.author == profile.username }
-                following.removeAll { $0.author == profile.username }
+                mutedAuthors.insert(author)
+                forYou.removeAll { Self.same($0.author, author) }
+                following.removeAll { Self.same($0.author, author) }
+                stories.removeAll { Self.same($0.author, author) }
+            } else {
+                mutedAuthors.remove(author)
+                try? await loadFollowing()
             }
             return true
         } catch {
@@ -1123,14 +1200,21 @@ public final class SocialModel {
     /// covers Messages too. They aren't told. Blocking also takes them out of your encrypted rooms.
     public func setBlocked(_ blocked: Bool, _ profile: SocialProfile) async -> Bool {
         guard let id = profile.id else { return false }
+        let account = me ?? ""
         do {
             try await server.setBlocked(blocked, id)
             if blocked { blockedAuthors.insert(profile.username.lowercased()) } else { blockedAuthors.remove(profile.username.lowercased()) }
             invalidateSharedAudience()
             if blocked {
+                do { try await blockList?.block(profile.username.lowercased(), by: account) } catch {
+                    notice = "Blocked. Messages isn't connected, so it follows when it is."
+                }
                 followingSet.remove(profile.username)
                 forYou.removeAll { $0.author == profile.username }
                 following.removeAll { $0.author == profile.username }
+                stories.removeAll { Self.same($0.author, profile.username) }
+                privateFeed.removeAll { Self.same($0.author, profile.username) }
+                privateStories.removeAll { Self.same($0.author, profile.username) }
                 if let privatePosts, privateReason == nil {
                     if closeFriends.contains(profile.username) { _ = await setCloseFriends(closeFriends.subtracting([profile.username])) }
                     try? await privatePosts.setMembers(Set(try await server.friends()), of: .friends)
@@ -1141,6 +1225,13 @@ public final class SocialModel {
             notice = Self.message(error)
             return false
         }
+    }
+
+    /// A block lifted from the Blocked people list. Following each other again is up to both of you.
+    public func blockLifted(_ username: String) async {
+        blockedAuthors.remove(username.lowercased())
+        invalidateSharedAudience()
+        await loadForYou()
     }
 
     /// Sends a report to Totality's moderator. It names the person, and the post or comment when there is one.

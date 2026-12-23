@@ -3,23 +3,25 @@ import TotalityCore
 
 /// How hard a trail is (issue 240, section 4).
 public enum Difficulty: String, Codable, Sendable, CaseIterable {
-    case easy, moderate, hard
+    case easy, moderate, hard, veryHard
 
     public var name: String {
         switch self {
         case .easy: "Easy"
         case .moderate: "Moderate"
         case .hard: "Hard"
+        case .veryHard: "Very hard"
         }
     }
 
     /// From OpenStreetMap's `sac_scale` when the trail has one: "hiking" is easy, "mountain_hiking" is
-    /// moderate, and anything harder is hard.
+    /// moderate, and the two highest alpine grades are very hard.
     public init?(sacScale: String?) {
         switch sacScale {
         case "hiking": self = .easy
         case "mountain_hiking": self = .moderate
-        case "demanding_mountain_hiking", "alpine_hiking", "demanding_alpine_hiking", "difficult_alpine_hiking": self = .hard
+        case "demanding_mountain_hiking", "alpine_hiking": self = .hard
+        case "demanding_alpine_hiking", "difficult_alpine_hiking": self = .veryHard
         default: return nil
         }
     }

@@ -23,7 +23,7 @@ struct ShareTrackSheet: View {
                 VStack(alignment: .leading, spacing: Metric.tileGap) {
                     GlassGroup {
                         VStack(alignment: .leading, spacing: Space.s1) {
-                            Text("SHARED TRACK LINK")
+                            Text("TRACK")
                                 .font(Typeface.tileLabel)
                                 .tracking(Typeface.tileLabelTracking)
                                 .foregroundStyle(theme.textSecondary.color)
@@ -64,20 +64,12 @@ struct ShareTrackSheet: View {
                     }
                 }
                 .padding(.horizontal, Space.s4)
-                .padding(.vertical, Space.s3)
+                .padding(.vertical, Space.s4)
             }
             .background(Backdrop())
-            .navigationTitle("Share track")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
-                }
-            }
+            .sheetHeader("Share track", close: "Cancel", onClose: { dismiss() })
         }
-        .presentationDetents([.medium, .large])
+        .halfSheet()
     }
 
     private func copyLink() {

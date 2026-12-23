@@ -860,6 +860,29 @@ private struct Person {
         #expect(model.mailbox.drafts.isEmpty, "An empty draft isn't kept")
     }
 
+    @MainActor @Test func signOutClosesTransportAndFailureCreatesAFreshGate() async throws {
+        let office = PostOffice()
+        let sender = try await person("mckay", at: office)
+        let id = sender.account.uuidString.lowercased()
+        let original = sender.store
+        let replacement = SampleMailStore(now: date, pause: .zero)
+        var first = true
+        let accounts = MailAccountModel { requested in
+            guard requested == id else { return UnavailableMailStore(.noAccount) }
+            if first { first = false; return original }
+            return replacement
+        }
+        accounts.use(account: id)
+        let draft = MailDraft(to: [MailAddress(address: "sam@ortizbuilds.example")], subject: "Saturday")
+        accounts.beginSignOut()
+        await #expect(throws: MailStoreError.noAccount) { try await original.send(draft) }
+        accounts.signOutFailed()
+        await #expect(throws: MailStoreError.noAccount) { try await original.send(draft) }
+        let result = try await accounts.current.send(draft)
+        #expect(result.sent != nil)
+        #expect(await office.outside.isEmpty)
+    }
+
     @MainActor @Test func retiringDuringSuspendedPreparationStopsTransport() async throws {
         let office = PostOffice()
         let rootKey = try ContentRootKey.generate()

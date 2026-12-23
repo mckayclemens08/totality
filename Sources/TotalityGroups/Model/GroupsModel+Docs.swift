@@ -110,15 +110,59 @@ extension GroupsModel {
         return missed
     }
 
-    func postDocSnapshotIfPossible(_ doc: GroupDoc, in group: Group) async throws {
-        guard let docKind = doc.docKind, let host = docHosts[docKind] else { return }
+    /// Sends the whole doc again. False when this phone can't: it doesn't have all of it either.
+    @discardableResult
+    func postDocSnapshotIfPossible(_ doc: GroupDoc, in group: Group) async throws -> Bool {
+        guard let docKind = doc.docKind, let host = docHosts[docKind] else { return false }
         let history = try await rooms.historyForAccessCheck(of: doc.room)
         let state = GroupDocRoomState.reading(room: doc.room, history: history, in: group, doc: doc)
-        guard !state.isVoided, !state.hasUnreadable, state.isComplete else { return }
+        guard !state.isVoided, !state.hasUncoveredGap, state.isComplete else { return false }
         let payloads = try host.snapshotPayloads(room: doc.room, replay: state.replay)
         for payload in payloads {
             try await rooms.post(payload, msgtype: SharedRoomMarker.groupDoc.messageType, to: doc.room)
         }
+        return !payloads.isEmpty
+    }
+
+    /// Who asked for a copy of the doc since the last one was sent.
+    static func waitingForCopy(_ history: SharedRoomHistory) -> Set<String> {
+        struct Kind: Decodable { var kind: String?; var copy: CopyPart? }
+        var waiting = Set<String>()
+        for case .post(_, let sender, _, let body) in history.events {
+            let post = try? JSONDecoder().decode(Kind.self, from: Data(body.utf8))
+            switch post?.kind {
+            case "askForCopy": waiting.insert(sender.lowercased())
+            case "snapshot" where post?.copy?.isLast != false, "dbRows" where post?.copy?.isLast == true: waiting.removeAll()
+            default: break
+            }
+        }
+        return waiting
+    }
+
+    /// Someone whose phone never got the key to a doc's first posts can't read any of it. Their phone asks for
+    /// a copy, and an admin's or the owner's sends one: the replay takes a copy from nobody else after a gap.
+    func settleDocCopy(_ doc: GroupDoc, state: GroupDocRoomState, own: String?, in group: Group) async -> GroupDocRoomState {
+        guard let own = own?.lowercased(), !state.isVoided, !state.isClosed,
+              let level = state.sanitizedHistory.members.first(where: { $0.username.lowercased() == own && !$0.isInvited })?.level
+        else { return state }
+        let waiting = Self.waitingForCopy(state.sanitizedHistory)
+        if state.isComplete, !state.hasUncoveredGap {
+            // A later gap may be asked about again.
+            askedForDocCopy.remove(doc.room)
+            // One that stopped partway is sent whole again: the first part alone reads as answered.
+            guard level >= GroupRole.manageLevel,
+                  !waiting.subtracting([own]).isEmpty || unfinishedDocCopies.contains(doc.room) else { return state }
+            unfinishedDocCopies.insert(doc.room)
+            if (try? await postDocSnapshotIfPossible(doc, in: group)) == true { unfinishedDocCopies.remove(doc.room) }
+        } else {
+            guard level >= 50, state.hasUncoveredGap, !waiting.contains(own), askedForDocCopy.insert(doc.room).inserted else { return state }
+            do {
+                try await rooms.post(#"{"v":1,"kind":"askForCopy"}"#, msgtype: SharedRoomMarker.groupDoc.messageType, to: doc.room)
+            } catch {
+                askedForDocCopy.remove(doc.room)
+            }
+        }
+        return (try? await readDoc(doc, in: group)) ?? state
     }
 
     // MARK: - Pool top-up and claims
@@ -129,7 +173,7 @@ extension GroupsModel {
         let targets = groups.filter { group in
             ownRole(in: group) == .owner
                 && !stale.contains(group.room)
-                && !group.hasUnreadable
+                && !group.listingIncomplete
                 && poolDocs(of: group).count < 2
         }
         guard !targets.isEmpty else { return }
@@ -144,7 +188,7 @@ extension GroupsModel {
         let live = group(shown.room) ?? shown
         guard ownRole(in: live) == .owner,
               !stale.contains(live.room),
-              !live.hasUnreadable,
+              !live.listingIncomplete,
               poolDocs(of: live).count < 2,
               !toppingUpPoolRooms.contains(live.room),
               poolTopUpTask == nil else { return }
@@ -180,7 +224,7 @@ extension GroupsModel {
         do {
             let pubHistory = try await rooms.publicationHistory(of: shown.room)
             guard pubHistory.isEncrypted, pubHistory.reachedStart,
-                  let group = readGroup(pubHistory, room: shown.room), !group.hasUnreadable,
+                  let group = readGroup(pubHistory, room: shown.room), !group.listingIncomplete,
                   let own = await rooms.ownUsername,
                   group.role(of: own) == .owner else {
                 notice = "Only the group's owner can prepare doc rooms."
@@ -260,7 +304,7 @@ extension GroupsModel {
             try Task.checkCancellation()
             let pubHistory = try await rooms.publicationHistory(of: shown.room)
             guard pubHistory.isEncrypted,
-                  let group = readGroup(pubHistory, room: shown.room), !group.hasUnreadable,
+                  let group = readGroup(pubHistory, room: shown.room), !group.listingIncomplete,
                   let own = await rooms.ownUsername,
                   let ownRole = group.role(of: own), ownRole.manages else {
                 notice = "Only admins and the owner can create docs."
@@ -389,10 +433,10 @@ extension GroupsModel {
             } else {
                 expected = expectedDocLevels(for: freshRoster, restricted: false, grants: nil, docDefault: group.docDefault)
             }
-            try await applyDocAudience(
+            if let failure = try await applyDocAudience(
                 room: room, groupRoom: group.room, expected: expected,
                 occupants: beforeOccupants, docMembers: beforeMembers, owner: group.owner
-            )
+            ) { throw failure }
             // Verify fresh occupants before forcing Megolm rotation and writing the first content.
             let afterOccupants = try await rooms.channelOccupants(room)
             let afterMembers = try await rooms.freshMembers(of: room)
@@ -431,7 +475,7 @@ extension GroupsModel {
         do {
             let pubHistory = try await rooms.publicationHistory(of: shown.room)
             guard pubHistory.isEncrypted,
-                  let group = readGroup(pubHistory, room: shown.room), !group.hasUnreadable,
+                  let group = readGroup(pubHistory, room: shown.room), !group.listingIncomplete,
                   let own = await rooms.ownUsername,
                   let ownRole = group.role(of: own), ownRole.manages,
                   pending.creator.lowercased() == own.lowercased(),
@@ -465,12 +509,13 @@ extension GroupsModel {
     @discardableResult
     public func restrict(_ doc: GroupDoc, grants: GroupDocGrants, in shown: Group) async -> Bool {
         guard !isWorking, !closed else { return false }
+        accessReport = nil
         isWorking = true
         defer { isWorking = false }
         do {
             let pubHistory = try await rooms.publicationHistory(of: shown.room)
             guard pubHistory.isEncrypted,
-                  let group = readGroup(pubHistory, room: shown.room), !group.hasUnreadable,
+                  let group = readGroup(pubHistory, room: shown.room), !group.listingIncomplete,
                   let own = await rooms.ownUsername,
                   let ownRole = group.role(of: own), ownRole.manages,
                   let liveDoc = group.docs.first(where: { $0.room == doc.room }), !liveDoc.pool,
@@ -501,7 +546,7 @@ extension GroupsModel {
                 return false
             }
 
-            try await applyDocAudience(
+            let failure = try await applyDocAudience(
                 room: liveDoc.room, groupRoom: group.room, expected: expected,
                 occupants: beforeOccupants, docMembers: beforeMembers, owner: group.owner
             )
@@ -509,6 +554,8 @@ extension GroupsModel {
             // Fail closed BEFORE posting `restricted: true` if any excluded user/admin remains.
             let afterOccupants = try await rooms.channelOccupants(liveDoc.room)
             let afterMembers = try await rooms.freshMembers(of: liveDoc.room)
+            accessReport = accessReport(room: liveDoc.room, grants: grants, expected: expected, owner: group.owner,
+                                        before: (beforeOccupants, beforeMembers), after: (afterOccupants, afterMembers))
             guard verifyDocAudience(occupants: afterOccupants, docMembers: afterMembers, expected: expected) else {
                 notice = "Couldn’t remove excluded members from this doc yet. Try again."
                 return false
@@ -526,10 +573,10 @@ extension GroupsModel {
             let finalOccupants = try await rooms.channelOccupants(liveDoc.room)
             let finalMembers = try await rooms.freshMembers(of: liveDoc.room)
             if !verifyDocAudience(occupants: finalOccupants, docMembers: finalMembers, expected: expected) {
-                try await applyDocAudience(
+                if let failure = try await applyDocAudience(
                     room: liveDoc.room, groupRoom: group.room, expected: expected,
                     occupants: finalOccupants, docMembers: finalMembers, owner: group.owner
-                )
+                ) { throw failure }
                 let recheckOccupants = try await rooms.channelOccupants(liveDoc.room)
                 let recheckMembers = try await rooms.freshMembers(of: liveDoc.room)
                 guard verifyDocAudience(occupants: recheckOccupants, docMembers: recheckMembers, expected: expected) else {
@@ -540,6 +587,10 @@ extension GroupsModel {
             }
 
             await load()
+            if let failure {
+                notice = Self.describe(failure)
+                return false
+            }
             return true
         } catch {
             notice = Self.describe(error)
@@ -552,12 +603,13 @@ extension GroupsModel {
     @discardableResult
     public func setDocAccess(_ doc: GroupDoc, grants: GroupDocGrants, in shown: Group) async -> Bool {
         guard !isWorking, !closed else { return false }
+        accessReport = nil
         isWorking = true
         defer { isWorking = false }
         do {
             let pubHistory = try await rooms.publicationHistory(of: shown.room)
             guard pubHistory.isEncrypted,
-                  let group = readGroup(pubHistory, room: shown.room), !group.hasUnreadable,
+                  let group = readGroup(pubHistory, room: shown.room), !group.listingIncomplete,
                   let own = await rooms.ownUsername,
                   let ownRole = group.role(of: own), ownRole.manages,
                   let liveDoc = group.docs.first(where: { $0.room == doc.room }),
@@ -589,13 +641,15 @@ extension GroupsModel {
                 return false
             }
 
-            try await applyDocAudience(
+            let failure = try await applyDocAudience(
                 room: liveDoc.room, groupRoom: group.room, expected: expected,
                 occupants: beforeOccupants, docMembers: beforeMembers, owner: group.owner
             )
 
             let afterOccupants = try await rooms.channelOccupants(liveDoc.room)
             let afterMembers = try await rooms.freshMembers(of: liveDoc.room)
+            accessReport = accessReport(room: liveDoc.room, grants: grants, expected: expected, owner: group.owner,
+                                        before: (beforeOccupants, beforeMembers), after: (afterOccupants, afterMembers))
             guard verifyDocAudience(occupants: afterOccupants, docMembers: afterMembers, expected: expected) else {
                 notice = "Couldn’t confirm access changes for everyone. Try again."
                 return false
@@ -607,6 +661,10 @@ extension GroupsModel {
             }
             try await rooms.post(GroupDocGrantsPost(grants: grants).encoded(), msgtype: SharedRoomMarker.groupDoc.messageType, to: liveDoc.room)
             await load()
+            if let failure {
+                notice = Self.describe(failure)
+                return false
+            }
             return true
         } catch {
             notice = Self.describe(error)
@@ -628,7 +686,7 @@ extension GroupsModel {
         do {
             let pubHistory = try await rooms.publicationHistory(of: shown.room)
             guard pubHistory.isEncrypted,
-                  let group = readGroup(pubHistory, room: shown.room), !group.hasUnreadable,
+                  let group = readGroup(pubHistory, room: shown.room), !group.listingIncomplete,
                   let own = await rooms.ownUsername,
                   let ownRole = group.role(of: own), ownRole.manages,
                   let liveDoc = group.docs.first(where: { $0.room == doc.room }),
@@ -669,10 +727,10 @@ extension GroupsModel {
 
             // 2. Update levels and invite missing eligible Members/Admins.
             let currentDocMembers = try await rooms.freshMembers(of: liveDoc.room)
-            try await applyDocAudience(
+            if let failure = try await applyDocAudience(
                 room: liveDoc.room, groupRoom: group.room, expected: expected,
                 occupants: afterKickOccupants, docMembers: currentDocMembers, owner: group.owner
-            )
+            ) { throw failure }
             let afterUpdateOccupants = try await rooms.channelOccupants(liveDoc.room)
             let afterUpdateMembers = try await rooms.freshMembers(of: liveDoc.room)
             guard verifyDocAudience(occupants: afterUpdateOccupants, docMembers: afterUpdateMembers, expected: expected) else {
@@ -714,7 +772,7 @@ extension GroupsModel {
         do {
             let pubHistory = try await rooms.publicationHistory(of: shown.room)
             guard pubHistory.isEncrypted,
-                  let group = readGroup(pubHistory, room: shown.room), !group.hasUnreadable,
+                  let group = readGroup(pubHistory, room: shown.room), !group.listingIncomplete,
                   let own = await rooms.ownUsername,
                   group.role(of: own)?.manages == true else {
                 notice = "Only admins and the owner can change doc defaults."
@@ -990,6 +1048,8 @@ extension GroupsModel {
         return expected
     }
 
+    /// Applies each person's level on its own, so one that fails doesn't stop the others. Returns the last
+    /// failure; the callers still check the room before they trust it.
     private func applyDocAudience(
         room: String,
         groupRoom: String,
@@ -997,7 +1057,8 @@ extension GroupsModel {
         occupants: Set<String>,
         docMembers: [SharedRoomMember],
         owner: String?
-    ) async throws {
+    ) async throws -> Error? {
+        var failure: Error?
         let currentLevels = Dictionary(
             docMembers.map { ($0.username.lowercased(), $0.level) },
             uniquingKeysWith: { first, _ in first }
@@ -1017,16 +1078,38 @@ extension GroupsModel {
             if handle == ownerHandle { continue }
             if occupants.contains(where: { $0.lowercased() == handle }) {
                 if currentLevels[handle] != targetLevel {
-                    try await rooms.setLevel(targetLevel, for: handle, in: room)
+                    do { try await rooms.setLevel(targetLevel, for: handle, in: room) } catch { failure = error }
                 }
             } else {
-                try await rooms.invite(handle, level: targetLevel, to: room)
-                invitedSomeone = true
+                do {
+                    try await rooms.invite(handle, level: targetLevel, to: room)
+                    invitedSomeone = true
+                } catch { failure = error }
             }
         }
         if invitedSomeone {
             try await rooms.post(GroupPost.docBinding(to: groupRoom).encoded(), msgtype: SharedRoomMarker.group.messageType, to: room)
         }
+        return failure
+    }
+
+    /// What each person's change came to, from who was in the doc before and who is in it now.
+    private func accessReport(
+        room: String, grants: GroupDocGrants, expected: [String: Int], owner: String?,
+        before: (occupants: Set<String>, members: [SharedRoomMember]), after: (occupants: Set<String>, members: [SharedRoomMember])
+    ) -> GroupDocAccessReport {
+        func levels(_ state: (occupants: Set<String>, members: [SharedRoomMember])) -> [String: Int] {
+            var levels = Dictionary(state.occupants.map { ($0.lowercased(), 0) }, uniquingKeysWith: { first, _ in first })
+            for member in state.members { levels[member.username.lowercased()] = member.level }
+            return levels
+        }
+        let old = levels(before), new = levels(after)
+        let changes = Set(old.keys).union(expected.keys).sorted().compactMap { handle -> GroupDocAccessReport.Change? in
+            guard handle != owner?.lowercased(), old[handle] != expected[handle] else { return nil }
+            let target = expected[handle].map { $0 >= 50 ? GroupDocAccess.edit : $0 >= 25 ? .comment : .view } ?? .noAccess
+            return .init(username: handle, access: target, saved: new[handle] == expected[handle])
+        }
+        return GroupDocAccessReport(room: room, grants: grants, changes: changes)
     }
 
     private func verifyDocAudience(
@@ -1090,8 +1173,9 @@ extension GroupsModel {
             var items: [GroupDocRowItem] = []
             for doc in ordered {
                 do {
-                    let state = try await readDoc(doc, in: liveGroup)
+                    var state = try await readDoc(doc, in: liveGroup)
                     guard !state.isClosed else { continue }
+                    state = await settleDocCopy(doc, state: state, own: own, in: liveGroup)
                     let memberLevel: Int?
                     if let own {
                         memberLevel = state.replay.sanitizedHistory.members.first {

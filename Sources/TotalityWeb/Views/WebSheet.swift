@@ -8,20 +8,11 @@ struct WebSheet<Content: View>: View {
     @ViewBuilder let content: Content
 
     var body: some View {
-        let theme = Theme.current
         VStack(spacing: 0) {
-            HStack {
-                Text(title)
-                    .font(Typeface.title)
-                    .foregroundStyle(theme.textPrimary.color)
-                Spacer(minLength: 0)
-                Button("Done", action: onClose)
-                    .font(Typeface.callout)
-                    .foregroundStyle(theme.accent.color)
-                    .buttonStyle(.plain)
-                    .keyboardShortcut(.cancelAction)
-            }
-            .padding(Space.s4)
+            ModuleHeader(title, backTitle: "Close", onBack: onClose)
+                .keyboardShortcut(.cancelAction)
+            .padding(.horizontal, Space.s4)
+            .padding(.top, Space.s2)
             content.frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(Backdrop())

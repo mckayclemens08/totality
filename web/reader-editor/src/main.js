@@ -2,7 +2,7 @@
 // and runs commands with `command`. This page tells Swift what happened through its one message
 // handler: that it's ready, that the text changed (with the text), the counts and outline, and that a
 // link or another doc was asked for. It never fetches, stores, or opens anything itself.
-import { EditorState, Compartment } from "@codemirror/state";
+import { Annotation, EditorState, Compartment, Transaction } from "@codemirror/state";
 import { EditorView, keymap, drawSelection, placeholder } from "@codemirror/view";
 import { defaultKeymap, history, historyKeymap, indentWithTab, isolateHistory, undo, redo } from "@codemirror/commands";
 import { markdown, markdownLanguage, markdownKeymap } from "@codemirror/lang-markdown";
@@ -13,6 +13,7 @@ import { livePreview, setCitationText, refreshCitations, setWikiDocs, setNotePho
 import { wikiSyntax, wikiInsert, docSet, titleKey } from "./wiki.js";
 import { synced, syncedTools, onSyncedTap, referencedRooms } from "./synced.js";
 import { exportModel } from "./exportModel.js";
+import { patch, keepingEnd } from "./theirs.js";
 import { scholarlySyntax, scholarlyIndex, bibliography, setBibliography, footnotes, labels } from "./scholarly.js";
 import { styles, styleOf, styleChange, citedKeys, cleanItems } from "./cite.js";
 import { citeprocEngine } from "./citeproc.js";
@@ -22,7 +23,7 @@ import chicagoStyle from "../csl/chicago-author-date.csl";
 import locale from "../csl/locales-en-US.xml";
 
 const cslSources = { styles: { apa: apaStyle, mla: mlaStyle, chicago: chicagoStyle }, locale };
-import { toggleWrap, setHeading, toggleList, toggleQuote, setLink, formatState } from "./commands.js";
+import { toggleWrap, setHeading, toggleList, toggleQuote, setLink, formatState, tapped } from "./commands.js";
 import {
   outline, countWords, sectionAt, inCode, mentionAt, folding, toggleSection, revealing, focusMode, typewriter, smartPunctuation,
   findSupport, setFind, matches, find,
@@ -69,6 +70,8 @@ let lastBibliography = "";
 let view;
 let revision = 0;
 let sendTimer = null;
+/// Marks a change that came from Swift, which already has the text.
+const fromSwift = Annotation.define();
 let lastState = "";
 /// The whole-doc counts and outline only change with the text, so they're worked out once per revision.
 let countedRevision = -1;
@@ -280,6 +283,9 @@ function sendMatches() {
   post({ type: "matches", ...matches(view.state) });
 }
 
+/// When the page last got the keyboard.
+let focusedAt = 0;
+
 function create(text, options) {
   const state = EditorState.create({
     doc: text,
@@ -308,9 +314,11 @@ function create(text, options) {
         if (update.docChanged) {
           sendRooms(update.state);
           revision += 1;
-          post({ type: "changed", revision });
-          clearTimeout(sendTimer);
-          sendTimer = setTimeout(sendText, SEND_PAUSE);
+          if (!update.transactions.some((one) => one.annotation(fromSwift))) {
+            post({ type: "changed", revision });
+            clearTimeout(sendTimer);
+            sendTimer = setTimeout(sendText, SEND_PAUSE);
+          }
         }
         if (update.docChanged || update.selectionSet) {
           sendFormat();
@@ -322,6 +330,20 @@ function create(text, options) {
       EditorView.domEventHandlers({
         // A link opens with Command on the Mac. A plain click edits it, as in any editor.
         click(event, v) {
+          // A tap under the last line writes after it. iOS leaves the cursor at the top there.
+          const end = v.coordsAtPos(v.state.doc.length);
+          if (end && event.clientY > end.bottom && v.state.selection.main.empty) {
+            v.dispatch({ selection: { anchor: v.state.doc.length } });
+            v.focus();
+            return true;
+          }
+          // The tap that brings the keyboard up lands at the top of the doc on iOS, wherever it was. The
+          // cursor goes where the finger was, at the nearer edge of the word, as every later tap does.
+          if (Date.now() - focusedAt < 1000 && v.state.selection.main.empty && !event.metaKey && !event.ctrlKey) {
+            const at = tapped(v.state, v.posAtCoords({ x: event.clientX, y: event.clientY }));
+            focusedAt = 0;
+            if (at !== null && at !== v.state.selection.main.head) v.dispatch({ selection: { anchor: at } });
+          }
           if (!(event.metaKey || event.ctrlKey)) return false;
           const pos = v.posAtCoords({ x: event.clientX, y: event.clientY });
           if (pos == null) return false;
@@ -333,6 +355,7 @@ function create(text, options) {
         },
         // Leaving the page is the last chance to send what was typed.
         focus(event, v) {
+          focusedAt = Date.now();
           sendMention(mentionAt(v.state));
           return false;
         },
@@ -681,6 +704,18 @@ window.totality = Object.freeze({
     useLibrary(options && options.library);
     sendFormat();
     sendCounts();
+  },
+  /// Puts in what someone else changed, keeping the cursor and undo. Null when something was typed that Swift
+  /// hasn't seen: `expected` is the last revision it has.
+  takeTheirs(text, expected) {
+    if (!view || revision !== expected || typeof text !== "string") return null;
+    const before = view.state.doc.toString();
+    const changes = patch(before, keepingEnd(before, text));
+    if (changes.length) {
+      view.dispatch({ changes, annotations: [fromSwift.of(true), Transaction.addToHistory.of(false)] });
+    }
+    sentRevision = revision;
+    return { revision, text: view.state.doc.toString() };
   },
   /// The current text, for a save that can't wait for the next pause.
   text() {

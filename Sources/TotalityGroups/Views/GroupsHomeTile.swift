@@ -27,17 +27,7 @@ public struct GroupsHomeTile: View {
                 TileList(Array(rows.prefix(size == .small ? 1 : size == .medium ? 2 : 8)), isCentered: true) { row in
                     HStack(spacing: Space.s2) {
                         VStack(alignment: .leading, spacing: Space.s1) {
-                            HStack(spacing: Space.s1) {
-                                Text(row.group.name).font(Typeface.tileRow.weight(.medium))
-                                if row.group.isPublic {
-                                    Text("Public")
-                                        .font(Typeface.micro)
-                                        .foregroundStyle(Theme.current.textSecondary.color)
-                                        .padding(.horizontal, Space.s1)
-                                        .background(Capsule().fill(Theme.current.highlight.color))
-                                        .accessibilityLabel("Public group")
-                                }
-                            }
+                            Text(row.group.name).font(Typeface.tileRow.weight(.medium))
                             if !row.activity.isEmpty {
                                 Text(row.activity).font(Typeface.tileDetail)
                                     .foregroundStyle(Theme.current.textSecondary.color)

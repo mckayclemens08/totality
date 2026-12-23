@@ -169,27 +169,40 @@ public struct NewMailNote: Equatable, Sendable {
         "New email \u{00B7} \(provider.name)"
     }
 
-    /// Unread Gmail mail that the Inbox lists in `after` but wasn't in `before`, newest first. Includes
-    /// all Inbox mail (Primary, Promotions, Social, Updates). With `details` off, each just says
-    /// "New email" and which account.
+    /// Totality mail's alerts group together, as each outside account's do.
+    public static let totalityAccount = UUID(uuid: (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1))
+
+    /// Unread mail that the Inbox lists in `after` but wasn't in `before`, newest first: Gmail's as soon as
+    /// it's pushed, iCloud's and Totality's when the phone next checks. Includes all Inbox mail (Primary,
+    /// Promotions, Social, Updates). With `details` off, each just says "New email" and which account.
     public static func notes(before: Mailbox, after: Mailbox, details: Bool, most: Int = 5) -> [NewMailNote] {
         let known = Set(before.messages.map(\.id))
+        // Older mail still being downloaded isn't news.
+        var oldest: [UUID: Date] = [:]
+        for message in before.messages {
+            let account = message.outsideAccount?.id ?? totalityAccount
+            oldest[account] = min(oldest[account] ?? message.date, message.date)
+        }
         let fresh = after.messages
-            .filter { !known.contains($0.id) && $0.outsideAccount?.provider == .gmail && $0.marks.isUnread && MailPlace.inbox.lists($0) }
+            .filter {
+                !known.contains($0.id) && $0.marks.isUnread && MailPlace.inbox.lists($0)
+                    && $0.date >= oldest[$0.outsideAccount?.id ?? totalityAccount] ?? .distantPast
+            }
             .sorted { $0.date > $1.date }
-        return fresh.prefix(most).compactMap { message in
-            guard let account = message.outsideAccount else { return nil }
-            let subtitle = subtitle(for: account.provider)
+        return fresh.prefix(most).map { message in
+            let account = message.outsideAccount
+            let subtitle = account.map { subtitle(for: $0.provider) } ?? "New email \u{00B7} Totality"
+            let accountID = account?.id ?? totalityAccount
             if details {
                 let subject = message.subject.trimmingCharacters(in: .whitespacesAndNewlines)
                 return NewMailNote(
                     id: message.id, title: message.from.displayName, subtitle: subtitle,
-                    body: subject.isEmpty ? "No subject" : subject, conversationID: message.conversationID, account: account.id
+                    body: subject.isEmpty ? "No subject" : subject, conversationID: message.conversationID, account: accountID
                 )
             }
             return NewMailNote(
-                id: message.id, title: "New email", subtitle: subtitle, body: account.address,
-                conversationID: message.conversationID, account: account.id
+                id: message.id, title: "New email", subtitle: subtitle, body: account?.address ?? after.address,
+                conversationID: message.conversationID, account: accountID
             )
         }
     }

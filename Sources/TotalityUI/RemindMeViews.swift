@@ -67,7 +67,8 @@ public struct RemindMeSheet: View {
         let theme = Theme.current
         VStack(spacing: Space.s3) {
             ModuleHeader("Remind me", backTitle: "Cancel", onBack: onDone) { EmptyView() }
-            ScrollView {
+            .padding(.bottom, Space.s1)
+            PageScroll {
                 VStack(alignment: .leading, spacing: Space.s4) {
                     VStack(alignment: .leading, spacing: Space.s1) {
                         Text(draft.title).font(Typeface.headline).foregroundStyle(theme.textPrimary.color)
@@ -99,12 +100,10 @@ public struct RemindMeSheet: View {
                     }
                     HeaderPill("Set reminder", isProminent: true, expands: true) { set() }
                         .disabled(fireDate <= Date())
-                    HeaderPill("Cancel", expands: true, action: onDone)
                 }
             }
-            .scrollClipDisabled()
         }
-        .padding(Space.s4)
+        .headerPageInsets()
         .foregroundStyle(theme.textPrimary.color)
         .tint(theme.accent.color)
         .background(Backdrop().ignoresSafeArea())
@@ -150,8 +149,8 @@ public struct SnoozedView: View {
         let theme = Theme.current
         let remind = RemindMe.shared
         return VStack(alignment: .leading, spacing: Space.s3) {
-            HStack(alignment: .firstTextBaseline) {
-                Text("Snoozed").font(Typeface.headline).foregroundStyle(theme.textPrimary.color)
+            HStack(alignment: .firstTextBaseline, spacing: Space.s2) {
+                SectionLabel("Snoozed")
                 Spacer(minLength: 0)
                 if !remind.upcoming.isEmpty {
                     Text("\(remind.upcoming.count) upcoming").font(Typeface.caption).foregroundStyle(theme.textSecondary.color)

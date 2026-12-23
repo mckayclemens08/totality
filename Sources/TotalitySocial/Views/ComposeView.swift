@@ -21,7 +21,6 @@ struct ComposeView: View {
     @State private var posting = false
     @State private var submission: (id: UUID, audience: Audience, title: String, body: String, attachments: [UUID])?
     @State private var choosingAudience = false
-    @State private var editingCloseFriends = false
     @State private var photos: [Attachment] = []
     @State private var choosingPhotos = false
     @State private var preparing = false
@@ -58,13 +57,15 @@ struct ComposeView: View {
                         }
                         KindButton(title: "Audio", systemImage: "mic", isSelected: kind == .audio) { kind = .audio }
                     }
+                    // Five in one row: past this size their words break.
+                    .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                     switch kind {
                     case .text: EmptyView()
                     case .photo: photoSection
                     case .video: VideoPickSection(pick: video)
                     case .audio: audioSection
                     }
-                    TextField("Title (optional)", text: $title)
+                    TextField("Title (optional)", text: $title, prompt: .prompt("Title (optional)"))
                         .font(Typeface.headline)
                         .accessibilityLabel("Optional post title")
                         .padding(.vertical, Space.s2)
@@ -75,11 +76,11 @@ struct ComposeView: View {
                         .accessibilityHidden(true)
 
                     VStack(alignment: .leading, spacing: Space.s2) {
-                        TextField(kind == .text ? "Write a post…" : "Write a caption…", text: $text, axis: .vertical)
+                        TextField("", text: $text, prompt: .prompt(kind == .text ? "Write a post…" : "Write a caption…"), axis: .vertical)
                             .font(Typeface.body)
                             .lineLimit(6...20)
                             .accessibilityLabel(kind == .text ? "Post" : "Caption")
-                        HStack {
+                        HStack(spacing: Space.s2) {
                             if !tags.isEmpty {
                                 Text(tags.map { "#" + $0 }.joined(separator: " ")).foregroundStyle(theme.accent.color)
                             }
@@ -99,18 +100,25 @@ struct ComposeView: View {
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: Space.s2) {
                         cancelButton
-                        Text("New post").font(Typeface.headline)
+                        Text("New post").font(Typeface.title).padding(.leading, Space.s1)
+                        Spacer(minLength: 0)
+                        audienceButton
+                        postButton
+                    }
+                    // A longer audience, such as Close friends, takes the title's place before it takes a second line.
+                    HStack(spacing: Space.s2) {
+                        cancelButton
                         Spacer(minLength: 0)
                         audienceButton
                         postButton
                     }
                     VStack(spacing: Space.s2) {
-                        HStack {
+                        HStack(spacing: Space.s2) {
                             cancelButton
                             Spacer()
-                            Text("New post").font(Typeface.headline)
+                            Text("New post").font(Typeface.screenTitle)
                         }
-                        HStack {
+                        HStack(spacing: Space.s2) {
                             audienceButton
                             Spacer(minLength: 0)
                             postButton
@@ -129,17 +137,6 @@ struct ComposeView: View {
             .fileImporter(isPresented: $importingAudio, allowedContentTypes: [.audio]) { result in
                 if case .success(let url) = result { Task { await capture.pick(url) } }
             }
-            .toolbar {
-                if let write = model.onWriteArticle {
-                    ToolbarItem(placement: .secondaryAction) {
-                        Button("Write an article", systemImage: "doc.text") {
-                            onClose()
-                            write()
-                        }
-                        .disabled(posting)
-                    }
-                }
-            }
             .photoChooser(isPresented: $choosingPhotos, limit: MediaLimits.photos - photos.count) { await addPhotos($0) }
             .task { await takeDraft() }
         }
@@ -148,9 +145,7 @@ struct ComposeView: View {
     }
 
     private var cancelButton: some View {
-        Button("Cancel", action: onClose)
-            .font(Typeface.body)
-            .foregroundStyle(Theme.current.textSecondary.color)
+        HeaderButton("Cancel", systemImage: "xmark", action: onClose)
             .disabled(posting)
     }
 
@@ -189,32 +184,7 @@ struct ComposeView: View {
     }
 
     private var audienceSheet: some View {
-        let theme = Theme.current
-        return ScrollView {
-            VStack(alignment: .leading, spacing: Space.s2) {
-                HStack {
-                    Text("Who can see this").font(Typeface.headline).foregroundStyle(theme.textPrimary.color)
-                    Spacer()
-                    HeaderPill("Done") { choosingAudience = false }
-                }
-                ForEach(Audience.allCases) { choice in
-                    AudienceRow(
-                        audience: choice, isSelected: audience == choice,
-                        isAvailable: !choice.isEncrypted || model.privateReason == nil,
-                        count: choice == .closeFriends ? model.closeFriends.count : nil,
-                        onEdit: choice == .closeFriends && model.privateReason == nil ? {
-                            editingCloseFriends = true
-                        } : nil
-                    ) { audience = choice }
-                }
-                if let reason = model.privateReason {
-                    Text(reason).font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
-                }
-            }
-            .padding(Space.s4)
-        }
-        .background(Backdrop().ignoresSafeArea())
-        .sheet(isPresented: $editingCloseFriends) { CloseFriendsView(model: model) { editingCloseFriends = false } }
+        AudienceSheet(title: "Who can see this", model: model, audience: $audience) { choosingAudience = false }
     }
 
     // MARK: Photos
@@ -229,11 +199,12 @@ struct ComposeView: View {
                         ZStack(alignment: .topTrailing) {
                             if let image = PhotoDecode.image(photo.data, side: 320) {
                                 Image(image, scale: 1, label: Text("Photo to post")).resizable().scaledToFill()
-                                    .frame(width: 104, height: 104).clipShape(tile)
+                                    .frame(width: Metric.attachment, height: Metric.attachment).clipShape(tile)
                             }
                             Button { photos.removeAll { $0.id == photo.id } } label: {
                                 Image(systemName: "xmark").font(Typeface.micro)
                                     .foregroundStyle(theme.textPrimary.color)
+                                    .fixedIcon()
                                     .frame(width: Space.s6, height: Space.s6)
                                     .neumorphic(.subtle, in: Circle())
                                     .padding(Space.s1)
@@ -323,15 +294,15 @@ struct ComposeView: View {
                 } label: {
                     Image(systemName: recording ? "stop.fill" : "mic.fill")
                         .font(Typeface.title).foregroundStyle(theme.accentOn.color)
-                        .frame(width: 72, height: 72)
+                        .fixedIcon()
+                        .frame(width: Metric.attachmentSmall, height: Metric.attachmentSmall)
                         .background(theme.accent.color, in: Circle())
                 }
                 .buttonStyle(SoftPress())
                 .accessibilityLabel(recording ? "Stop recording" : "Record")
                 ListenBack(clip: capture.clip)
             }
-            Button("Or upload an audio file") { importingAudio = true }
-                .font(Typeface.caption.weight(.semibold)).foregroundStyle(theme.accent.color)
+            HeaderPill("Upload an audio file", systemImage: "waveform") { importingAudio = true }
                 .disabled(recording)
             if case .failed(let message) = capture.state {
                 Text(message).font(Typeface.caption).foregroundStyle(theme.danger.color).multilineTextAlignment(.center)
@@ -357,7 +328,7 @@ private struct AddPhotosLabel: View {
             }
             Text("\(count) of \(MediaLimits.photos)").font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
         }
-        .frame(width: 104, height: 104)
+        .frame(width: Metric.attachment, height: Metric.attachment)
         .neumorphic(.subtle, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
     }
 }
@@ -377,6 +348,7 @@ private struct RoundIcon: View {
     var body: some View {
         Button(action: action) {
             Image(systemName: symbol).foregroundStyle(Theme.current.textSecondary.color)
+                .font(Typeface.body).fixedIcon()
                 .frame(width: Space.s7, height: Space.s7)
                 .neumorphic(.subtle, in: Circle())
         }
@@ -409,6 +381,46 @@ private struct ListenBack: View {
     }
 }
 
+/// Who can see a post or a story, over the screen it's being written on. Picking one closes it.
+struct AudienceSheet: View {
+    let title: String
+    let model: SocialModel
+    @Binding var audience: Audience
+    /// What else happens to it, such as when a story goes.
+    var note: String?
+    let onClose: () -> Void
+    @State private var editingCloseFriends = false
+
+    var body: some View {
+        let theme = Theme.current
+        ScrollView {
+            VStack(alignment: .leading, spacing: Space.s3) {
+                ForEach(Audience.allCases) { choice in
+                    AudienceRow(
+                        audience: choice, isSelected: audience == choice,
+                        isAvailable: !choice.isEncrypted || model.privateReason == nil,
+                        count: choice == .closeFriends ? model.closeFriends.count : nil,
+                        onEdit: choice == .closeFriends && model.privateReason == nil ? { editingCloseFriends = true } : nil
+                    ) {
+                        audience = choice
+                        onClose()
+                    }
+                }
+                if let reason = model.privateReason {
+                    Text(reason).font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
+                }
+                if let note {
+                    Text(note).font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
+                }
+            }
+            .padding(Space.s4)
+        }
+        .sheetHeader(title, onClose: onClose)
+        .halfSheet()
+        .sheet(isPresented: $editingCloseFriends) { CloseFriendsView(model: model) { editingCloseFriends = false } }
+    }
+}
+
 /// One audience to choose: its name, who that is, and the label that says how it's kept.
 struct AudienceRow: View {
     let audience: Audience
@@ -430,9 +442,11 @@ struct AudienceRow: View {
                         Text(count.map { "\(audience.name) · \($0)" } ?? audience.name)
                             .font(Typeface.headline).foregroundStyle(theme.textPrimary.color)
                         Text(audience.who).font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
-                        Label(audience.label, systemImage: audience.systemImage)
-                            .font(Typeface.micro)
-                            .foregroundStyle(audience.isEncrypted ? theme.success.color : theme.textSecondary.color)
+                        if audience.isEncrypted {
+                            Label("End-to-end encrypted", systemImage: "lock")
+                                .font(Typeface.micro)
+                                .foregroundStyle(theme.success.color)
+                        }
                     }
                     Spacer(minLength: 0)
                 }
@@ -441,7 +455,7 @@ struct AudienceRow: View {
             .buttonStyle(SoftPress())
             .disabled(!isAvailable)
             if let onEdit {
-                Button("Edit", action: onEdit).font(Typeface.callout).foregroundStyle(theme.accent.color)
+                HeaderPill("Edit", action: onEdit)
             }
         }
         .padding(Space.s3)
@@ -462,11 +476,7 @@ struct CloseFriendsView: View {
     var body: some View {
         let theme = Theme.current
         VStack(alignment: .leading, spacing: Space.s4) {
-            HStack {
-                Button("Cancel", action: onClose).foregroundStyle(theme.textSecondary.color)
-                Spacer()
-                Text("Close friends").font(Typeface.headline)
-                Spacer()
+            ModuleHeader("Close friends", backTitle: "Cancel", onBack: onClose) {
                 HeaderPill(saving ? "Saving…" : "Save", isProminent: true) {
                     Task {
                         saving = true
@@ -479,9 +489,9 @@ struct CloseFriendsView: View {
             Text("Only people on this list see your Close-friends posts. People on the list can see who else is on it, and so can Totality's server.")
                 .font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
             if model.followingSet.isEmpty {
-                EmptyFeed(systemImage: "person.2", title: "Follow people first", detail: "Close friends are chosen from the people you follow.")
+                EmptyFeed(systemImage: "person.2", title: "Follow people to choose close friends")
             }
-            ScrollView {
+            PageScroll {
                 VStack(spacing: Space.s2) {
                     ForEach(model.followingSet.sorted(), id: \.self) { name in
                         Button {
@@ -502,8 +512,9 @@ struct CloseFriendsView: View {
                     }
                 }
             }
+            .topScrollFade()
         }
-        .padding(Space.s4)
+        .headerPageInsets()
         .background(Backdrop().ignoresSafeArea())
         .onAppear { chosen = model.closeFriends }
     }
@@ -523,6 +534,7 @@ private struct KindButton: View {
                 Image(systemName: systemImage)
                     .font(Typeface.callout)
                     .foregroundStyle(isSelected ? theme.accentOn.color : theme.textSecondary.color)
+                    .fixedIcon()
                     .frame(width: Space.s7, height: Space.s7)
                     .background {
                         if isSelected { Circle().fill(theme.accent.color) }

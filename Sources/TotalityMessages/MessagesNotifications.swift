@@ -7,10 +7,10 @@ import UserNotifications
 /// decrypted, and writes the alert. Reply and Mark read work from the lock screen.
 @MainActor
 public final class MessagesNotifications: NotificationSource {
-    nonisolated public static let message = NotificationKind(module: .messages, key: "message", name: "New messages", detail: "Reply or mark read from the lock screen")
-    nonisolated public static let request = NotificationKind(module: .messages, key: "request", name: "Message requests", detail: "A first message from someone new")
+    nonisolated public static let message = NotificationKind(module: .messages, key: "message", name: "New messages", detail: "")
+    nonisolated public static let request = NotificationKind(module: .messages, key: "request", name: "Message requests", detail: "")
     /// A message that @mentions you. Its own switch, so a busy group can be quiet but still reach you.
-    nonisolated public static let mention = NotificationKind(module: .messages, key: "mention", name: "Mentions", detail: "Says who @mentioned you. Needs New messages on")
+    nonisolated public static let mention = NotificationKind(module: .messages, key: "mention", name: "Mentions", detail: "Needs New messages on")
 
     /// How long a wake waits for the first sync to bring the newest messages in.
     static let settle: Duration = .seconds(10)
@@ -20,6 +20,9 @@ public final class MessagesNotifications: NotificationSource {
 
     private let model: MessagesModel
     private let cursor: NotificationCursor
+    /// Unread mentions per chat, and the requests waiting, as of the last look. Kept with the cursor.
+    private let mentionsKey: String
+    private let requestsKey: String
     private let defaults: UserDefaults
     private let clock: @Sendable () -> Date
     private let expectedAccount: String?
@@ -31,7 +34,9 @@ public final class MessagesNotifications: NotificationSource {
         self.model = model
         self.expectedAccount = expectedAccount
         self.defaults = defaults
-        cursor = NotificationCursor("messages", defaults: defaults)
+        cursor = NotificationCursor("messages", owner: expectedAccount, defaults: defaults)
+        mentionsKey = "notifications.mentions." + (expectedAccount ?? "")
+        requestsKey = "notifications.requests." + (expectedAccount ?? "")
         self.clock = clock
     }
 
@@ -50,14 +55,22 @@ public final class MessagesNotifications: NotificationSource {
         guard model.phase == .ready, expectedAccount == nil || model.connectedService?.account == expectedAccount else { return [] }
         // The sync that just started may take a moment to bring in what woke the phone.
         let deadline = ContinuousClock.now + Self.settle
-        while Self.newest(model.chats + model.requests) <= since, ContinuousClock.now < deadline {
+        let knownRequests = defaults.stringArray(forKey: requestsKey).map(Set.init)
+        while Self.newest(model.chats + model.requests) <= since, ContinuousClock.now < deadline,
+              model.requests.allSatisfy({ knownRequests?.contains($0.id) ?? true }) {
             try? await Task.sleep(for: .milliseconds(300))
         }
         guard expectedAccount == nil || model.connectedService?.account == expectedAccount else { return [] }
         let own = model.connectedService.flatMap { MessagesPeople.handle(of: $0.userID) }
-        let notes = Self.notes(chats: model.chats, requests: model.requests, since: since, muted: model.mutedChats, ownHandle: own,
+        // An invite carries no time, so a request is new when it wasn't here at the last look.
+        let requests = model.requests.filter { knownRequests?.contains($0.id) == false }
+        let notes = Self.notes(chats: model.chats, requests: requests, since: since, muted: model.mutedChats,
+                               mutedByGroup: model.chatsMutedByGroup, ownHandle: own,
                                mentionsOn: NotificationHub.shared.preferences.isOn(Self.mention)
-                                   && NotificationHub.shared.preferences.isOn(Self.message))
+                                   && NotificationHub.shared.preferences.isOn(Self.message),
+                               mentionsBefore: defaults.dictionary(forKey: mentionsKey) as? [String: Int] ?? [:], now: clock())
+        defaults.set(Dictionary(model.chats.filter { $0.mentions > 0 }.map { ($0.id, $0.mentions) }, uniquingKeysWith: max), forKey: mentionsKey)
+        defaults.set(model.requests.map(\.id), forKey: requestsKey)
         cursor.date = max(since, Self.newest(model.chats + model.requests))
         return notes
     }
@@ -67,21 +80,34 @@ public final class MessagesNotifications: NotificationSource {
     }
 
     /// One alert per chat with something unread from someone else since `since`, and one per new request.
-    /// Decision B5: a direct @mention breaks through a muted channel, never through "Mute everything".
+    /// Decision B5: a direct @mention breaks through a muted channel, never through "Mute everything", which
+    /// is a group's own switch. A mention counts even when someone has written since.
     static func notes(
         chats: [ChatSummary], requests: [ChatSummary], since: Date, muted: Set<String> = [],
-        muteEverything: Bool = false, ownHandle: String? = nil, mentionsOn: Bool = true
+        mutedByGroup: Set<String> = [], ownHandle: String? = nil, mentionsOn: Bool = true,
+        mentionsBefore: [String: Int] = [:], now: Date = Date()
     ) -> [AppNotification] {
         var notes: [AppNotification] = []
         for chat in chats {
             guard chat.unread > 0, let sender = chat.lastSender, let at = chat.lastActivity, at > since else { continue }
             // Check mention before mute so a direct @mention breaks through a muted channel (never Mute everything).
-            let mentioned = mentionsOn && (ownHandle.map { MentionText.mentions($0, in: chat.lastMessage ?? "") } ?? false)
+            let lastMentions = mentionsOn && (ownHandle.map { MentionText.mentions($0, in: chat.lastMessage ?? "") } ?? false)
+            let mentioned = lastMentions || (mentionsOn && chat.mentions > mentionsBefore[chat.id] ?? 0)
             guard NotificationPolicy.shouldDeliver(
-                isMutedChannel: muted.contains(chat.id), isMuteEverything: muteEverything, isDirectMention: mentioned
+                isMutedChannel: muted.contains(chat.id), isMuteEverything: mutedByGroup.contains(chat.id), isDirectMention: mentioned
             ) else { continue }
             let who = MessagesUsername.display(sender)
             let target = NotificationTarget(module: .messages, kind: "chat", item: chat.id)
+            if mentioned, !lastMentions {
+                // The mention is further up, so the alert doesn't put the newest message's words to it.
+                notes.append(AppNotification(
+                    id: "messages.\(chat.id).\(Int(at.timeIntervalSince1970 * 1000))", kind: mention,
+                    title: chat.isGroup ? "You were mentioned in \(chat.title)" : "\(chat.title) mentioned you",
+                    body: chat.unread == 1 ? "New message" : "\(chat.unread) new messages",
+                    thread: chat.id, target: target, actions: [.reply, .markRead], date: at
+                ))
+                continue
+            }
             notes.append(AppNotification(
                 id: "messages.\(chat.id).\(Int(at.timeIntervalSince1970 * 1000))", kind: mentioned ? mention : message,
                 title: mentioned ? (chat.isGroup ? "\(who) mentioned you in \(chat.title)" : "\(chat.title) mentioned you")
@@ -91,7 +117,8 @@ public final class MessagesNotifications: NotificationSource {
             ))
         }
         for chat in requests {
-            guard let at = chat.lastActivity, at > since else { continue }
+            let at = chat.lastActivity ?? now
+            guard at > since else { continue }
             let who = chat.from.map(MessagesUsername.display) ?? chat.title
             notes.append(AppNotification(
                 id: "messages.request.\(chat.id)", kind: request, title: "Message request from \(who)",
@@ -155,6 +182,6 @@ public final class MessagesNotifications: NotificationSource {
             // Sent the same way as from the chat, so it's encrypted on the phone like any message.
             try? await channel.send(text, replyingTo: nil)
         }
-        await channel.markRead(share: MessagesPreferences.shareReadAndTyping(defaults))
+        await channel.markRead(share: MessagesPreferences.shareReadAndTyping(defaults, user: service.userID))
     }
 }

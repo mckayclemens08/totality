@@ -10,25 +10,30 @@ struct MailStateAction {
 struct MailStateView: View {
     let systemImage: String
     let title: String
-    let detail: String
+    var detail: String? = nil
     var action: MailStateAction?
     /// The person's own address, shown so they can hand it out before mail starts.
     var address: String = ""
 
     var body: some View {
         // The glass canvas's empty board (2026-12-02).
-        EmptyCard(title, systemImage: systemImage, detail: detail) {
-            VStack(spacing: Space.s3) {
-                if !address.isEmpty {
-                    AddressLine("Your address", address: address)
-                }
-                if let action {
-                    HeaderPill(action.label, isProminent: true, action: action.run)
+        Group {
+            if address.isEmpty, action == nil {
+                EmptyCard(title, systemImage: systemImage, detail: detail)
+            } else {
+                EmptyCard(title, systemImage: systemImage, detail: detail) {
+                    VStack(spacing: Space.s3) {
+                        if !address.isEmpty {
+                            AddressLine("Your address", address: address)
+                        }
+                        if let action {
+                            HeaderPill(action.label, isProminent: true, action: action.run)
+                        }
+                    }
                 }
             }
         }
-        .padding(Space.s4)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .statePage()
     }
 }
 

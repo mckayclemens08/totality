@@ -100,9 +100,10 @@ extension HikingModel {
         let ordered = hikes.filter { Season.current($0.endedAt) == target }.sorted { $0.endedAt < $1.endedAt }
         var total: Double = 0
         for hike in ordered {
-            let trailKey = hike.trailID ?? hike.id.uuidString
-            let isNew = seenTrails.insert(trailKey).inserted
-            let difficulty = (saved + nearby).first(where: { $0.id == hike.trailID }).map { SeasonDifficulty($0.difficulty) } ?? .moderate
+            let isNew = hike.routeKey.map { seenTrails.insert($0).inserted } ?? false
+            let difficulty = hike.scoringDifficulty
+                ?? (saved + nearby).first(where: { $0.id == hike.trailID }).map { SeasonDifficulty($0.difficulty) }
+                ?? SeasonDifficulty(Difficulty(metres: hike.metres, climb: hike.climb))
             total += SeasonScoring.points(
                 metres: hike.metres,
                 gainMetres: hike.climb,

@@ -14,9 +14,9 @@ public enum TwoFactorPolicy {
 
     public static func requirementMessage(isPublicGroupManager: Bool) -> String {
         if isPublicGroupManager {
-            return "Planned policy: two-factor authentication will be required while you own or manage a public group, with recovery via your recovery key once server-side MFA is enabled."
+            return "Once it is, you'll need it while you own or manage a public group. Your recovery key gets you back in if you lose your second step."
         }
-        return "Planned policy: two-factor authentication is strongly recommended, with recovery via your recovery key once server-side MFA is enabled."
+        return "Once it is, your recovery key gets you back in if you lose your second step."
     }
 
     public static let recoveryUsesRecoveryKey = true

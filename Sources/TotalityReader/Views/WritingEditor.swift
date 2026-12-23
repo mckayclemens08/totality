@@ -58,11 +58,15 @@ final class WritingEditorController: NSObject {
     /// Observed, so the view on screen picks the page up when it's made after the view is.
     private(set) var webView: WKWebView?
     @ObservationIgnored private var latestText = ""
-    @ObservationIgnored private var pageRevision = 0
-    @ObservationIgnored private var typedRevision = 0
+    private var pageRevision = 0
+    private var typedRevision = 0
+    /// Something typed hasn't reached Swift yet: the page sends its words after a short pause.
+    var hasPendingTyping: Bool { typedRevision > pageRevision }
     @ObservationIgnored private var pageReady = false
     @ObservationIgnored private var readinessDeadline: Task<Void, Never>?
     @ObservationIgnored private var expectingLoad = false
+    /// The look the page has on now.
+    @ObservationIgnored private var wearsDark = false
     @ObservationIgnored private var options: [String: Any] = [:]
     @ObservationIgnored private var hasText = false
     @ObservationIgnored private var rules: WritingRules
@@ -108,6 +112,7 @@ final class WritingEditorController: NSObject {
 
     private func loadPage(_ view: WKWebView, resources: (script: String, style: String)) {
         pageReady = false
+        wearsDark = ThemeStore.shared.isDark
         phase = .starting
         expectingLoad = true
         readinessDeadline?.cancel()
@@ -139,7 +144,24 @@ final class WritingEditorController: NSObject {
         sendLoad()
     }
 
+    /// Puts the app's colours on the open page. The page sits on the app's backdrop, so without this its
+    /// words would stay black when the app goes dark.
+    func wear(isDark: Bool) {
+        guard pageReady, let webView, wearsDark != isDark else { return }
+        wearsDark = isDark
+        #if os(macOS)
+        webView.underPageBackgroundColor = Theme.current.bg.platformColor
+        #endif
+        Task {
+            _ = try? await webView.callAsyncJavaScript(
+                "for (const [name, value] of Object.entries(colours)) document.documentElement.style.setProperty(name, value)",
+                arguments: ["colours": WritingPage.colours()], in: nil, contentWorld: .page
+            )
+        }
+    }
+
     private func sendLoad() {
+        wear(isDark: ThemeStore.shared.isDark)
         guard pageReady, hasText, let webView else { return }
         Task {
             do {
@@ -156,6 +178,27 @@ final class WritingEditorController: NSObject {
                 phase = .failed("The doc couldn't be put on the page.")
             }
         }
+    }
+
+    /// Puts in what someone else changed in a shared doc, leaving the cursor and undo as they are. Returns the
+    /// revision that has it, or nil when something was typed here that hasn't been read yet.
+    func takeTheirs(_ text: String) async -> Int? {
+        guard let webView, pageReady else {
+            load(text)
+            return revision
+        }
+        let result = try? await webView.callAsyncJavaScript(
+            "return window.totality.takeTheirs(text, expected)", arguments: ["text": text, "expected": pageRevision], in: nil, contentWorld: .page
+        )
+        guard let reply = result as? [String: Any], let now = reply["revision"] as? Int, let shown = reply["text"] as? String else { return nil }
+        countedWords = nil
+        revision += 1
+        // Something typed straight after may have been read already, and it stays the latest.
+        guard pageRevision <= now else { return revision - 1 }
+        pageRevision = now
+        typedRevision = max(typedRevision, now)
+        latestText = shown
+        return revision
     }
 
     /// Gets anything typed since the last pause. Called before saving when the screen is going away.
@@ -484,12 +527,17 @@ private final class MessageRelay: NSObject, WKScriptMessageHandler {
 }
 
 #if os(iOS)
-final class WritingWebView: WKWebView {}
+final class WritingWebView: WKWebView {
+    /// The app's own bar rides above the keyboard, so the system's Previous, Next and Done row stays away.
+    override var inputAccessoryView: UIView? { nil }
+}
 
 struct WritingEditorView: UIViewRepresentable {
     let controller: WritingEditorController
     /// Passed in, not read from the controller, so SwiftUI updates this view when the page arrives.
     let webView: WKWebView?
+    /// Read by whoever shows this view, so the page is updated when the app goes light or dark.
+    var isDark = ThemeStore.shared.isDark
 
     func makeUIView(context: Context) -> UIView {
         let container = UIView()
@@ -500,6 +548,7 @@ struct WritingEditorView: UIViewRepresentable {
 
     func updateUIView(_ container: UIView, context: Context) {
         attach(to: container)
+        controller.wear(isDark: isDark)
     }
 
     /// The web view belongs to the controller, so it lives as long as the doc is open, not as long as
@@ -528,6 +577,8 @@ struct WritingEditorView: NSViewRepresentable {
     let controller: WritingEditorController
     /// Passed in, not read from the controller, so SwiftUI updates this view when the page arrives.
     let webView: WKWebView?
+    /// Read by whoever shows this view, so the page is updated when the app goes light or dark.
+    var isDark = ThemeStore.shared.isDark
 
     func makeNSView(context: Context) -> NSView {
         let container = NSView()
@@ -537,6 +588,7 @@ struct WritingEditorView: NSViewRepresentable {
 
     func updateNSView(_ container: NSView, context: Context) {
         attach(to: container)
+        controller.wear(isDark: isDark)
     }
 
     private func attach(to container: NSView) {

@@ -28,7 +28,7 @@ public struct OutboxBanner: View {
                     .accessibilityHidden(true)
                 Text(Self.line(offline: outbox.isOffline, waiting: waiting, review: review))
                     .font(Typeface.callout)
-                    .lineLimit(1)
+                    .multilineTextAlignment(.leading)
                 Spacer(minLength: Space.s2)
                 Text("View outbox")
                     .font(Typeface.callout)
@@ -68,7 +68,8 @@ public struct OutboxView: View {
         let items = outbox.items
         VStack(spacing: Space.s3) {
             ModuleHeader("Outbox", backTitle: "Close", onBack: onClose) { EmptyView() }
-            ScrollView {
+            .padding(.bottom, Space.s1)
+            PageScroll {
                 VStack(alignment: .leading, spacing: Space.s3) {
                     Text("Across all apps")
                         .font(Typeface.caption)
@@ -77,15 +78,14 @@ public struct OutboxView: View {
                         StateBanner(items.isEmpty ? "Offline" : "Offline · \(outbox.waitingCount) waiting to send", systemImage: "wifi.slash")
                     }
                     if items.isEmpty {
-                        EmptyCard("All caught up", systemImage: "checkmark.circle", detail: "Nothing is waiting to send.")
+                        EmptyCard("All caught up", systemImage: "checkmark.circle")
                     } else {
                         ForEach(items) { item in row(item) }
                     }
                 }
             }
-            .scrollClipDisabled()
         }
-        .padding(Space.s4)
+        .headerPageInsets()
         .foregroundStyle(theme.textPrimary.color)
         .tint(theme.accent.color)
         .background(Backdrop().ignoresSafeArea())
@@ -124,7 +124,7 @@ public struct OutboxView: View {
                 HeaderPill("Open") { outbox.review(item) }
             } else {
                 if item.canRetry, item.state == .failed {
-                    HeaderPill("Retry") { run(item) { await outbox.retry(item) } }
+                    HeaderPill("Try again") { run(item) { await outbox.retry(item) } }
                 }
                 if item.canCancel {
                     HeaderPill("Cancel") { cancelling = item }

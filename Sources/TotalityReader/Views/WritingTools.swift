@@ -1,4 +1,5 @@
 import SwiftUI
+import TotalityCore
 import TotalityUI
 
 /// Find and replace, drawn natively above the page. The page highlights every match.
@@ -20,7 +21,7 @@ struct WritingFindBar: View {
                     Image(systemName: "magnifyingglass")
                         .foregroundStyle(theme.textSecondary.color)
                         .accessibilityHidden(true)
-                    TextField("Find in doc", text: $query)
+                    TextField("Find in doc", text: $query, prompt: .prompt("Find in doc"))
                         .focused($queryFocused)
                         .autocorrectionDisabled()
                         #if os(iOS)
@@ -39,31 +40,24 @@ struct WritingFindBar: View {
             }
             if showsReplace {
                 HStack(spacing: Space.s2) {
-                    TextField("Replace with", text: $replacement)
+                    TextField("Replace with", text: $replacement, prompt: .prompt("Replace with"))
                         .autocorrectionDisabled()
                         #if os(iOS)
                         .textInputAutocapitalization(.never)
                         #endif
                         .raisedField()
-                    Button("Replace") { step("replace") }
+                    HeaderPill("Replace") { step("replace") }
                         .disabled(controller.matches.count == 0)
-                    Button("All") { step("replaceAll") }
+                    HeaderPill("All") { step("replaceAll") }
                         .disabled(controller.matches.count == 0)
                 }
-                .font(Typeface.callout)
-                .buttonStyle(.plain)
-                .foregroundStyle(theme.accent.color)
             }
-            HStack(spacing: Space.s4) {
-                Toggle("Match case", isOn: $caseSensitive)
-                    .toggleStyle(.button)
-                Button(showsReplace ? "Hide replace" : "Replace…") { showsReplace.toggle() }
-                Spacer()
-                Button("Done", action: close)
+            HStack(spacing: Space.s2) {
+                FilterPill("Match case", isSelected: caseSensitive) { caseSensitive.toggle() }
+                FilterPill("Replace", isSelected: showsReplace) { showsReplace.toggle() }
+                Spacer(minLength: 0)
+                HeaderPill("Done", action: close)
             }
-            .font(Typeface.caption)
-            .buttonStyle(.plain)
-            .foregroundStyle(theme.textSecondary.color)
         }
         .padding(.horizontal, Space.s4)
         .padding(.vertical, Space.s2)
@@ -96,6 +90,7 @@ struct WritingOutline: View {
     let headings: [WritingHeading]
     let onJump: (WritingHeading) -> Void
     let onFold: (WritingHeading) -> Void
+    let onClose: () -> Void
 
     @State private var folded: Set<Int> = []
 
@@ -105,8 +100,7 @@ struct WritingOutline: View {
             if headings.isEmpty {
                 ReaderMessage(
                     systemImage: "list.bullet.indent",
-                    title: "No headings yet",
-                    detail: "Start a line with # for a heading, or use H1 to H3 on the format bar. Headings show here."
+                    title: "No headings yet"
                 )
             } else {
                 ScrollView {
@@ -131,8 +125,9 @@ struct WritingOutline: View {
                                     Image(systemName: folded.contains(heading.from) ? "chevron.right" : "chevron.down")
                                         .font(Typeface.caption)
                                         .foregroundStyle(theme.textSecondary.color)
+                                        .fixedIcon()
                                         .frame(width: Space.s6, height: Space.s6)
-                                        .contentShape(Rectangle())
+                                        .touchTarget()
                                 }
                                 .buttonStyle(.plain)
                                 .accessibilityLabel(folded.contains(heading.from) ? "Show section" : "Fold section")
@@ -145,7 +140,9 @@ struct WritingOutline: View {
                 }
             }
         }
-        .background(Backdrop())
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .background(Backdrop().ignoresSafeArea())
+        .sheetHeader("Outline", close: "Done", onClose: onClose)
         .onChange(of: headings) { folded.formIntersection(headings.map(\.from)) }
     }
 }
@@ -178,7 +175,7 @@ struct WritingCountsLine: View {
 
     private var metadata: some View {
         let counts = Self.summary(stats, docTarget: docTarget)
-        let edited = editedAt.map { "Edited \($0.formatted(.relative(presentation: .named)))" }
+        let edited = editedAt.map { "Edited \($0.ago())" }
         return Text(edited.map { "\($0) · \(counts)" } ?? counts)
     }
 
@@ -219,18 +216,7 @@ struct WritingSettingsSheet: View {
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: Space.s2) {
-                ModuleHeader("Writing", onBack: nil) {
-                    HeaderPill("Done", isProminent: true) {
-                        saveDocTarget()
-                        dismiss()
-                    }
-                }
-                .overlay(alignment: .leading) {
-                    HeaderButton("Close", systemImage: "xmark") { dismiss() }
-                }
-                .padding(.horizontal, Space.s4)
-                .padding(.top, Space.s2)
+            VStack(spacing: 0) {
                 ScrollView {
                     VStack(alignment: .leading, spacing: Space.s3) {
                         VStack(alignment: .leading, spacing: Space.s2) {
@@ -240,40 +226,31 @@ struct WritingSettingsSheet: View {
                                     Toggle("Typewriter scrolling", isOn: $settings.typewriter)
                                     Toggle("Markdown source", isOn: $settings.sourceMode)
                                     Toggle("Smart quotes and dashes", isOn: $settings.smartPunctuation)
-                                    Picker("Font", selection: $settings.serif) {
+                                    PickerRow("Font", selection: $settings.serif) {
                                         Text("Sans serif").tag(false)
                                         Text("Serif").tag(true)
                                     }
                                 }
                                 .padding(.vertical, Space.s2)
                             }
-                            Text("Focus mode fades everything but the paragraph you're writing and hides the toolbars. Markdown source shows raw Markdown syntax instead of live preview.")
-                                .font(Typeface.caption)
-                                .foregroundStyle(Theme.current.textSecondary.color)
                         }
                         if let style {
                             VStack(alignment: .leading, spacing: Space.s2) {
                                 GlassGroup {
                                     VStack(alignment: .leading, spacing: Space.s3) {
-                                        Picker("Citation style", selection: style) {
+                                        PickerRow("Citation style", selection: style) {
                                             ForEach(WritingStyle.allCases) { Text($0.name).tag($0) }
                                         }
                                     }
                                     .padding(.vertical, Space.s2)
                                 }
-                                Text("Citations and the bibliography follow this style. It's saved in the doc's front matter as csl, which Pandoc reads too.")
-                                    .font(Typeface.caption)
-                                    .foregroundStyle(Theme.current.textSecondary.color)
                             }
                         }
                         VStack(alignment: .leading, spacing: Space.s2) {
-                            Text("Targets")
-                                .font(Typeface.tileLabel)
-                                .foregroundStyle(Theme.current.textSecondary.color)
-                                .accessibilityAddTraits(.isHeader)
+                            SectionLabel("Targets")
                             GlassGroup {
                                 VStack(alignment: .leading, spacing: Space.s3) {
-                                    TextField("Words for this doc", text: $docTargetText)
+                                    TextField("Words for this doc", text: $docTargetText, prompt: .prompt("Words for this doc"))
                                         #if os(iOS)
                                         .keyboardType(.numberPad)
                                         #endif
@@ -283,15 +260,9 @@ struct WritingSettingsSheet: View {
                                 }
                                 .padding(.vertical, Space.s2)
                             }
-                            Text("The doc's target is sealed with the doc. The daily goal counts words you add on this device, in any doc.")
-                                .font(Typeface.caption)
-                                .foregroundStyle(Theme.current.textSecondary.color)
                         }
                         VStack(alignment: .leading, spacing: Space.s2) {
-                            Text("Acknowledgements")
-                                .font(Typeface.tileLabel)
-                                .foregroundStyle(Theme.current.textSecondary.color)
-                                .accessibilityAddTraits(.isHeader)
+                            SectionLabel("Acknowledgements")
                             GlassGroup {
                                 VStack(alignment: .leading, spacing: Space.s3) {
                                     ForEach(WritingCredits.all, id: \.name) { credit in
@@ -311,12 +282,10 @@ struct WritingSettingsSheet: View {
                     .padding(Space.s4)
                 }
             }
-            .background(Backdrop())
+            .sheetHeader("Writing", onClose: { dismiss() })
             .tint(Theme.current.accent.color)
-            #if os(iOS)
-            .toolbar(.hidden, for: .navigationBar)
-            #endif
             .onAppear { docTargetText = docTarget.map(String.init) ?? "" }
+            .onDisappear(perform: saveDocTarget)
         }
     }
 
@@ -445,11 +414,11 @@ enum WritingSlashCommand: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    static func matching(_ rawQuery: String) -> [WritingSlashCommand] {
+    static func matching(_ rawQuery: String, in commands: [WritingSlashCommand] = allCases) -> [WritingSlashCommand] {
         let trimmed = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let query = trimmed.hasPrefix("/") ? String(trimmed.dropFirst()) : trimmed
-        guard !query.isEmpty else { return allCases }
-        return allCases.filter { command in
+        guard !query.isEmpty else { return commands }
+        return commands.filter { command in
             command.title.lowercased().contains(query)
                 || command.slashToken.dropFirst().contains(query)
                 || command.searchKeywords.contains { $0.contains(query) }
@@ -460,21 +429,25 @@ enum WritingSlashCommand: String, CaseIterable, Identifiable, Sendable {
 /// Compact inline `/` slash-command picker shown above the bottom bar while typing `/` in the doc.
 struct WritingSlashBar: View {
     let query: String
+    var commands = WritingSlashCommand.allCases
     let onSelect: (WritingSlashCommand) -> Void
     let onDismiss: () -> Void
 
     var body: some View {
         let theme = Theme.current
-        let matches = WritingSlashCommand.matching(query)
+        let matches = WritingSlashCommand.matching(query, in: commands)
         VStack(alignment: .leading, spacing: Space.s2) {
             HStack(spacing: Space.s2) {
                 Text(query.isEmpty ? "Insert block" : "Matching /\(query)")
                     .font(Typeface.caption.weight(.semibold))
                     .foregroundStyle(theme.textSecondary.color)
                 Spacer(minLength: 0)
-                Button("Close", action: onDismiss)
-                    .font(Typeface.caption)
-                    .foregroundStyle(theme.textSecondary.color)
+                Button(action: onDismiss) {
+                    Text("Close")
+                        .font(Typeface.caption)
+                        .foregroundStyle(theme.textSecondary.color)
+                        .touchTarget()
+                }
                     .buttonStyle(.plain)
             }
             if matches.isEmpty {
@@ -500,6 +473,7 @@ struct WritingSlashBar: View {
                                 .padding(.horizontal, Space.s3)
                                 .padding(.vertical, Space.s2)
                                 .neumorphic(.subtle, in: Capsule())
+                                .touchTarget(gap: Space.s2)
                             }
                             .buttonStyle(.plain)
                             .accessibilityLabel(command.title)
@@ -519,25 +493,26 @@ struct WritingSlashBar: View {
 
 /// Compact command sheet so all block types, callouts, and links are reachable without horizontal scrolling.
 struct WritingCommandSheet: View {
+    var commands = WritingSlashCommand.allCases
     let onSelect: (WritingSlashCommand) -> Void
 
     @State private var query = ""
     @Environment(\.dismiss) private var dismiss
 
-    private var commands: [WritingSlashCommand] {
-        WritingSlashCommand.matching(query)
+    private var matches: [WritingSlashCommand] {
+        WritingSlashCommand.matching(query, in: commands)
     }
 
     var body: some View {
         let theme = Theme.current
         NavigationStack {
-            VStack(spacing: Space.s3) {
+            VStack(spacing: 0) {
                 SearchBox("Filter commands", text: $query)
-                    .padding(.horizontal, Space.s4)
-                if commands.isEmpty {
-                    ReaderMessage(systemImage: "magnifyingglass", title: "No matching commands", detail: "Try heading, list, photo, callout, code, wikilink, or divider.")
+                    .padding([.horizontal, .top], Space.s4)
+                if matches.isEmpty {
+                    ReaderMessage(systemImage: "magnifyingglass", title: "No matching commands")
                 } else {
-                    List(commands) { command in
+                    List(matches) { command in
                         Button {
                             dismiss()
                             onSelect(command)
@@ -546,6 +521,7 @@ struct WritingCommandSheet: View {
                                 Image(systemName: command.systemImage)
                                     .font(Typeface.callout.weight(.semibold))
                                     .foregroundStyle(theme.accent.color)
+                                    .fixedIcon()
                                     .frame(width: Space.s6, height: Space.s6)
                                     .background(theme.highlight.color, in: RoundedRectangle(cornerRadius: Radius.sm))
                                 VStack(alignment: .leading, spacing: Space.s1) {
@@ -565,22 +541,16 @@ struct WritingCommandSheet: View {
                                     .background(theme.textPrimary.color.opacity(Glass.chip), in: Capsule())
                             }
                         }
-                        .listRowBackground(Backdrop())
+                        .glassGroupRow(GlassGroupPosition(command, in: matches))
                     }
+                    .contentMargins(.top, Space.s4, for: .scrollContent)
                     .listStyle(.plain)
                     .scrollContentBackground(.hidden)
                 }
             }
-            .padding(.top, Space.s3)
             .background(Backdrop())
-            .navigationTitle("Insert")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
-            }
+            .sheetHeader("Insert", close: "Cancel", onClose: { dismiss() })
         }
-        .presentationDetents([.medium, .large])
+        .halfSheet()
     }
 }

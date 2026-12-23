@@ -13,6 +13,16 @@ public struct Hike: Codable, Hashable, Sendable, Identifiable {
     public var segments: [[GeoPoint]]
     /// The OpenStreetMap trail it was started from, if any.
     public var trailID: String?
+    public var scoringDifficulty: SeasonDifficulty?
+    public var recordedRoute: String?
+
+    var routeKey: String? {
+        if let trailID { return trailID }
+        if let recordedRoute { return recordedRoute }
+        guard let start = points.first, let end = points.last else { return nil }
+        let ends = [start, end].map { "\(Int(($0.latitude * 1000).rounded())),\(Int(($0.longitude * 1000).rounded()))" }
+        return ends.sorted().joined(separator: "/") + "/\(Int((metres / 100).rounded()))"
+    }
     /// Its "Fastest up" result, when it was recorded in Totality on a trail with a timed climb.
     public var boardTime: BoardTime?
 

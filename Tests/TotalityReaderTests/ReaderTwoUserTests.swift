@@ -51,4 +51,79 @@ import TotalityCore
         await #expect(throws: CryptoError.authenticationFailed) { try await a.store(swapped, ifLocalHash: sealedA.hash) }
         #expect(try await a.markdown(of: noteA.id).text == "Private body A")
     }
+
+    @MainActor @Test func aClosedModelHoldsNothing() async throws {
+        let vault = ReaderVault(store: MemoryBlobStore(), rootKey: try .generate())
+        let note = try await vault.createNote(title: "Canyon route", body: "Meet at dawn")
+        let model = ReaderModel(vault: vault, listen: ListenController(engine: FakeSpeechEngine()))
+        await model.load()
+        model.query = "dawn"
+        await model.search()
+        model.requestedItem = note.id
+        #expect(model.items.count == 1 && !model.hits.isEmpty)
+        await model.stopForKeyChange()
+        #expect(model.items.isEmpty && model.trash.isEmpty && model.hits.isEmpty)
+        #expect(model.query.isEmpty && model.requestedItem == nil && model.phase == .loading)
+        await model.load()
+        #expect(model.items.isEmpty)
+    }
+
+    /// A search or a journal that couldn't be read says so, and never looks like nothing is there.
+    @MainActor @Test func aFailedReadNeverLooksEmpty() async throws {
+        let store = FailingStore()
+        let key = try ContentRootKey.generate()
+        let vault = ReaderVault(store: store, rootKey: key)
+        _ = try await vault.createNote(title: "Canyon route", body: "Meet at dawn")
+        let today = try await vault.journalToday()
+        _ = try await vault.saveJournal(today, body: "Bread rose overnight.", basedOn: today.updatedAt)
+        let model = ReaderModel(vault: vault, listen: ListenController(engine: FakeSpeechEngine()))
+        await model.load()
+        #expect(model.journalLoaded == true && model.journalTodayWords == 3)
+
+        model.query = "dawn"
+        store.failsListing = true
+        await model.search()
+        #expect(model.searchFailed && model.hits.isEmpty && model.searched == "dawn")
+        store.failsListing = false
+        await model.search()
+        #expect(!model.searchFailed && model.hits.count == 1)
+
+        store.damage("\(today.id.uuidString.lowercased()).body")
+        let reopened = ReaderModel(vault: ReaderVault(store: store, rootKey: key), listen: ListenController(engine: FakeSpeechEngine()))
+        await reopened.loadJournal()
+        #expect(reopened.journalLoaded == false)
+    }
+
+    /// The daily word goal and count belong to the account that wrote them.
+    @Test func writingGoalsStayWithTheirAccount() throws {
+        let mine = try #require(UserDefaults(suiteName: UUID().uuidString))
+        let theirs = try #require(UserDefaults(suiteName: UUID().uuidString))
+        var goals = WritingGoals(dailyTarget: 500, day: "", written: 0)
+        goals.add(120)
+        goals.save(to: mine)
+        #expect(WritingGoals.load(from: mine).written == 120)
+        #expect(WritingGoals.load(from: theirs).written == 0 && WritingGoals.load(from: theirs).dailyTarget == 0)
+    }
+}
+
+/// A device's storage that can stop listing, or hold a damaged blob.
+private final class FailingStore: BlobStore, @unchecked Sendable {
+    private let lock = NSLock()
+    private var blobs: [String: Data] = [:]
+    private var refuses = false
+    var failsListing: Bool {
+        get { lock.withLock { refuses } }
+        set { lock.withLock { refuses = newValue } }
+    }
+
+    func read(_ name: String) throws -> Data? { lock.withLock { blobs[name] } }
+    func write(_ data: Data, as name: String) throws { lock.withLock { blobs[name] = data } }
+    func delete(_ name: String) throws { _ = lock.withLock { blobs.removeValue(forKey: name) } }
+    func names() throws -> [String] {
+        try lock.withLock {
+            if refuses { throw CocoaError(.fileReadUnknown) }
+            return Array(blobs.keys)
+        }
+    }
+    func damage(_ name: String) { lock.withLock { blobs[name] = Data(blobs[name]?.reversed() ?? []) } }
 }

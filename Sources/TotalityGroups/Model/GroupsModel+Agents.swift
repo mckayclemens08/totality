@@ -2,8 +2,7 @@ import Foundation
 import TotalityCore
 
 /// Group agents: free/busy searches that ask each person's phone, which answers only with their approval or a
-/// standing grant they gave this group. Requests, replies and the invite are encrypted posts in the group's
-/// Calendar room.
+/// standing grant they gave this group. Written replies and invitations travel through private Messages.
 extension GroupsModel {
     /// Whether the group can run agent jobs here: it needs a Calendar tab this account is in.
     public func agentsAvailable(in group: Group) -> Bool {
@@ -22,7 +21,7 @@ extension GroupsModel {
     public func agentJobs(in group: Group) -> [AgentJob] {
         guard let own = ownUsername, let board = agentBoards[group.room] else { return [] }
         return board.jobs.values
-            .filter { !$0.cancelled && $0.author == own }
+            .filter { !$0.cancelled && ($0.author == own || ($0.invited != nil && $0.to.contains(own))) }
             .sorted { $0.created > $1.created }
     }
 
@@ -89,7 +88,7 @@ extension GroupsModel {
             }
             ownBusy = busy
         }
-        try await postAgent(request, in: group)
+        try await deliverRequest(request, in: group, needsInitialPost: ownBusy != nil || replacing != nil)
         record(AgentActivity(date: Date(), kind: .requested, group: group.room, groupName: group.name,
                              person: to.map { "@\($0)" }.joined(separator: ", "), title: request.title, window: window))
         if let ownBusy, let id = request.id {
@@ -124,7 +123,7 @@ extension GroupsModel {
         guard !to.isEmpty else { throw SharedRoomError.failed("Choose at least one person in \(group.name).") }
         let due = now.addingTimeInterval(TimeInterval(min(max(days, 1), 14)) * 86_400)
         let post = AgentPost(kind: .upRequest, id: UUID(), end: due, to: to, text: words)
-        try await postAgent(post, in: group)
+        try await deliverRequest(post, in: group)
         record(AgentActivity(date: Date(), kind: .askedUpdate, group: group.room, groupName: group.name,
                              person: to.map { "@\($0)" }.joined(separator: ", "), title: words))
         await reloadAgents(in: group)
@@ -132,7 +131,10 @@ extension GroupsModel {
 
     public func cancelUpdate(_ job: UpdateJob, in shown: Group) async throws {
         guard let group = group(shown.room), job.author == ownUsername else { throw SharedRoomError.notAllowed }
-        try await postAgent(AgentPost(kind: .upCancel, id: job.id), in: group)
+        if failedAgentRequests[group.room]?[job.id]?.count != job.to.count {
+            try await postAgent(AgentPost(kind: .upCancel, id: job.id), in: group)
+        }
+        failedAgentRequests[group.room]?[job.id] = nil
         await reloadAgents(in: group)
     }
 
@@ -150,7 +152,7 @@ extension GroupsModel {
         let post = AgentPost(kind: .upReply, id: job.id, text: words)
         let body = "Update reply (\(group.name))\nRe: \(job.question)\n\n\(words)"
         // Decision A1 (X1): route private replies only through an encrypted one-to-one Messages chat.
-        try await rooms.sendPrivateMessage(body, to: [job.author], title: nil)
+        try await rooms.sendPrivateMessage(PrivatePost.body(body, group: group.room, post: post.encoded()), to: [job.author], title: nil)
         record(AgentActivity(date: Date(), kind: .replied, group: group.room, groupName: group.name,
                              person: "@\(job.author)", title: job.question, sent: words))
         localPrivateReplies[job.id] = words
@@ -173,7 +175,7 @@ extension GroupsModel {
         await reloadAgents(in: group)
     }
 
-    private func applyOwn(_ post: AgentPost, in group: Group) {
+    func applyOwn(_ post: AgentPost, in group: Group) {
         if var board = agentBoards[group.room], let own = ownUsername {
             board.apply(post, from: own, at: Date())
             agentBoards[group.room] = board
@@ -182,7 +184,10 @@ extension GroupsModel {
 
     public func cancelAgentJob(_ job: AgentJob, in shown: Group) async throws {
         guard let group = group(shown.room), job.author == ownUsername else { throw SharedRoomError.notAllowed }
-        try await postAgent(AgentPost(kind: .fbCancel, id: job.id), in: group)
+        if failedAgentRequests[group.room]?[job.id]?.count != job.to.count {
+            try await postAgent(AgentPost(kind: .fbCancel, id: job.id), in: group)
+        }
+        failedAgentRequests[group.room]?[job.id] = nil
         await reloadAgents(in: group)
     }
 
@@ -219,28 +224,43 @@ extension GroupsModel {
         return FreeBusy.firstOpening(in: job.window, minutes: job.minutes, busy: counted(in: job).values.flatMap { $0 })
     }
 
+    /// Whether everyone who answered is free then, from the busy times they shared. Outside the times that were
+    /// asked about, nobody's answer covers it.
+    public func isFree(_ slot: DateInterval, for job: AgentJob) -> Bool {
+        job.window.start <= slot.start && slot.end <= job.window.end
+            && !counted(in: job).values.contains { $0.contains { $0.start < slot.end && slot.start < $0.end } }
+    }
+
     /// Sends the meeting invitation through an encrypted one-to-one or small-group Messages chat containing
     /// only the invited people (Decision A1, X2), never to the whole group calendar.
-    public func sendAgentInvite(_ job: AgentJob, slot: DateInterval, in shown: Group) async throws {
+    /// `draft` is what the person approved: the first opening as it was found, or their own changes to it.
+    public func sendAgentInvite(_ job: AgentJob, slot: DateInterval, draft: AgentInviteDraft? = nil, in shown: Group) async throws {
         guard let group = group(shown.room), let own = ownUsername, job.author == own, job.invited == nil, !job.cancelled,
               job.window.contains(slot.start) else { throw SharedRoomError.notAllowed }
         guard !closed, let current = agentBoards[group.room]?.jobs[job.id], current == job,
               current.isOpen(at: Date()), opening(for: current) == slot else { throw SharedRoomError.notAllowed }
         let recipients = Array(counted(in: job).keys).filter { $0 != own }.sorted()
         guard !recipients.isEmpty else { throw SharedRoomError.failed("Choose at least one person to invite.") }
-        let day = slot.start.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day())
-        let message = "Invitation (\(group.name)): \(job.title)\n\(day) · \(AgentText.slot(slot))"
-        try await rooms.sendPrivateMessage(message, to: recipients, title: nil)
-        localPrivateInvites[job.id] = slot.start
+        let draft = draft ?? AgentInviteDraft(title: job.title, slot: slot)
+        guard draft.isReady(at: Date()) else { throw SharedRoomError.failed("Choose a title and a time that hasn’t passed.") }
+        let slot = draft.slot
+        let message = draft.message(group: group.name)
+        guard recipients.allSatisfy({ group.role(of: $0).map { $0 >= .member } == true }) else {
+            throw SharedRoomError.notAllowed
+        }
+        let invite = AgentPost(kind: .fbDone, id: job.id, title: draft.cleanTitle, minutes: draft.minutes, to: recipients, slot: slot.start)
+        try await rooms.sendPrivateMessage(PrivatePost.body(message, group: group.room, post: invite.encoded()), to: recipients, title: nil)
+        let sent = SentInvite(start: slot.start, title: draft.cleanTitle, minutes: draft.minutes)
+        localPrivateInvites[job.id] = sent
         var savedInvites = agentStore.privateInvites()
-        savedInvites[job.id] = slot.start
+        savedInvites[job.id] = sent
         agentStore.savePrivateInvites(savedInvites)
         if var board = agentBoards[group.room] {
-            board.jobs[job.id]?.invited = slot.start
+            sent.apply(to: &board.jobs[job.id])
             agentBoards[group.room] = board
         }
         record(AgentActivity(date: Date(), kind: .invited, group: group.room, groupName: group.name,
-                             person: recipients.map { "@\($0)" }.joined(separator: ", "), title: job.title, window: slot))
+                             person: recipients.map { "@\($0)" }.joined(separator: ", "), title: draft.title, window: slot))
     }
 
     // MARK: Answering
@@ -314,13 +334,78 @@ extension GroupsModel {
         }
     }
 
-    private func reply(_ id: UUID, busy: [DateInterval], within window: DateInterval) -> AgentPost {
-        let spans = FreeBusy.merged(busy, within: window).prefix(AgentPost.maxSpans)
+    func reply(_ id: UUID, busy: [DateInterval], within window: DateInterval) -> AgentPost {
+        var merged = FreeBusy.merged(busy, within: window)
+        if merged.count > AgentPost.maxSpans, let last = merged.last {
+            let index = AgentPost.maxSpans - 1
+            merged.replaceSubrange(index..., with: [DateInterval(start: merged[index].start, end: last.end)])
+        }
+        let spans = merged
             .map { AgentPost.Span(start: $0.start, end: $0.end) }
         return AgentPost(kind: .fbReply, id: id, busy: Array(spans))
     }
 
-    private func postAgent(_ post: AgentPost, in group: Group) async throws {
+    // One addressed event per person gives each send its own result. A missing receipt is not a rejection.
+    private func deliverRequest(_ request: AgentPost, in group: Group, needsInitialPost: Bool = false) async throws {
+        _ = try request.encoded()
+        guard let id = request.id, let people = request.to else { throw SharedRoomError.notAllowed }
+        var sent = false
+        var unknown = false
+        var firstError: (any Error)?
+        for name in people {
+            var post = request
+            post.to = [name]
+            do {
+                try await postAgent(post, in: group)
+                sent = true
+            } catch SharedRoomError.failed(let reason) {
+                failedAgentRequests[group.room, default: [:]][id, default: [:]][name] = post
+                firstError = SharedRoomError.failed(reason)
+            } catch SharedRoomError.deliveryUnknown {
+                // Kept with the ones to try again until the room shows it arrived, so nobody drops out unseen.
+                failedAgentRequests[group.room, default: [:]][id, default: [:]][name] = post
+                unknown = true
+                firstError = SharedRoomError.deliveryUnknown
+            } catch {
+                firstError = error
+                notice = Self.describe(error)
+            }
+        }
+        if !sent, let firstError, needsInitialPost || unknown || failedAgentRequests[group.room]?[id]?.count != people.count {
+            failedAgentRequests[group.room]?[id] = nil
+            throw firstError
+        }
+    }
+
+    func deliveryFailed(_ id: UUID, to name: String, in group: Group) -> Bool {
+        guard failedAgentRequests[group.room]?[id]?[name] != nil, let board = agentBoards[group.room] else { return false }
+        if let job = board.jobs[id] {
+            return job.author == ownUsername && job.isOpen(at: .now) && waitingOn(job).contains(name)
+        }
+        guard let job = board.updates[id] else { return false }
+        return job.author == ownUsername && job.isOpen(at: .now) && job.waiting.contains(name)
+    }
+
+    func retryRequest(_ id: UUID, to name: String, in shown: Group) async throws {
+        guard let group = group(shown.room), deliveryFailed(id, to: name, in: group),
+              let role = group.role(of: name), role >= .member, agentsAvailable(in: group),
+              let post = failedAgentRequests[group.room]?[id]?.removeValue(forKey: name) else {
+            throw SharedRoomError.notAllowed
+        }
+        do {
+            try await postAgent(post, in: group)
+            await reloadAgents(in: group)
+        } catch {
+            let unknown = if case .deliveryUnknown = error as? SharedRoomError { true } else { false }
+            let failed = if case .failed = error as? SharedRoomError { true } else { false }
+            if unknown || failed {
+                failedAgentRequests[group.room, default: [:]][id, default: [:]][name] = post
+            }
+            throw error
+        }
+    }
+
+    func postAgent(_ post: AgentPost, in group: Group) async throws {
         guard !closed, let channel = channels(of: group).first(where: { $0.kind == .calendar }),
               rooms.membership(in: group.room) == .joined, rooms.membership(in: channel.room) == .joined else {
             throw SharedRoomError.notAllowed
@@ -328,7 +413,7 @@ extension GroupsModel {
         try await rooms.post(post.encoded(), to: channel.room)
     }
 
-    private func reloadAgents(in group: Group) async {
+    func reloadAgents(in group: Group) async {
         if let fresh = try? await calendar(in: group) { calendars[group.room] = fresh }
     }
 
@@ -408,7 +493,49 @@ extension GroupsModel {
     }
 
     public func askGroupSources(group name: String, question: String) -> Bool {
-        guard let group = reviewGroup(name), !question.isEmpty else { return false }
+        guard let group = reviewGroup(name) else { return false }
         return review(.sources(question), in: group)
+    }
+}
+
+/// The invitation a finished search sends, which the person can change before approving it (approved mockup
+/// X74). Changing it asks nobody anything again.
+public struct AgentInviteDraft: Equatable, Sendable {
+    public var title: String
+    public var start: Date
+    public var end: Date
+    public var place = ""
+    public var note = ""
+
+    public static let maxTitle = 120
+    public static let maxPlace = 200
+    public static let maxNote = 1_000
+
+    public init(title: String, slot: DateInterval) {
+        self.title = title
+        start = slot.start
+        end = slot.end
+    }
+
+    public var slot: DateInterval { DateInterval(start: start, end: max(start, end)) }
+
+    public func isReady(at now: Date) -> Bool {
+        !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && start > now && end > start
+    }
+
+    var cleanTitle: String { clean(title, Self.maxTitle) }
+    var minutes: Int { max(1, Int(end.timeIntervalSince(start) / 60)) }
+
+    private func clean(_ text: String, _ limit: Int) -> String {
+        String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(limit))
+    }
+
+    /// Laid out as an event shared from Calendar is, so Add to Calendar can read the name, time and place back.
+    func message(group: String) -> String {
+        let day = start.formatted(.dateTime.weekday(.wide).month(.wide).day().year())
+        let zone = EventMessageText.zone(.current, from: start, to: end)
+        let note = clean(note, Self.maxNote)
+        return ["Invitation (\(EventMessageText.line(group))): \(EventMessageText.line(cleanTitle))", day, "\(AgentText.hours(slot)) (\(zone))",
+                EventMessageText.line(clean(place, Self.maxPlace)), note.isEmpty ? "" : "Note: \(note)"].filter { !$0.isEmpty }.joined(separator: "\n")
     }
 }

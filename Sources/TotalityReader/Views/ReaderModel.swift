@@ -85,6 +85,8 @@ public final class ReaderModel {
     public var shared: SharedDocsModel?
     /// Where the Reader notes which private doc each shared room came from. Tests use their own.
     @ObservationIgnored public var sharedFrom = UserDefaults.standard
+    /// The signed-in account's own settings, for its writing goal and count.
+    @ObservationIgnored public var goalDefaults = UserDefaults.standard
     /// Where the person is in the front item, for the home square, such as "Page 112".
     public internal(set) var homePlace: String?
     /// The journal's code, in its own file, reaches the vault too.
@@ -159,18 +161,45 @@ public final class ReaderModel {
 
     /// Stops anything that could write, for when every blob is about to be rewritten under a new key.
     public func stopForKeyChange() async {
+        closed = true
         listen.stop()
         forgetPrepared()
         await vault.close()
         await drive?.close()
+        // What was loaded goes too, so a screen that outlives its account has nothing of it to show.
+        library = ReaderLibrary()
+        trash = []
+        unreadable = 0
+        hits = []
+        query = ""
+        searched = nil
+        searchFailed = false
+        requestedItem = nil
+        requestedDriveHit = nil
+        linkedItem = nil
+        requestedConflict = nil
+        requestedArticleEditor = nil
+        requestedJournalDay = nil
+        linkedHeading = nil
+        taskDraft = nil
+        journal = .empty
+        journalLoaded = nil
+        journalTodayWords = 0
+        homePlace = nil
+        notice = nil
+        phase = .loading
     }
 
+    @ObservationIgnored private var closed = false
+
     public func load() async {
+        guard !closed else { return }
         do {
             // Sync does this too, but "30 days" has to hold on a device that's offline.
             try? await vault.emptyOldTrash()
             let listing = try await vault.libraryForDisplay()
             let loadedTrash = try await vault.trashed()
+            guard !closed else { return }
             let wasTrashed = Set(trash.map(\.item.id))
             let retainedItems = library.items.filter { listing.unreadableIDs.contains($0.id) }
             let retainedFolders = library.folders.filter { listing.unreadableIDs.contains($0.id) }
@@ -189,6 +218,7 @@ public final class ReaderModel {
             await drive?.load()
             await loadJournal()
         } catch {
+            guard !closed else { return }
             if phase == .ready {
                 libraryRefreshFailed = true
             } else {
@@ -200,16 +230,32 @@ public final class ReaderModel {
     public func search() async {
         guard isSearching else {
             hits = []
+            searched = nil
+            searchFailed = false
             return
         }
+        let asked = query
         do {
-            hits = try await vault.search(query)
+            let found = try await vault.search(asked)
+            guard asked == query else { return }
+            hits = found
+            searched = asked
+            searchFailed = false
         } catch is CancellationError {
             // The person kept typing, and the newer search takes over.
         } catch {
-            notice = "Search didn't finish. Try again."
+            guard asked == query, !closed else { return }
+            hits = []
+            searched = asked
+            searchFailed = true
         }
     }
+
+    /// The last search stopped partway, which isn't the same as finding nothing.
+    public private(set) var searchFailed = false
+
+    /// The query the hits answer. Until it's the one typed, the search is still running.
+    public private(set) var searched: String?
 
     public var requestedArticleEditor: UUID?
 
@@ -288,7 +334,7 @@ public final class ReaderModel {
 
     public func emptyTrash() async {
         let gone = Set(trash.map(\.item.id))
-        await change("Recently Deleted couldn't be emptied.") { try await $0.emptyTrash() }
+        await change("Recently deleted couldn't be emptied.") { try await $0.emptyTrash() }
         await forgetPlaces(gone)
     }
 
@@ -450,7 +496,7 @@ public final class ReaderModel {
             await load()
             return true
         } catch {
-            notice = "The original couldn't be moved to Recently Deleted."
+            notice = "The original couldn't be moved to Recently deleted."
             return false
         }
     }

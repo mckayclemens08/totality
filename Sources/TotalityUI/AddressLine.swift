@@ -14,6 +14,7 @@ public struct AddressLine: View {
     private let label: String
     private let address: String
     @State private var copied = false
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     public init(_ label: String, address: String) {
         self.label = label
@@ -29,16 +30,14 @@ public struct AddressLine: View {
             Text(address)
                 .font(Typeface.callout)
                 .foregroundStyle(theme.textPrimary.color)
-                .lineLimit(1)
+                .lineLimit(typeSize.isAccessibilitySize ? 3 : 1)
                 .minimumScaleFactor(0.8)
                 .textSelection(.enabled)
-            HStack(spacing: Space.s4) {
-                Button(copied ? "Copied" : "Copy") { copy() }
-                ShareLink("Share", item: address)
+            SideBySide(spacing: Space.s2) {
+                HeaderPill(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc") { copy() }
+                SharePill(item: address)
             }
-            .font(Typeface.caption)
-            .foregroundStyle(theme.accent.color)
-            .buttonStyle(.plain)
+            .padding(.top, Space.s1)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .contain)

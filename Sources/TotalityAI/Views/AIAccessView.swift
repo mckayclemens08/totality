@@ -8,6 +8,19 @@ public struct AIAccessView: View {
     private let onDone: () -> Void
     @State private var showingSensitiveAccess = false
     @State private var revokingSharing: AIGroupSharing?
+    @State private var expanded: Set<String> = []
+
+    /// Modules switched together, each with what turning the pair on allows. Every module keeps its own setting inside.
+    private static let groups: [(name: String, modules: [(ModuleID, AIAccessMode)])] = [
+        ("Mail & Messages", [(.mail, .act), (.messages, .act)]),
+        ("Tasks & Calendar", [(.tasks, .act), (.calendar, .act)]),
+        ("Reader & Groups", [(.reader, .read), (.groups, .read)]),
+        ("Photos & Music", [(.photos, .read), (.player, .act)]),
+        ("Health & Hiking", [(.health, .read), (.hiking, .read)]),
+        ("Social & People", [(.social, .act), (.contacts, .act), (.calls, .read)]),
+        ("Clock & Web", [(.clock, .act), (.web, .act)]),
+        ("Weather & News", [(.weather, .read), (.news, .read)]),
+    ]
 
     public init(model: AIModel, onDone: @escaping () -> Void) {
         self.model = model
@@ -22,7 +35,7 @@ public struct AIAccessView: View {
                 else { onDone() }
             })
             .padding(.horizontal, Space.s4)
-            .padding(.top, Space.s3)
+            .padding(.top, Space.s2)
 
             ScrollView {
                 VStack(alignment: .leading, spacing: Metric.tileGap) {
@@ -34,7 +47,7 @@ public struct AIAccessView: View {
                                 .font(Typeface.body)
                                 .foregroundStyle(theme.textPrimary.color)
                             if model.canRetryGrantChange {
-                                HeaderPill("Retry saving") { Task { await model.retryGrantChange() } }
+                                HeaderPill("Try again") { Task { await model.retryGrantChange() } }
                                     .disabled(model.isSavingAccess)
                             }
                         }
@@ -47,9 +60,10 @@ public struct AIAccessView: View {
                     }
                 }
                 .padding(.horizontal, Space.s4)
-                .padding(.top, Space.s1)
+                .padding(.top, Space.s1 / 2)
                 .padding(.bottom, Space.s4)
             }
+            .topScrollFade()
         }
         .background(Backdrop())
         .tint(theme.accent.color)
@@ -78,8 +92,8 @@ public struct AIAccessView: View {
             VStack(alignment: .leading, spacing: Space.s2) { accessControls }
         }
 
-        ForEach(model.orderedGrants) { grant in
-            grantRow(grant) {}
+        ForEach(Self.groups, id: \.name) { group in
+            groupRow(group.name, group.modules)
         }
 
         if !model.groupSharing.isEmpty {
@@ -140,9 +154,69 @@ public struct AIAccessView: View {
         .disabled(model.isSavingAccess || model.canRetryGrantChange || (!model.hasAnyAccess && !model.accessSaveFailed))
     }
 
-    private func grantRow<Extra: View>(_ grant: AIAccessGrant, @ViewBuilder extra: () -> Extra) -> some View {
+    /// Two or three modules under one switch. Opening it shows Off, Read and Act for each.
+    @ViewBuilder private func groupRow(_ name: String, _ modules: [(ModuleID, AIAccessMode)]) -> some View {
         let theme = Theme.current
-        return VStack(alignment: .leading, spacing: Space.s2) {
+        let grants = modules.compactMap { model.grants[$0.0] }
+        let isOn = grants.contains(where: \.isAnyGranted)
+        let isOpen = expanded.contains(name)
+        VStack(alignment: .leading, spacing: Space.s3) {
+            HStack(spacing: Space.s3) {
+                Button {
+                    if isOpen { expanded.remove(name) } else { expanded.insert(name) }
+                } label: {
+                    HStack(spacing: Space.s2) {
+                        VStack(alignment: .leading, spacing: Space.s1) {
+                            Text(name).font(Typeface.headline).foregroundStyle(theme.textPrimary.color)
+                            Text(Self.summary(grants)).font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
+                                .multilineTextAlignment(.leading)
+                        }
+                        Spacer(minLength: 0)
+                        Image(systemName: isOpen ? "chevron.up" : "chevron.down")
+                            .font(Typeface.caption)
+                            .foregroundStyle(theme.textSecondary.color)
+                    }
+                    .frame(minHeight: Metric.headerButton)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(SoftPress())
+                .accessibilityHint(isOpen ? "Hides each module" : "Shows each module")
+                Toggle(isOn: Binding(
+                    get: { isOn },
+                    set: { on in
+                        Task { for (module, mode) in modules { await model.setAccessMode(module, to: on ? mode : .off) } }
+                    }
+                )) { EmptyView() }
+                .toggleStyle(GlassToggleStyle())
+                .fixedSize()
+                .accessibilityLabel(name)
+                .disabled(model.isSavingAccess || model.accessSaveFailed)
+            }
+            if isOpen {
+                ForEach(grants) { grant in
+                    grantRow(grant, isCard: false) {}
+                }
+            }
+        }
+        .itemCard()
+    }
+
+    /// "Read & propose" when every module matches, else each module's own setting.
+    static func summary(_ grants: [AIAccessGrant]) -> String {
+        guard let first = grants.first else { return "" }
+        if grants.allSatisfy({ $0.mode == first.mode }) {
+            return switch first.mode {
+            case .off: "Off"
+            case .read: "Read"
+            case .act: "Read & propose"
+            }
+        }
+        return grants.map { "\($0.name): \($0.mode.rawValue)" }.joined(separator: " · ")
+    }
+
+    @ViewBuilder private func grantRow<Extra: View>(_ grant: AIAccessGrant, isCard: Bool = true, @ViewBuilder extra: () -> Extra) -> some View {
+        let theme = Theme.current
+        let row = VStack(alignment: .leading, spacing: Space.s2) {
             VStack(alignment: .leading, spacing: Space.s1) {
                 Text(grant.name)
                     .font(Typeface.headline)
@@ -163,7 +237,7 @@ public struct AIAccessView: View {
 
             extra()
         }
-        .itemCard()
+        if isCard { row.itemCard() } else { row }
     }
 
     private func sensitiveSwitch(_ source: AISensitiveSource, _ title: String, _ detail: String) -> some View {

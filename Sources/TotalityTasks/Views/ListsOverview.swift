@@ -14,17 +14,24 @@ struct ListsOverview: View {
     /// The built-in Waiting list (step 4).
     var onWaiting: () -> Void = {}
 
-    private static let tiles: [[TaskBucket]] = [[.inbox, .today, .upcoming], [.anytime, .someday, .logbook]]
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    /// Three across, or one at the largest text sizes, where three names don't fit.
+    private var tiles: [[TaskBucket]] {
+        let all: [TaskBucket] = [.inbox, .today, .upcoming, .anytime, .someday, .logbook]
+        let across = typeSize.isAccessibilitySize ? 1 : 3
+        return stride(from: 0, to: all.count, by: across).map { Array(all[$0..<min($0 + across, all.count)]) }
+    }
 
     var body: some View {
-        let theme = Theme.current
         ScrollView {
             VStack(alignment: .leading, spacing: Space.s3) {
                 RefreshStatusLine(model.refresher)
-                ForEach(Self.tiles, id: \.self) { row in
+                ForEach(tiles, id: \.self) { row in
                     HStack(spacing: Space.s3) {
                         ForEach(row) { bucket in tile(bucket) }
                     }
+                    .fixedSize(horizontal: false, vertical: true)
                 }
                 if let shared { SharedListsSection(shared: shared, onOpen: onShared) }
                 smartLists
@@ -44,7 +51,7 @@ struct ListsOverview: View {
         let isToday = bucket == .today
         return Button { onBucket(bucket) } label: {
             VStack(alignment: .leading, spacing: Space.s2) {
-                HStack {
+                HStack(spacing: Space.s2) {
                     Image(systemName: bucket.systemImage)
                         .font(Typeface.callout)
                         .foregroundStyle(isToday ? theme.accent.color : theme.textSecondary.color)
@@ -56,6 +63,8 @@ struct ListsOverview: View {
                             .foregroundStyle(isToday ? theme.accent.color : theme.textPrimary.color)
                     }
                 }
+                // Icons differ in height; the names under them start on one line anyway.
+                .frame(height: Space.s5)
                 Text(bucket.name)
                     .font(Typeface.callout)
                     .foregroundStyle(theme.textPrimary.color)
@@ -64,25 +73,21 @@ struct ListsOverview: View {
             }
             .padding(.horizontal, Space.s3)
             .padding(.vertical, Space.s3)
-            .frame(maxWidth: .infinity, minHeight: Space.s8, alignment: .leading)
+            .frame(maxWidth: .infinity, minHeight: Space.s8, maxHeight: .infinity, alignment: .leading)
             .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
             .contentShape(Rectangle())
         }
         .buttonStyle(SoftPress())
-        .accessibilityLabel(count > 0 ? "\(bucket.name), \(count) tasks" : bucket.name)
+        .accessibilityLabel(count > 0 ? "\(bucket.name), \(count == 1 ? "1 task" : "\(count) tasks")" : bucket.name)
     }
 
     private func groupHeading(_ title: String, trailing: String? = nil) -> some View {
         let theme = Theme.current
-        return HStack {
-            Text(title).font(Typeface.callout)
-            Spacer()
-            if let trailing { Text(trailing).font(Typeface.caption) }
+        return HStack(spacing: Space.s2) {
+            SectionLabel(title)
+            if let trailing { Text(trailing).font(Typeface.caption).foregroundStyle(theme.textSecondary.color) }
         }
-        .foregroundStyle(theme.textSecondary.color)
-        .padding(.horizontal, Space.s1)
         .padding(.top, Space.s4)
-        .accessibilityAddTraits(.isHeader)
     }
 
     @ViewBuilder private var smartLists: some View {
@@ -94,11 +99,15 @@ struct ListsOverview: View {
             waitingRow
             if all.isEmpty {
                 Button { onNew(.smart) } label: {
-                    Label("Make a smart list from tags, areas, dates and more", systemImage: "line.3.horizontal.decrease")
-                        .font(Typeface.callout.weight(.regular))
-                        .foregroundStyle(Theme.current.textSecondary.color)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.vertical, Space.s2)
+                    HStack(spacing: Space.s3) {
+                        rowIcon("plus")
+                        Text("New smart list")
+                            .font(Typeface.body)
+                            .foregroundStyle(Theme.current.textPrimary.color)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.vertical, Space.s2 + Space.s1 / 2)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(SoftPress())
             }
@@ -106,9 +115,18 @@ struct ListsOverview: View {
                 smartRow(list)
             }
         }
-        .padding(.horizontal, Space.s3)
-        .padding(.vertical, Space.s1)
+        .padding(.horizontal, Space.s4)
+        .padding(.vertical, Space.s2)
         .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))
+    }
+
+    /// One width for every row's icon, so the names beside them line up.
+    private func rowIcon(_ name: String, isPinned: Bool = false) -> some View {
+        Image(systemName: name)
+            .font(Typeface.callout)
+            .foregroundStyle(isPinned ? Theme.current.accent.color : Theme.current.textSecondary.color)
+            .frame(minWidth: Space.s5)
+            .accessibilityHidden(true)
     }
 
     /// Waiting for a reply: built in, always first (decision 1).
@@ -117,10 +135,7 @@ struct ListsOverview: View {
         let count = model.waitingList.open.count
         return Button(action: onWaiting) {
             HStack(spacing: Space.s3) {
-                Image(systemName: "hourglass")
-                    .font(Typeface.callout)
-                    .foregroundStyle(theme.textSecondary.color)
-                    .accessibilityHidden(true)
+                rowIcon("hourglass")
                 Text("Waiting")
                     .font(Typeface.body)
                     .foregroundStyle(theme.textPrimary.color)
@@ -136,7 +151,7 @@ struct ListsOverview: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(SoftPress())
-        .accessibilityLabel(count > 0 ? "Waiting for a reply, \(count) tasks" : "Waiting for a reply")
+        .accessibilityLabel(count > 0 ? "Waiting for a reply, \(count == 1 ? "1 task" : "\(count) tasks")" : "Waiting for a reply")
     }
 
     private func smartRow(_ list: TaskList) -> some View {
@@ -144,10 +159,7 @@ struct ListsOverview: View {
         let count = model.tasks(matching: list.rules ?? SmartRules()).count
         return Button { onList(list.id) } label: {
             HStack(spacing: Space.s3) {
-                Image(systemName: "line.3.horizontal.decrease")
-                    .font(Typeface.callout)
-                    .foregroundStyle(list.isPinned ? theme.accent.color : theme.textSecondary.color)
-                    .accessibilityHidden(true)
+                rowIcon("line.3.horizontal.decrease", isPinned: list.isPinned)
                 Text(list.displayName)
                     .font(Typeface.body)
                     .foregroundStyle(theme.textPrimary.color)
@@ -162,7 +174,7 @@ struct ListsOverview: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(SoftPress())
-        .accessibilityLabel("\(list.displayName), \(count) tasks")
+        .accessibilityLabel("\(list.displayName), \(count == 1 ? "1 task" : "\(count) tasks")")
     }
 
     @ViewBuilder private var areasAndProjects: some View {
@@ -170,16 +182,13 @@ struct ListsOverview: View {
         let unfiled = model.projects(in: nil)
         groupHeading("Areas and projects")
         if areas.isEmpty, unfiled.isEmpty {
-            VStack(alignment: .leading, spacing: Space.s3) {
-                Text("Areas hold the ongoing parts of life, like School. Projects finish, like a paper.")
-                    .font(Typeface.callout.weight(.regular))
-                    .foregroundStyle(Theme.current.textSecondary.color)
-                HStack(spacing: Space.s2) {
-                    HeaderPill("New area", systemImage: "square.stack") { onNew(.area) }
-                    HeaderPill("New project", systemImage: "circle") { onNew(.project) }
-                }
+            let layout = typeSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: Space.s2))
+                : AnyLayout(HStackLayout(spacing: Space.s2))
+            layout {
+                HeaderPill("New area", systemImage: "square.stack") { onNew(.area) }
+                HeaderPill("New project", systemImage: "circle") { onNew(.project) }
             }
-            .itemCard()
         }
         ForEach(areas) { area in
             areaCard(area)
@@ -199,7 +208,7 @@ struct ListsOverview: View {
         let loose = model.looseTasks(in: area).count
         return VStack(alignment: .leading, spacing: 0) {
             Button { onList(area.id) } label: {
-                HStack {
+                HStack(spacing: Space.s2) {
                     Text(area.displayName)
                         .font(Typeface.headline)
                         .foregroundStyle(theme.textPrimary.color)

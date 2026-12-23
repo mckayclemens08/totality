@@ -59,7 +59,8 @@ struct UpdateReplySheet: View {
                         .disabled(words.isEmpty || words.count > AgentPost.maxReply)
                 }
             }
-            ScrollView {
+            .padding(.bottom, Space.s1)
+            PageScroll {
                 VStack(alignment: .leading, spacing: Space.s4) {
                     if let problem { StateBanner(problem, systemImage: "exclamationmark.circle") }
                     VStack(alignment: .leading, spacing: Space.s2) {
@@ -71,9 +72,9 @@ struct UpdateReplySheet: View {
                     if reviewing { approval } else { editor }
                 }
             }
-            .scrollClipDisabled()
+            .topScrollFade()
         }
-        .padding(Space.s4)
+        .headerPageInsets()
         .foregroundStyle(theme.textPrimary.color)
         .tint(theme.accent.color)
         .background(Backdrop().ignoresSafeArea())
@@ -162,15 +163,16 @@ struct NewUpdateSheet: View {
                         .disabled(words.isEmpty || words.count > AgentPost.maxQuestion || chosen.isEmpty)
                 }
             }
-            ScrollView {
+            .padding(.bottom, Space.s1)
+            PageScroll {
                 VStack(alignment: .leading, spacing: Space.s4) {
                     if let problem { StateBanner(problem, systemImage: "exclamationmark.circle") }
                     if reviewing { review } else { form }
                 }
             }
-            .scrollClipDisabled()
+            .topScrollFade()
         }
-        .padding(Space.s4)
+        .headerPageInsets()
         .foregroundStyle(theme.textPrimary.color)
         .tint(theme.accent.color)
         .background(Backdrop().ignoresSafeArea())
@@ -254,7 +256,8 @@ struct UpdateJobSheet: View {
         let theme = Theme.current
         VStack(spacing: Space.s3) {
             ModuleHeader("Update", backTitle: "Done", onBack: onClose) { EmptyView() }
-            ScrollView {
+            .padding(.bottom, Space.s1)
+            PageScroll {
                 VStack(alignment: .leading, spacing: Space.s4) {
                     if let problem { StateBanner(problem, systemImage: "exclamationmark.circle") }
                     if let job {
@@ -271,9 +274,13 @@ struct UpdateJobSheet: View {
                                 if let answer = job.answers[person] {
                                     Text(answer).font(Typeface.body).textSelection(.enabled)
                                 } else {
-                                    Text(job.declined.contains(person) ? "Declined" : job.isOpen(at: Date()) ? "No reply yet" : "No reply")
-                                        .font(Typeface.caption)
-                                        .foregroundStyle(theme.textSecondary.color)
+                                    if model.deliveryFailed(job.id, to: person, in: group) {
+                                        AgentRetryButton(model: model, group: group, id: job.id, name: person)
+                                    } else {
+                                        Text(job.declined.contains(person) ? "Declined" : job.isOpen(at: Date()) ? "No reply yet" : "No reply")
+                                            .font(Typeface.caption)
+                                            .foregroundStyle(theme.textSecondary.color)
+                                    }
                                 }
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -290,9 +297,9 @@ struct UpdateJobSheet: View {
                     }
                 }
             }
-            .scrollClipDisabled()
+            .topScrollFade()
         }
-        .padding(Space.s4)
+        .headerPageInsets()
         .foregroundStyle(theme.textPrimary.color)
         .tint(theme.accent.color)
         .background(Backdrop().ignoresSafeArea())

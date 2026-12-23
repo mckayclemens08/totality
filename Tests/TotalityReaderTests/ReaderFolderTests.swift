@@ -461,7 +461,7 @@ import TotalityCore
         #expect(try store.names().allSatisfy { $0.hasSuffix(".deleted") })
     }
 
-    @Test("A crash partway through a delete still lands in Recently Deleted")
+    @Test("A crash partway through a delete still lands in Recently deleted")
     func interruptedDeletesAreKept() async throws {
         let store = MemoryBlobStore()
         let vault = try newVault(store: store)

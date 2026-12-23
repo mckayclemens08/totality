@@ -23,7 +23,7 @@ struct MusicOverview: View {
                     Task { await model.play(track, in: model.queue) }
                 }
             }
-            HStack(spacing: Space.s3) {
+            SideBySide {
                 Button(action: openPlaylists) {
                     StatTile(
                         "Playlists", value: model.catalog.playlists.count.formatted(),
@@ -49,7 +49,7 @@ struct MusicOverview: View {
     private func nowPlaying(_ theme: Theme) -> some View {
         GlassGroup {
             VStack(alignment: .leading, spacing: Space.s2) {
-                HStack {
+                HStack(spacing: Space.s2) {
                     tileLabel("Now playing", theme)
                     Spacer(minLength: Space.s2)
                     if let playing = model.nowPlaying {
@@ -89,7 +89,7 @@ struct MusicOverview: View {
                     ProgressView(value: playing.progress)
                         .tint(theme.textPrimary.color)
                         .accessibilityLabel("Playback progress")
-                    HStack {
+                    HStack(spacing: Space.s2) {
                         Text(MusicTrack.playbackTimeText(playing.currentTime))
                         Spacer()
                         Text(MusicTrack.playbackTimeText(playing.duration))
@@ -98,7 +98,7 @@ struct MusicOverview: View {
                     .foregroundStyle(theme.textSecondary.color)
                     .monospacedDigit()
                 } else {
-                    Text("Choose a track to start listening.")
+                    Text("Nothing is playing")
                         .font(Typeface.tileRow)
                         .foregroundStyle(theme.textSecondary.color)
                 }
@@ -141,7 +141,7 @@ struct MusicUpNext: View {
         let theme = Theme.current
         let upcoming = model.queue.dropFirst(model.queueIndex + 1).prefix(limit)
         GlassGroup {
-            HStack {
+            HStack(spacing: Space.s2) {
                 tileLabel("Up next", theme)
                 Spacer(minLength: Space.s2)
                 HeaderPill("Shuffle", isProminent: model.isShuffled) {
@@ -190,13 +190,12 @@ private struct MusicWeekTile: View {
             let fractions = ListeningHistory.barFractions(for: week.seconds)
             GlassGroup {
                 VStack(alignment: .leading, spacing: Space.s2) {
-                    HStack(alignment: .firstTextBaseline) {
+                    SideBySide(alignment: .firstTextBaseline, spacing: Space.s2) {
                         tileLabel("This week", theme)
-                        Spacer(minLength: Space.s2)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                         Text(ListeningHistory.summary(for: week.total))
                             .font(Typeface.caption)
                             .foregroundStyle(theme.textSecondary.color)
-                            .multilineTextAlignment(.trailing)
                     }
                     HStack(spacing: Space.s2) {
                         ForEach(labels.indices, id: \.self) { index in

@@ -386,4 +386,27 @@ extension WebBrowsingTests {
         #expect(model.current.address == trams)
         #expect(model.savedTabs.tabs.isEmpty && model.history.isEmpty)
     }
+
+    @Test func goingBackFromAnOpenedPageClosesItAndLeavesWebAsItWas() async throws {
+        let (model, _) = try await loaded()
+        let prior = model.current.id
+        let count = model.tabs.count
+        let visit = model.openInPrivateTab(trams)
+        model.end(visit)
+        #expect(model.current.id == prior && model.tabs.count == count)
+        model.end(visit)
+        #expect(model.current.id == prior && model.tabs.count == count)
+
+        // Going on to another site makes the tab theirs to keep.
+        let second = model.openInPrivateTab(trams)
+        model.submit("https://example.com")
+        model.end(second)
+        #expect(model.current.id != prior && model.tabs.count == count + 1)
+
+        // So does tapping a suggestion or a bookmark.
+        let third = model.openInPrivateTab(trams)
+        model.open(try #require(URL(string: "https://example.org")))
+        model.end(third)
+        #expect(model.tabs.count == count + 2)
+    }
 }

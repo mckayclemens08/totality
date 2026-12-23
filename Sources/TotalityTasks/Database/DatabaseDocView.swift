@@ -2,7 +2,7 @@ import SwiftUI
 import TotalityCore
 import TotalityUI
 
-/// A group database (step 6 mockup, Databases screens 1–8): Gallery, Calendar and Timeline, rows, properties,
+/// A group database (step 6 mockup, Databases screens 1–8): Table, Board, Gallery, Calendar and Timeline, rows, properties,
 /// filters, sorting, grouping and saved views. Views shared with the database live in its room; a view kept
 /// only for yourself stays on this iPhone.
 enum PublicImport: Equatable { case added, unfit, failed }
@@ -17,6 +17,7 @@ struct DatabaseDocView: View {
     let publishing: PublishingContext?
     let personalAccount: String?
 
+    let replay: GroupDocReplay
     @State var state: DatabaseState
     @State var comments: [GroupDocComment]
     /// What's on screen now: a saved view, or one being changed.
@@ -39,6 +40,9 @@ struct DatabaseDocView: View {
     @State var lastResponse: DBRow?
     @State var publicForm: DBForm?
     @State var importingPublic = false
+    @State var scheduledRun: DBAutomationRun?
+    /// Scheduled runs already offered since this database was opened, so closing the sheet isn't asked again.
+    @State var offeredRuns = Set<UUID>()
 
     struct PublicSyncKey: Equatable {
         let forms: [DBForm]
@@ -50,12 +54,14 @@ struct DatabaseDocView: View {
         let form: DBForm?
     }
     @State var selectedDay: String?
+    @State var tableRows = tablePage
 
     init(room: String, accessLevel: Int, replay: GroupDocReplay, post: @escaping GroupDocEventPoster,
          postComment: @escaping GroupDocCommentPoster, publishing: PublishingContext? = nil) {
         self.publishing = publishing
         self.room = room
         self.accessLevel = accessLevel
+        self.replay = replay
         self.post = post
         self.postComment = postComment
         _comments = State(initialValue: replay.comments)
@@ -68,10 +74,13 @@ struct DatabaseDocView: View {
         let mine = built.docID.map { Self.loadPersonal($0, account: account) } ?? []
         _personal = State(initialValue: mine)
         let isEditor = accessLevel >= 50 && !replay.isClosed && !replay.isVoided
-        let editorViews = isEditor ? (built.schema?.views ?? []) : []
-        let first = editorViews.first ?? mine.first ?? DBView(name: "All rows")
-        _current = State(initialValue: first)
-        _savedID = State(initialValue: editorViews.first?.id ?? mine.first?.id)
+        let first = Self.firstView(canEdit: isEditor, shared: built.schema?.views ?? [], personal: mine)
+        _current = State(initialValue: first ?? DBView(name: "All rows"))
+        _savedID = State(initialValue: first?.id)
+    }
+
+    static func firstView(canEdit: Bool, shared: [DBView], personal: [DBView]) -> DBView? {
+        (canEdit ? shared.first : nil) ?? personal.first
     }
 
     var canEdit: Bool { accessLevel >= 50 && !isClosed && !isVoided && !accessLost }
@@ -98,6 +107,12 @@ struct DatabaseDocView: View {
                     header
                     controls
                     content
+                    if let saved, current == saved, state.schema?.views.contains(saved) == true, !state.rows.isEmpty {
+                        Label("“\(saved.name)” is saved in this database’s encrypted room", systemImage: "lock")
+                            .labelStyle(.snug)
+                            .font(Typeface.caption)
+                            .foregroundStyle(theme.textSecondary.color)
+                    }
                     if !comments.isEmpty || canComment {
                         GroupDocCommentsSection(comments: comments, canComment: canComment, isBusy: isBusy) { text in
                             await comment(text)
@@ -114,6 +129,9 @@ struct DatabaseDocView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .background(Backdrop())
+        .onChange(of: canEdit) { _, allowed in
+            if !allowed, !personal.contains(where: { $0.id == current.id }) { resetView() }
+        }
         .addButtonIf(canEdit && state.isComplete && state.rows.count < DBLimits.rows, "New row") {
             editing = DBRow(order: state.nextOrder, values: newRowValues())
         }
@@ -130,12 +148,22 @@ struct DatabaseDocView: View {
         }
         .sheet(isPresented: $showingAutomations) {
             if let docID = state.docID, let schema = state.schema {
-                DatabaseAutomationsSheet(docID: docID, room: room, schema: schema, rows: state.rows)
+                DatabaseAutomationsSheet(docID: docID, room: room, schema: schema, rows: state.rows, run: run)
             }
         }
         // Rules on this iPhone look at each change it sees, and draft posts for approval.
-        .onChange(of: state.rows, initial: true) {
-            if let docID = state.docID { DatabaseAutomations.shared.observe(docID: docID, rows: state.rows, properties: properties) }
+        .onChange(of: state.rows, initial: true) { observeRules() }
+        // Scheduled rules draft their post when their time comes, or here if it already passed.
+        .task(id: canEdit ? DatabaseAutomations.shared.rules : []) {
+            while !Task.isCancelled, canEdit, let docID = state.docID, let next = DatabaseAutomations.shared.nextRun(for: docID) {
+                try? await Task.sleep(for: .seconds(max(1, next.timeIntervalSinceNow)))
+                if !Task.isCancelled { observeRules() }
+            }
+        }
+        .sheet(item: $scheduledRun, onDismiss: { observeRules() }) { run in
+            if let rule = DatabaseAutomations.shared.rules.first(where: { $0.id == run.rule }) {
+                DatabaseScheduledRunSheet(run: run, rule: rule)
+            }
         }
         .sheet(isPresented: $showingForms) {
             DatabaseFormsSheet(state: state, canEdit: canEdit, canRespond: canComment,
@@ -150,6 +178,7 @@ struct DatabaseDocView: View {
                                 service: publishing.service) { answer in await importPublic(answer, into: form) }
             }
         }
+        .onChange(of: replay) { take(replay) }
         .task(id: PublicSyncKey(forms: state.forms, schema: state.schema)) { await importAllPublic() }
         .sheet(item: $buildingForm) { draft in
             if let schema = state.schema {
@@ -260,6 +289,8 @@ struct DatabaseDocView: View {
             }
         } else {
             switch current.layout {
+            case .table: table(rows)
+            case .board: board(rows)
             case .gallery: gallery(rows)
             case .calendar: calendar(rows)
             case .timeline: timeline(rows)
@@ -268,6 +299,24 @@ struct DatabaseDocView: View {
     }
 
     // MARK: - Saving
+
+    /// Someone else changed the database while it's open. A saved view being looked at follows its new version
+    /// unless it was changed here.
+    func take(_ replay: GroupDocReplay) {
+        guard !accessLost else { return }
+        let before = saved
+        let hadSchema = state.schema != nil
+        state = DatabaseState.build(history: replay.sanitizedHistory)
+        comments = replay.comments
+        if !hadSchema || (before != nil && saved == nil) {
+            if let docID = state.docID { personal = Self.loadPersonal(docID, account: personalAccount) }
+            let first = Self.firstView(canEdit: canEdit, shared: state.schema?.views ?? [], personal: personal)
+            current = first ?? DBView(name: "All rows")
+            savedID = first?.id
+        } else if let before, current == before, let after = saved {
+            current = after
+        }
+    }
 
     func newRowValues() -> [String: String] {
         // A row added from a calendar day starts on that day.
@@ -316,6 +365,38 @@ struct DatabaseDocView: View {
                 errorMessage = "Couldn’t post your comment. It’s still here; try again."
             }
             return false
+        }
+    }
+
+    /// Looks at the rows for rules, then offers a scheduled run that is waiting. Someone who can no longer
+    /// edit keeps their rules but they draft nothing.
+    func observeRules() {
+        guard canEdit, let docID = state.docID else { return }
+        let rules = DatabaseAutomations.shared
+        rules.observe(docID: docID, rows: state.rows, properties: properties)
+        guard scheduledRun == nil, let run = rules.scheduledRuns(for: docID).first(where: { !offeredRuns.contains($0.id) }) else { return }
+        offeredRuns.insert(run.id)
+        later { scheduledRun = run }
+    }
+
+    /// A button rule: changes its rows for everyone, in as few posts as fit.
+    func run(_ button: DBAutomation) async -> Bool {
+        guard canEdit, let docID = state.docID else { return false }
+        // Each batch is made from the rows as they are then. One changed or removed meanwhile by someone else
+        // keeps their change.
+        var left = Set(button.buttonChanges(state.rows).map(\.id))
+        while true {
+            let waiting = button.buttonChanges(state.rows).filter { left.contains($0.id) }
+            guard !waiting.isEmpty else { return true }
+            func post(_ count: Int) -> DatabasePost {
+                var post = DatabasePost(kind: .dbRows, docID: docID, rows: Array(waiting.prefix(count)))
+                post.editsOnly = true
+                return post
+            }
+            var size = min(waiting.count, 100)
+            while size > 1, (try? post(size).encoded()) == nil { size /= 2 }
+            guard await send(post(size)) else { return false }
+            left.subtract(waiting.prefix(size).map(\.id))
         }
     }
 
@@ -369,16 +450,23 @@ struct DatabaseDocView: View {
 
     /// Keeps the public copy of a form's questions in step with the form and its properties.
     /// Decision A7 (X31): losing the last question pauses the link ("This form is closed").
-    func syncPublic(_ form: DBForm) async {
-        guard canEdit, let publishing, let schema = state.schema,
-              let status = try? await publishing.service.form(form.id), status.mine else { return }
-        let questions = PublicFormSheet.questions(form, schema)
-        if questions.isEmpty {
-            if status.accepting { try? await publishing.service.pauseForm(form.id) }
-        } else {
-            try? await publishing.service.updateForm(form.id, title: PublicFormSheet.cleanTitle(form.title),
-                                                     groupName: PublicFormSheet.cleanGroup(publishing.groupName(room)),
-                                                     questions: questions, accepting: status.accepting && form.accepting)
+    @discardableResult
+    func syncPublic(_ form: DBForm) async -> PublicFormStatus? {
+        guard canEdit, let publishing, let schema = state.schema else { return nil }
+        do {
+            guard let status = try await publishing.service.form(form.id), status.mine else { return nil }
+            let questions = PublicFormSheet.questions(form, schema)
+            if questions.isEmpty {
+                if status.accepting { try await publishing.service.pauseForm(form.id) }
+            } else {
+                try await publishing.service.updateForm(form.id, title: PublicFormSheet.cleanTitle(form.title),
+                                                        groupName: PublicFormSheet.cleanGroup(publishing.groupName(room)),
+                                                        questions: questions, accepting: status.shouldAccept(formOpen: form.accepting))
+            }
+            return status
+        } catch {
+            errorMessage = "Couldn’t update the public form. Open its link settings to try again."
+            return nil
         }
     }
 
@@ -389,8 +477,7 @@ struct DatabaseDocView: View {
         importingPublic = true
         defer { importingPublic = false }
         for form in state.forms {
-            guard let status = try? await publishing.service.form(form.id), status.mine else { continue }
-            await syncPublic(form)
+            guard let status = await syncPublic(form) else { continue }
             guard (status.waiting ?? 0) > 0, let answers = try? await publishing.service.waitingAnswers(form.id) else { continue }
             for answer in answers {
                 if await importPublic(answer, into: form) == .failed { break }
@@ -402,6 +489,11 @@ struct DatabaseDocView: View {
         guard canEdit, let docID = state.docID else { return false }
         switch action {
         case .save(var row):
+            // Everyone's phone refuses a row past the limit, so it's never sent.
+            guard state.rows.count < DBLimits.rows || state.rows.contains(where: { $0.id == row.id }) else {
+                errorMessage = "This database is full. It holds \(DBLimits.rows.formatted()) rows."
+                return false
+            }
             // Values of properties that were removed go, so they never count against the row's limits.
             let kept = Set(properties.map(\.id.uuidString))
             row.values = row.values.filter { kept.contains($0.key) }
@@ -445,10 +537,13 @@ struct DatabaseDocView: View {
         } else if let docID = state.docID {
             guard await send(DatabasePost(kind: .dbRemoveView, docID: docID, viewID: view.id)) else { return }
         }
-        if let next = state.schema?.views.first ?? personal.first {
-            current = next
-            savedID = next.id
-        }
+        resetView()
+    }
+
+    private func resetView() {
+        let next = Self.firstView(canEdit: canEdit, shared: state.schema?.views ?? [], personal: personal)
+        current = next ?? DBView(name: "All rows")
+        savedID = next?.id
     }
 
     // MARK: - Views kept on this iPhone

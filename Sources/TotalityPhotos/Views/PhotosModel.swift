@@ -167,7 +167,7 @@ public final class PhotosModel {
     /// Signed in, but this device hasn't joined the recovery key, so nothing sealed here could be got back.
     public static let needsRecoveryKey = (
         title: "Set up your recovery key first",
-        detail: "Photos are sealed on this device before they upload, and your recovery key is what gets them back on a new one. Set it up in your account, then come back."
+        detail: "Photos are encrypted on this device before they upload, and your recovery key is what gets them back on a new one. Set it up in your account, then come back."
     )
 
     /// This device's key belongs to someone else, so their photos stay theirs.
@@ -588,10 +588,12 @@ public final class PhotosModel {
     }
 
     /// Plain copies Totality made for a moment, of a picked video or one being saved to Photos. Each is
-    /// removed when it's done with, so any still here are from a time Totality was stopped partway.
+    /// removed when it's done with, so any still here are from a time Totality was stopped partway. Group
+    /// files share the `totality-` start of the name (`totality-sealed-…`) and may be uploading, so they stay.
     nonisolated static func removeLeftoverPlainFiles(in folder: URL = FileManager.default.temporaryDirectory) {
         let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
-        for name in names where name.hasPrefix("totality-") {
+        for name in names where name.hasPrefix("totality-")
+            && UUID(uuidString: String((name as NSString).deletingPathExtension.dropFirst("totality-".count))) != nil {
             try? FileManager.default.removeItem(at: folder.appendingPathComponent(name))
         }
     }
@@ -704,7 +706,7 @@ public final class PhotosModel {
     /// How much space is used, as the bottom of the library says it.
     public var usageLine: String? {
         guard let usage else { return nil }
-        let format = ByteCountFormatStyle(style: .file)
+        let format = ByteCountFormatStyle(style: .file, spellsOutZero: false)
         return "Using \(usage.used.formatted(format)) of \(usage.limit.formatted(format))"
     }
 
@@ -739,7 +741,7 @@ public final class PhotosModel {
                 return SearchHit(module: .photos, itemID: item.id.uuidString, title: title, detail: detail, date: item.date)
             }
             .sorted { ($0.date ?? .distantPast) > ($1.date ?? .distantPast) }
-            .prefix(Self.searchLimit - collections.count)
+            .prefix(max(0, Self.searchLimit - collections.count))
             .map { $0 }
     }
 

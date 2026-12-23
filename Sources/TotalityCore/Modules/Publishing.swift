@@ -19,12 +19,18 @@ public struct PublishedPageStatus: Equatable, Sendable {
 public struct PublicFormStatus: Equatable, Sendable {
     public let slug: String
     public let accepting: Bool
+    public let pausedForQuestions: Bool
     public let mine: Bool
     /// Answers waiting on the server; only the publisher sees the count.
     public let waiting: Int?
 
-    public init(slug: String, accepting: Bool, mine: Bool, waiting: Int?) {
+    public init(slug: String, accepting: Bool, mine: Bool, waiting: Int?, pausedForQuestions: Bool = false) {
+        self.pausedForQuestions = pausedForQuestions
         self.slug = slug; self.accepting = accepting; self.mine = mine; self.waiting = waiting
+    }
+
+    public func shouldAccept(formOpen: Bool) -> Bool {
+        formOpen && (accepting || pausedForQuestions)
     }
 
     public var url: URL { Publishing.formURL(slug) }
@@ -182,7 +188,7 @@ public final class RestPublishing: PublishingService {
     }
 
     private struct PageRow: Decodable { let slug: String; let published_at: Date; let updated_at: Date; let mine: Bool }
-    private struct FormRow: Decodable { let slug: String; let accepting: Bool; let mine: Bool; let waiting: Int? }
+    private struct FormRow: Decodable { let slug: String; let accepting: Bool; let mine: Bool; let waiting: Int?; let paused_for_questions: Bool? }
     private struct AnswerRow: Decodable { let id: UUID; let answers: [String: String]; let created_at: Date }
 
     public func page(doc: UUID) async throws -> PublishedPageStatus? {
@@ -210,7 +216,7 @@ public final class RestPublishing: PublishingService {
 
     public func form(_ form: UUID) async throws -> PublicFormStatus? {
         let rows: [FormRow] = try decode(try await send("rest/v1/rpc/public_form_for_form", body: ["p_form": form.uuidString]))
-        return rows.first.map { PublicFormStatus(slug: $0.slug, accepting: $0.accepting, mine: $0.mine, waiting: $0.waiting) }
+        return rows.first.map { PublicFormStatus(slug: $0.slug, accepting: $0.accepting, mine: $0.mine, waiting: $0.waiting, pausedForQuestions: $0.paused_for_questions == true) }
     }
 
     public func openForm(_ form: UUID, slug: String, title: String, groupName: String, questions: [PublicFormQuestion]) async throws {
@@ -222,14 +228,14 @@ public final class RestPublishing: PublishingService {
 
     public func updateForm(_ form: UUID, title: String, groupName: String, questions: [PublicFormQuestion], accepting: Bool) async throws {
         let data = try await send("rest/v1/public_forms?form_id=eq.\(form.uuidString)", method: "PATCH", body: [
-            "title": title, "group_name": groupName, "questions": try Self.json(questions), "accepting": accepting,
+            "title": title, "group_name": groupName, "questions": try Self.json(questions), "accepting": accepting, "paused_for_questions": false,
         ], prefer: "return=representation")
         if (try? JSONSerialization.jsonObject(with: data) as? [Any])?.isEmpty == true { throw PublishingError.rejected }
     }
 
     public func pauseForm(_ form: UUID) async throws {
-        let data = try await send("rest/v1/public_forms?form_id=eq.\(form.uuidString)", method: "PATCH", body: [
-            "accepting": false,
+        let data = try await send("rest/v1/public_forms?form_id=eq.\(form.uuidString)&accepting=eq.true", method: "PATCH", body: [
+            "accepting": false, "paused_for_questions": true,
         ], prefer: "return=representation")
         if (try? JSONSerialization.jsonObject(with: data) as? [Any])?.isEmpty == true { throw PublishingError.rejected }
     }

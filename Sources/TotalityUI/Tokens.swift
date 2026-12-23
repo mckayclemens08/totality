@@ -162,7 +162,8 @@ public enum WritingType {
 
 public enum Radius {
     public static let sm: CGFloat = 10
-    public static let md: CGFloat = 18
+    /// The same as `card`, so a card, its fill and its tap area never have different corners.
+    public static let md: CGFloat = card
     public static let lg: CGFloat = 28
     /// Home's tiles and module cards, as on the glass canvas (2026-12-02).
     public static let tile: CGFloat = 26
@@ -288,6 +289,8 @@ public enum Metric {
     public static let selectionOutline: CGFloat = 2
     /// The gap between Home's tiles, and how far a tile's content stands in from its edge.
     public static let tileGap: CGFloat = 14
+    /// The widest seven day buttons spread, so on an iPad they stay together.
+    public static let weekdayPickerWidth: CGFloat = 420
     /// The space between rows inside a tile, and between its label row and the first one.
     public static let tileRowGap: CGFloat = 11
     /// The space between a row's picture or dot and its words inside a tile.
@@ -306,6 +309,27 @@ public enum Metric {
     public static let launchMark: CGFloat = 84
     /// One of the launch screen's three loading dots.
     public static let launchDot: CGFloat = 6
+    /// A page dot under a set of pictures, or the dot that starts a timeline's "now" line.
+    public static let pageDot: CGFloat = 6
+    /// A picture picked for a post, and the smaller one beside its description.
+    public static let attachment: CGFloat = 104
+    public static let attachmentSmall: CGFloat = 72
+    /// A chart that fills a card's width: the main one on a screen, and one of several.
+    public static let chart: CGFloat = 160
+    public static let chartSmall: CGFloat = 140
+    /// The narrowest an album's cover gets before the grid drops a column.
+    public static let albumCell: CGFloat = 150
+    /// The narrowest a preset choice gets before its grid drops a column.
+    public static let choiceCell: CGFloat = 120
+    /// A wide cover across a card or a page.
+    public static let cover: CGFloat = 180
+    /// A shared post's picture inside a chat.
+    public static let sharedPreview: CGFloat = 110
+    /// The filmstrip a video is trimmed on, and one of its handles.
+    public static let trimStrip: CGFloat = 52
+    public static let trimHandle = CGSize(width: 7, height: 40)
+    /// The picture beside a news story in a list.
+    public static let newsThumb = CGSize(width: 86, height: 62)
 }
 
 /// Every animation in the app is one of these springs, so things move alike everywhere. Springs carry a
@@ -426,6 +450,10 @@ private struct NeumorphicSurface<S: Shape>: ViewModifier {
                 .overlay { shape.stroke(theme.glassEdge, lineWidth: Space.hairline) }
                 .shadow(color: offset == 0 ? .clear : theme.shadowDark.color, radius: offset * 3, x: 0, y: offset * 2)
         }
+        #if os(iOS)
+        // Held down, it lifts as this shape, not as a card in a grey square.
+        .contentShape(.contextMenuPreview, shape)
+        #endif
     }
 }
 

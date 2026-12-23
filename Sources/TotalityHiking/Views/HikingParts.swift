@@ -25,7 +25,7 @@ struct DifficultyBadge: View {
         switch difficulty {
         case .easy: return theme.success
         case .moderate: return theme.accent
-        case .hard: return theme.danger
+        case .hard, .veryHard: return theme.danger
         }
     }
 }
@@ -37,7 +37,7 @@ struct StatBox: View {
 
     var body: some View {
         let theme = Theme.current
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: Space.s1 / 2) {
             Text(value)
                 .font(Typeface.headline)
                 .monospacedDigit()
@@ -49,7 +49,7 @@ struct StatBox: View {
                 .tracking(0.4)
                 .foregroundStyle(theme.textSecondary.color)
         }
-        .padding(Space.s3)
+        .padding(Space.s4)
         .frame(maxWidth: .infinity, alignment: .leading)
         .neumorphic(.subtle, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
         .accessibilityElement(children: .combine)
@@ -67,17 +67,13 @@ struct HikingCard<Content: View>: View {
     }
 
     var body: some View {
-        let theme = Theme.current
         VStack(alignment: .leading, spacing: Space.s2) {
             if let title {
-                Text(title)
-                    .font(Typeface.tileLabel)
-                    .foregroundStyle(theme.textSecondary.color)
-                    .accessibilityAddTraits(.isHeader)
+                SectionLabel(title)
             }
             content
         }
-        .padding(Space.s3)
+        .padding(Space.s4)
         .frame(maxWidth: .infinity, alignment: .leading)
         .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))
     }
@@ -188,7 +184,7 @@ struct ElevationProfile: View {
                 }
             }
             .frame(height: Space.s8)
-            HStack {
+            HStack(spacing: Space.s2) {
                 Text("Low \(units.height(low))")
                 Spacer()
                 Text("High \(units.height(high))")
@@ -231,9 +227,11 @@ struct ShareCard: View {
         .background(theme.surface.color)
     }
 
-    /// The card as a JPEG, or nil where it can't be drawn.
+    /// The card as a JPEG, or nil where it can't be drawn. A hike too short to show any route has no picture: it
+    /// would only repeat the post's own words.
     @MainActor
     static func jpeg(_ hike: Hike, units: HikeUnits, trim: Double = HikingModel.privacyTrim) -> Data? {
+        guard !HikingModel.sharedRoute(of: hike, trim: trim).isEmpty else { return nil }
         let renderer = ImageRenderer(content: ShareCard(hike: hike, units: units, trim: trim))
         renderer.scale = 2
         #if canImport(UIKit)
@@ -248,10 +246,36 @@ struct ShareCard: View {
 struct HikingMessage: View {
     let systemImage: String
     let title: String
-    let detail: String
+    var detail: String? = nil
 
     // The shared glass empty card, as in every other module (2026-12-02 review).
     var body: some View {
         EmptyCard(title, systemImage: systemImage, detail: detail)
+    }
+}
+
+/// Starts a hike, or opens Settings while location is off, since nothing can start without it.
+struct StartHikePill: View {
+    let model: HikingModel
+    let title: String
+    var systemImage: String?
+    var expands = false
+    let action: () -> Void
+
+    var body: some View {
+        #if os(iOS)
+        if model.locationAccess == .denied, let settings = URL(string: UIApplication.openSettingsURLString) {
+            HeaderPill("Open Settings", systemImage: "gear", isProminent: true, expands: expands) { UIApplication.shared.open(settings) }
+        } else {
+            pill
+        }
+        #else
+        pill
+        #endif
+    }
+
+    private var pill: some View {
+        HeaderPill(title, systemImage: systemImage, isProminent: true, expands: expands, action: action)
+            .disabled(model.locationAccess == .denied)
     }
 }

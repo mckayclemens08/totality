@@ -145,12 +145,12 @@ struct ComposerTests {
     }
 
     @Test func commandsAreExactAndNeverSentAsText() async {
-        #expect(ChannelCommand.suggestions("/") == [.mute, .unmute])
-        #expect(ChannelCommand.suggestions("/u") == [.unmute])
+        #expect(ComposerSlashCommand.suggestions(for: "/") == [.event, .task, .doc, .ask])
+        #expect(ComposerSlashCommand.suggestions(for: "/u") == [])
         #expect(ChannelCommand.parse("/MUTE ") == .mute)
         #expect(ChannelCommand.parse("/unmute") == .unmute)
         #expect(ChannelCommand.parse(" \n /MuTe ") == .mute)
-        #expect(ChannelCommand.suggestions("  /u") == [.unmute])
+        #expect(ComposerSlashCommand.suggestions(for: "  /u") == [])
         for text in ["/pin", "/thread", "/ask", "/mute later", "Try /mute"] {
             #expect(ChannelCommand.parse(text) == nil)
         }

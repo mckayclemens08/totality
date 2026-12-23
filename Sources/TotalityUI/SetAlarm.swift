@@ -25,7 +25,7 @@ public struct SetAlarmSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.s4) {
-                    TextField("Label", text: $label)
+                    TextField("Label", text: $label, prompt: .prompt("Label"))
                         .font(Typeface.body)
                         .foregroundStyle(theme.textPrimary.color)
                         .raisedField()
@@ -45,20 +45,13 @@ public struct SetAlarmSheet: View {
                 .padding(Space.s4)
             }
             .background(Backdrop())
-            .navigationTitle("Set an alarm")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { onDone(nil) } }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Set") { Task { await set() } }
-                        .disabled(isSaving || maker == nil || time <= Date())
-                }
+            .sheetHeader("Set an alarm", close: "Cancel", onClose: { onDone(nil) }) {
+                HeaderPill("Set", isProminent: true) { Task { await set() } }
+                    .disabled(isSaving || maker == nil || time <= Date())
             }
         }
         .tint(theme.accent.color)
-        .presentationDetents([.medium, .large])
+        .halfSheet()
     }
 
     private func set() async {

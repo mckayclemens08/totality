@@ -16,16 +16,16 @@ struct BarcodeScanner: View {
     var body: some View {
         ZStack(alignment: .top) {
             Scanner(onFound: onFound).ignoresSafeArea()
-            HStack {
+            HStack(spacing: Space.s2) {
                 HeaderButton("Close", systemImage: "xmark", action: onCancel)
                 Spacer()
             }
             .padding(Space.s4)
-            VStack {
+            VStack(spacing: Space.s2) {
                 Spacer()
                 Text("Point at the barcode")
                     .font(Typeface.callout)
-                    .foregroundStyle(.white)
+                    .foregroundStyle(PhotoOverlay.ink.color)
                     .padding(.horizontal, Space.s4)
                     .padding(.vertical, Space.s2)
                     .background(Capsule().fill(.black.opacity(0.55)))

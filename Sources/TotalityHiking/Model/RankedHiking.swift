@@ -281,6 +281,7 @@ public enum SeasonDifficulty: String, Codable, Sendable, CaseIterable {
         case .easy: self = .easy
         case .moderate: self = .moderate
         case .hard: self = .hard
+        case .veryHard: self = .veryHard
         }
     }
 }

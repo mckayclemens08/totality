@@ -26,8 +26,9 @@ extension GroupsModel {
         if let homeKey { defaults?.set(Array(hiddenRooms), forKey: homeKey + ".hidden") }
     }
 
+    /// Only channels with a chat to open count. Nothing ever marks the calendar's or the wiki's rooms read.
     func unreadCount(_ group: Group) -> Int {
-        channels(of: group).reduce(0) { $0 + (unread[$1.room] ?? 0) }
+        channels(of: group).filter { $0.kind == .text }.reduce(0) { $0 + (unread[$1.room] ?? 0) }
     }
 
     struct HomeRow: Identifiable {
@@ -41,7 +42,8 @@ extension GroupsModel {
 
     var homeRows: [HomeRow] {
         visibleGroups.map { group in
-            let channels = channels(of: group)
+            // The calendar's room also carries everyone's busy and free changes, which aren't activity.
+            let channels = channels(of: group).filter { $0.kind != .calendar }
             let latest = channels.compactMap { lastIncrease[$0.room] }.max() ?? 0
             let activity = channels.filter { lastIncrease[$0.room] == latest }
                 .map { $0.kind == .text ? "#" + $0.name : $0.name }.joined(separator: " · ")

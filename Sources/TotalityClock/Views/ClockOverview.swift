@@ -115,7 +115,7 @@ struct ClockOverview: View {
             .accessibilityElement(children: .combine)
             .accessibilityHint("Opens \(title.lowercased()) settings")
         }
-        .padding(Space.s3)
+        .padding(Space.s4)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))
     }
@@ -128,7 +128,7 @@ struct ClockOverview: View {
                 VStack(alignment: .leading, spacing: Space.s2) {
                     tileLabel("World")
                     if cities.isEmpty {
-                        Text("Add a city to see its time.")
+                        Text("No cities yet")
                             .font(Typeface.tileDetail)
                             .foregroundStyle(theme.textSecondary.color)
                     }

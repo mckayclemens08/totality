@@ -84,6 +84,39 @@ struct ModuleTests {
         #expect(count.now >= 4)
     }
 
+    @Test("A module due on this beat goes now, though the beat is never exact")
+    @MainActor func refreshBeat() {
+        let start = ContinuousClock.now
+        #expect(AppRefresh.isDue(last: nil, now: start, every: .seconds(60)))
+        #expect(AppRefresh.isDue(last: start, now: start + .seconds(59.9), every: .seconds(60)))
+        #expect(!AppRefresh.isDue(last: start, now: start + .seconds(240), every: .seconds(300)))
+    }
+
+    @Test("A refresh begun for one account stops when another's content opens, and marks nothing of theirs done")
+    @MainActor func refreshStopsAtAccountChange() async throws {
+        let count = Count()
+        let refresh = AppRefresh()
+        let theirs = try ModuleRegistry(handlers: [Refresher(module: .mail, count: count)])
+        refresh.registry = try ModuleRegistry(handlers: [
+            Switching { refresh.registry = theirs }, Refresher(module: .tasks, count: count),
+        ])
+        await refresh.refresh()
+        #expect(count.now == 0)
+        await refresh.refresh()
+        #expect(count.now == 1)
+    }
+
+    @Test("A post decrypted once is known again only in its room, from its sender")
+    func sharedPostCache() {
+        let cache = SharedPostCache()
+        let post = SharedPostCache.Post(sender: "@mira:a", type: "app.totality.task", body: "Pack the rope")
+        cache.keep(post, event: "$1", in: "!one")
+        #expect(cache.post("$1", in: "!one", from: "@mira:a") == post)
+        #expect(cache.post("$1", in: "!one", from: "@sam:a") == nil)
+        #expect(cache.post("$1", in: "!two", from: "@mira:a") == nil)
+        #expect(SharedPostCache().post("$1", in: "!one", from: "@mira:a") == nil, "another session starts empty")
+    }
+
     @Test func rejectsTwoHandlersForOneModuleOrKind() {
         #expect(throws: ModuleRegistryError.duplicateModule(.reader)) {
             try ModuleRegistry(handlers: [Handler(module: .reader, kinds: []), Handler(module: .reader, kinds: [])])
@@ -170,4 +203,13 @@ struct ModuleTests {
             try ModuleRegistry(handlers: [], groupDocHosts: [readerHost, FakeDocHost(docKind: .reader)])
         }
     }
+}
+
+/// Another account's content opens while this module refreshes.
+private struct Switching: ModuleRefresher {
+    let module = ModuleID.calendar
+    let kinds: Set<ContentKind> = []
+    let change: @MainActor @Sendable () -> Void
+    init(_ change: @escaping @MainActor @Sendable () -> Void) { self.change = change }
+    func refreshAhead() async { await change() }
 }

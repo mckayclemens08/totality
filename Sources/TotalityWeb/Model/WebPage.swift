@@ -91,6 +91,12 @@ public final class WebPage: NSObject {
 
     /// A page finished loading.
     @ObservationIgnored var onVisit: ((URL, String) -> Void)?
+    /// A tapped link is opening in this page's own tab.
+    @ObservationIgnored var onFollow: (() -> Void)?
+    /// The page about to load is such a link's.
+    @ObservationIgnored private var isFollowing = false
+    /// That page, until it arrives. A link that turns out to be a download never does.
+    @ObservationIgnored private var followed: WKNavigation?
     /// A tap on a page asked for a new tab. Returns its web view, which has to use this configuration.
     @ObservationIgnored var onNewTab: ((WKWebViewConfiguration, URLRequest) -> WKWebView?)?
     /// The person chose to open a link in a new tab, and whether that tab is private.
@@ -284,6 +290,12 @@ public final class WebPage: NSObject {
     /// Only ordinary web addresses stay in the page. These stay too, because pages use them for their own parts.
     private static let pageSchemes: Set<String> = ["http", "https", "about", "blob", "data"]
 
+    /// A link to another part of the page being read.
+    private static func samePage(_ target: URL, _ current: URL?) -> Bool {
+        func bare(_ url: URL?) -> String? { url?.absoluteString.split(separator: "#", omittingEmptySubsequences: false).first.map(String.init) }
+        return bare(target) == bare(current)
+    }
+
     private var site: String {
         committedURL?.host()?.replacing(/^www\./, with: "") ?? "This page"
     }
@@ -308,7 +320,10 @@ extension WebPage: WKNavigationDelegate {
             if action.navigationType == .linkActivated, !["file", "ftp"].contains(scheme) { leaving = target }
             return .cancel
         }
-        if action.targetFrame?.isMainFrame == true { applyRules(for: target) }
+        if action.targetFrame?.isMainFrame == true {
+            applyRules(for: target)
+            isFollowing = action.navigationType == .linkActivated && !action.shouldPerformDownload && !Self.samePage(target, committedURL)
+        }
         return action.shouldPerformDownload ? .download : .allow
     }
 
@@ -336,11 +351,15 @@ extension WebPage: WKNavigationDelegate {
     public func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
         askID = UUID()
         failure = nil
+        followed = isFollowing ? navigation : nil
+        isFollowing = false
     }
 
     public func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         askID = UUID()
         commit()
+        if let followed, followed === navigation { onFollow?() }
+        followed = nil
     }
 
     public func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {

@@ -19,7 +19,8 @@ struct ConflictReviewSheet: View {
         let theme = Theme.current
         VStack(spacing: Space.s3) {
             ModuleHeader(model.conflictTitle(copy), backTitle: "Close", onBack: onDone) { EmptyView() }
-            ScrollView {
+            .padding(.bottom, Space.s1)
+            PageScroll {
                 VStack(alignment: .leading, spacing: Space.s4) {
                     Text("This document changed while you were offline.")
                         .font(Typeface.callout)
@@ -57,9 +58,9 @@ struct ConflictReviewSheet: View {
                 }
                 .disabled(working)
             }
-            .scrollClipDisabled()
+            .topScrollFade()
         }
-        .padding(Space.s4)
+        .headerPageInsets()
         .foregroundStyle(theme.textPrimary.color)
         .tint(theme.accent.color)
         .background(Backdrop().ignoresSafeArea())

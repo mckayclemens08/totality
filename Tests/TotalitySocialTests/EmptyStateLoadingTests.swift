@@ -44,5 +44,10 @@ import TotalityCore
         #expect(maya.cachedPosts(by: "MAYA")?.count == 2, "found whatever the capitals")
         let stored = defaults.dictionaryRepresentation().description
         #expect(!stored.contains("fern") && !stored.contains("boardwalk"), "no post text is written to disk")
+
+        // Only the last few dozen profiles stay in memory.
+        for number in 0..<SocialModel.keptProfiles { _ = try await maya.posts(by: "person\(number)") }
+        #expect(maya.cachedPosts(by: "maya") == nil)
+        #expect(maya.cachedPosts(by: "person0") != nil)
     }
 }

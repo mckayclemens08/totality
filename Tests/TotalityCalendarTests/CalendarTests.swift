@@ -848,7 +848,7 @@ private actor EventWeatherProvider: PlaceForecastProvider {
         #expect(appointment.event.start == Dates.date(2026, 12, 15, 14, 30))
         #expect(appointment.event.end.timeIntervalSince(appointment.event.start) == 3_600)
         #expect(appointment.event.notes == "https://example.com/check-in")
-        #expect(appointment.timeNote.contains("inferred"))
+        #expect(appointment.timeNote.contains("guess"))
         #expect(!appointment.needsTimeConfirmation)
         #expect(try blobs.names().isEmpty)
         #expect(await model.create(appointment.event))
@@ -1281,9 +1281,21 @@ private actor EventWeatherProvider: PlaceForecastProvider {
         let model = try model()
         await model.load()
         model.setVisible(false, calendar: work)
+        await model.deviceRead?.value
         #expect(model.schedule.isEmpty)
+        // Only the last choice counts, however quickly they're made.
         model.setVisible(true, calendar: work)
+        model.setVisible(false, calendar: work)
+        model.setVisible(true, calendar: work)
+        await model.deviceRead?.value
         #expect(model.schedule.count == 1)
+
+        // A read that ends after the Calendar has closed shows nothing.
+        model.refreshDeviceCalendars()
+        let late = model.deviceRead
+        await model.stopForKeyChange()
+        await late?.value
+        #expect(model.schedule.isEmpty)
     }
 
     @Test func remindersFollowSavesAndDeletes() async throws {
@@ -1504,12 +1516,16 @@ private actor EventWeatherProvider: PlaceForecastProvider {
 
     @Test("Moving inside what's built doesn't ask the device again")
     func movingStaysCheap() async throws {
+        // Without permission it isn't read at all.
+        devices.state = .allowed
         let model = try model(mode: .day)
         await model.load()
         let asked = devices.askedFor.count
         model.move(by: 1)
         #expect(devices.askedFor.count == asked)
         model.move(by: 200)
+        // It's read off the main thread, so the page moves first.
+        await model.deviceRead?.value
         #expect(devices.askedFor.count == asked + 1)
     }
 

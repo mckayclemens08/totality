@@ -59,6 +59,8 @@ public final class HikingModel {
     public private(set) var recording: Recording?
     /// A hike deleted in the last few seconds, which Undo brings back.
     public private(set) var recentlyDeleted: Hike?
+    /// When the hike in `recentlyDeleted` goes for good.
+    public private(set) var undoUntil: Date?
     public var notice: String?
     /// Something asked for from search: a hike's UUID or a trail's OpenStreetMap ID.
     public var requestedItem: String?
@@ -171,7 +173,7 @@ public final class HikingModel {
         } catch HikingError.offline {
             nearbyState = .offline
         } catch {
-            nearbyState = .failed
+            nearbyState = error.isStop ? .idle : .failed
         }
     }
 
@@ -271,6 +273,8 @@ public final class HikingModel {
             title: current.title, startedAt: current.startedAt, endedAt: now(), seconds: current.track.movingSeconds,
             segments: segments, trailID: current.trail?.id
         )
+        hike.recordedRoute = hike.routeKey
+        hike.scoringDifficulty = SeasonDifficulty(current.trail?.difficulty ?? Difficulty(metres: hike.metres, climb: hike.climb))
         hike.boardTime = current.timer?.result(
             hikeMetres: hike.metres, trimMetres: Double(ranked?.trimMetres ?? RankedSettings().trimMetres),
             include: current.includeOnBoards
@@ -312,6 +316,7 @@ public final class HikingModel {
         }
         hikes.removeAll { $0.id == hike.id }
         recentlyDeleted = hike
+        undoUntil = Date().addingTimeInterval(Self.undoSeconds)
         onHikesChanged?()
         deleting = Task { [weak self] in
             try? await Task.sleep(for: .seconds(Self.undoSeconds))

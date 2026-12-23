@@ -9,7 +9,7 @@ struct ContactCardView: View {
     @Bindable var model: ContactsModel
     let id: UUID
     let onClose: () -> Void
-    @ScaledMetric(relativeTo: .caption) private var actionWidth = 72.0
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var editing = false
     @State private var sharing = false
     @State private var addingTask = false
@@ -57,14 +57,10 @@ struct ContactCardView: View {
                 }
             }
             .background(Backdrop())
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Done", action: onClose) }
+            .sheetHeader("Contact", close: "Done", onClose: onClose) {
                 if let card = model.card(id), !card.isDeleted {
-                    ToolbarItem(placement: .primaryAction) { menu(card) }
-                    ToolbarItem(placement: .confirmationAction) { Button("Edit") { editing = true } }
+                    HeaderButton("Edit", systemImage: "pencil") { editing = true }
+                    menu(card)
                 }
             }
         }
@@ -72,7 +68,7 @@ struct ContactCardView: View {
     }
 
     private func menu(_ card: ContactCard) -> some View {
-        Menu {
+        HeaderMenu("More", systemImage: "ellipsis") {
             AskTotalityMenuButton(context: AIAskContext(
                 id: card.id.uuidString, module: .contacts
             ))
@@ -90,10 +86,7 @@ struct ContactCardView: View {
             }
             Button("Merge with…", systemImage: "arrow.triangle.merge") { merging = true }
             Button("Delete", systemImage: "trash", role: .destructive) { confirmDelete = true }
-        } label: {
-            Image(systemName: "ellipsis.circle")
         }
-        .accessibilityLabel("More")
     }
 
     @ViewBuilder
@@ -116,6 +109,7 @@ struct ContactCardView: View {
                     Text("\(handle) · on Totality")
                         .font(Typeface.callout.weight(.semibold))
                         .foregroundStyle(theme.accent.color)
+                        .multilineTextAlignment(.center)
                 }
                 if !card.company.isEmpty {
                     Text(card.company)
@@ -168,7 +162,10 @@ struct ContactCardView: View {
         let phone = card.phoneNumbers.first
         let handle = card.username
         if handle != nil || !mails.isEmpty || phone != nil {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: actionWidth), spacing: Space.s2)], spacing: Space.s3) {
+            // One row the width of the card, however many there are. Larger words get three to a row, then one.
+            let count = (handle == nil ? 0 : 2) + (mails.isEmpty ? 0 : 1) + (phone == nil ? 0 : 2)
+            let columns = typeSize.isAccessibilitySize ? 1 : typeSize > .xLarge ? min(count, 3) : count
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: Space.s2), count: columns), spacing: Space.s2) {
                 if let handle {
                     ActionTile("Message", systemImage: "message", isEnabled: model.onMessage != nil) { model.onMessage?(handle) }
                 }
@@ -279,10 +276,13 @@ struct ActionLabel: View {
             Image(systemName: systemImage)
                 .font(Typeface.headline)
                 .foregroundStyle(isEnabled ? theme.accent.color : theme.textTertiary.color)
+                // One height for every symbol, so the words beside each other line up.
+                .frame(minHeight: Space.s5)
             Text(title)
                 .font(Typeface.caption.weight(.semibold))
                 .foregroundStyle(isEnabled ? theme.textPrimary.color : theme.textSecondary.color)
         }
+        .padding(.vertical, Space.s2)
         .frame(maxWidth: .infinity, minHeight: Space.s8)
         .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
         .contentShape(RoundedRectangle(cornerRadius: Radius.md, style: .continuous))

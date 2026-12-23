@@ -28,7 +28,7 @@ struct RankedSection: View {
                 }
             case .ready:
                 let season = model.seasonSummary()
-                HStack {
+                HStack(spacing: Space.s2) {
                     VStack(alignment: .leading, spacing: Space.s1) {
                         Text(season.tier.name).font(Typeface.headline).foregroundStyle(theme.textPrimary.color)
                         Text(season.season).font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
@@ -41,9 +41,7 @@ struct RankedSection: View {
                 .itemCard()
                 if let settings = model.ranked { settingsCard(settings) }
             }
-            Text("Timed climbs")
-                .font(Typeface.headline)
-                .foregroundStyle(theme.textPrimary.color)
+            SectionLabel("Timed climbs")
             let climbs = model.timedClimbs
             if climbs.isEmpty {
                 EmptyCard("No timed climbs yet", systemImage: "mountain.2")
@@ -246,8 +244,7 @@ private struct TrimSheet: View {
             .padding(Space.s4)
         }
         .background(Backdrop().ignoresSafeArea())
-        .presentationDetents([.medium, .large])
-        .presentationDragIndicator(.visible)
+        .halfSheet()
     }
 }
 
@@ -268,7 +265,7 @@ struct TurnOnRankedSheet: View {
                         .foregroundStyle(theme.textPrimary.color)
                         .accessibilityAddTraits(.isHeader)
                     fact("Board results · Not encrypted", "Totality stores your climb time, its distance and gain, the trail, the season and the day it was sent with your account.")
-                    fact("Route · Sealed on this iPhone", "Boards never get your route. Shared pictures leave off \(units.trimDistance(settings.trimMetres)) at each end.")
+                    fact("Route · Encrypted on this iPhone", "Boards never get your route. Shared pictures leave off \(units.trimDistance(settings.trimMetres)) at each end.")
                     fact("One day later", "Boards show times without dates. No one sees your hike live.")
                     fact("Who sees my times", "\(settings.audience.name) until you change it")
                     HeaderPill("Turn on ranked", isProminent: true, expands: true) {
@@ -298,6 +295,7 @@ struct TurnOnRankedSheet: View {
 
 /// A trail's "Fastest up" board (screens 19–22): this season or all-time, Everyone or Following.
 struct TrailBoardView: View {
+    static let scopes: [BoardScope] = [.everyone, .following]
     let model: HikingModel
     let trail: Trail
     let onClose: () -> Void
@@ -315,9 +313,7 @@ struct TrailBoardView: View {
                 VStack(alignment: .leading, spacing: Space.s4) {
                     ScreenTitle(trail.name, subtitle: "Fastest up · Board results are not encrypted")
                     FilterPills(["This season", "All-time"], selection: Binding(get: { allTime ? "All-time" : "This season" }, set: { allTime = $0 == "All-time" })) { $0 }
-                        .padding(.horizontal, -Space.s2)
-                    FilterPills(BoardScope.allCases, selection: $scope) { $0.label }
-                        .padding(.horizontal, -Space.s2)
+                    FilterPills(Self.scopes, selection: $scope) { $0.label }
                     switch state {
                     case .loading:
                         StateBanner("Loading times…", systemImage: "clock")
@@ -349,11 +345,7 @@ struct TrailBoardView: View {
                 .padding(Space.s4)
             }
             .background(Backdrop().ignoresSafeArea())
-            .navigationTitle("Trail board")
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done", action: onClose) } }
+            .sheetHeader("Trail board", close: "Done", onClose: onClose)
             .task(id: "\(allTime)-\(scope.rawValue)") { await load() }
             .sheet(item: $flagging) { entry in
                 RankedChoiceSheet(title: "Review flag",
@@ -403,7 +395,7 @@ struct BoardTimeCard: View {
     var body: some View {
         let theme = Theme.current
         VStack(alignment: .leading, spacing: Space.s2) {
-            HStack {
+            HStack(spacing: Space.s2) {
                 Text("Fastest up").font(Typeface.headline).foregroundStyle(theme.textPrimary.color)
                 Spacer(minLength: Space.s2)
                 if time.seconds > 0 {

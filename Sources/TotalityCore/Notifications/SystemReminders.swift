@@ -39,8 +39,11 @@ public enum AlertPriority: Int, Comparable, Sendable, CaseIterable {
     /// Infers priority from a scheduled notification identifier prefix.
     public static func forIdentifier(_ identifier: String) -> Self {
         if identifier.hasPrefix("clock.") || identifier.hasPrefix("alarm.") { return .clockAlarm }
-        if identifier.hasPrefix("calendar.") || identifier.hasPrefix("groupCalendar.") { return .calendar }
-        if identifier.hasPrefix("tasks.") || identifier.hasPrefix("task.") { return .tasks }
+        // A snoozed alert was asked for a moment ago, so it stays with the events it came from.
+        if identifier.hasPrefix("calendar.") || identifier.hasPrefix("groupCalendar.")
+            || identifier.hasPrefix(NotificationHub.snoozePrefix) { return .calendar }
+        // Remind me is a reminder the person set, like a task's.
+        if identifier.hasPrefix("tasks.") || identifier.hasPrefix("task.") || identifier.hasPrefix(RemindMe.prefix) { return .tasks }
         if identifier.hasPrefix("health.") { return .health }
         if identifier.hasPrefix("ask.") || identifier.hasPrefix("ai.") { return .askReminder }
         return .other
@@ -60,6 +63,30 @@ public enum PendingAlertBudget {
         return max(0, systemLimit - blocking)
     }
 
+    /// Which alerts to take off so `count` more of `prefix`'s fit in iOS's 64: the lowest priority first,
+    /// and the latest to ring first among equals. Never its own, or one of the same or higher priority.
+    static func evictions(for count: Int, prefix: String, pending: [PendingNotificationInfo]) -> [String] {
+        let over = pending.filter { !$0.identifier.hasPrefix(prefix) }.count + count - systemLimit
+        guard over > 0 else { return [] }
+        let mine = AlertPriority.forIdentifier(prefix)
+        return pending
+            .filter { !$0.identifier.hasPrefix(prefix) && AlertPriority.forIdentifier($0.identifier) > mine }
+            .sorted {
+                let (left, right) = (AlertPriority.forIdentifier($0.identifier), AlertPriority.forIdentifier($1.identifier))
+                return left != right ? left > right : ($0.fireDate ?? .distantFuture) > ($1.fireDate ?? .distantFuture)
+            }
+            .prefix(over).map(\.identifier)
+    }
+
+    /// Call before adding `count` alerts under `prefix`. iOS drops what's past its limit without saying
+    /// which, so the lower-priority ones give way here. Their modules plan them again on the next refresh.
+    public static func makeRoom(
+        for count: Int, prefix: String, backend: any NotificationCenterBackend = DefaultNotificationCenterBackend.shared
+    ) async {
+        guard count > 0 else { return }
+        backend.removePending(identifiers: evictions(for: count, prefix: prefix, pending: await backend.pendingRequests()))
+    }
+
     /// Keeps up to `limit` reminders ordered by B6 priority first, then earliest fireDate.
     public static func prioritize(_ reminders: [PlannedReminder], limit: Int = systemLimit) -> [PlannedReminder] {
         guard limit > 0 else { return [] }
@@ -77,11 +104,14 @@ public struct PendingNotificationInfo: Sendable, Equatable {
     public let identifier: String
     public let owner: String?
     public let session: String?
+    /// When it next rings, if iOS says.
+    public let fireDate: Date?
 
-    public init(identifier: String, owner: String?, session: String?) {
+    public init(identifier: String, owner: String?, session: String?, fireDate: Date? = nil) {
         self.identifier = identifier
         self.owner = owner
         self.session = session
+        self.fireDate = fireDate
     }
 }
 
@@ -105,7 +135,9 @@ public struct DefaultNotificationCenterBackend: NotificationCenterBackend {
             PendingNotificationInfo(
                 identifier: request.identifier,
                 owner: NotificationTarget(userInfo: request.content.userInfo)?.owner,
-                session: request.content.userInfo[Self.sessionUserInfoKey] as? String
+                session: request.content.userInfo[Self.sessionUserInfoKey] as? String,
+                fireDate: (request.trigger as? UNCalendarNotificationTrigger)?.nextTriggerDate()
+                    ?? (request.trigger as? UNTimeIntervalNotificationTrigger)?.nextTriggerDate()
             )
         }
     }
@@ -227,6 +259,24 @@ public struct SystemReminders: ReminderScheduler {
         await removeTargets(targets, backend: backend)
     }
 
+    /// Clears alerts a departing account snoozed. They have identifiers of their own, so clearing the
+    /// planned ones leaves them ringing.
+    public static func clearSnoozed(
+        departingOwner: String?,
+        backend: any NotificationCenterBackend = DefaultNotificationCenterBackend.shared,
+        hub hubProvider: @escaping @MainActor @Sendable () -> NotificationHub = { @MainActor in NotificationHub.shared }
+    ) async {
+        let pending = await backend.pendingRequests()
+        let targets = await MainActor.run { () -> [PendingNotificationInfo] in
+            let hub = hubProvider()
+            return clearableDeparting(
+                in: pending, prefix: NotificationHub.snoozePrefix, departingOwner: departingOwner,
+                activeOwner: hub.owner, activeRevision: hub.accountRevision
+            )
+        }
+        await removeTargets(targets, backend: backend)
+    }
+
     /// Clears pending calendar alerts when Calendar is removed from Home for the active session.
     public static func clearPendingForHiddenModule(
         groups: Bool = false,
@@ -283,6 +333,7 @@ public struct SystemReminders: ReminderScheduler {
         guard stillOwner, allowedNow else { return }
         let available = PendingAlertBudget.available(replacing: prefix, pending: pending.map(\.identifier))
         let selected = Self.eligible(reminders, prefix: prefix, room: available, now: now())
+        await PendingAlertBudget.makeRoom(for: selected.count, prefix: prefix, backend: backend)
         for reminder in selected {
             let preAddAllowed = await MainActor.run {
                 let hub = hubProvider()

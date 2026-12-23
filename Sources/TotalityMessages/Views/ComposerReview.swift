@@ -62,39 +62,22 @@ struct ComposerStrip: View {
             ScrollView(.horizontal) {
                 HStack(spacing: Space.s2) {
                     ForEach(delivery.items) { item in
-                        HStack(spacing: Space.s2) {
-                            VStack(alignment: .leading, spacing: Space.s1) {
-                                AttachmentLabel(item: item)
-                                if delivery.active == item.id {
-                                    if let progress = delivery.progress {
-                                        ProgressView(value: progress) {
-                                            Text(progress, format: .percent).font(Typeface.caption)
-                                        }
-                                        .tint(Theme.current.accent.color)
-                                        .accessibilityLabel("Uploading \(item.name)")
-                                    } else { ProgressView("Uploading…") }
-                                } else if let failure = item.failure {
-                                    Text(failure).font(Typeface.caption).foregroundStyle(Theme.current.danger.color)
-                                }
-                            }
-                            .frame(maxWidth: Metric.tabItemWidth + Space.s8, alignment: .leading)
+                        HStack(spacing: Space.s3) {
+                            AttachmentLabel(item: item, store: delivery.store, status: status(item), failed: item.failure != nil)
+                                .frame(maxWidth: Metric.tabItemWidth + Space.s8 * 2, alignment: .leading)
                             if delivery.active == item.id {
-                                Button("Cancel") { delivery.cancel() }
-                            } else if item.failure != nil {
-                                if !item.mayHaveSent {
-                                    Button("Retry") {
+                                chipButton("Cancel \(item.name)", "xmark") { delivery.cancel() }
+                            } else {
+                                if item.failure != nil, !item.mayHaveSent {
+                                    chipButton("Try \(item.name) again", "arrow.clockwise") {
                                         Task { await model.sendAttachments([item.id], reply: model.replyingTo?.id) }
                                     }.disabled(busy)
                                 }
-                                Button("Discard") { delivery.discard(item.id) }.disabled(busy)
-                            } else {
-                                HeaderButton("Remove \(item.name)", systemImage: "xmark") {
-                                    delivery.discard(item.id)
-                                }.disabled(busy)
+                                chipButton("Remove \(item.name)", "xmark") { delivery.discard(item.id) }.disabled(busy)
                             }
                         }
                         .font(Typeface.callout)
-                        .padding(Space.s3)
+                        .padding(Space.s4)
                         .neumorphic(.subtle, in: RoundedRectangle(cornerRadius: Radius.md))
                     }
                 }
@@ -105,15 +88,72 @@ struct ComposerStrip: View {
             .foregroundStyle(Theme.current.textPrimary.color)
         }
     }
+
+    /// A plain mark: the card it sits on is already raised.
+    private func chipButton(_ title: String, _ symbol: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol).font(Typeface.caption.weight(.semibold))
+                .foregroundStyle(Theme.current.textSecondary.color)
+        }
+        .buttonStyle(.plain)
+        .touchTarget()
+        .accessibilityLabel(title)
+    }
+
+    private func status(_ item: DraftAttachment) -> String? {
+        if delivery.active == item.id {
+            return delivery.progress.map { "Uploading, \($0.formatted(.percent.precision(.fractionLength(0))))" } ?? "Uploading…"
+        }
+        return item.failure
+    }
 }
 
+/// What's being sent: the picture itself, or a mark for a video or file, with its name and one line under
+/// it, which is the size until there's something else to say.
 private struct AttachmentLabel: View {
     let item: DraftAttachment
+    let store: ComposerStore?
+    var status: String?
+    var failed = false
+    var side = Space.s7
+    @State private var picture: CGImage?
 
     var body: some View {
-        Text(verbatim: item.name).font(Typeface.callout).lineLimit(2).truncationMode(.middle)
-        Text(ByteCountFormatter.string(fromByteCount: Int64(item.byteCount), countStyle: .file))
-            .font(Typeface.caption).foregroundStyle(Theme.current.textSecondary.color)
+        let theme = Theme.current
+        HStack(spacing: Space.s3) {
+            Group {
+                if let picture {
+                    Image(decorative: picture, scale: 1).resizable().scaledToFill()
+                } else {
+                    Image(systemName: symbol).font(Typeface.callout).foregroundStyle(theme.textSecondary.color)
+                }
+            }
+            .frame(width: side, height: side)
+            .background(theme.highlight.color)
+            .clipShape(RoundedRectangle(cornerRadius: Radius.sm, style: .continuous))
+            .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: Space.s1 / 2) {
+                Text(verbatim: item.name).font(Typeface.callout).lineLimit(1).truncationMode(.middle)
+                Text(status ?? ByteCountFormatter.string(fromByteCount: Int64(item.byteCount), countStyle: .file))
+                    .font(Typeface.caption).monospacedDigit()
+                    .foregroundStyle((failed ? theme.danger : theme.textSecondary).color)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .accessibilityElement(children: .combine)
+        .task(id: item.id) {
+            guard case .photo = item.kind, let store else { return }
+            let (id, pixels) = (item.id, Int(side * 3))
+            picture = await Task.detached { (try? store.payload(id)).flatMap { PhotoPrep.picture($0, side: pixels) } }.value
+        }
+    }
+
+    private var symbol: String {
+        switch item.kind {
+        case .photo: "photo"
+        case .video: "video"
+        case .file: "doc"
+        }
     }
 }
 
@@ -121,33 +161,35 @@ struct ComposerReview: View {
     let title: String
     let text: String
     let items: [DraftAttachment]
+    let store: ComposerStore?
     let send: () -> Void
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         VStack(spacing: Space.s4) {
-            Text("Send to \(title)?").font(Typeface.title)
-            ScrollView {
+            Text("Send to \(title)?").font(Typeface.title).multilineTextAlignment(.center)
+            PageScroll {
                 VStack(alignment: .leading, spacing: Space.s3) {
                     if !text.isEmpty { Text(verbatim: text).font(Typeface.body) }
                     ForEach(items) { item in
-                        Label {
-                            VStack(alignment: .leading, spacing: Space.s1) { AttachmentLabel(item: item) }
-                        } icon: { Image(systemName: "doc") }
+                        AttachmentLabel(item: item, store: store, side: Space.s8)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(Space.s4)
                 .neumorphic(.subtle, in: RoundedRectangle(cornerRadius: Radius.md))
-                .padding(Space.s2)
             }
-            HeaderPill("Send", isProminent: true) { dismiss(); send() }
-            Button("Keep editing") { dismiss() }.font(Typeface.callout)
+            VStack(spacing: Space.s2) {
+                HeaderPill("Send", isProminent: true, expands: true) { dismiss(); send() }
+                HeaderPill("Keep editing", expands: true) { dismiss() }
+            }
         }
         .foregroundStyle(Theme.current.textPrimary.color)
         .padding(Space.s4)
+        // Clear of the sheet's grab handle.
+        .padding(.top, Space.s3)
         .background { Backdrop() }
-        .presentationDetents([.medium, .large])
+        .halfSheet()
     }
 }
 
@@ -174,7 +216,7 @@ struct ReceivedFile: View {
                 Text(verbatim: message.body).font(Typeface.callout)
             }
             .foregroundStyle(Theme.current.textPrimary.color)
-            .padding(Space.s3)
+            .padding(Space.s4)
             .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.md))
         }
         .disabled(loading || message.state != .sent)

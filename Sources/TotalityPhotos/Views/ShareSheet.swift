@@ -20,15 +20,14 @@ struct ShareSheet: View {
         PhotoSheetLayout(
             albumName == nil ? "Share" : "Share album",
             canDismiss: model.sharing == nil,
-            onClose: { dismiss() },
-            onDone: { dismiss() }
+            onClose: { dismiss() }
         ) {
             GlassGroup {
                 VStack(alignment: .leading, spacing: Space.s2) {
                     Text(title(plan))
                         .font(Typeface.headline)
                         .accessibilityAddTraits(.isHeader)
-                    TextField("Username", text: $username)
+                    TextField("Username", text: $username, prompt: .prompt("Username"))
                         .textContentType(.username)
                         #if os(iOS)
                         .textInputAutocapitalization(.never)

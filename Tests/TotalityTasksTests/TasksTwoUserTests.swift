@@ -41,4 +41,25 @@ import TotalityCore
         await #expect(throws: CryptoError.authenticationFailed) { try await a.store(swapped, ifLocalHash: sealedA.hash) }
         #expect(try await a.everything().tasks.map(\.title) == ["Marigold errand"])
     }
+
+    /// The model itself keeps nothing once its account leaves, and what was mid-delete is really deleted.
+    @MainActor @Test func aClosedModelHoldsNothing() async throws {
+        let store = MemoryBlobs()
+        let key = try ContentRootKey.generate()
+        let vault = TaskVault(store: store, rootKey: key)
+        let kept = TaskItem(title: "Check the ropes", createdAt: Date()), gone = TaskItem(title: "Old errand", createdAt: Date())
+        try await vault.save(kept)
+        try await vault.save(gone)
+        let model = TasksModel(vault: vault)
+        await model.load()
+        #expect(model.tasks.count == 2)
+        await model.delete(tasks: [gone.id])
+        model.requestedTask = kept.id
+        await model.stopForKeyChange()
+        #expect(model.tasks.isEmpty && model.lists.isEmpty && model.events.isEmpty)
+        #expect(model.pendingDelete == nil && model.requestedTask == nil && model.phase == .loading)
+        await model.load()
+        #expect(model.tasks.isEmpty)
+        #expect(try await TaskVault(store: store, rootKey: key).everything().tasks.map(\.title) == ["Check the ropes"])
+    }
 }

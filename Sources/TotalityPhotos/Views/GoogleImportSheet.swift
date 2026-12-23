@@ -15,7 +15,7 @@ struct GoogleImportSheet: View {
 
     var body: some View {
         let theme = Theme.current
-        PhotoSheetLayout("Google Photos", onClose: close, onDone: close) {
+        PhotoSheetLayout("Google Photos", onClose: close) {
             switch model.googleState {
             case .idle, .problem:
                 if case .problem(let message) = model.googleState {
@@ -25,7 +25,7 @@ struct GoogleImportSheet: View {
                     GlassGroup { ProgressView("Stopping…") }
                 }
                 GlassGroup {
-                    TextField("Put them in an album (optional)", text: $albumName)
+                    TextField("Put them in an album (optional)", text: $albumName, prompt: .prompt("Put them in an album (optional)"))
                         .raisedField()
                 }
                 Text("Google doesn't say which album something came from, so name one here to keep them together.")
@@ -53,7 +53,7 @@ struct GoogleImportSheet: View {
                     VStack(alignment: .leading, spacing: Space.s2) {
                         Text("Pick in Google Photos, then come back here. Totality waits for you.")
                         Button("Stop", role: .destructive) { model.stopGoogleImport() }
-                            .buttonStyle(SoftPress())
+                            .buttonStyle(TextPress())
                             .foregroundStyle(theme.danger.color)
                     }
                 }
@@ -66,7 +66,7 @@ struct GoogleImportSheet: View {
                             ProgressView("Getting what you picked…")
                         }
                         Button("Stop", role: .destructive) { model.stopGoogleImport() }
-                            .buttonStyle(SoftPress())
+                            .buttonStyle(TextPress())
                             .foregroundStyle(theme.danger.color)
                     }
                 }

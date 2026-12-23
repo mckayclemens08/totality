@@ -40,12 +40,7 @@ struct AlarmsView: View {
                 .padding(.bottom, alarms.isEmpty ? Space.s4 : Metric.addButton + Space.s5)
             }
         }
-        .overlay(alignment: .bottomTrailing) {
-            if !alarms.isEmpty {
-                AddButton("New alarm") { editing = newAlarm }
-                    .padding(Space.s4)
-            }
-        }
+        .addButton("New alarm", isShown: !alarms.isEmpty) { editing = newAlarm }
         .sheet(item: $editing) { alarm in
             AlarmEditor(model: model, alarm: alarm, isNew: !model.alarms.contains { $0.id == alarm.id }) { editing = nil }
         }
@@ -79,7 +74,6 @@ struct AlarmsView: View {
                 systemImage: "exclamationmark.triangle",
                 text: "Alarms need iOS 26. Your iPhone is on \(SystemAlarms.systemName), so these come as notifications, which the silent switch mutes and Focus can hold back."
             )
-            .padding(.horizontal, Space.s2)
         }
     }
 
@@ -90,7 +84,6 @@ struct AlarmsView: View {
             }
             ClockNote(systemImage: "lock", text: "Labels are encrypted here, and show on your Lock Screen when an alarm rings. Alarms stay on this iPhone.")
         }
-        .padding(.horizontal, Space.s2)
         .padding(.top, Space.s2)
     }
 }
@@ -118,9 +111,8 @@ private struct NextAlarm: View {
                 Text(alarm.label).font(Typeface.caption).foregroundStyle(theme.textSecondary.color)
             }
         }
-        .padding(Space.s4)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .selectionWash(true, in: RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))
+        .itemCard()
         .accessibilityElement(children: .combine)
     }
 }
@@ -177,14 +169,10 @@ private struct AlarmRow: View {
         .contextMenu {
             Button("Delete permanently", systemImage: "trash", role: .destructive) { confirmsDeletion = true }
         }
-        .confirmationDialog(
+        .confirmsPermanentDelete(
             alarm.label.isEmpty ? "Delete the \(parts.time) \(parts.suffix) alarm?" : "Delete the alarm “\(alarm.label)”?",
-            isPresented: $confirmsDeletion,
-            titleVisibility: .visible
-        ) {
-            Button("Delete permanently", role: .destructive) { Task { await model.deleteAlarm(alarm.id) } }
-            Button("Cancel", role: .cancel) {}
-        }
+            isPresented: $confirmsDeletion
+        ) { Task { await model.deleteAlarm(alarm.id) } }
     }
 
     private var detail: String {
@@ -215,7 +203,7 @@ private struct BedtimeCard: View {
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: Space.s1 / 2) {
                     Text("Bedtime and wake-up").font(Typeface.headline).foregroundStyle(theme.textPrimary.color)
-                    Text(sleep.isOn ? summary(sleep) : "Off. Set a bedtime reminder and a wake-up alarm.")
+                    Text(sleep.isOn ? summary(sleep) : "Off")
                         .font(Typeface.caption)
                         .foregroundStyle(theme.textSecondary.color)
                 }

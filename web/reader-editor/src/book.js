@@ -3,6 +3,7 @@
 // is speaking, turns to it, and tells Swift which sentence a tap landed on. It changes no text: the
 // marks are the browser's highlights, drawn over the page.
 import { align, pageText, locate, skippedTags } from "./bookAlign.js";
+import { bookStyle } from "./bookStyle.js";
 
 const post = (message) => {
   try {
@@ -51,20 +52,7 @@ function addStyle(options) {
     style.id = styleID;
     (document.head || document.documentElement).appendChild(style);
   }
-  const pad = Number(options.pad) || 24;
-  const scale = Math.max(0.5, Math.min(3, Number(options.scale) || 1));
-  const colours = options.colours || {};
-  style.textContent = `
-    html { font-size: ${scale * 100}% !important; background: ${colours.bg || "#fff"}; }
-    html.tl-paged { height: 100vh; overflow: hidden; }
-    html.tl-paged body { box-sizing: border-box; height: 100vh; margin: 0; padding: ${pad}px ${pad}px;
-      column-width: calc(100vw - ${pad * 2}px); column-gap: ${pad * 2}px; column-fill: auto; }
-    html.tl-scroll body { box-sizing: border-box; max-width: 42em; margin: 0 auto; padding: ${pad}px; }
-    img, svg, video { max-width: 100%; height: auto; }
-    html.tl-paged img, html.tl-paged svg { max-height: calc(100vh - ${pad * 2}px); object-fit: contain; break-inside: avoid; }
-    ::highlight(tl-sentence) { background-color: ${colours.highlight || "#e8eefc"}; }
-    ::highlight(tl-word) { background-color: ${colours.highlightStrong || "#c9d8fa"}; }
-  `;
+  style.textContent = bookStyle(options);
 }
 
 function scroller() {

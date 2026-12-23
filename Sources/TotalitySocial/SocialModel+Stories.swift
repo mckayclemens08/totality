@@ -22,7 +22,7 @@ extension SocialModel {
         let publicOnes = (try? await server.stories()) ?? stories.filter { $0.audience == .everyone }
         let opened = openedStories()
         let now = Date()
-        let fetched = publicOnes + privateStories
+        let fetched = publicOnes + privateStories.filter { !mutedAuthors.contains($0.author.lowercased()) }
         let fetchedIDs = Set(fetched.map(\.id))
         pendingStories = pendingStories.filter { id, story in
             !fetchedIDs.contains(id) && now.timeIntervalSince(story.date) < 120 && story.isLive(at: now)

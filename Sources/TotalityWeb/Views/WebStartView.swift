@@ -15,7 +15,7 @@ struct WebStartView: View {
                 } else if model.keepsNothing {
                     message("Search the web", image: "globe", detail: WebCopy.keepsNothing)
                 } else if model.bookmarks.isEmpty {
-                    message("Search the web", image: "globe", detail: "Type a search or an address above. Pages you bookmark appear here.")
+                    message("Search the web", image: "globe", detail: nil)
                 } else {
                     // Four raised letter tiles a row, as on the redesign canvas (2026-11-17).
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: Space.s3), count: 4), spacing: Space.s5) {
@@ -43,7 +43,6 @@ struct WebStartView: View {
                             .accessibilityLabel(bookmark.displayTitle)
                         }
                     }
-                    .padding(.top, Space.s3)
                 }
                 Text(WebCopy.notEncrypted)
                     .font(Typeface.caption)
@@ -51,7 +50,9 @@ struct WebStartView: View {
                     .multilineTextAlignment(.center)
             }
             .frame(maxWidth: Space.s8 * 10)
-            .padding(Space.s5)
+            .padding(.horizontal, Space.s4)
+            .padding(.top, Space.s2)
+            .padding(.bottom, Space.s4)
             .frame(maxWidth: .infinity)
         }
     }
@@ -63,21 +64,7 @@ struct WebStartView: View {
         title.first(where: { $0.isLetter || $0.isNumber }).map { String($0).uppercased() } ?? "•"
     }
 
-    private func message(_ title: String, image: String, detail: String) -> some View {
-        let theme = Theme.current
-        return VStack(spacing: Space.s3) {
-            Image(systemName: image)
-                .font(Typeface.display)
-                .foregroundStyle(theme.textSecondary.color)
-                .accessibilityHidden(true)
-            Text(title)
-                .font(Typeface.title)
-                .foregroundStyle(theme.textPrimary.color)
-            Text(detail)
-                .font(Typeface.body)
-                .foregroundStyle(theme.textSecondary.color)
-                .multilineTextAlignment(.center)
-        }
-        .padding(.top, Space.s7)
+    private func message(_ title: String, image: String, detail: String?) -> some View {
+        EmptyCard(title, systemImage: image, detail: detail)
     }
 }

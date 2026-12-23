@@ -21,9 +21,27 @@ public struct ProfileEditorSheet: View {
 
     public var body: some View {
         NavigationStack {
-            switch mode {
-            case .edit: EditProfileView(model: model, onDone: onDone)
-            case .share: ShareProfileView(model: model, onDone: onDone)
+            // Account may never have been opened, so the profile is fetched here first. The editor starts from
+            // what it's given: opened without a profile it showed blanks, and saving would have cleared the real one.
+            if model.profile != nil {
+                switch mode {
+                case .edit: EditProfileView(model: model, isSheet: true, onDone: onDone)
+                case .share: ShareProfileView(model: model, isSheet: true, onDone: onDone)
+                }
+            } else {
+                Group {
+                    if model.profileFailed {
+                        ProblemCard("Your profile didn’t load", systemImage: "exclamationmark.triangle", detail: "Check your connection.") {
+                            HeaderPill("Try again") { Task { await model.loadProfile() } }
+                        }
+                    } else {
+                        LoadingCard("Profile", status: "Loading your profile")
+                    }
+                }
+                .statePage()
+                .sheetHeader(mode == .edit ? "Edit profile" : "Share profile", onClose: onDone)
+                .background(Backdrop())
+                .task { await model.loadProfile() }
             }
         }
     }

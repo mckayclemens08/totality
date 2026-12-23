@@ -101,7 +101,7 @@ struct AccountActivityCard: View {
                                 .font(Typeface.headline)
                                 .accessibilityHidden(true)
                         }
-                        AccountSectionLabel(metric.title)
+                        SectionLabel(metric.title)
                             .lineLimit(nil)
                             .fixedSize(horizontal: false, vertical: true)
                             .layoutPriority(1)
@@ -143,6 +143,14 @@ struct AccountActivityCard: View {
     }
 }
 
+/// Round times for a chart's scale, from none to just past `longest`: 10m, 20m, 30m, never 8m, 16m, 25m.
+func durationTicks(upTo longest: TimeInterval) -> [TimeInterval] {
+    let steps: [TimeInterval] = [15, 30, 60, 120, 300, 600, 900, 1_800, 3_600, 7_200, 14_400, 21_600, 43_200, 86_400]
+    var step = steps.first { longest / $0 <= 4 } ?? 86_400
+    while longest / step > 4 { step *= 2 }
+    return (0...max(1, Int((longest / step).rounded(.up)))).map { TimeInterval($0) * step }
+}
+
 private struct AccountActivityDetail: View {
     let activity: AccountActivity
     let metric: ActivityMetric
@@ -155,6 +163,7 @@ private struct AccountActivityDetail: View {
         let theme = Theme.current
         let series = activityBars(range, metric, activity)
         let total = series.bars.reduce(0.0) { $0 + $1.seconds }
+        let ticks = durationTicks(upTo: series.bars.map(\.seconds).max() ?? 0)
         ScrollView {
             VStack(alignment: .leading, spacing: Space.s5) {
                 Text(metric.detail).font(Typeface.title)
@@ -184,8 +193,9 @@ private struct AccountActivityDetail: View {
                         .accessibilityLabel(bar.spokenDate)
                         .accessibilityValue(bar.seconds > 0 && bar.seconds < 60 ? "Less than one minute" : activityDuration(bar.seconds))
                     }
+                    .chartYScale(domain: 0...(ticks.last ?? 60))
                     .chartYAxis {
-                        AxisMarks(position: .trailing) { tick in
+                        AxisMarks(position: .trailing, values: ticks) { tick in
                             AxisGridLine()
                             if let seconds = tick.as(Double.self) {
                                 AxisValueLabel {
@@ -197,6 +207,7 @@ private struct AccountActivityDetail: View {
                         }
                     }
                     .frame(height: Space.s8 * 3)
+                    .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                     .itemCard()
                     DisclosureGroup("Daily totals", isExpanded: $showsDailyTotals) {
                         if showsDailyTotals { dailyTotals }
@@ -216,7 +227,7 @@ private struct AccountActivityDetail: View {
         }
         .background(Backdrop())
         .foregroundStyle(theme.textPrimary.color)
-        .navigationTitle(metric.title)
+        .pushedHeader(metric.title)
     }
 
     private var dailyTotals: some View {

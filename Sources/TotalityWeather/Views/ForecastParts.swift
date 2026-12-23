@@ -28,7 +28,7 @@ struct ForecastCard<Content: View>: View {
             }
             content
         }
-        .padding(Space.s3)
+        .padding(Space.s4)
         .frame(maxWidth: .infinity, alignment: .leading)
         .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.tile, style: .continuous))
     }
@@ -39,11 +39,13 @@ struct HourColumn: View {
     let hour: Forecast.Hour
     let label: String
     let units: WeatherUnits
+    /// Whether any hour beside this one has a chance to show, so they all keep room for it.
+    var hasChances = true
 
     var body: some View {
         let theme = Theme.current
         let chance = Int(hour.chance.rounded())
-        VStack(spacing: Space.s1 + 2) {
+        VStack(spacing: Space.s1 + Space.s1 / 2) {
             Text(label)
                 .font(Typeface.tileLabel)
                 .foregroundStyle(theme.textSecondary.color)
@@ -57,10 +59,12 @@ struct HourColumn: View {
                 .font(Typeface.headline.weight(.light))
                 .monospacedDigit()
                 .foregroundStyle(theme.textPrimary.color)
-            Text(chance >= 10 ? "\(chance)%" : " ")
-                .font(Typeface.micro)
-                .monospacedDigit()
-                .foregroundStyle(theme.accent.color)
+            if hasChances {
+                Text(chance >= 10 ? "\(chance)%" : " ")
+                    .font(Typeface.micro)
+                    .monospacedDigit()
+                    .foregroundStyle(theme.accent.color)
+            }
         }
         .frame(minWidth: Space.s7)
         .accessibilityElement(children: .ignore)
@@ -80,7 +84,8 @@ struct HourlyStrip: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: Space.s2) {
                     ForEach(Array(hours.enumerated()), id: \.element.id) { index, hour in
-                        HourColumn(hour: hour, label: index == 0 && hour.time <= now ? "Now" : WeatherClock.hour(hour.time, in: zone), units: units)
+                        HourColumn(hour: hour, label: index == 0 && hour.time <= now ? "Now" : WeatherClock.hour(hour.time, in: zone), units: units,
+                                   hasChances: hours.contains { $0.chance >= 10 })
                     }
                 }
             }
@@ -105,6 +110,7 @@ struct DayRow: View {
                 .frame(width: Space.s7, alignment: .leading)
             Image(systemName: day.condition.systemImage())
                 .foregroundStyle(day.condition.isWet ? theme.accent.color : theme.textSecondary.color)
+                .font(Typeface.body).fixedIcon()
                 .frame(width: Space.s5)
             Text(chance >= 10 ? "\(chance)%" : "")
                 .font(Typeface.micro)
@@ -149,7 +155,7 @@ struct RangeBar: View {
                     .offset(x: proxy.size.width * start)
             }
         }
-        .frame(height: Space.s1 + 2)
+        .frame(height: Space.s1 + Space.s1 / 2)
         .accessibilityHidden(true)
     }
 }
@@ -185,7 +191,7 @@ struct DetailCard: View {
             }
         }
         .padding(.horizontal, Space.s3)
-        .padding(.vertical, Space.s2 + 2)
+        .padding(.vertical, Space.s2 + Space.s1 / 2)
         .frame(maxWidth: .infinity, alignment: .leading)
         .neumorphic(.subtle, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
         .accessibilityElement(children: .combine)
@@ -277,7 +283,7 @@ struct AlertCard: View {
                     .font(Typeface.caption)
                     .foregroundStyle(theme.textTertiary.color)
             }
-            .padding(Space.s3)
+            .padding(Space.s4)
             .frame(maxWidth: .infinity, alignment: .leading)
             .neumorphic(.raised, in: RoundedRectangle(cornerRadius: Radius.md, style: .continuous))
         }

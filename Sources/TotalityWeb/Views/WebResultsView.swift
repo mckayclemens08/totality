@@ -1,12 +1,6 @@
 import SwiftUI
 import TotalityUI
 
-#if os(iOS)
-private typealias PlatformImage = UIImage
-#else
-private typealias PlatformImage = NSImage
-#endif
-
 /// Search results in Totality's own design, not a web page.
 struct WebResultsView: View {
     let model: WebModel
@@ -187,23 +181,24 @@ private struct WebThumbnailView: View {
     let model: WebModel
     let thumbnail: WebThumbnail
 
-    @State private var image: Image?
+    @Environment(\.displayScale) private var scale
+    @State private var bytes: Data?
 
     var body: some View {
-        let theme = Theme.current
-        ZStack {
-            Rectangle().fill(theme.surfaceSunken.color)
-            image?.resizable().scaledToFill()
-        }
-        .task(id: thumbnail) {
-            guard let data = await model.thumbnail(thumbnail), let loaded = PlatformImage(data: data) else { return }
-            #if os(iOS)
-            image = Image(uiImage: loaded)
-            #else
-            image = Image(nsImage: loaded)
-            #endif
-        }
-        .accessibilityHidden(true)
+        Rectangle().fill(Theme.current.surfaceSunken.color)
+            .overlay {
+                GeometryReader { proxy in
+                    if let bytes {
+                        DownsampledImage(data: bytes, maxPixels: max(proxy.size.width, proxy.size.height) * scale)
+                    }
+                }
+            }
+            .task(id: thumbnail) {
+                bytes = nil
+                let data = await model.thumbnail(thumbnail)
+                if !Task.isCancelled { bytes = data }
+            }
+            .accessibilityHidden(true)
     }
 }
 
