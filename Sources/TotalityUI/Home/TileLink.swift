@@ -82,6 +82,7 @@ extension View {
     /// own font and colours rather than take the tile's, and keep what it shows in a model rather than
     /// in `@State`, because the copy that's drawn is made again whenever the tile changes.
     public func tileControl() -> some View {
-        modifier(TileControlModifier(control: AnyView(self)))
+        // Drawn outside the tile, so it needs the tile's own limit on text size or it outgrows its space.
+        modifier(TileControlModifier(control: AnyView(dynamicTypeSize(...DynamicTypeSize.xxxLarge))))
     }
 }
