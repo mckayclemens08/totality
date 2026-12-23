@@ -226,12 +226,14 @@ struct InviteLinkTests {
         #expect(model.pendingChannels.contains(invite))
         #expect(model.verifiedLinkInvites[invite]?.groupName == "Studio North")
         #expect(!model.failedJoins.contains(invite))
+        #expect(model.waitsForAdmin(invite))
 
         rooms.me = "mckay"
         for listed in owner.group(room)?.channels ?? [] where listed.kind != .adminWiki {
             try await rooms.invite("ana", level: GroupRole.member.rawValue, to: listed.room)
         }
         rooms.me = "ana"
+        #expect(!model.waitsForAdmin(invite))
         await model.load()
         #expect(model.pendingChannels.isEmpty)
         #expect(model.invites.isEmpty)

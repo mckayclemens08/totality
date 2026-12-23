@@ -191,17 +191,17 @@ struct GroupInvitesView: View {
                             let partial = model.pendingChannels.contains(invite)
                             let verified = model.confirmedInvites.contains(invite)
                             // An admin's phone adds a link joiner's channels after they join, so waiting isn't a failure.
-                            let waiting = partial && linkInvite != nil
+                            let waiting = model.waitsForAdmin(invite)
                             let failed = partial || model.failedJoins.contains(invite) || !verified
                             VStack(alignment: .leading, spacing: Space.s3) {
                                 if let linkInvite {
-                                    Text(waiting ? "You joined \(linkInvite.groupName)." : "You're invited to \(linkInvite.groupName).")
+                                    Text(partial ? "You joined \(linkInvite.groupName)." : "You're invited to \(linkInvite.groupName).")
                                         .font(Typeface.headline)
                                         .foregroundStyle(theme.textPrimary.color)
                                     if let sender = invite.inviter {
                                         Text("@\(sender)").font(Typeface.callout)
                                     }
-                                    if !waiting { Text(invite.room).font(Typeface.caption).textSelection(.enabled) }
+                                    if !partial { Text(invite.room).font(Typeface.caption).textSelection(.enabled) }
                                 } else if let handle = invite.inviter {
                                     Text("@\(handle) invited you" + (verifiedRole.map { " · \($0.name)" } ?? ""))
                                         .font(Typeface.headline)

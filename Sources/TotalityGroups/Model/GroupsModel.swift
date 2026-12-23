@@ -29,6 +29,16 @@ public final class GroupsModel {
     private var partialJoins: [String: (invite: SharedRoomInvite, role: GroupRole?, link: PersistedJoinRequest?)] = [:]
     /// Groups you have joined whose channels haven't all arrived.
     public var pendingChannels: Set<SharedRoomInvite> { Set(partialJoins.values.map { $0.invite }) }
+    /// Joined by a link, with channels an admin's phone still has to add.
+    public func waitsForAdmin(_ invite: SharedRoomInvite) -> Bool {
+        guard verifiedLinkInvites[invite] != nil, pendingChannels.contains(invite) else { return false }
+        guard let group = group(invite.room) else { return true }
+        return group.channels.contains { channel in
+            guard channel.kind != .adminWiki else { return false }
+            let membership = rooms.membership(in: channel.room)
+            return membership == nil || membership == .left
+        }
+    }
     private var pendingOpen: (group: String, channel: String)?
     private(set) var refreshing = false
 
@@ -1746,7 +1756,8 @@ public final class GroupsModel {
             return
         }
         // Checked again now: still the same person's invitation to a group, with the role it was shown with.
-        let role = inviteRoles[invite] ?? (verifiedLinkInvites[invite] != nil ? .member : nil)
+        let link = verifiedLinkInvites[invite]
+        let role = inviteRoles[invite] ?? (link != nil ? .member : nil)
         var stillTrue = await rooms.isGroupInvite(for: invite) && confirmedInvites.contains(invite)
         if let shown = inviteRoles[invite] {
             stillTrue = await rooms.invitedRole(for: invite) == shown && stillTrue
@@ -1771,7 +1782,7 @@ public final class GroupsModel {
                 return
             }
         }
-        partialJoins[invite.room] = (invite, role, verifiedLinkInvites[invite])
+        partialJoins[invite.room] = (invite, role, link)
         await load()
     }
 
